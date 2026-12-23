@@ -18,8 +18,10 @@ package io.micronaut.core.convert;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ObjectUtils;
+import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -41,17 +43,18 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
     private final Argument<T> argument;
     private final Locale finalLocale;
     private final Charset finalCharset;
-    private final List<ConversionError> conversionErrors = new ArrayList<>(3);
+    @Nullable
+    private List<ConversionError> conversionErrors;
 
     /**
      * @param argument     The argument
      * @param finalLocale  The final locale
      * @param finalCharset The final charset
      */
-    DefaultArgumentConversionContext(Argument<T> argument, Locale finalLocale, Charset finalCharset) {
+    DefaultArgumentConversionContext(Argument<T> argument, @Nullable Locale finalLocale, @Nullable Charset finalCharset) {
         this.argument = argument;
-        this.finalLocale = finalLocale;
-        this.finalCharset = finalCharset;
+        this.finalLocale = finalLocale != null ? finalLocale : Locale.getDefault();
+        this.finalCharset = finalCharset != null ? finalCharset : StandardCharsets.UTF_8;
     }
 
     @Override
@@ -67,14 +70,14 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
     @Override
     public void reject(Exception exception) {
         if (exception != null) {
-            conversionErrors.add(() -> exception);
+            addError(() -> exception);
         }
     }
 
     @Override
     public void reject(Object value, Exception exception) {
         if (exception != null) {
-            conversionErrors.add(new ConversionError() {
+            addError(new ConversionError() {
                 @Override
                 public Optional<Object> getOriginalValue() {
                     return value != null ? Optional.of(value) : Optional.empty();
@@ -88,17 +91,31 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
         }
     }
 
+    private void addError(ConversionError error) {
+        List<ConversionError> errors = conversionErrors;
+        if (errors == null) {
+            errors = new ArrayList<>(3);
+            conversionErrors = errors;
+        }
+        errors.add(error);
+    }
+
     @Override
     public Optional<ConversionError> getLastError() {
-        if (!conversionErrors.isEmpty()) {
-            return Optional.of(conversionErrors.get(conversionErrors.size() - 1));
+        List<ConversionError> errors = conversionErrors;
+        if (errors != null && !errors.isEmpty()) {
+            return Optional.of(errors.get(errors.size() - 1));
         }
         return Optional.empty();
     }
 
     @Override
     public Iterator<ConversionError> iterator() {
-        return Collections.unmodifiableCollection(conversionErrors).iterator();
+        List<ConversionError> errors = conversionErrors;
+        if (errors == null) {
+            return Collections.emptyIterator();
+        }
+        return Collections.unmodifiableCollection(errors).iterator();
     }
 
     @Override
@@ -116,13 +133,13 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
         }
         DefaultArgumentConversionContext<?> that = (DefaultArgumentConversionContext<?>) o;
         return Objects.equals(getArgument(), that.getArgument()) &&
-            Objects.equals(finalLocale, that.finalLocale) &&
-            Objects.equals(finalCharset, that.finalCharset);
+            Objects.equals(getLocale(), that.getLocale()) &&
+            Objects.equals(getCharset(), that.getCharset());
     }
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(argument, finalLocale, finalCharset);
+        return ObjectUtils.hash(argument, getLocale(), getCharset());
     }
 
     @Override

@@ -83,7 +83,7 @@ These are the supported markers:
 * *%A* - Local IP address
 * *%b* - Bytes sent, excluding HTTP headers, or '-' if no bytes were sent
 * *%B* - Bytes sent, excluding HTTP headers
-* *%h* - Remote host name
+* *%h* - Remote host. No reverse DNS lookup is done, so this is the remote IP address
 * *%H* - Request protocol
 * *%{<header>}i* - Request header. If the argument is omitted (*%i*) all headers are printed
 * *%{<header>}o* - Response header. If the argument is omitted (*%o*) all headers are printed
@@ -94,6 +94,7 @@ These are the supported markers:
 * *%p* - Local port
 * *%q* - Query string (excluding the '?' character)
 * *%r* - First line of the request
+* *%{<attribute>}r* - Value of a Micronaut request attribute (see `HttpRequest.getAttribute`), read when the response headers are written, or '-' if the attribute is not set. Control characters in the value are escaped. For example, a gateway that stores its route id in the `routeId` request attribute can log it with `%{routeId}r`
 * *%s* - HTTP status code of the response
 * *%{<format>}t* - Date and time. If the argument is omitted, Common Log Format is used ("'['dd/MMM/yyyy:HH:mm:ss Z']'").
 ** If the format starts with begin: (default) the time is taken at the beginning of the request processing. If it starts with end: it is the time when the log entry gets written, close to the end of the request processing.

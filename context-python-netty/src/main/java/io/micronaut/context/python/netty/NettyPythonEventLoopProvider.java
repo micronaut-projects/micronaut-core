@@ -29,17 +29,85 @@ import org.jspecify.annotations.Nullable;
 import java.lang.ScopedValue.CallableOp;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Netty-backed Python event-loop provider.
  */
 @Internal
 @Singleton
-@Requires(property = PythonAsyncioConfiguration.ENABLED, notEquals = "false")
+@Requires(property = PythonAsyncioConfiguration.ENABLED_PROPERTY, notEquals = "false")
 @Experimental
 public final class NettyPythonEventLoopProvider implements PythonEventLoopProvider, GracefulShutdownCapable {
     private static final ScopedValue<NettyPythonEventLoop> CURRENT = ScopedValue.newInstance();
-    private static final NettyPythonEventLoopSupport SUPPORT = new NettyPythonEventLoopSupport();
+    /** Channel tracking for loops bound without a provider (the static {@link #bind} methods). */
+    private static final NettyPythonEventLoopSupport DEFAULT_SUPPORT = new NettyPythonEventLoopSupport();
+    private static final ConcurrentMap<EventLoop, NettyPythonEventLoop> DEFAULT_LOOPS = new ConcurrentHashMap<>();
+
+    private final NettyPythonEventLoopSupport support;
+    private final ConcurrentMap<EventLoop, NettyPythonEventLoop> loops = new ConcurrentHashMap<>();
+
+    /**
+     * Creates a provider that tracks, and closes at shutdown, the channels opened by the loops it binds.
+     */
+    public NettyPythonEventLoopProvider() {
+        this.support = new NettyPythonEventLoopSupport();
+    }
+
+    /**
+     * Run an operation with a Netty event loop of this provider bound as current; channels the
+     * operation opens are closed by this provider's shutdown.
+     *
+     * @param eventLoop The Netty event loop.
+     * @param operation The operation to run.
+     */
+    public void run(EventLoop eventLoop, Runnable operation) {
+        bindLoop(loopFor(loops, eventLoop, support), operation);
+    }
+
+    /**
+     * Call an operation with a Netty event loop of this provider bound as current.
+     *
+     * @param eventLoop The Netty event loop.
+     * @param operation The operation to call.
+     * @param <T> The operation result type.
+     * @param <X> The operation exception type.
+     * @return The operation result.
+     * @throws X If the operation fails.
+     */
+    public <T, X extends Throwable> T call(EventLoop eventLoop, CallableOp<T, X> operation) throws X {
+        return bindLoop(loopFor(loops, eventLoop, support), operation);
+    }
+
+    private static NettyPythonEventLoop loopFor(ConcurrentMap<EventLoop, NettyPythonEventLoop> cache,
+                                                EventLoop eventLoop,
+                                                NettyPythonEventLoopSupport support) {
+        NettyPythonEventLoop cached = cache.get(eventLoop);
+        if (cached != null) {
+            return cached;
+        }
+        NettyPythonEventLoop created = new NettyPythonEventLoop(eventLoop, support);
+        NettyPythonEventLoop existing = cache.putIfAbsent(eventLoop, created);
+        if (existing != null) {
+            return existing;
+        }
+        try {
+            eventLoop.terminationFuture().addListener(ignored -> cache.remove(eventLoop, created));
+        } catch (UnsupportedOperationException ignored) {
+            // EmbeddedEventLoop (used in tests) does not support terminationFuture()
+            cache.remove(eventLoop, created);
+        }
+        return created;
+    }
+
+    static void bindLoop(NettyPythonEventLoop loop, Runnable operation) {
+        ScopedValue.where(CURRENT, loop).run(operation);
+    }
+
+    static <T, X extends Throwable> T bindLoop(NettyPythonEventLoop loop, CallableOp<T, X> operation) throws X {
+        return ScopedValue.where(CURRENT, loop).call(operation);
+    }
 
     @Override
     public Optional<PythonEventLoop> current() {
@@ -53,17 +121,18 @@ public final class NettyPythonEventLoopProvider implements PythonEventLoopProvid
 
     @Override
     public CompletionStage<?> shutdownGracefully() {
-        return SUPPORT.closeAll();
+        return support.closeAll();
     }
 
     /**
-     * Run an operation with a Netty event loop bound as current.
+     * Run an operation with a Netty event loop bound as current, outside any provider: channels it
+     * opens are not closed by an application's shutdown. Application code binds through a provider.
      *
      * @param eventLoop The Netty event loop.
      * @param operation The operation to run.
      */
     public static void bind(EventLoop eventLoop, Runnable operation) {
-        ScopedValue.where(CURRENT, new NettyPythonEventLoop(eventLoop, SUPPORT)).run(operation);
+        bindLoop(loopFor(DEFAULT_LOOPS, eventLoop, DEFAULT_SUPPORT), operation);
     }
 
     /**
@@ -77,6 +146,6 @@ public final class NettyPythonEventLoopProvider implements PythonEventLoopProvid
      * @throws X If the operation fails.
      */
     public static <T, X extends Throwable> T bind(EventLoop eventLoop, CallableOp<T, X> operation) throws X {
-        return ScopedValue.where(CURRENT, new NettyPythonEventLoop(eventLoop, SUPPORT)).call(operation);
+        return bindLoop(loopFor(DEFAULT_LOOPS, eventLoop, DEFAULT_SUPPORT), operation);
     }
 }

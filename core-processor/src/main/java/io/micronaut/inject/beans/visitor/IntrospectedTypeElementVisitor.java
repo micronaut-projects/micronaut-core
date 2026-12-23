@@ -23,6 +23,7 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.AnnotationValueBuilder;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.annotation.Vetoed;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
@@ -30,8 +31,10 @@ import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementModifier;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.ImportedClass;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.processing.ProcessingException;
@@ -48,9 +51,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.annotation.Annotation;
 import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -76,7 +82,17 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
      */
     public static final int POSITION = -100;
     private static final String ANN_LOMBOK_BUILDER = "lombok.Builder";
+    /**
+     * Marks the Java class generated for a Python class. Its introspection is generated from the Python
+     * class itself, before the generated class is compiled.
+     */
+    private static final String ANN_PYTHON_CLASS = "io.micronaut.context.python.annotation.PythonClass";
 
+    /**
+     * The types this visitor is done with during this compilation: their introspection is written, or
+     * is generated elsewhere. A type is recorded only once that is true, so a visit that does not get
+     * that far, because the type was postponed to the next round, is repeated in that round.
+     */
     private final Set<String> processed = new HashSet<>();
     /**
      * The introspections written during this compilation, keyed by the generated introspection class
@@ -104,9 +120,33 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
         if (element.hasStereotype(Introspected.class)) {
             final AnnotationValue<Introspected> introspected = element.getAnnotation(Introspected.class);
             if (introspected != null && !processed.contains(element.getName())) {
+                if (isPythonClassWithIntrospection(element, context)) {
+                    processed.add(element.getName());
+                    return;
+                }
                 processIntrospected(element, context, introspected);
             }
         }
+    }
+
+    /**
+     * Whether the element is the vetoed Java class generated for a Python class whose introspection was
+     * already generated from the Python class, earlier in the same compilation. The generated class carries
+     * the runtime annotations of the Python class ({@code @Entity}, ...) for reflection-based frameworks, and
+     * such an annotation may carry the {@link Introspected} stereotype: the introspection is not generated a
+     * second time from the Java class. A Java class is never skipped, so that a class recompiled next to a
+     * stale introspection of it on the classpath gets a fresh one. The Java round spares the generated class
+     * only the visitors selected by an annotation; this visitor visits every class, as it also introspects the
+     * generated class the Python compiler annotates with {@link Introspected} itself, so it checks here.
+     *
+     * @param element The class element
+     * @param context The visitor context
+     * @return Whether the introspection of a Python class is already present
+     */
+    private boolean isPythonClassWithIntrospection(ClassElement element, VisitorContext context) {
+        return element.hasDeclaredAnnotation(Vetoed.class)
+            && element.hasDeclaredAnnotation(ANN_PYTHON_CLASS)
+            && isIntrospected(context, element);
     }
 
     private boolean isIntrospected(VisitorContext context, ClassElement c) {
@@ -114,16 +154,16 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
     }
 
     /**
-     * Claims the introspection about to be written by the given writer.
+     * Whether the introspection the given writer writes was already written during this compilation.
      *
      * @param beanClassElement The introspected type
      * @param writer           The writer
      * @return {@code true} if the very same introspection was already written during this compilation
      * and should not be written again
      */
-    private boolean isAlreadyWritten(ClassElement beanClassElement, BeanIntrospectionWriter writer) {
+    private boolean isWritten(ClassElement beanClassElement, BeanIntrospectionWriter writer) {
         String introspectionName = writer.getIntrospectionName();
-        String previous = writtenIntrospections.putIfAbsent(introspectionName, beanClassElement.getName());
+        String previous = writtenIntrospections.get(introspectionName);
         if (previous == null) {
             return false;
         }
@@ -143,6 +183,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             Arrays.stream(introspected.stringValues("classNames"))
         ).toList();
         final boolean metadata = introspected.booleanValue("annotationMetadata").orElse(true);
+        final boolean members = metadata && introspected.booleanValue("members").orElse(false);
         final Set<String> includedAnnotations = CollectionUtils.setOf(introspected.stringValues("includedAnnotations"));
         final Set<AnnotationValue<Annotation>> indexedAnnotations = CollectionUtils.setOf(introspected.get("indexed", AnnotationValue[].class, new AnnotationValue[0]));
         final String targetPackage = introspected.stringValue("targetPackage").orElse(element.getPackageName());
@@ -165,8 +206,10 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                     context
                 );
 
+                describeHierarchy(writer, ce, introspected, context, element);
                 processElement(
                     metadata,
+                    members,
                     indexedAnnotations,
                     getExternalPropertyElementQuery(element, ce, ignoreSettersWithDifferingType),
                     ce,
@@ -199,7 +242,9 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                         );
 
 
+                        describeHierarchy(writer, classElement, introspected, context, element);
                         processElement(metadata,
+                            members,
                             indexedAnnotations,
                             getExternalPropertyElementQuery(element, classElement, ignoreSettersWithDifferingType),
                             classElement,
@@ -232,12 +277,25 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                     context
                 );
             }
-            processElement(metadata, indexedAnnotations, element, writer, ignoreSettersWithDifferingType, isDescribeConstructors(element, introspected), context);
+            describeHierarchy(writer, element, introspected, context, element);
+            processElement(metadata, members, indexedAnnotations, element, writer, ignoreSettersWithDifferingType, isDescribeConstructors(element, introspected), context);
         }
     }
 
     private static boolean isDescribeConstructors(ClassElement ce, AnnotationValue<Introspected> introspected) {
         return ce.findAnnotation(Introspected.class).orElse(introspected).booleanValue("constructors").orElse(false);
+    }
+
+    /**
+     * Has the introspection describe the hierarchy of the type when the type asks for it, and records the generic
+     * hierarchy of the type beside it, which {@link io.micronaut.core.beans.BeanTypeHierarchy#getGenericHierarchy()} reads.
+     */
+    private static void describeHierarchy(BeanIntrospectionWriter writer, ClassElement ce, AnnotationValue<Introspected> introspected,
+                                          VisitorContext context, ClassElement originatingElement) {
+        if (ce.findAnnotation(Introspected.class).orElse(introspected).booleanValue("hierarchy").orElse(false)) {
+            writer.describeHierarchy();
+            context.importTypeHierarchy(ce, originatingElement);
+        }
     }
 
     private void processBuilderDefinition(ClassElement element, VisitorContext context, AnnotationValue<Introspected> introspected, int index, String targetPackage, boolean useLongBuilderName) {
@@ -377,8 +435,9 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             try (OutputStream outputStream = visitorContext.visitClass(objectDef.getName(), originatingElements.getOriginatingElements())) {
                 outputStream.write(ByteCodeWriterUtils.writeByteCode(objectDef, visitorContext));
             }
-        } catch (ElementPostponedToNextRoundException ignore) {
-            // Ignore, next round will redo
+        } catch (ElementPostponedToNextRoundException e) {
+            // not a failure: writeIntrospection decides what a refused output means
+            throw e;
         } catch (IOException e) {
             // raise a compile error
             String message = e.getMessage();
@@ -389,6 +448,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
     }
 
     private void processElement(boolean metadata,
+                                boolean members,
                                 Set<AnnotationValue<Annotation>> indexedAnnotations,
                                 ClassElement ce,
                                 BeanIntrospectionWriter writer,
@@ -397,6 +457,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                                 VisitorContext visitorContext) {
 
         processElement(metadata,
+            members,
             indexedAnnotations,
             PropertyElementQuery.of(ce).ignoreSettersWithDifferingType(ignoreSettersWithDifferingType),
             ce,
@@ -482,13 +543,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 builderType.getEnclosedElements(builderMethodQuery)
                     .forEach(builderWriter::visitBeanMethod);
 
-                processed.add(classToBuild.getName());
-                if (isAlreadyWritten(builderType, builderWriter)) {
-                    return;
-                }
-                for (OutputObjectDef outputObjectDef : builderWriter.build()) {
-                    write(outputObjectDef, context);
-                }
+                writeIntrospection(builderType, builderWriter, context);
             } else {
                 context.fail("No build method found in builder: " + builderType.getName(), classToBuild);
             }
@@ -511,19 +566,19 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
     }
 
     private void processElement(boolean metadata,
+                                boolean members,
                                 Set<AnnotationValue<Annotation>> indexedAnnotations,
                                 PropertyElementQuery propertyElementQuery,
                                 ClassElement ce,
                                 BeanIntrospectionWriter writer,
                                 boolean describeConstructors,
                                 VisitorContext context) {
-        if (isAlreadyWritten(ce, writer)) {
-            processed.add(ce.getName());
-            return;
-        }
         List<PropertyElement> beanProperties = ce.getBeanProperties(propertyElementQuery).stream()
             .filter(p -> !p.isExcluded())
             .toList();
+        if (members) {
+            writer.describeMembers();
+        }
         Optional<MethodElement> constructorElement = ce.getPrimaryConstructor();
         constructorElement.ifPresent(constructorEl -> {
             if (ArrayUtils.isNotEmpty(constructorEl.getParameters())) {
@@ -559,7 +614,8 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 beanProperty.getWriteMember().orElse(null),
                 beanProperty.getReadType().map(t -> t.withAnnotationMetadata(annotationMetadata)).orElse(null),
                 beanProperty.getWriteType().map(t -> t.withAnnotationMetadata(annotationMetadata)).orElse(null),
-                beanProperty.isReadOnly()
+                beanProperty.isReadOnly(),
+                members ? resolvePropertyMembers(ce, beanProperty) : List.of()
             );
 
             for (AnnotationValue<?> indexedAnnotation : indexedAnnotations) {
@@ -578,10 +634,58 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
 
         addExecutableMethods(ce, writer, beanProperties);
 
-        processed.add(ce.getName());
-        for (OutputObjectDef outputObjectDef : writer.build()) {
-            write(outputObjectDef, context);
+        if (writeIntrospection(ce, writer, context)) {
+            processed.add(ce.getName());
         }
+    }
+
+    /**
+     * Writes an introspection unless it was already written during this compilation, and records it
+     * as written once its class is. The introspection class is written first: when the visitor
+     * context refuses it because its originating type was postponed to the next round, by this
+     * visitor or by another, nothing has been written or recorded, and the visit of that type in the
+     * next round writes it. The classes of its evaluated expressions follow. They originate from the
+     * introspected type, which for an introspection written on behalf of an importing type is not the
+     * introspection's originating type; one the visitor context refuses is not written, as before.
+     *
+     * @param beanClassElement The introspected type
+     * @param writer           The writer
+     * @param context          The visitor context
+     * @return {@code true} if the introspection is written, in this visit or an earlier one
+     */
+    private boolean writeIntrospection(ClassElement beanClassElement,
+                                       BeanIntrospectionWriter writer,
+                                       VisitorContext context) {
+        if (isWritten(beanClassElement, writer)) {
+            return true;
+        }
+        String introspectionName = writer.getIntrospectionName();
+        List<OutputObjectDef> outputs;
+        try {
+            outputs = writer.build();
+        } catch (ElementPostponedToNextRoundException e) {
+            return false;
+        }
+        for (OutputObjectDef output : outputs) {
+            if (output.objectDef().getName().equals(introspectionName)) {
+                try {
+                    write(output, context);
+                } catch (ElementPostponedToNextRoundException e) {
+                    return false;
+                }
+                writtenIntrospections.put(introspectionName, beanClassElement.getName());
+            }
+        }
+        for (OutputObjectDef output : outputs) {
+            if (!output.objectDef().getName().equals(introspectionName)) {
+                try {
+                    write(output, context);
+                } catch (ElementPostponedToNextRoundException e) {
+                    // not written, as before: see this method's javadoc
+                }
+            }
+        }
+        return true;
     }
 
     private AnnotationMetadata mergeAnnotations(AnnotationMetadata annotationMetadata) {
@@ -590,6 +694,192 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             return hierarchy.merge();
         }
         return annotationMetadata;
+    }
+
+    /**
+     * Resolves the individual members (the field, the read methods and the write methods) a property is composed
+     * of, each with its own type and its own annotation metadata: the field, and the read and write method of
+     * every type of the hierarchy declaring one, each carrying the annotations of its own declaration and not the
+     * ones of the methods it overrides, so that a member is attributed to the type declaring it.
+     *
+     * @param beanType     The introspected type
+     * @param beanProperty The property
+     * @return The members, in field, read methods, write methods order, the declaration of the most specific
+     * type first in each group
+     */
+    private List<BeanIntrospectionWriter.PropertyMemberDef> resolvePropertyMembers(ClassElement beanType, PropertyElement beanProperty) {
+        List<BeanIntrospectionWriter.PropertyMemberDef> members = new ArrayList<>(3);
+        beanProperty.getField().ifPresent(field -> {
+            for (FieldElement declaration : fieldDeclarations(beanType, field)) {
+                members.add(new BeanIntrospectionWriter.PropertyMemberDef(
+                    declaration,
+                    // the field of the property is read as the property reads it, a field it hides through
+                    // the class declaring it
+                    declaration == field ? field : null,
+                    declaration.getGenericType().withAnnotationMetadata(memberAnnotationMetadata(declaration, declaration.getType()))
+                ));
+            }
+        });
+        beanProperty.getReadMethod()
+            .filter(method -> !method.isSynthetic())
+            .ifPresent(method -> {
+                for (MethodElement declaration : declarations(beanType, method)) {
+                    members.add(new BeanIntrospectionWriter.PropertyMemberDef(
+                        declaration,
+                        method,
+                        declaration.getGenericReturnType().withAnnotationMetadata(
+                            memberAnnotationMetadata(declaration.getDeclaredMethodAnnotationMetadata(), declaration.getReturnType())
+                        )
+                    ));
+                }
+            });
+        beanProperty.getWriteMethod()
+            .filter(method -> !method.isSynthetic() && method.getParameters().length == 1)
+            .ifPresent(method -> {
+                for (MethodElement declaration : declarations(beanType, method)) {
+                    ParameterElement[] parameters = declaration.getParameters();
+                    if (parameters.length != 1) {
+                        continue;
+                    }
+                    ParameterElement parameter = parameters[0];
+                    members.add(new BeanIntrospectionWriter.PropertyMemberDef(
+                        declaration,
+                        method,
+                        parameter.getGenericType().withAnnotationMetadata(
+                            memberAnnotationMetadata(declaration.getDeclaredMethodAnnotationMetadata(), parameter.getType())
+                        )
+                    ));
+                }
+            });
+        return members;
+    }
+
+    /**
+     * The declarations of a field: the field itself and the fields of the same name it hides in the super
+     * classes, each a member of the property with the annotations of its own declaration, the bean type first.
+     *
+     * @param beanType The introspected type
+     * @param field    The field of the property
+     * @return The declarations, the most specific first
+     */
+    private static List<FieldElement> fieldDeclarations(ClassElement beanType, FieldElement field) {
+        List<FieldElement> hidden = beanType.getEnclosedElements(
+            ElementQuery.ALL_FIELDS.onlyInstance().includeHiddenElements().named(field.getName())
+        );
+        if (hidden.size() < 2) {
+            return List.of(field);
+        }
+        Set<String> declaringTypes = new HashSet<>();
+        declaringTypes.add(field.getDeclaringType().getName());
+        List<FieldElement> declarations = new ArrayList<>(hidden.size());
+        declarations.add(field);
+        for (FieldElement declaration : hidden) {
+            if (!declaration.isSynthetic() && declaringTypes.add(declaration.getDeclaringType().getName())) {
+                declarations.add(declaration);
+            }
+        }
+        if (declarations.size() > 1) {
+            List<String> hierarchy = hierarchyOf(beanType);
+            declarations.sort(Comparator.comparingInt(declaration -> rankOf(hierarchy, declaration.getDeclaringType().getName())));
+        }
+        return declarations;
+    }
+
+    /**
+     * The declarations of an accessor: the method itself, every method it overrides, and every method of the
+     * same signature the hierarchy declares beside it - an interface inheriting an accessor from two parent
+     * interfaces without redeclaring it overrides neither - one per type declaring it, the bean type first,
+     * then its super classes, then its interfaces.
+     *
+     * @param beanType The introspected type
+     * @param method   The accessor the bean type declares or inherits
+     * @return The declarations, the most specific first
+     */
+    private static List<MethodElement> declarations(ClassElement beanType, MethodElement method) {
+        Set<String> declaringTypes = new HashSet<>();
+        declaringTypes.add(method.getDeclaringType().getName());
+        List<MethodElement> declarations = new ArrayList<>(3);
+        declarations.add(method);
+        List<MethodElement> candidates = new ArrayList<>(method.getOverriddenMethods());
+        candidates.addAll(beanType.getEnclosedElements(
+            ElementQuery.ALL_METHODS.onlyInstance().includeOverriddenMethods().named(method.getName())
+                .filter(candidate -> hasSameParameterTypes(candidate, method))
+        ));
+        for (MethodElement declaration : candidates) {
+            // a type declares an accessor once; an accessor found through more than one path of the hierarchy
+            // is one declaration
+            if (!declaration.isSynthetic() && declaringTypes.add(declaration.getDeclaringType().getName())) {
+                declarations.add(declaration);
+            }
+        }
+        if (declarations.size() > 1) {
+            List<String> hierarchy = hierarchyOf(beanType);
+            declarations.sort(Comparator.comparingInt(declaration -> rankOf(hierarchy, declaration.getDeclaringType().getName())));
+        }
+        return declarations;
+    }
+
+    private static boolean hasSameParameterTypes(MethodElement candidate, MethodElement method) {
+        ParameterElement[] candidateParameters = candidate.getParameters();
+        ParameterElement[] parameters = method.getParameters();
+        if (candidateParameters.length != parameters.length) {
+            return false;
+        }
+        for (int i = 0; i < parameters.length; i++) {
+            if (!candidateParameters[i].getType().getName().equals(parameters[i].getType().getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The names of the types of a hierarchy, the type first, then its super classes, then the interfaces of
+     * each of them, an interface before the ones it extends: the order the declarations of a member are
+     * reported in.
+     */
+    private static List<String> hierarchyOf(ClassElement type) {
+        List<ClassElement> classes = new ArrayList<>();
+        for (ClassElement current = type; current != null && !current.getName().equals(Object.class.getName()); current = current.getSuperType().orElse(null)) {
+            classes.add(current);
+        }
+        Set<String> hierarchy = new LinkedHashSet<>();
+        for (ClassElement aClass : classes) {
+            hierarchy.add(aClass.getName());
+        }
+        for (ClassElement aClass : classes) {
+            collectInterfaces(aClass, hierarchy);
+        }
+        return new ArrayList<>(hierarchy);
+    }
+
+    private static void collectInterfaces(ClassElement type, Set<String> hierarchy) {
+        for (ClassElement anInterface : type.getInterfaces()) {
+            if (hierarchy.add(anInterface.getName())) {
+                collectInterfaces(anInterface, hierarchy);
+            }
+        }
+    }
+
+    private static int rankOf(List<String> hierarchy, String typeName) {
+        int rank = hierarchy.indexOf(typeName);
+        return rank == -1 ? Integer.MAX_VALUE : rank;
+    }
+
+    /**
+     * Combines the annotation metadata declared on the member itself with the type annotations of the member's type,
+     * mirroring how the annotation metadata of the merged property is assembled.
+     *
+     * @param memberAnnotationMetadata The annotation metadata of the member
+     * @param type                     The type of the member
+     * @return The combined annotation metadata
+     */
+    private AnnotationMetadata memberAnnotationMetadata(AnnotationMetadata memberAnnotationMetadata, ClassElement type) {
+        AnnotationMetadata typeAnnotationMetadata = type.getTypeAnnotationMetadata();
+        if (typeAnnotationMetadata.isEmpty()) {
+            return mergeAnnotations(memberAnnotationMetadata);
+        }
+        return new AnnotationMetadataHierarchy(true, memberAnnotationMetadata, typeAnnotationMetadata).merge();
     }
 
     private void addExecutableMethods(ClassElement ce, BeanIntrospectionWriter writer, List<PropertyElement> beanProperties) {

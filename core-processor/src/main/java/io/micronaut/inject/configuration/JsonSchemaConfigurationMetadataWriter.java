@@ -16,16 +16,25 @@
 package io.micronaut.inject.configuration;
 
 import io.micronaut.context.annotation.BeanProperties;
+import io.micronaut.context.annotation.ConfigurationInject;
+import io.micronaut.core.annotation.AllowedValues;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.bind.annotation.Bindable;
+import io.micronaut.core.convert.format.ReadableBytes;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.PropertyElementQuery;
+import io.micronaut.inject.utils.JsonWriter;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.writer.ClassWriterOutputVisitor;
 import io.micronaut.inject.writer.GeneratedFile;
@@ -35,10 +44,13 @@ import java.io.IOException;
 import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -62,6 +74,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String ATTR_TYPE = "type";
     private static final String ATTR_ENUM = "enum";
     private static final String ATTR_PROPERTIES = "properties";
+    private static final String ATTR_ITEMS = "items";
     private static final String JV_NOT_NULL = "jakarta.validation.constraints.NotNull";
     private static final String JV_NOT_BLANK = "jakarta.validation.constraints.NotBlank";
     private static final String JV_ASSERT_TRUE = "jakarta.validation.constraints.AssertTrue";
@@ -75,6 +88,8 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String JV_MIN = "jakarta.validation.constraints.Min";
     private static final String JV_MAX = "jakarta.validation.constraints.Max";
     private static final String JV_DIGITS = "jakarta.validation.constraints.Digits";
+    private static final String JV_DIGITS_INTEGER = "integer";
+    private static final String JV_DIGITS_FRACTION = "fraction";
     private static final String JV_NEGATIVE = "jakarta.validation.constraints.Negative";
     private static final String JV_NEGATIVE_OR_ZERO = "jakarta.validation.constraints.NegativeOrZero";
     private static final String ATTR_EXCLUSIVE_MINIMUM = "exclusiveMinimum";
@@ -88,8 +103,38 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String URL_JSON_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
     private static final String STRING = "string";
     private static final String DURATION = "duration";
+    private static final String READABLE_BYTES = "readable-bytes";
+    /**
+     * The values {@link io.micronaut.core.convert.format.ReadableBytesTypeConverter} accepts:
+     * a whole number with an optional, case-insensitive KB, MB or GB suffix.
+     */
+    private static final String READABLE_BYTES_PATTERN = "^[+-]?[0-9]+([kKmMgG][bB])?$";
     private static final String ATTR_ADDITIONAL_PROPERTIES = "additionalProperties";
+    /**
+     * The deepest nesting of maps, collections and arrays the schema of a builder property is written to.
+     */
+    private static final int MAX_GENERIC_TYPE_DEPTH = 16;
     private static final String BOOLEAN = "boolean";
+    private static final String INTEGER = "integer";
+    private static final String NUMBER = "number";
+    private static final String BYTE = "byte";
+    private static final String SHORT = "short";
+    private static final String INT = "int";
+    private static final String LONG = "long";
+    private static final String FLOAT = "float";
+    private static final String DOUBLE = "double";
+    private static final String BYTE_WRAPPER = "java.lang.Byte";
+    private static final String SHORT_WRAPPER = "java.lang.Short";
+    private static final String INTEGER_WRAPPER = "java.lang.Integer";
+    private static final String LONG_WRAPPER = "java.lang.Long";
+    private static final String FLOAT_WRAPPER = "java.lang.Float";
+    private static final String DOUBLE_WRAPPER = "java.lang.Double";
+    private static final String BIG_INTEGER = "java.math.BigInteger";
+    private static final String BIG_DECIMAL = "java.math.BigDecimal";
+    private static final String NUMBER_WRAPPER = "java.lang.Number";
+    private static final Set<String> INTEGRAL_TYPES = Set.of(
+        BYTE, SHORT, INT, LONG, BYTE_WRAPPER, SHORT_WRAPPER, INTEGER_WRAPPER, LONG_WRAPPER, BIG_INTEGER
+    );
 
     @Override
     public void write(ConfigurationMetadataBuilder metadataBuilder, ClassWriterOutputVisitor outputVisitor) throws IOException {
@@ -98,12 +143,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             return;
         }
         // We need VisitorContext for richer type info where available.
-        final VisitorContext vc;
-        if (outputVisitor instanceof VisitorContext) {
-            vc = (VisitorContext) outputVisitor;
-        } else {
-            vc = null;
-        }
+        final TypeResolver vc = new TypeResolver(outputVisitor instanceof VisitorContext visitorContext ? visitorContext : null);
 
         // Build quick index of properties by path for efficient filtering
         final List<PropertyMetadata> props = metadataBuilder.getProperties();
@@ -120,16 +160,18 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                 continue;
             }
 
+            JsonWriter json = new JsonWriter();
+            writeSchemaFor(cm, props, vc, json);
             try (Writer out = fileOpt.get().openWriter()) {
-                writeSchemaFor(cm, props, vc, out);
+                json.writeTo(out);
             }
         }
     }
 
     private void writeSchemaFor(ConfigurationMetadata cm,
                                 List<PropertyMetadata> allProps,
-                                @Nullable VisitorContext vc,
-                                Writer out) throws IOException {
+                                TypeResolver vc,
+                                JsonWriter out) {
         // Determine prefix and whether this is EachProperty
         String fullPrefix = cm.getName(); // may contain .* or [*]
         boolean isEachMap = fullPrefix.endsWith(".*");
@@ -143,115 +185,76 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         }
 
         // JSON begin
-        out.write('{');
-        attr(out, "$schema");
-        str(out, URL_JSON_SCHEMA);
-        comma(out);
-        attr(out, "$id");
-        str(out, "urn:micronaut:config:" + cm.getType());
-        comma(out);
-        attr(out, "title");
-        str(out, cm.getType());
-        comma(out);
+        out.beginObject();
+        out.name("$schema").value(URL_JSON_SCHEMA);
+        out.name("$id").value("urn:micronaut:config:" + cm.getType());
+        out.name("title").value(cm.getType());
         if (cm.getDescription() != null) {
-            attr(out, "description");
-            str(out, cm.getDescription());
-            comma(out);
+            out.name("description").value(cm.getDescription());
         }
         // Vendor extension at root
-        attr(out, "x-micronaut");
-        out.write('{');
-        attr(out, "prefix");
-        str(out, basePrefix);
-        comma(out);
-        attr(out, ATTR_TYPE);
-        str(out, cm.getType());
-        comma(out);
+        out.name("x-micronaut");
+        out.beginObject();
+        out.name("prefix").value(basePrefix);
+        out.name(ATTR_TYPE).value(cm.getType());
         boolean isEach = isEachMap || isEachList;
-        attr(out, "kind");
-        str(out, isEach ? "each-property" : "configuration-properties");
+        out.name("kind").value(isEach ? "each-property" : "configuration-properties");
         if (isEach) {
-            comma(out);
-            attr(out, "container");
-            str(out, isEachMap ? "map" : "list");
+            out.name("container").value(isEachMap ? "map" : "list");
         }
-        out.write('}');
-        comma(out);
+        out.endObject();
 
         // Root schema shape
         if (isEachMap) {
             // type: object; minProperties:1; additionalProperties: $ref $defs.Entry
-            attr(out, ATTR_TYPE);
-            str(out, OBJECT);
-            comma(out);
-            attr(out, ATTR_MIN_PROPERTIES);
-            out.write("1");
-            comma(out);
+            out.name(ATTR_TYPE).value(OBJECT);
+            out.name(ATTR_MIN_PROPERTIES).value(1);
             emitAdditionalPropertiesRef(out);
             // defs entry schema
-            emitEntryDefs(cm, basePrefix, allProps, vc, out, true, vc != null ? vc.getClassElement(cm.getType()).orElse(null) : null);
+            emitEntryDefs(cm, basePrefix, allProps, vc, out, true, vc.resolve(cm.getType()));
         } else if (isEachList) {
             // type: array; minItems:1; items: $ref $defs.Entry
-            attr(out, ATTR_TYPE);
-            str(out, ARRAY);
-            comma(out);
-            attr(out, ATTR_MIN_ITEMS);
-            out.write("1");
-            comma(out);
-            attr(out, "items");
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_MIN_ITEMS).value(1);
+            out.name(ATTR_ITEMS);
             refEntry(out);
-            emitEntryDefs(cm, basePrefix, allProps, vc, out, false, vc != null ? vc.getClassElement(cm.getType()).orElse(null) : null);
+            emitEntryDefs(cm, basePrefix, allProps, vc, out, false, vc.resolve(cm.getType()));
         } else {
             // Plain configuration object
-            attr(out, ATTR_TYPE);
-            str(out, OBJECT);
-            comma(out);
+            out.name(ATTR_TYPE).value(OBJECT);
             // properties: object
-            attr(out, ATTR_PROPERTIES);
-            ClassElement classElement = vc != null ? vc.getClassElement(cm.getType()).orElse(null) : null;
+            out.name(ATTR_PROPERTIES);
+            ClassElement classElement = vc.resolve(cm.getType());
             Set<String> required = writePropertiesObject(out, cm, basePrefix, allProps, vc, /*containerMode*/ null, classElement);
             emitRequired(out, required);
             // keep additionalProperties default (omitted) or explicitly true
         }
-        out.write('}');
+        out.endObject();
     }
 
-    private void emitRequired(Writer out, Set<String> required) throws IOException {
+    private void emitRequired(JsonWriter out, Set<String> required) {
         if (!required.isEmpty()) {
-            comma(out);
-            attr(out, "required");
-            out.write('[');
-            Iterator<String> r = required.iterator();
-            while (r.hasNext()) {
-                str(out, r.next());
-                if (r.hasNext()) {
-                    out.write(',');
-                }
-            }
-            out.write(']');
+            out.name("required").beginArray().values(required).endArray();
         }
     }
 
     private void emitEntryDefs(ConfigurationMetadata cm,
                                String basePrefix,
                                List<PropertyMetadata> allProps,
-                               @Nullable VisitorContext vc,
-                               Writer out,
+                               TypeResolver vc,
+                               JsonWriter out,
                                boolean mapMode,
-                               @Nullable ClassElement classElement) throws IOException {
-        comma(out);
-        attr(out, "$defs");
-        out.write('{');
-        attr(out, "Entry");
-        out.write('{');
-        attr(out, ATTR_TYPE);
-        str(out, OBJECT);
-        comma(out);
-        attr(out, ATTR_PROPERTIES);
+                               @Nullable ClassElement classElement) {
+        out.name("$defs");
+        out.beginObject();
+        out.name("Entry");
+        out.beginObject();
+        out.name(ATTR_TYPE).value(OBJECT);
+        out.name(ATTR_PROPERTIES);
         Set<String> required = writePropertiesObject(out, cm, basePrefix, allProps, vc, mapMode ? ContainerMode.MAP : ContainerMode.LIST, classElement);
         emitRequired(out, required);
-        out.write('}');
-        out.write('}');
+        out.endObject();
+        out.endObject();
     }
 
     private enum ContainerMode {
@@ -259,25 +262,26 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         LIST
     }
 
-    private Set<String> writePropertiesObject(Writer out,
+    private Set<String> writePropertiesObject(JsonWriter out,
                                               ConfigurationMetadata cm,
                                               String basePrefix,
                                               List<PropertyMetadata> allProps,
-                                              @Nullable VisitorContext vc,
+                                              TypeResolver vc,
                                               @Nullable ContainerMode containerMode,
-                                              @Nullable ClassElement classElement) throws IOException {
+                                              @Nullable ClassElement classElement) {
         // Build nested property tree from matching properties
         Map<String, Object> tree = new LinkedHashMap<>();
         Set<String> required = new java.util.LinkedHashSet<>();
+        final String matchPrefix;
+        if (containerMode == ContainerMode.MAP) {
+            matchPrefix = basePrefix + ".*.";
+        } else if (containerMode == ContainerMode.LIST) {
+            matchPrefix = basePrefix + "[*].";
+        } else {
+            matchPrefix = basePrefix + ".";
+        }
         for (PropertyMetadata pm : allProps) {
             String path = pm.getPath();
-            String matchPrefix = basePrefix + ".";
-            if (containerMode == ContainerMode.MAP) {
-                matchPrefix = basePrefix + ".*.";
-            }
-            if (containerMode == ContainerMode.LIST) {
-                matchPrefix = basePrefix + "[*].";
-            }
             if (!path.startsWith(matchPrefix)) {
                 continue;
             }
@@ -317,42 +321,32 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         return required;
     }
 
-    private void emitProperties(Writer out, @Nullable VisitorContext vc, @Nullable ClassElement classElement, Map<String, Object> tree, Set<String> required) throws IOException {
-        out.write('{');
-        Iterator<Map.Entry<String, Object>> it = tree.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, Object> e = it.next();
-            String key = e.getKey();
-            attr(out, key);
-            writeSchemaNode(out, e.getValue(), vc, classElement, key, required);
-            if (it.hasNext()) {
-                out.write(',');
-            }
+    private void emitProperties(JsonWriter out, TypeResolver vc, @Nullable ClassElement classElement, Map<String, Object> tree, Set<String> required) {
+        out.beginObject();
+        for (Map.Entry<String, Object> e : tree.entrySet()) {
+            out.name(e.getKey());
+            writeSchemaNode(out, e.getValue(), vc, classElement, e.getKey(), required);
         }
-        out.write('}');
+        out.endObject();
     }
 
     @SuppressWarnings("unchecked")
-    private void writeSchemaNode(Writer out, Object node, @Nullable VisitorContext vc, @Nullable ClassElement classElement, @Nullable String currentKey, Set<String> requiredOut) throws IOException {
+    private void writeSchemaNode(JsonWriter out, Object node, TypeResolver vc, @Nullable ClassElement classElement, @Nullable String currentKey, Set<String> requiredOut) {
         if (node instanceof PropertyMetadata pm) {
             // Leaf property schema
-            out.write('{');
+            out.beginObject();
             // type mapping (best effort)
             writeTypeForProperty(out, pm, vc);
             // description
             if (pm.getDescription() != null) {
-                out.write(',');
-                attr(out, "description");
-                str(out, pm.getDescription());
+                out.name("description").value(pm.getDescription());
             }
             // default
             boolean wroteDefault;
             if (pm.getDefaultValue() != null) {
                 Object coerced = coerceDefault(pm.getDefaultValue(), pm.getType());
                 if (coerced != null) {
-                    out.write(',');
-                    attr(out, DEFAULT);
-                    writeJsonValue(out, coerced);
+                    out.name(DEFAULT).value(coerced);
                     wroteDefault = true;
                 } else {
                     wroteDefault = false;
@@ -361,18 +355,12 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                 wroteDefault = false;
             }
             // vendor ext per property
-            out.write(',');
-            attr(out, "x-micronaut-javaType");
-            str(out, pm.getType());
-            out.write(',');
-            attr(out, "x-micronaut-sourceType");
-            str(out, pm.getDeclaringType());
-            out.write(',');
-            attr(out, "x-micronaut-path");
-            str(out, pm.getPath());
-            if (vc != null) {
+            out.name("x-micronaut-javaType").value(pm.getType());
+            out.name("x-micronaut-sourceType").value(pm.getDeclaringType());
+            out.name("x-micronaut-path").value(pm.getPath());
+            if (vc.hasVisitorContext()) {
                 if (classElement != null) {
-                    PropertyElement pe = findProperty(classElement, currentKey, pm);
+                    PropertyElement pe = findProperty(vc, classElement, currentKey, pm);
                     if (pe != null) {
                         applyValidationConstraints(out, pe, currentKey, requiredOut);
                         if (!wroteDefault) {
@@ -380,9 +368,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                             if (defaultValue != null) {
                                 Object aDefault = coerceDefault(defaultValue, pm.getType());
                                 if (aDefault != null) {
-                                    out.write(',');
-                                    attr(out, DEFAULT);
-                                    writeJsonValue(out, aDefault);
+                                    out.name(DEFAULT).value(aDefault);
                                 }
                             } else {
                                 String constantName = "DEFAULT_" + NameUtils.environmentName(pm.getName());
@@ -390,58 +376,48 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                                 if (constantField != null) {
                                     Object constantValue = constantField.getConstantValue();
                                     if (constantValue != null) {
-                                        out.write(',');
-                                        attr(out, DEFAULT);
-                                        writeJsonValue(out, constantValue);
+                                        out.name(DEFAULT).value(constantValue);
                                     }
                                 }
                             }
                         }
                         if (pe.hasStereotype(Deprecated.class)) {
-                            try {
-                                out.write(',');
-                                attr(out, "deprecated");
-                                out.write("true");
-                            } catch (IOException ignored) {
-                                // ignored
-                            }
+                            out.name("deprecated").value(true);
                         }
                     }
                 }
             }
-            out.write('}');
+            out.endObject();
         } else if (node instanceof Map) {
             Map<String, Object> m = (Map<String, Object>) node;
-            out.write('{');
-            attr(out, ATTR_TYPE);
-            str(out, OBJECT);
-            out.write(',');
-            attr(out, ATTR_PROPERTIES);
+            out.beginObject();
+            out.name(ATTR_TYPE).value(OBJECT);
+            out.name(ATTR_PROPERTIES);
             emitProperties(out, vc, classElement, m, requiredOut);
-            out.write('}');
+            out.endObject();
         } else {
             // Should not happen; write permissive schema
-            out.write("{\"type\":\"object\"}");
+            out.beginObject().name(ATTR_TYPE).value(OBJECT).endObject();
         }
     }
 
     @Nullable
-    private static PropertyElement findProperty(ClassElement classElement, @Nullable String currentKey, PropertyMetadata pm) {
-        return classElement.getBeanProperties(PropertyElementQuery.of(classElement)
-                .visibility(BeanProperties.Visibility.ANY))
+    private static PropertyElement findProperty(TypeResolver vc, ClassElement classElement, @Nullable String currentKey, PropertyMetadata pm) {
+        return vc.beanProperties(classElement)
             .stream().filter(p -> p.getName().equals(currentKey) || p.getName().equals(pm.getName()))
             .findFirst().orElse(null);
     }
 
-    private void writeTypeForProperty(Writer out, PropertyMetadata pm, @Nullable VisitorContext vc) throws IOException {
+    private void writeTypeForProperty(JsonWriter out, PropertyMetadata pm, TypeResolver vc) {
         String fqcn = pm.getType();
         // Try to refine via VisitorContext (generics, enums)
-        ClassElement ce = (vc != null) ? vc.getClassElement(pm.getDeclaringType()).orElse(null) : null;
+        ClassElement ce = vc.resolve(pm.getDeclaringType());
         PropertyElement pe = null;
         if (ce != null) {
-            pe = findProperty(ce, null, pm);
+            pe = findProperty(vc, ce, null, pm);
         }
         if (pe != null) {
+            AllowedValuesSchema allowed = AllowedValuesSchema.of(pe, vc);
             // Optional
             ClassElement t = pe.getGenericType();
             if (t.isOptional()) {
@@ -449,132 +425,390 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             }
             // Collection/Array
             if (t.isArray() || t.isIterable()) {
-                out.write('"');
-                out.write(ATTR_TYPE);
-                out.write('"');
-                out.write(':');
-                str(out, ARRAY);
-                out.write(',');
-                attr(out, "items");
+                out.name(ATTR_TYPE).value(ARRAY);
+                out.name(ATTR_ITEMS);
                 if (t.isArray()) {
-                    String n = t.getName();
-                    while (n.endsWith("[]")) {
-                        n = n.substring(0, n.length() - 2);
+                    ClassElement item = t.fromArray();
+                    while (item.isArray()) {
+                        item = item.fromArray();
                     }
-                    writeChildTypeName(out, n);
+                    writeChildTypeSchema(out, item, allowed);
                 } else {
                     ClassElement item = t.getFirstTypeArgument().orElse(null);
                     if (item != null) {
-                        writeChildTypeSchema(out, item);
+                        writeChildTypeSchema(out, item, allowed);
                     } else {
-                        writeChildTypeName(out, "java.lang.String");
+                        out.beginObject();
+                        writeSimpleTypeName(out, "java.lang.String", allowed);
+                        out.endObject();
                     }
                 }
                 return;
             }
             // Map
             if (t.isAssignable(Map.class)) {
-                out.write('"');
-                out.write(ATTR_TYPE);
-                out.write('"');
-                out.write(':');
-                str(out, OBJECT);
-                out.write(',');
-                attr(out, ATTR_ADDITIONAL_PROPERTIES);
+                out.name(ATTR_TYPE).value(OBJECT);
+                out.name(ATTR_ADDITIONAL_PROPERTIES);
                 ClassElement v = t.getTypeArguments().get("V");
                 if (v == null) {
                     v = t;
                 }
-                writeChildTypeSchema(out, v);
+                writeChildTypeSchema(out, v, allowed);
                 return;
             }
             // Plain type
-            writeSimpleTypeSchema(out, t);
+            if (isReadableBytesProperty(pe)) {
+                writeReadableBytesType(out);
+                return;
+            }
+            writeSimpleTypeSchema(out, t, allowed);
             return;
         }
-        // Fallback: map simple by name
-        writeSimpleTypeName(out, fqcn);
+        // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder. The type the
+        // property was visited with still has its type arguments, which give the items of a collection and the
+        // values of a map; otherwise only the raw type is known.
+        ClassElement builder = pm.getBuilderMethod() == null ? null : builderType(pm, vc);
+        ClassElement genericType = builder == null ? null : builderParameterType(pm, builder);
+        if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())
+            && (genericType.isAssignable(Map.class) || genericType.isAssignable(Collection.class))) {
+            writeGenericTypeSchema(out, genericType, builder, 0);
+            return;
+        }
+        writeRawTypeSchema(out, fqcn, vc);
     }
 
-    private void writeChildTypeSchema(Writer out, ClassElement t) throws IOException {
-        out.write('{');
-        writeSimpleTypeSchema(out, t);
-        out.write('}');
+    /**
+     * The schema of a type with its type arguments, written into the open schema object: a map is an object whose
+     * values have the schema of its value type, a collection or array an array whose items have the schema of its
+     * element type, each resolved as {@link Map} and {@link Collection} declare them, so a subtype that binds or
+     * reorders their variables is read right, and nested. Only a collection is an array, as configuration binds
+     * it: another {@link Iterable}, such as a {@link java.nio.file.Path}, which iterates over paths, is bound from
+     * its simple value. A type that is not known, an unbound variable, a wildcard or {@link Object}, accepts any
+     * value and writes nothing, as does a type nested deeper than {@value #MAX_GENERIC_TYPE_DEPTH} levels, which
+     * only a type that contains itself, such as a map of its own type, reaches.
+     *
+     * @param out   The writer, inside the schema object
+     * @param type  The type
+     * @param owner The type that owns the property, which binds the variables of the types it inherits from
+     * @param depth The nesting depth of the type
+     */
+    private void writeGenericTypeSchema(JsonWriter out, @Nullable ClassElement type, @Nullable ClassElement owner, int depth) {
+        if (type == null || depth > MAX_GENERIC_TYPE_DEPTH) {
+            return;
+        }
+        // an array first: the element of an array reports the name of its component, Object for an Object[], and
+        // an array of a variable, T[], keeps its dimensions only until the variable is resolved
+        if (type.isArray()) {
+            writeArraySchema(out, type, owner, depth);
+            return;
+        }
+        ClassElement t = resolvePlaceholder(type, owner);
+        if (t.isArray()) {
+            // a variable bound to an array type
+            writeArraySchema(out, t, owner, depth);
+            return;
+        }
+        if (t.isOptional()) {
+            writeGenericTypeSchema(out, t.getOptionalValueType().orElse(null), owner, depth + 1);
+            return;
+        }
+        if (isUnconstrained(t)) {
+            return;
+        }
+        if (t.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            out.name(ATTR_ADDITIONAL_PROPERTIES).beginObject();
+            writeGenericTypeSchema(out, typeArgument(t, Map.class, "V"), owner, depth + 1);
+            out.endObject();
+        } else if (t.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS).beginObject();
+            writeGenericTypeSchema(out, typeArgument(t, Collection.class, "E"), owner, depth + 1);
+            out.endObject();
+        } else {
+            writeSimpleTypeSchema(out, t, null);
+        }
     }
 
-    private void writeChildTypeName(Writer out, String fqcn) throws IOException {
-        out.write('{');
-        writeSimpleTypeName(out, fqcn);
-        out.write('}');
-    }
-
-    private void writeSimpleTypeSchema(Writer out, ClassElement t) throws IOException {
-        // Enum
-        if (t.isEnum()) {
-            attr(out, ATTR_TYPE);
-            str(out, STRING);
-            out.write(',');
-            attr(out, ATTR_ENUM);
-            out.write('[');
-            List<String> values;
-            if (t instanceof io.micronaut.inject.ast.EnumElement ee) {
-                values = ee.values();
-            } else {
-                values = Collections.emptyList();
+    /**
+     * The type, with its type arguments, of the parameter of the configuration builder method that sets a property,
+     * found on the type that owns the property as it is resolved now, since an element kept from an earlier round
+     * of the compiler may no longer be read.
+     *
+     * @param pm      The property
+     * @param builder The builder type, as resolved now
+     * @return The parameter type, or {@code null} if no builder method of one parameter of the property's type sets it
+     */
+    private static @Nullable ClassElement builderParameterType(PropertyMetadata pm, ClassElement builder) {
+        for (MethodElement method : builder.getEnclosedElements(ElementQuery.ALL_METHODS.named(pm.getBuilderMethod()).onlyInstance())) {
+            ParameterElement[] parameters = method.getParameters();
+            // the element of an array reports the name of its component, so an overload taking an array of the
+            // type is told apart by its dimensions
+            if (parameters.length == 1 && !parameters[0].getType().isArray()
+                && pm.getType().equals(parameters[0].getType().getName())) {
+                return parameters[0].getGenericType();
             }
-            for (int i = 0; i < values.size(); i++) {
-                str(out, values.get(i));
-                if (i + 1 < values.size()) {
-                    out.write(',');
+        }
+        return null;
+    }
+
+    /**
+     * The type of the configuration builder a property is set through, with the type arguments of the field or
+     * accessor method it is read from, as a {@code Builder<Integer>} field binds the variable of {@code Builder};
+     * or, when that is not found, the builder class.
+     *
+     * @param pm The property
+     * @param vc The type resolver
+     * @return The builder type, or {@code null} if it cannot be resolved
+     */
+    private static @Nullable ClassElement builderType(PropertyMetadata pm, TypeResolver vc) {
+        String member = pm.getBuilderMember();
+        ClassElement holder = pm.getBuilderOwner() == null || member == null ? null : vc.resolve(pm.getBuilderOwner());
+        if (holder != null) {
+            if (pm.isBuilderMemberMethod()) {
+                for (MethodElement accessor : holder.getEnclosedElements(ElementQuery.ALL_METHODS.named(member).onlyInstance())) {
+                    if (!accessor.hasParameters() && pm.getDeclaringType().equals(accessor.getReturnType().getName())) {
+                        return accessor.getGenericReturnType();
+                    }
+                }
+            } else {
+                FieldElement field = holder.getEnclosedElement(ElementQuery.ALL_FIELDS.named(member).onlyInstance()).orElse(null);
+                if (field != null && pm.getDeclaringType().equals(field.getType().getName())) {
+                    return field.getGenericType();
                 }
             }
-            out.write(']');
+        }
+        return vc.resolve(pm.getDeclaringType());
+    }
+
+    private void writeArraySchema(JsonWriter out, ClassElement array, @Nullable ClassElement owner, int depth) {
+        out.name(ATTR_TYPE).value(ARRAY);
+        out.name(ATTR_ITEMS).beginObject();
+        writeGenericTypeSchema(out, array.fromArray(), owner, depth + 1);
+        out.endObject();
+    }
+
+    /**
+     * The argument a type binds to a variable of one of its super types, resolved along the path that reaches it.
+     *
+     * @param type      The type
+     * @param superType The super type that declares the variable
+     * @param variable  The name of the variable
+     * @return The argument, or {@code null} if the type does not bind it
+     */
+    private static @Nullable ClassElement typeArgument(ClassElement type, Class<?> superType, String variable) {
+        for (ClassElement candidate : type.getAllSuperTypes()) {
+            if (superType.getName().equals(candidate.getName())) {
+                return candidate.getTypeArguments().get(variable);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The type a variable is bound to where it is used, or the variable itself when it is not bound. A variable of
+     * a class the owner inherits from, as the parameter of an inherited builder method may be, is bound as the
+     * owner binds the variables of that class.
+     *
+     * @param type  The type
+     * @param owner The type that owns the property
+     * @return The bound type
+     */
+    private static ClassElement resolvePlaceholder(ClassElement type, @Nullable ClassElement owner) {
+        ClassElement t = type;
+        for (int i = 0; i < MAX_GENERIC_TYPE_DEPTH && t instanceof GenericPlaceholderElement placeholder; i++) {
+            ClassElement resolved = placeholder.getResolved().orElse(null);
+            if (resolved == null && owner != null) {
+                ClassElement declaringClass = declaringClass(placeholder);
+                if (declaringClass != null) {
+                    resolved = owner.getTypeArguments(declaringClass.getName()).get(placeholder.getVariableName());
+                }
+            }
+            if (resolved == null || resolved == t) {
+                break;
+            }
+            t = resolved;
+        }
+        return t;
+    }
+
+    /**
+     * The class that declares a variable: the declaring class itself, or the class of the method it is used in
+     * unless the method declares the variable.
+     *
+     * @param placeholder The variable
+     * @return The class, or {@code null} if a method declares the variable or its declaration is not known
+     */
+    private static @Nullable ClassElement declaringClass(GenericPlaceholderElement placeholder) {
+        Element declaring = placeholder.getDeclaringElement().orElse(null);
+        if (declaring instanceof ClassElement classElement) {
+            return classElement;
+        }
+        if (declaring instanceof MethodElement method) {
+            String variable = placeholder.getVariableName();
+            boolean declaredByMethod = method.getDeclaredTypeVariables().stream()
+                .anyMatch(v -> v.getVariableName().equals(variable));
+            return declaredByMethod ? null : method.getDeclaringType();
+        }
+        return null;
+    }
+
+    private static boolean isUnconstrained(ClassElement type) {
+        return type instanceof GenericPlaceholderElement
+            || type instanceof WildcardElement
+            || Object.class.getName().equals(type.getName());
+    }
+
+    /**
+     * The schema of a type known only by its raw name: an array ({@code []} per dimension) is an array of its
+     * component, a map an object and a collection an array, whatever their elements, and anything else is mapped
+     * by name.
+     */
+    private void writeRawTypeSchema(JsonWriter out, String fqcn, TypeResolver vc) {
+        if (fqcn.endsWith("[]")) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS);
+            out.beginObject();
+            writeRawTypeSchema(out, fqcn.substring(0, fqcn.length() - 2), vc);
+            out.endObject();
+            return;
+        }
+        ClassElement rawType = vc.resolve(fqcn);
+        if (rawType != null && rawType.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            return;
+        }
+        if (rawType != null && rawType.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            return;
+        }
+        writeSimpleTypeName(out, fqcn, null);
+    }
+
+    /**
+     * A {@link ReadableBytes} property also accepts a size such as {@code 10MB}, so it is an
+     * integer or a string in that format.
+     */
+    private void writeReadableBytesType(JsonWriter out) {
+        out.name(ATTR_TYPE).beginArray().value(INTEGER).value(STRING).endArray();
+        out.name(ATTR_FORMAT).value(READABLE_BYTES);
+        out.name(ATTR_PATTERN).value(READABLE_BYTES_PATTERN);
+    }
+
+    /**
+     * @param pe The property
+     * @return Whether the property is an integral type bound through {@link ReadableBytes}
+     */
+    private static boolean isReadableBytesProperty(PropertyElement pe) {
+        ClassElement type = pe.getGenericType();
+        if (type.isOptional()) {
+            type = type.getOptionalValueType().orElse(type);
+        }
+        return isIntegral(type.getName()) && isReadableBytes(pe);
+    }
+
+    private static boolean isReadableBytes(PropertyElement pe) {
+        if (pe.hasStereotype(ReadableBytes.class) || isReadableBytesConstructorParameter(pe)) {
+            return true;
+        }
+        MethodElement setter = pe.getWriteMethod().orElse(null);
+        if (setter != null) {
+            ParameterElement[] parameters = setter.getParameters();
+            if (setter.hasStereotype(ReadableBytes.class)
+                || (parameters.length == 1 && parameters[0].hasStereotype(ReadableBytes.class))) {
+                return true;
+            }
+        }
+        return pe.getField().map(field -> field.hasStereotype(ReadableBytes.class)).orElse(false);
+    }
+
+    /**
+     * Immutable configurations bind properties through the parameters of their
+     * {@link ConfigurationInject} or primary constructor.
+     */
+    private static boolean isReadableBytesConstructorParameter(PropertyElement pe) {
+        ClassElement owner = pe.getOwningType();
+        List<MethodElement> constructors = new ArrayList<>();
+        owner.getAccessibleConstructors().stream()
+            .filter(constructor -> constructor.hasStereotype(ConfigurationInject.class))
+            .forEach(constructors::add);
+        owner.getPrimaryConstructor().ifPresent(constructors::add);
+        for (MethodElement constructor : constructors) {
+            for (ParameterElement parameter : constructor.getParameters()) {
+                if (parameter.getName().equals(pe.getName()) && parameter.hasStereotype(ReadableBytes.class)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isIntegral(String typeName) {
+        return INTEGRAL_TYPES.contains(typeName);
+    }
+
+    private void writeChildTypeSchema(JsonWriter out, ClassElement t, @Nullable AllowedValuesSchema allowed) {
+        out.beginObject();
+        writeSimpleTypeSchema(out, t, allowed);
+        out.endObject();
+    }
+
+    private void writeSimpleTypeSchema(JsonWriter out, ClassElement t, @Nullable AllowedValuesSchema allowed) {
+        // Enum
+        if (t.isEnum()) {
+            out.name(ATTR_TYPE).value(STRING);
+            List<String> values = t instanceof io.micronaut.inject.ast.EnumElement ee ? ee.values() : Collections.emptyList();
+            if (allowed != null) {
+                allowed.writeEnumConstants(out, values);
+            } else {
+                out.name(ATTR_ENUM).beginArray().values(values).endArray();
+            }
             return;
         }
         // URI/URL
         String n = t.getName();
         if ("java.net.URI".equals(n) || "java.net.URL".equals(n)) {
-            attr(out, ATTR_TYPE);
-            str(out, STRING);
-            out.write(',');
-            attr(out, ATTR_FORMAT);
-            str(out, "uri");
+            out.name(ATTR_TYPE).value(STRING);
+            out.name(ATTR_FORMAT).value("uri");
+            if (allowed != null) {
+                allowed.write(out, STRING, n);
+            }
             return;
         }
         if ("java.time.Duration".equals(n)) {
-            attr(out, ATTR_TYPE);
-            str(out, STRING);
-            out.write(',');
-            attr(out, ATTR_FORMAT);
-            str(out, DURATION);
+            out.name(ATTR_TYPE).value(STRING);
+            out.name(ATTR_FORMAT).value(DURATION);
+            if (allowed != null) {
+                allowed.write(out, STRING, n);
+            }
             return;
         }
         // Basic primitives/wrappers/strings
-        writeSimpleTypeName(out, n);
+        writeSimpleTypeName(out, n, allowed);
     }
 
-    private void writeSimpleTypeName(Writer out, String fqcn) throws IOException {
-        String type = switch (fqcn) {
+    private void writeSimpleTypeName(JsonWriter out, String fqcn, @Nullable AllowedValuesSchema allowed) {
+        String type = isIntegral(fqcn) ? INTEGER : switch (fqcn) {
             case BOOLEAN, "java.lang.Boolean" -> BOOLEAN;
-            case "byte", "short", "int", "long", "java.lang.Byte", "java.lang.Short",
-                 "java.lang.Integer", "java.lang.Long", "java.math.BigInteger" -> "integer";
-            case "float", "double", "java.lang.Float", "java.lang.Double", "java.math.BigDecimal" ->
-                "number";
+            case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER, BIG_DECIMAL, NUMBER_WRAPPER ->
+                NUMBER;
             default -> STRING;
         };
-        attr(out, ATTR_TYPE);
-        str(out, type);
+        out.name(ATTR_TYPE).value(type);
+        if (allowed != null) {
+            allowed.write(out, type, fqcn);
+        }
     }
 
     private @Nullable Object coerceDefault(String value, String typeName) {
         try {
+            if (isIntegral(typeName)) {
+                return Long.parseLong(value);
+            }
             return switch (typeName) {
                 case BOOLEAN, "java.lang.Boolean" -> Boolean.parseBoolean(value);
-                case "byte", "short", "int", "long", "java.lang.Byte", "java.lang.Short",
-                     "java.lang.Integer", "java.lang.Long", "java.math.BigInteger" ->
-                    Long.parseLong(value);
-                case "float", "double", "java.lang.Float", "java.lang.Double",
-                     "java.math.BigDecimal" -> Double.parseDouble(value);
+                case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER,
+                     BIG_DECIMAL, NUMBER_WRAPPER -> Double.parseDouble(value);
                 default -> value; // string/enum/uri fall back to string
             };
         } catch (Exception e) {
@@ -582,30 +816,8 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         }
     }
 
-    private void writeJsonValue(Writer out, Object v) throws IOException {
-        switch (v) {
-            case String s -> {
-                str(out, s);
-                return;
-            }
-            case Boolean b -> {
-                out.write(b ? StringUtils.TRUE : StringUtils.FALSE);
-                return;
-            }
-            case Number number -> {
-                out.write(number.toString());
-                return;
-            }
-            default -> {
-                // no-oip
-            }
-        }
-        // fallback to string
-        str(out, String.valueOf(v));
-    }
-
-    private void emitAdditionalPropertiesRef(Writer out) throws IOException {
-        attr(out, ATTR_ADDITIONAL_PROPERTIES);
+    private void emitAdditionalPropertiesRef(JsonWriter out) {
+        out.name(ATTR_ADDITIONAL_PROPERTIES);
         refEntry(out);
     }
 
@@ -627,17 +839,16 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         return parts;
     }
 
-    private void refEntry(Writer out) throws IOException {
-        out.write('{');
-        attr(out, "$ref");
-        str(out, "#/$defs/Entry");
-        out.write('}');
+    private void refEntry(JsonWriter out) {
+        out.beginObject();
+        out.name("$ref").value("#/$defs/Entry");
+        out.endObject();
     }
 
-    private void applyValidationConstraints(Writer out,
+    private void applyValidationConstraints(JsonWriter out,
                                             PropertyElement pe,
                                             @Nullable String currentKey,
-                                            Set<String> requiredOut) throws IOException {
+                                            Set<String> requiredOut) {
         BiFunction<String, String, @Nullable String> sval = (ann, member) ->
             pe.stringValue(ann, member).orElseGet(() -> {
                 List<AnnotationValue<Annotation>> values = pe.getDeclaredAnnotationValuesByName(ann);
@@ -655,27 +866,19 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         // Null -> const null? skip (rare); users should use @Nullable to allow nulls
         // AssertTrue/False -> const
         if (hasValidationAnnotation(pe, JV_ASSERT_TRUE)) {
-            comma(out);
-            attr(out, ATTR_CONST);
-            out.write(StringUtils.TRUE);
+            out.name(ATTR_CONST).value(true);
         }
         if (hasValidationAnnotation(pe, JV_ASSERT_FALSE)) {
-            comma(out);
-            attr(out, ATTR_CONST);
-            out.write(StringUtils.FALSE);
+            out.name(ATTR_CONST).value(false);
         }
         // Email
         if (hasValidationAnnotation(pe, JV_EMAIL)) {
-            comma(out);
-            attr(out, ATTR_FORMAT);
-            str(out, "email");
+            out.name(ATTR_FORMAT).value("email");
         }
         // Pattern
         String pattern = sval.apply(JV_PATTERN, "regexp");
         if (pattern != null && !pattern.isEmpty()) {
-            comma(out);
-            attr(out, ATTR_PATTERN);
-            str(out, pattern);
+            out.name(ATTR_PATTERN).value(pattern);
         }
         // Size
         Integer sizeMinBox = intValue(pe, JV_SIZE, "min");
@@ -691,104 +894,72 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                 sizeMin = Math.max(sizeMin, 1);
             }
             if (sizeMin >= 0) {
-                comma(out);
-                attr(out, "minLength");
-                out.write(Integer.toString(sizeMin));
+                out.name("minLength").value(sizeMin);
             }
             if (sizeMax >= 0) {
-                comma(out);
-                attr(out, "maxLength");
-                out.write(Integer.toString(sizeMax));
+                out.name("maxLength").value(sizeMax);
             }
         } else if (isArray) {
             if (hasValidationAnnotation(pe, JV_NOT_EMPTY)) {
                 sizeMin = Math.max(sizeMin, 1);
             }
             if (sizeMin >= 0) {
-                comma(out);
-                attr(out, ATTR_MIN_ITEMS);
-                out.write(Integer.toString(sizeMin));
+                out.name(ATTR_MIN_ITEMS).value(sizeMin);
             }
             if (sizeMax >= 0) {
-                comma(out);
-                attr(out, "maxItems");
-                out.write(Integer.toString(sizeMax));
+                out.name("maxItems").value(sizeMax);
             }
         } else if (isMap) {
             if (hasValidationAnnotation(pe, JV_NOT_EMPTY)) {
                 sizeMin = Math.max(sizeMin, 1);
             }
             if (sizeMin >= 0) {
-                comma(out);
-                attr(out, ATTR_MIN_PROPERTIES);
-                out.write(Integer.toString(sizeMin));
+                out.name(ATTR_MIN_PROPERTIES).value(sizeMin);
             }
             if (sizeMax >= 0) {
-                comma(out);
-                attr(out, ATTR_MAX_PROPERTIES);
-                out.write(Integer.toString(sizeMax));
+                out.name(ATTR_MAX_PROPERTIES).value(sizeMax);
             }
         }
         // Min/Max
         Long min = longValue(pe, JV_MIN, AnnotationMetadata.VALUE_MEMBER);
         Long max = longValue(pe, JV_MAX, AnnotationMetadata.VALUE_MEMBER);
         if (min != null) {
-            comma(out);
-            attr(out, ATTR_MIN);
-            out.write(Long.toString(min));
+            out.name(ATTR_MIN).value(min);
         }
         if (max != null) {
-            comma(out);
-            attr(out, ATTR_MAX);
-            out.write(Long.toString(max));
+            out.name(ATTR_MAX).value(max);
         }
         // DecimalMin/DecimalMax
         String dmin = sval.apply("jakarta.validation.constraints.DecimalMin", AnnotationMetadata.VALUE_MEMBER);
         Boolean dminInc = booleanValue(pe, "jakarta.validation.constraints.DecimalMin", "inclusive");
         if (dmin != null) {
-            comma(out);
-            if (dminInc == null || dminInc) {
-                attr(out, ATTR_MIN);
-            } else {
-                attr(out, ATTR_EXCLUSIVE_MINIMUM);
-            }
-            out.write(dmin);
+            out.name(dminInc == null || dminInc ? ATTR_MIN : ATTR_EXCLUSIVE_MINIMUM).raw(dmin);
         }
         String dmax = sval.apply("jakarta.validation.constraints.DecimalMax", AnnotationMetadata.VALUE_MEMBER);
         Boolean dmaxInc = booleanValue(pe, "jakarta.validation.constraints.DecimalMax", "inclusive");
         if (dmax != null) {
-            comma(out);
-            if (dmaxInc == null || dmaxInc) {
-                attr(out, ATTR_MAX);
-            } else {
-                attr(out, ATTR_EXCLUSIVE_MAXIMUM);
-            }
-            out.write(dmax);
+            out.name(dmaxInc == null || dmaxInc ? ATTR_MAX : ATTR_EXCLUSIVE_MAXIMUM).raw(dmax);
         }
         // Positive / Negative variants
         if (hasValidationAnnotation(pe, JV_POSITIVE)) {
-            comma(out);
-            attr(out, ATTR_EXCLUSIVE_MINIMUM);
-            out.write("0");
+            out.name(ATTR_EXCLUSIVE_MINIMUM).value(0);
         }
         if (hasValidationAnnotation(pe, JV_POSITIVE_OR_ZERO)) {
-            comma(out);
-            attr(out, ATTR_MIN);
-            out.write("0");
+            out.name(ATTR_MIN).value(0);
         }
         if (hasValidationAnnotation(pe, JV_NEGATIVE)) {
-            comma(out);
-            attr(out, ATTR_EXCLUSIVE_MAXIMUM);
-            out.write("0");
+            out.name(ATTR_EXCLUSIVE_MAXIMUM).value(0);
         }
         if (hasValidationAnnotation(pe, JV_NEGATIVE_OR_ZERO)) {
-            comma(out);
-            attr(out, ATTR_MAX);
-            out.write("0");
+            out.name(ATTR_MAX).value(0);
         }
-        // Digits -> regex
-        Integer intDigits = intValue(pe, JV_DIGITS, "integer");
-        Integer fracDigits = intValue(pe, JV_DIGITS, "fraction");
+        // Digits -> regex. A readable-bytes value is matched by the byte size grammar instead, and a
+        // second pattern would reject sizes such as 1KB.
+        if (isReadableBytesProperty(pe)) {
+            return;
+        }
+        Integer intDigits = intValue(pe, JV_DIGITS, JV_DIGITS_INTEGER);
+        Integer fracDigits = intValue(pe, JV_DIGITS, JV_DIGITS_FRACTION);
         if (intDigits != null || fracDigits != null) {
             StringBuilder re = new StringBuilder("^");
             int id = intDigits != null ? intDigits : 0;
@@ -802,9 +973,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                 re.append("(\\.\\d{1,").append(fd).append("})?");
             }
             re.append("$");
-            comma(out);
-            attr(out, ATTR_PATTERN);
-            str(out, re.toString());
+            out.name(ATTR_PATTERN).value(re.toString());
         }
     }
 
@@ -859,19 +1028,120 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         return !values.isEmpty();
     }
 
-    // JSON writing helpers
-    private void attr(Writer out, String name) throws IOException {
-        out.write('"');
-        out.write(name);
-        out.write('"');
-        out.write(':');
+    /**
+     * Resolves class elements by name and caches them for the duration of one write, so that
+     * a configuration class and its bean properties are resolved once instead of once per property.
+     */
+    private static final class TypeResolver {
+
+        private final @Nullable VisitorContext visitorContext;
+        private final Map<String, Optional<ClassElement>> resolved = new HashMap<>();
+        private final Map<String, List<PropertyElement>> properties = new HashMap<>();
+
+        TypeResolver(@Nullable VisitorContext visitorContext) {
+            this.visitorContext = visitorContext;
+        }
+
+        boolean hasVisitorContext() {
+            return visitorContext != null;
+        }
+
+        void fail(String message, Element element) {
+            if (visitorContext != null) {
+                visitorContext.fail(message, element);
+            }
+        }
+
+        @Nullable
+        ClassElement resolve(String name) {
+            if (visitorContext == null) {
+                return null;
+            }
+            return resolved.computeIfAbsent(name, visitorContext::getClassElement).orElse(null);
+        }
+
+        List<PropertyElement> beanProperties(ClassElement classElement) {
+            return properties.computeIfAbsent(classElement.getName(), n -> classElement.getBeanProperties(
+                PropertyElementQuery.of(classElement).visibility(BeanProperties.Visibility.ANY)));
+        }
     }
 
-    private void str(Writer out, String s) throws IOException {
-        out.write(ConfigurationMetadataBuilder.quote(s));
-    }
+    /**
+     * The values of {@link AllowedValues} on a property, written as the {@code enum} keyword with the JSON type of
+     * the property.
+     *
+     * @param values   The declared values
+     * @param property The annotated property, for errors
+     * @param vc       The type resolver, for errors
+     */
+    private record AllowedValuesSchema(List<String> values, PropertyElement property, TypeResolver vc) {
 
-    private void comma(Writer out) throws IOException {
-        out.write(',');
+        @Nullable
+        static AllowedValuesSchema of(PropertyElement property, TypeResolver vc) {
+            String[] values = property.stringValues(AllowedValues.class);
+            if (values.length == 0) {
+                return null;
+            }
+            // the metadata of a property merges its field, accessors and record component, which may all declare the values
+            return new AllowedValuesSchema(List.copyOf(new LinkedHashSet<>(Arrays.asList(values))), property, vc);
+        }
+
+        void write(JsonWriter out, String type, String javaType) {
+            out.name(ATTR_ENUM).beginArray();
+            for (String value : values) {
+                Object coerced = coerce(value, type, javaType);
+                if (coerced == null) {
+                    vc.fail("@AllowedValues value '" + value + "' of property '" + property.getName() + "' is not a valid " + javaType, property);
+                    coerced = value;
+                }
+                out.value(coerced);
+            }
+            out.endArray();
+        }
+
+        void writeEnumConstants(JsonWriter out, List<String> constants) {
+            for (String value : values) {
+                if (!constants.isEmpty() && !constants.contains(value)) {
+                    vc.fail("@AllowedValues value '" + value + "' of property '" + property.getName() + "' is not a constant of the enum: " + constants, property);
+                }
+            }
+            out.name(ATTR_ENUM).beginArray().values(values).endArray();
+        }
+
+        /**
+         * Converts a value to the Java type of the property, so that a value out of the range of the type fails.
+         */
+        @Nullable
+        private static Object coerce(String value, String type, String javaType) {
+            String v = value.trim();
+            try {
+                return switch (javaType) {
+                    case BYTE, BYTE_WRAPPER -> Byte.parseByte(v);
+                    case SHORT, SHORT_WRAPPER -> Short.parseShort(v);
+                    case INT, INTEGER_WRAPPER -> Integer.parseInt(v);
+                    case LONG, LONG_WRAPPER -> Long.parseLong(v);
+                    case BIG_INTEGER -> new java.math.BigInteger(v);
+                    case FLOAT, FLOAT_WRAPPER -> finite(Float.valueOf(v));
+                    case DOUBLE, DOUBLE_WRAPPER -> finite(Double.valueOf(v));
+                    case BIG_DECIMAL -> new java.math.BigDecimal(v);
+                    default -> BOOLEAN.equals(type) ? parseBoolean(value) : value;
+                };
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+
+        @Nullable
+        private static Boolean parseBoolean(String value) {
+            if (StringUtils.TRUE.equals(value) || StringUtils.FALSE.equals(value)) {
+                return Boolean.valueOf(value);
+            }
+            return null;
+        }
+
+        @Nullable
+        private static Number finite(Number value) {
+            return Double.isFinite(value.doubleValue()) ? value : null;
+        }
     }
 }

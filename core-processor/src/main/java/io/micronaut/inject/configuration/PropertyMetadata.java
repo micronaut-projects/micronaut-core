@@ -15,7 +15,9 @@
  */
 package io.micronaut.inject.configuration;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.Writable;
+import io.micronaut.inject.utils.JsonWriter;
 import org.jspecify.annotations.NullUnmarked;
 
 import java.io.IOException;
@@ -35,6 +37,28 @@ public class PropertyMetadata implements Writable {
     String path;
     String defaultValue;
     String declaringType;
+    /**
+     * The name of the {@link io.micronaut.context.annotation.ConfigurationBuilder} method that sets the property, if
+     * one does. Not written: it only lets the JSON schema of the property, which no bean property describes, find
+     * the type arguments of the method's parameter, such as the value type of a map. Only the name is kept, because
+     * an element of the compiler, such as the parameter, may not be read once the round that created it is over.
+     */
+    String builderMethod;
+    /**
+     * The type that holds the {@link io.micronaut.context.annotation.ConfigurationBuilder} the property is set
+     * through, if one is. Not written: with {@link #builderMember} it gives the builder's type with its type
+     * arguments, which bind the variables of the builder method's parameter.
+     */
+    String builderOwner;
+    /**
+     * The name of the field of {@link #builderOwner} that holds the builder, or of its accessor method when
+     * {@link #builderMemberMethod} is set.
+     */
+    String builderMember;
+    /**
+     * Whether {@link #builderMember} names an accessor method rather than a field.
+     */
+    boolean builderMemberMethod;
 
     /**
      * @return The type
@@ -78,23 +102,75 @@ public class PropertyMetadata implements Writable {
         return declaringType;
     }
 
+    /**
+     * @return The name of the configuration builder method that sets the property, or {@code null}
+     */
+    String getBuilderMethod() {
+        return builderMethod;
+    }
+
+    /**
+     * @return The type that holds the configuration builder the property is set through, or {@code null}
+     */
+    String getBuilderOwner() {
+        return builderOwner;
+    }
+
+    /**
+     * @return The name of the field, or accessor method, that the configuration builder is read from, or {@code null}
+     */
+    String getBuilderMember() {
+        return builderMember;
+    }
+
+    /**
+     * @return Whether the configuration builder is read from an accessor method rather than a field
+     */
+    boolean isBuilderMemberMethod() {
+        return builderMemberMethod;
+    }
+
+    /**
+     * Records the configuration builder method that sets the property and the member the builder is read from, by
+     * name only.
+     *
+     * @param builderOwner        The type that holds the builder
+     * @param builderMember       The name of the field, or accessor method, the builder is read from
+     * @param builderMemberMethod Whether the builder is read from an accessor method rather than a field
+     * @param builderMethod       The name of the builder method
+     */
+    @Internal
+    public void setBuilderMethod(String builderOwner, String builderMember, boolean builderMemberMethod, String builderMethod) {
+        this.builderOwner = builderOwner;
+        this.builderMember = builderMember;
+        this.builderMemberMethod = builderMemberMethod;
+        this.builderMethod = builderMethod;
+    }
+
     @Override
     public void writeTo(Writer out) throws IOException {
-        out.write('{');
-        ConfigurationMetadataBuilder.writeAttribute(out, "name", path);
-        out.write(',');
-        ConfigurationMetadataBuilder.writeAttribute(out, "type", type);
-        out.write(',');
-        ConfigurationMetadataBuilder.writeAttribute(out, "sourceType", declaringType);
+        JsonWriter json = new JsonWriter();
+        writeTo(json);
+        json.writeTo(out);
+    }
+
+    /**
+     * Writes the property as a JSON object.
+     *
+     * @param json The writer
+     */
+    public void writeTo(JsonWriter json) {
+        json.beginObject()
+            .name("name").value(path)
+            .name("type").value(type)
+            .name("sourceType").value(declaringType);
         if (description != null) {
-            out.write(',');
-            ConfigurationMetadataBuilder.writeAttribute(out, "description", description);
+            json.name("description").value(description);
         }
         if (defaultValue != null) {
-            out.write(',');
-            ConfigurationMetadataBuilder.writeAttribute(out, "defaultValue", defaultValue);
+            json.name("defaultValue").value(defaultValue);
         }
-        out.write('}');
+        json.endObject();
     }
 
     @Override

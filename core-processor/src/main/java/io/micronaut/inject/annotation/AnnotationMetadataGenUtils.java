@@ -19,6 +19,7 @@ import io.micronaut.context.expressions.AbstractEvaluatedExpression;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationDefaultValuesProvider;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.NullUnmarked;
@@ -35,10 +36,12 @@ import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 
 import javax.lang.model.element.Modifier;
+import java.lang.annotation.RetentionPolicy;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -46,6 +49,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -81,6 +85,16 @@ public final class AnnotationMetadataGenUtils {
         "registerAnnotationDefaults",
         AnnotationClassValue.class,
         Map.class
+    );
+
+    private static final Method METHOD_OF_DECLARED = ReflectionUtils.getRequiredInternalMethod(
+        DefaultAnnotationMetadata.class,
+        "ofDeclared",
+        Map.class,
+        Map.class,
+        Map.class,
+        boolean.class,
+        boolean.class
     );
 
     private static final Method METHOD_REGISTER_ANNOTATION_TYPE = ReflectionUtils.getRequiredInternalMethod(
@@ -378,8 +392,9 @@ public final class AnnotationMetadataGenUtils {
                                                       Function<String, ExpressionDef> loadClassValueExpressionFn) {
         final boolean typeOnly = CollectionUtils.isEmpty(annotationValues);
 
-        // skip already registered
-        if (typeOnly && AnnotationMetadataSupport.getRegisteredAnnotationType(annotationName).isPresent()
+        // skip the types the runtime registers itself; not those registered by code that ran in this JVM, which would
+        // make the generated class depend on what ran before the compilation, as in a compiler embedded in a running application
+        if (typeOnly && AnnotationMetadataSupport.isCoreAnnotationType(annotationName)
             || AnnotationMetadataSupport.getCoreAnnotationDefaults().containsKey(annotationName)) {
             return;
         }
@@ -429,6 +444,22 @@ public final class AnnotationMetadataGenUtils {
                 annotationsByStereotype.remove(sourceRetentionAnnotation);
             }
         }
+        Set<String> sourceRetentionAnnotations = annotationMetadata.getSourceRetentionAnnotations();
+        if (Objects.equals(withoutSourceRetention(annotationMetadata.declaredAnnotations, sourceRetentionAnnotations),
+                withoutSourceRetention(annotationMetadata.allAnnotations, sourceRetentionAnnotations))
+            && Objects.equals(withoutSourceRetention(annotationMetadata.declaredStereotypes, sourceRetentionAnnotations),
+                withoutSourceRetention(annotationMetadata.allStereotypes, sourceRetentionAnnotations))) {
+            // The element declares everything it has (nothing is inherited): emit the maps once and share them,
+            // instead of building identical declared and all maps
+            return TYPE_DEFAULT_ANNOTATION_METADATA.invokeStatic(
+                METHOD_OF_DECLARED,
+                pushCreateAnnotationData(annotationMetadata.declaredAnnotations, sourceRetentionAnnotations, loadClassValueExpressionFn),
+                pushCreateAnnotationData(annotationMetadata.declaredStereotypes, sourceRetentionAnnotations, loadClassValueExpressionFn),
+                GenUtils.stringMapOf(annotationsByStereotype, false, Collections.emptyList(), GenUtils::listOfString),
+                ExpressionDef.constant(annotationMetadata.hasPropertyExpressions()),
+                ExpressionDef.constant(annotationMetadata.hasEvaluatedExpressions())
+            );
+        }
         return TYPE_DEFAULT_ANNOTATION_METADATA
             .instantiate(
                 CONSTRUCTOR_ANNOTATION_METADATA,
@@ -450,6 +481,17 @@ public final class AnnotationMetadataGenUtils {
             );
     }
 
+    @Nullable
+    private static Map<String, Map<CharSequence, Object>> withoutSourceRetention(@Nullable Map<String, Map<CharSequence, Object>> annotationData,
+                                                                               @Nullable Set<String> sourceRetentionAnnotations) {
+        if (annotationData == null || sourceRetentionAnnotations == null || sourceRetentionAnnotations.isEmpty()) {
+            return annotationData;
+        }
+        Map<String, Map<CharSequence, Object>> filtered = new LinkedHashMap<>(annotationData);
+        filtered.keySet().removeAll(sourceRetentionAnnotations);
+        return filtered;
+    }
+
     private static ExpressionDef pushCreateAnnotationData(Map<String, Map<CharSequence, Object>> annotationData,
                                                           Set<String> sourceRetentionAnnotations,
                                                           Function<String, ExpressionDef> loadClassValueExpressionFn) {
@@ -461,8 +503,22 @@ public final class AnnotationMetadataGenUtils {
         }
 
         return GenUtils.stringMapOf(annotationData, false, Collections.emptyMap(),
-            attributes -> GenUtils.stringMapOf(attributes, true, null,
+            attributes -> GenUtils.stringMapOf(writableValues(attributes), true, null,
                 value -> asValueExpression(value, loadClassValueExpressionFn)));
+    }
+
+    /**
+     * Creates the expression of a map of the given annotation values, in the form the annotation metadata
+     * records them.
+     *
+     * @param values                   The values by member name
+     * @param loadClassValueExpressionFn The function creating the expression loading a class value
+     * @return The expression of an immutable map
+     * @since 5.3.0
+     */
+    public static ExpressionDef valuesMapExpression(Map<CharSequence, Object> values,
+                                                    Function<String, ExpressionDef> loadClassValueExpressionFn) {
+        return stringMapOf(values, loadClassValueExpressionFn);
     }
 
     private static ExpressionDef asValueExpression(Object value,
@@ -491,6 +547,14 @@ public final class AnnotationMetadataGenUtils {
             if (Enum.class.isAssignableFrom(arrayComponentType)) {
                 // Express enums as strings
                 arrayComponentType = String.class;
+            }
+            if (getArray(value).length == 0 && arrayComponentType.isAnnotation()) {
+                // An empty array carries no values, so its component type is unobservable except through the
+                // array's own class. A typed empty array is a hard reference to that type in the generated class,
+                // which fails class loading when the type is only on the compile classpath (for example a
+                // compileOnly annotation type such as a swagger annotation), and the bean definition is then
+                // silently skipped. Emit it untyped instead, as empty collections already are below.
+                return ExpressionDef.constant(new Object[0]);
             }
             return TypeDef.of(arrayComponentType).array().instantiate(Arrays.stream(getArray(value))
                 .map(v -> asValueExpression(v, loadClassValueExpressionFn))
@@ -521,7 +585,7 @@ public final class AnnotationMetadataGenUtils {
                 .instantiate(
                     CONSTRUCTOR_ANNOTATION_VALUE_AND_MAP,
                     ExpressionDef.constant(data.getAnnotationName()),
-                    stringMapOf(data.getValues(), loadClassValueExpressionFn),
+                    stringMapOf(writableValues(data), loadClassValueExpressionFn),
                     ClassTypeDef.of(AnnotationMetadataSupport.class).getStaticField(ANNOTATION_DEFAULT_VALUES_PROVIDER)
                 );
         }
@@ -539,6 +603,43 @@ public final class AnnotationMetadataGenUtils {
             }
         }
         throw new IllegalStateException("Unsupported Map value:  " + value + " " + value.getClass().getName());
+    }
+
+    /**
+     * The values of an annotation as they are written: the reserved {@link AnnotationUtil#STEREOTYPES_MEMBER}
+     * member keeps only the retained annotations that are available at runtime, and is dropped when none is.
+     *
+     * @param values The annotation values
+     * @return The values to write
+     */
+    private static Map<CharSequence, Object> writableValues(Map<CharSequence, Object> values) {
+        Object retained = values.get(AnnotationUtil.STEREOTYPES_MEMBER);
+        if (retained == null) {
+            return values;
+        }
+        Object[] stereotypes = retained instanceof Collection<?> collection ? collection.toArray() : (Object[]) retained;
+        List<AnnotationValue<?>> runtimeStereotypes = new ArrayList<>(stereotypes.length);
+        for (Object stereotype : stereotypes) {
+            if (stereotype instanceof AnnotationValue<?> annotationValue && annotationValue.getRetentionPolicy() == RetentionPolicy.RUNTIME) {
+                runtimeStereotypes.add(annotationValue);
+            }
+        }
+        Map<CharSequence, Object> writable = new LinkedHashMap<>(values);
+        if (runtimeStereotypes.isEmpty()) {
+            writable.remove(AnnotationUtil.STEREOTYPES_MEMBER);
+        } else {
+            writable.put(AnnotationUtil.STEREOTYPES_MEMBER, runtimeStereotypes.toArray(AnnotationValue[]::new));
+        }
+        return writable;
+    }
+
+    private static Map<CharSequence, Object> writableValues(AnnotationValue<?> annotationValue) {
+        if (!annotationValue.contains(AnnotationUtil.STEREOTYPES_MEMBER)) {
+            return annotationValue.getValues();
+        }
+        Map<CharSequence, Object> values = new LinkedHashMap<>(annotationValue.getValues());
+        values.put(AnnotationUtil.STEREOTYPES_MEMBER, annotationValue.getAnnotations(AnnotationUtil.STEREOTYPES_MEMBER).toArray(AnnotationValue[]::new));
+        return writableValues(values);
     }
 
     private static <T> ExpressionDef stringMapOf(Map<? extends CharSequence, T> annotationData,

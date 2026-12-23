@@ -15,9 +15,11 @@
  */
 package io.micronaut.management.endpoint.annotation;
 
+import io.micronaut.core.annotation.Indexed;
 import io.micronaut.context.annotation.AliasFor;
 import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.http.annotation.SameOrigin;
 import io.micronaut.management.endpoint.EndpointConfiguration;
 import io.micronaut.management.endpoint.EndpointEnabledCondition;
 import jakarta.inject.Singleton;
@@ -32,6 +34,10 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 /**
  * Defines a management endpoint for a given ID.
  *
+ * <p>The server answers a request to an endpoint from a page of another origin with 403, see {@link SameOrigin}. An
+ * endpoint is checked when its class is compiled against an {@code Endpoint} that carries {@link SameOrigin}, from
+ * Micronaut 5.3.</p>
+ *
  * @author Graeme Rocher
  * @since 1.0
  */
@@ -41,6 +47,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 @Singleton
 @ConfigurationReader(basePrefix = EndpointConfiguration.PREFIX)
 @Requires(condition = EndpointEnabledCondition.class)
+@Indexed(Endpoint.class)
+@SameOrigin
 public @interface Endpoint {
 
     /**

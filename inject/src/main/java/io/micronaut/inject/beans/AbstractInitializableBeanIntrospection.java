@@ -15,6 +15,7 @@
  */
 package io.micronaut.inject.beans;
 
+import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
@@ -22,9 +23,12 @@ import io.micronaut.core.annotation.Introspected;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.beans.BeanConstructor;
+import io.micronaut.core.beans.TargetConstructorCache;
 import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanTypeHierarchy;
 import io.micronaut.core.beans.BeanMethod;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.beans.BeanPropertyMember;
 import io.micronaut.core.beans.BeanReadProperty;
 import io.micronaut.core.beans.BeanWriteProperty;
 import io.micronaut.core.beans.UnsafeBeanInstantiationIntrospection;
@@ -43,11 +47,13 @@ import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.CollectionUtils;
-import io.micronaut.core.util.StringIntMap;
+import io.micronaut.core.util.ImmutableStringIntMap;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata;
 
 import java.lang.annotation.Annotation;
+import java.lang.annotation.ElementType;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.AbstractCollection;
 import java.util.ArrayList;
@@ -86,7 +92,14 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private final List<BeanReadProperty<B, Object>> beanReadPropertiesList;
     private final List<BeanWriteProperty<B, Object>> beanWritePropertiesList;
     private final List<BeanMethod<B, Object>> beanMethodsList;
-    private final StringIntMap beanPropertyIndex;
+
+    // Built on first use and published without synchronization: ImmutableStringIntMap is filled in
+    // its constructor and only has final fields, so it is safe to share via a data race.
+    // Concurrent first calls may each build an equal table; that is harmless.
+    @Nullable
+    private ImmutableStringIntMap beanPropertyIndex;
+    @Nullable
+    private ImmutableStringIntMap constructorArgumentIndex;
 
     private final BeanConstructorRef @Nullable [] constructorsRefs;
 
@@ -98,6 +111,12 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     @Nullable
     private IntrospectionBuilderData builderData;
+
+    private static final Object NO_TYPE_HIERARCHY = new Object();
+
+    // null until built, then the hierarchy or NO_TYPE_HIERARCHY; immutable once published
+    @SuppressWarnings("java:S3077")
+    private volatile @Nullable Object typeHierarchy;
 
     protected AbstractInitializableBeanIntrospection(Class<B> beanType,
                                                      @Nullable AnnotationMetadata annotationMetadata,
@@ -174,10 +193,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             this.beanReadPropertiesList = Collections.emptyList();
             this.beanWritePropertiesList = Collections.emptyList();
         }
-        this.beanPropertyIndex = new StringIntMap(beanProperties.length);
-        for (int i = 0; i < beanProperties.length; i++) {
-            beanPropertyIndex.put(beanProperties[i].getName(), i);
-        }
         if (methodsRefs != null) {
             List<BeanMethod<B, Object>> beanMethods = new ArrayList<>(methodsRefs.length);
             for (BeanMethodRef<Object> beanMethodRef : methodsRefs) {
@@ -199,12 +214,52 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     }
 
     /**
+     * Whether the bean is instantiated through a static creator method rather than a constructor of the bean
+     * type. Generated introspections override this to return {@code true} when a static {@code @Creator} method
+     * or an enum {@code valueOf} instantiates the bean, in which case
+     * {@link io.micronaut.core.beans.BeanConstructor#getTargetConstructor()} is {@code null}.
+     *
+     * @return True if a static method instantiates the bean
+     * @since 5.2.2
+     */
+    @UsedByGeneratedCode
+    protected boolean isStaticCreator() {
+        return false;
+    }
+
+    /**
      * Whether an accessible constructor exists.
      * @return True if a default constructor exists
      * @since 4.7.11
      */
     protected boolean hasConstructor() {
         return false;
+    }
+
+    /**
+     * Reflection free bean instantiation implementation for the given arguments, stating which of
+     * them the caller provided: it is called when an argument is {@link BeanIntrospection#FORCE_NULL}.
+     * An argument that was not provided takes the default value its constructor parameter declares,
+     * and a provided {@code null} is passed as {@code null}.
+     *
+     * <p>The compiler overrides this method for a constructor whose parameters declare defaults. A
+     * type built by a builder passes a provided {@code null} to the builder as
+     * {@link BeanIntrospection#FORCE_NULL}. Otherwise, and in introspections generated before this
+     * method existed, the arguments go to {@link #instantiateInternal(Object[])}, which cannot tell a
+     * provided {@code null} apart from an argument that was not provided.</p>
+     *
+     * @param arguments The arguments, {@code null} where not provided
+     * @param provided  Whether each argument was provided
+     * @return The bean
+     * @since 5.3.3
+     */
+    @Internal
+    @UsedByGeneratedCode
+    protected B instantiateProvidedInternal(@Nullable Object[] arguments, boolean[] provided) {
+        if (hasBuilder() && !hasConstructor()) {
+            return instantiateWithBuilder(arguments, provided);
+        }
+        return instantiateInternal(arguments);
     }
 
     /**
@@ -217,23 +272,31 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     @UsedByGeneratedCode
     protected B instantiateInternal(@Nullable Object @Nullable [] arguments) {
         if (hasBuilder() && arguments != null) {
-            Builder<B> b = builder();
-            Argument<?>[] args = b.getBuilderArguments();
-            for (int i = 0; i < args.length; i++) {
-                Argument<Object> arg = (Argument<Object>) args[i];
-                Object val = arguments[i];
-                b.with(i, arg, val);
-            }
-            Argument<?>[] buildMethodArguments = b.getBuildMethodArguments();
-            if (buildMethodArguments.length == 0) {
-                return b.build();
-            } else {
-                Object @Nullable [] buildParams = Arrays.copyOfRange(arguments, args.length, arguments.length);
-                return b.build(buildParams);
-            }
-
+            return instantiateWithBuilder(arguments, null);
         } else {
             throw new InstantiationException("Type [" + getBeanType() + "] defines no accessible constructor");
+        }
+    }
+
+    private B instantiateWithBuilder(@Nullable Object[] arguments, boolean @Nullable [] provided) {
+        Builder<B> b = builder();
+        Argument<?>[] args = b.getBuilderArguments();
+        for (int i = 0; i < args.length; i++) {
+            Argument<Object> arg = (Argument<Object>) args[i];
+            Object val = arguments[i];
+            if (val == null && provided != null && provided[i]) {
+                // a provided null: the builder passes only the arguments set, keeping its defaults for the rest
+                b.with(i, arg, FORCE_NULL);
+            } else {
+                b.with(i, arg, val);
+            }
+        }
+        Argument<?>[] buildMethodArguments = b.getBuildMethodArguments();
+        if (buildMethodArguments.length == 0) {
+            return b.build();
+        } else {
+            Object @Nullable [] buildParams = Arrays.copyOfRange(arguments, args.length, arguments.length);
+            return b.build(buildParams);
         }
     }
 
@@ -251,7 +314,14 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     @Override
     public int propertyIndexOf(String name) {
-        return beanPropertyIndex.get(name, -1);
+        ArgumentUtils.requireNonNull("name", name);
+        ImmutableStringIntMap index = beanPropertyIndex;
+        if (index == null) {
+            index = ImmutableStringIntMap.of(beanProperties, BeanProperty::getName, false,
+                () -> "the properties of " + beanType.getName());
+            beanPropertyIndex = index;
+        }
+        return index.get(name, -1);
     }
 
     /**
@@ -844,27 +914,65 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             return instantiate();
         }
 
+        if (validateArguments(strictNullable, arguments)) {
+            return instantiateForcingNulls(arguments);
+        }
+        return instantiateInternal(arguments);
+    }
+
+    /**
+     * Instantiates with arguments of which some are {@link BeanIntrospection#FORCE_NULL}: those are
+     * passed as provided {@code null}s, and a {@code null} argument as one that was not provided.
+     *
+     * @param arguments The arguments
+     * @return The bean
+     */
+    private B instantiateForcingNulls(@Nullable Object[] arguments) {
+        // an actual Object[]: the caller's array may be of a narrower component type
+        @Nullable Object[] values = Arrays.copyOf(arguments, arguments.length, Object[].class);
+        boolean[] provided = new boolean[values.length];
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == FORCE_NULL) {
+                values[i] = null;
+                provided[i] = true;
+            } else {
+                provided[i] = values[i] != null;
+            }
+        }
+        return instantiateProvidedInternal(values, provided);
+    }
+
+    /**
+     * Validates the arguments.
+     *
+     * @return Whether an argument is {@link BeanIntrospection#FORCE_NULL}
+     */
+    private boolean validateArguments(boolean strictNullable, @Nullable Object[] arguments) {
         final Argument<?>[] constructorArguments = getConstructorArguments();
         if (constructorArguments.length != arguments.length) {
             throw new InstantiationException("Argument count [" + arguments.length + "] doesn't match required argument count: " + constructorArguments.length);
         }
 
+        boolean forcedNull = false;
         for (int i = 0; i < constructorArguments.length; i++) {
-            Argument<?> constructorArgument = constructorArguments[i];
-            final Object specified = arguments[i];
-            if (specified == null) {
-                if (constructorArgument.isDeclaredNullable() || !strictNullable) {
-                    continue;
-                } else {
-                    throw new InstantiationException("Null argument specified for [" + constructorArgument.getName() + "]. If this argument is allowed to be null annotate it with @Nullable");
-                }
+            Object specified = arguments[i];
+            if (specified == FORCE_NULL) {
+                forcedNull = true;
+                specified = null;
             }
-            if (!ReflectionUtils.getWrapperType(constructorArgument.getType()).isInstance(specified)) {
-                throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + constructorArgument);
-            }
+            validateArgument(strictNullable, constructorArguments[i], specified);
         }
+        return forcedNull;
+    }
 
-        return instantiateInternal(arguments);
+    private static void validateArgument(boolean strictNullable, Argument<?> constructorArgument, @Nullable Object specified) {
+        if (specified == null) {
+            if (strictNullable && !constructorArgument.isDeclaredNullable()) {
+                throw new InstantiationException("Null argument specified for [" + constructorArgument.getName() + "]. If this argument is allowed to be null annotate it with @Nullable");
+            }
+        } else if (!ReflectionUtils.getWrapperType(constructorArgument.getType()).isInstance(specified)) {
+            throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + constructorArgument);
+        }
     }
 
     @Override
@@ -876,9 +984,16 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     public BeanConstructor<B> getConstructor() {
         if (beanConstructor == null) {
             beanConstructor = new BeanConstructor<>() {
+                private final TargetConstructorCache<B> targetConstructor = new TargetConstructorCache<>();
+
                 @Override
                 public Class<B> getDeclaringBeanType() {
                     return beanType;
+                }
+
+                @Override
+                public @Nullable Constructor<B> getTargetConstructor() {
+                    return targetConstructor.get(() -> isStaticCreator() ? null : TargetConstructorCache.resolve(this));
                 }
 
                 @Override
@@ -943,6 +1058,18 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     }
 
     @Override
+    public int constructorArgumentIndexOf(String name) {
+        ArgumentUtils.requireNonNull("name", name);
+        ImmutableStringIntMap index = constructorArgumentIndex;
+        if (index == null) {
+            index = ImmutableStringIntMap.of(getConstructorArguments(), Argument::getName, false,
+                () -> "the constructor arguments of " + beanType.getName());
+            constructorArgumentIndex = index;
+        }
+        return index.get(name, -1);
+    }
+
+    @Override
     public Optional<BeanProperty<B, Object>> getIndexedProperty(Class<? extends Annotation> annotationType, String annotationValue) {
         return Optional.ofNullable(findIndexedProperty(annotationType, annotationValue));
     }
@@ -957,6 +1084,36 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     @Override
     public AnnotationMetadata getAnnotationMetadata() {
         return annotationMetadata;
+    }
+
+    @Override
+    public final Optional<BeanTypeHierarchy> getTypeHierarchy() {
+        Object hierarchy = typeHierarchy;
+        if (hierarchy == null) {
+            // built once, when first asked for, so every caller sees the same instance
+            synchronized (this) {
+                hierarchy = typeHierarchy;
+                if (hierarchy == null) {
+                    BeanTypeHierarchy built = buildTypeHierarchy();
+                    hierarchy = built == null ? NO_TYPE_HIERARCHY : built;
+                    typeHierarchy = hierarchy;
+                }
+            }
+        }
+        return hierarchy instanceof BeanTypeHierarchy beanTypeHierarchy ? Optional.of(beanTypeHierarchy) : Optional.empty();
+    }
+
+    /**
+     * Builds the hierarchy of the bean type; generated for an introspection compiled with
+     * {@link io.micronaut.core.annotation.Introspected#hierarchy()}.
+     *
+     * @return The hierarchy, or {@code null} if the introspection does not describe it
+     * @since 5.3.0
+     */
+    @Internal
+    @UsedByGeneratedCode
+    protected @Nullable BeanTypeHierarchy buildTypeHierarchy() {
+        return null;
     }
 
     @Override
@@ -979,9 +1136,43 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         return beanType;
     }
 
+    /**
+     * The type arguments this bean binds in each of its super types, keyed by the super type name. The generated
+     * subclass overrides this when the bean binds at least one type argument somewhere in its hierarchy.
+     *
+     * @return The map of super type name to bound arguments, or {@code null} if the bean binds none
+     * @since 5.2.0
+     */
+    @Internal
+    @UsedByGeneratedCode
+    protected @Nullable Map<String, Argument<?>[]> getTypeArgumentsMap() {
+        return null;
+    }
+
+    @Override
+    public final List<Argument<?>> getTypeArguments(@Nullable String type) {
+        if (type == null) {
+            return Collections.emptyList();
+        }
+        Map<String, Argument<?>[]> typeArgumentsMap = getTypeArgumentsMap();
+        if (typeArgumentsMap == null) {
+            return Collections.emptyList();
+        }
+        Argument<?>[] arguments = typeArgumentsMap.get(type);
+        if (arguments == null) {
+            return Collections.emptyList();
+        }
+        return Arrays.asList(arguments);
+    }
+
     @Override
     public Collection<BeanMethod<B, Object>> getBeanMethods() {
         return beanMethodsList;
+    }
+
+    @Override
+    public boolean isGenerated() {
+        return true;
     }
 
     @Override
@@ -1056,6 +1247,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                                 .toArray(BeanMethod[]::new);
                         }
                         this.builderData = new IntrospectionBuilderData(
+                            beanType,
                             builderIntrospection,
                             constructorMethod,
                             builderMethods,
@@ -1068,6 +1260,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 UnsafeBeanProperty<B, Object> [] writeableProperties = resolveWriteableProperties(beanPropertiesList);
 
                 this.builderData = new IntrospectionBuilderData(
+                    beanType,
                     constructorArguments,
                     constructorLength,
                     (UnsafeBeanProperty<Object, Object>[]) writeableProperties
@@ -1105,22 +1298,23 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         @Nullable
         BeanMethod<Object, Object> creator,
         BeanMethod<Object, Object>[] buildMethods,
-        StringIntMap argumentIndex,
+        ImmutableStringIntMap argumentIndex,
         Object[] defaultValues,
         boolean[] required) {
 
         public IntrospectionBuilderData(
+            Class<?> beanType,
             Argument<?>[] constructorArguments,
             int constructorLength,
             UnsafeBeanProperty<Object, Object>[] writeableProperties) {
             this(
+                beanType,
                 toArguments(constructorArguments, constructorLength, writeableProperties),
                 constructorLength,
                 writeableProperties,
                 null,
                 null,
                 null,
-                new StringIntMap(constructorLength + writeableProperties.length),
                 new Object[constructorLength + writeableProperties.length],
                 toRequires(constructorLength, constructorArguments, writeableProperties));
             init(arguments);
@@ -1130,7 +1324,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             boolean[] requires = new boolean[constructorLength + writeableProperties.length];
             for (int i = 0; i < constructorLength; i++) {
                 Argument<?> argument = constructorArguments[i];
-                requires[i] = argument.getType().isPrimitive() || argument.isDeclaredNonNull();
+                // a primitive parameter declared nullable is a Kotlin one with a default: it may be left unset
+                requires[i] = argument.getType().isPrimitive() && !argument.isDeclaredNullable() || argument.isDeclaredNonNull();
             }
             for (int i = constructorLength; i < requires.length; i++) {
                 UnsafeBeanProperty<Object, Object> writeableProperty = writeableProperties[i - constructorLength];
@@ -1142,15 +1337,17 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         public IntrospectionBuilderData(
+            Class<?> beanType,
             BeanIntrospection<Object> builder,
             BeanMethod<Object, Object> creator,
             BeanMethod<Object, Object>[] buildMethods,
             Argument<?>[] arguments) {
-            this(arguments, 0, null, builder, creator, buildMethods, new StringIntMap(arguments.length), new Object[arguments.length], new boolean[arguments.length]);
+            this(beanType, arguments, 0, null, builder, creator, buildMethods, new Object[arguments.length], new boolean[arguments.length]);
             init(arguments);
         }
 
         public IntrospectionBuilderData(
+            Class<?> beanType,
             Argument<?>[] arguments,
             int constructorLength,
             UnsafeBeanProperty<Object, Object> @Nullable [] writeableProperties,
@@ -1159,10 +1356,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             @Nullable
             BeanMethod<Object, Object> creator,
             BeanMethod<Object, Object> @Nullable [] buildMethods,
-            StringIntMap argumentIndex,
             Object[] defaultValues,
             boolean[] required) {
-            this(arguments, creator == null ? arguments : ArrayUtils.concat(arguments, creator.getArguments()), constructorLength, writeableProperties, builder, creator, buildMethods == null ? new BeanMethod[0] : buildMethods, argumentIndex, defaultValues, required);
+            this(arguments, creator == null ? arguments : ArrayUtils.concat(arguments, creator.getArguments()), constructorLength, writeableProperties, builder, creator, buildMethods == null ? new BeanMethod[0] : buildMethods,
+                ImmutableStringIntMap.of(arguments, Argument::getName, false, () -> "the builder arguments of " + beanType.getName()),
+                defaultValues, required);
         }
 
         static Argument<?>[] toArguments(Argument<?>[] constructorArguments, int constructorLength, UnsafeBeanProperty<Object, Object>[] writeableProperties) {
@@ -1194,7 +1392,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         private void init(Argument<?>[] arguments) {
             for (int i = 0; i < arguments.length; i++) {
                 Argument<?> argument = arguments[i];
-                argumentIndex.put(argument.getName(), i);
                 defaultValues[i] = argument.getAnnotationMetadata().getValue(Bindable.class, "defaultValue", argument).orElse(null);
             }
         }
@@ -1202,7 +1399,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     private static final class IntrospectionBuilder<B> implements Builder<B> {
         private static final Object[] NULL_ARG = { null };
-        private final Object[] params;
+        private final @Nullable Object[] params;
+        // the arguments set to null: with FORCE_NULL, or copied as null by with(existing) for a nullable argument
+        private boolean @Nullable [] nulls;
+        // whether an argument set to null is told apart from one left unset: once FORCE_NULL is given
+        private boolean presenceTracked;
         private final IntrospectionBuilderData builderData;
         private final AbstractInitializableBeanIntrospection<B> introspection;
 
@@ -1244,23 +1445,58 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         @Override
         public <A> Builder<B> with(int index, Argument<A> argument, @Nullable A value) {
-            if (value != null) {
+            if (value == FORCE_NULL) {
+                forceNull(index);
+            } else if (value != null) {
                 if (!argument.isInstance(value)) {
                     throw new IllegalArgumentException("Invalid value [" + value + "] specified for argument [" + argument + "]");
                 }
                 params[index] = value;
+                clearNull(index);
             }
             return this;
+        }
+
+        /**
+         * Sets the argument to {@code null}, as a value, and starts telling an argument set to
+         * {@code null} apart from one left unset, for every argument.
+         */
+        private void forceNull(int index) {
+            setNull(index);
+            presenceTracked = true;
+        }
+
+        private void setNull(int index) {
+            params[index] = null;
+            boolean[] flags = nulls;
+            if (flags == null) {
+                flags = new boolean[params.length];
+                nulls = flags;
+            }
+            flags[index] = true;
+        }
+
+        private boolean isSetNull(int index) {
+            return nulls != null && nulls[index];
+        }
+
+        private void clearNull(int index) {
+            if (nulls != null) {
+                nulls[index] = false;
+            }
         }
 
         @Override
         public <A> Builder<B> convert(int index, ArgumentConversionContext<A> conversionContext, @Nullable Object value, ConversionService conversionService) {
             Argument<A> argument = conversionContext.getArgument();
-            if (value != null) {
+            if (value == FORCE_NULL) {
+                forceNull(index);
+            } else if (value != null) {
                 if (!argument.isInstance(value)) {
                     value = conversionService.convertRequired(value, conversionContext);
                 }
                 params[index] = value;
+                clearNull(index);
             }
             return this;
         }
@@ -1273,7 +1509,15 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     if (!property.isWriteOnly() && property.hasSetterOrConstructorArgument()) {
                         int i = indexOf(property.getName());
                         if (i > -1) {
-                            with(i, (Argument<Object>) builderData.arguments[i], property.get(existing));
+                            Argument<Object> argument = (Argument<Object>) builderData.arguments[i];
+                            Object value = property.get(existing);
+                            if (value == null && argument.isDeclaredNullable() && params[i] == null) {
+                                // a copied null for an argument with no value yet is a value: it stays null
+                                // once presence is tracked; a value set earlier is kept, as before
+                                setNull(i);
+                            } else {
+                                with(i, argument, value);
+                            }
                         }
                     }
                 }
@@ -1319,10 +1563,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         Object r = null;
                         if (param != null) {
                             r = m.invoke(b, param);
-                        } else {
-                            if (builderData.arguments[i].isDeclaredNullable()) {
-                                r = m.invoke(b, NULL_ARG);
-                            }
+                        } else if (m.getArguments().length != 0
+                            && (presenceTracked ? isSetNull(i) : builderData.arguments[i].isDeclaredNullable())) {
+                            // a method without parameters is a flag, called only for an explicit true; once
+                            // presence is tracked, an unset argument keeps the builder's own default
+                            r = m.invoke(b, NULL_ARG);
                         }
                         if (r != null) {
                             b = r;
@@ -1337,11 +1582,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             } else {
                 int constructorLength = builderData.constructorLength;
                 if (constructorLength == params.length) {
-                    return introspection.instantiateInternal(params);
+                    return instantiate(params, constructorLength);
                 } else {
-                    Object[] constructorParams = new Object[constructorLength];
+                    @Nullable Object[] constructorParams = new Object[constructorLength];
                     System.arraycopy(params, 0, constructorParams, 0, constructorLength);
-                    B bean = introspection.instantiateInternal(constructorParams);
+                    B bean = instantiate(constructorParams, constructorLength);
                     UnsafeBeanProperty<Object, Object>[] writeableProperties = builderData.writeableProperties;
                     if (writeableProperties != null) {
                         for (int i = constructorLength; i < builderData.arguments.length; i++) {
@@ -1353,6 +1598,18 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     return bean;
                 }
             }
+        }
+
+        private B instantiate(@Nullable Object[] constructorParams, int constructorLength) {
+            if (!presenceTracked) {
+                return introspection.instantiateInternal(constructorParams);
+            }
+            // an argument is provided if it has a value or was set to null
+            boolean[] provided = new boolean[constructorLength];
+            for (int i = 0; i < constructorLength; i++) {
+                provided[i] = constructorParams[i] != null || isSetNull(i);
+            }
+            return introspection.instantiateProvidedInternal(constructorParams, provided);
         }
     }
 
@@ -1414,6 +1671,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         final BeanPropertyRef<P> ref;
         private final Class<?> typeOrWrapperType;
         private final AnnotationMetadata annotationMetadata;
+        // The list is immutable and its computation idempotent, so we allow it to be
+        // initialized more than once when getMembers() is called concurrently.
+        @SuppressWarnings("java:S3077")
+        @Nullable
+        private volatile List<BeanPropertyMember<B, ?>> members;
 
         private BeanPropertyImpl(BeanPropertyRef<P> ref) {
             this.ref = ref;
@@ -1606,12 +1868,154 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         @Override
+        public List<BeanPropertyMember<B, ?>> getMembers() {
+            BeanPropertyMemberRef @Nullable [] memberRefs = ref.members;
+            if (memberRefs == null || memberRefs.length == 0) {
+                return Collections.emptyList();
+            }
+            List<BeanPropertyMember<B, ?>> members = this.members;
+            if (members == null) {
+                List<BeanPropertyMember<B, ?>> newMembers = new ArrayList<>(memberRefs.length);
+                for (BeanPropertyMemberRef memberRef : memberRefs) {
+                    newMembers.add(new BeanPropertyMemberImpl<>(memberRef));
+                }
+                members = Collections.unmodifiableList(newMembers);
+                this.members = members;
+            }
+            return members;
+        }
+
+        @Override
         public String toString() {
             return "BeanProperty{" +
                     "beanType=" + beanType +
                     ", type=" + ref.argument.getType() +
                     ", name='" + ref.argument.getName() + '\'' +
                     '}';
+        }
+    }
+
+    /**
+     * Implementation of {@link BeanPropertyMember} that is using {@link BeanPropertyMemberRef} and method dispatch.
+     *
+     * @param <P> The member type
+     */
+    private final class BeanPropertyMemberImpl<P> implements BeanPropertyMember<B, P> {
+
+        private final BeanPropertyMemberRef ref;
+        private final AnnotationMetadata annotationMetadata;
+        // resolving the declaring type is idempotent and yields the same class, so the field is allowed to be
+        // initialized more than once when getDeclaringType() is called concurrently
+        @SuppressWarnings("java:S3077")
+        @Nullable
+        private volatile Class<?> declaringType;
+
+        private BeanPropertyMemberImpl(BeanPropertyMemberRef ref) {
+            this.ref = ref;
+            this.annotationMetadata = EvaluatedAnnotationMetadata.wrapIfNecessary(ref.argument().getAnnotationMetadata());
+        }
+
+        @Override
+        public String getName() {
+            return ref.name();
+        }
+
+        @Override
+        public ElementType getElementType() {
+            return ref.elementType();
+        }
+
+        @Override
+        public boolean isReflectionRequired() {
+            return (ref.flags() & BeanPropertyMemberRef.REFLECTION_REQUIRED) != 0;
+        }
+
+        @Override
+        public boolean isSynthetic() {
+            return (ref.flags() & BeanPropertyMemberRef.SYNTHETIC) != 0;
+        }
+
+        @Override
+        public Class<?> getDeclaringType() {
+            Class<?> resolved = declaringType;
+            if (resolved == null) {
+                resolved = resolveDeclaringType();
+                declaringType = resolved;
+            }
+            return resolved;
+        }
+
+        /**
+         * The generated code cannot name a package-private super class of another package as a class constant,
+         * so the class value of the declaring type carries its name when the constant fails, and the class is
+         * loaded by that name through the loader of the bean type. The lookup runs once per member: it loads a
+         * class and builds a message on the failing path, where a member is described repeatedly.
+         */
+        private Class<?> resolveDeclaringType() {
+            AnnotationClassValue<?> value = ref.declaringType();
+            Class<?> type = value.getType().orElse(null);
+            if (type != null) {
+                return type;
+            }
+            return ClassUtils.forName(value.getName(), getBeanType().getClassLoader())
+                .orElseThrow(() -> new IllegalStateException("The type declaring the member " + ref.name()
+                    + " of " + getBeanType().getName() + " cannot be loaded: " + value.getName()));
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        public Argument<P> asArgument() {
+            return (Argument<P>) ref.argument();
+        }
+
+        @Override
+        public AnnotationMetadata getAnnotationMetadata() {
+            return annotationMetadata;
+        }
+
+        @Override
+        public boolean isReadable() {
+            return ref.readMethodIndex() != -1;
+        }
+
+        @Nullable
+        @Override
+        public P read(B bean) {
+            ArgumentUtils.requireNonNull("bean", bean);
+            if (!beanType.isInstance(bean)) {
+                throw new IllegalArgumentException("Invalid bean [" + bean + "] for type: " + beanType);
+            }
+            if (!isReadable()) {
+                throw new UnsupportedOperationException("Cannot read from the property member: " + getName());
+            }
+            return dispatchOne(ref.readMethodIndex(), bean, null);
+        }
+
+        @Override
+        public boolean isWritable() {
+            return ref.writeMethodIndex() != -1;
+        }
+
+        @Override
+        public void write(B bean, @Nullable P value) {
+            ArgumentUtils.requireNonNull("bean", bean);
+            if (!beanType.isInstance(bean)) {
+                throw new IllegalArgumentException("Invalid bean [" + bean + "] for type: " + beanType);
+            }
+            if (!isWritable()) {
+                throw new UnsupportedOperationException("Cannot write to the property member: " + getName());
+            }
+            dispatchOneVoid(ref.writeMethodIndex(), bean, value);
+        }
+
+        @Override
+        public String toString() {
+            return "BeanPropertyMember{" +
+                "beanType=" + beanType +
+                ", elementType=" + ref.elementType() +
+                ", declaringType=" + ref.declaringType() +
+                ", name='" + ref.name() + '\'' +
+                '}';
         }
     }
 
@@ -1866,6 +2270,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private final class BeanConstructorImpl implements BeanConstructor<B> {
 
         private final BeanConstructorRef ref;
+        private final TargetConstructorCache<B> targetConstructor = new TargetConstructorCache<>();
 
         private BeanConstructorImpl(BeanConstructorRef ref) {
             this.ref = ref;
@@ -1874,6 +2279,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         @Override
         public Class<B> getDeclaringBeanType() {
             return beanType;
+        }
+
+        @Override
+        public @Nullable Constructor<B> getTargetConstructor() {
+            return targetConstructor.get(() -> ref.constructor ? TargetConstructorCache.resolve(this) : null);
         }
 
         @Override
@@ -1919,6 +2329,12 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private final class BeanMethodImpl<P> implements BeanMethod<B, P>, ExecutableMethod<B, P> {
 
         private final BeanMethodRef<P> ref;
+
+        // Built on first use and published without synchronization: ImmutableStringIntMap is filled in
+        // its constructor and only has final fields, so it is safe to share via a data race.
+        // Concurrent first calls may each build an equal table; that is harmless.
+        @Nullable
+        private ImmutableStringIntMap argumentIndex;
 
         private BeanMethodImpl(BeanMethodRef<P> ref) {
             this.ref = ref;
@@ -1970,6 +2386,17 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         @Override
+        public int argumentIndexOf(String name) {
+            ArgumentUtils.requireNonNull("name", name);
+            ImmutableStringIntMap index = argumentIndex;
+            if (index == null) {
+                index = ImmutableStringIntMap.of(getArguments(), Argument::getName, true, null);
+                argumentIndex = index;
+            }
+            return index.get(name, -1);
+        }
+
+        @Override
         @Nullable
         public P invoke(B instance, @Nullable Object... arguments) {
             return dispatch(ref.methodIndex, instance, arguments);
@@ -2016,6 +2443,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         final Argument<P> readArgument;
         @Nullable
         final Argument<P> writeArgument;
+        final BeanPropertyMemberRef @Nullable [] members;
 
         public BeanPropertyRef(Argument<P> argument,
                                int getMethodIndex,
@@ -2034,6 +2462,18 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                                int withMethodIndex,
                                boolean readyOnly,
                                boolean mutable) {
+            this(argument, readArgument, writeArgument, getMethodIndex, setMethodIndex, withMethodIndex, readyOnly, mutable, null);
+        }
+
+        public BeanPropertyRef(Argument<P> argument,
+                               @Nullable Argument<P> readArgument,
+                               @Nullable Argument<P> writeArgument,
+                               int getMethodIndex,
+                               int setMethodIndex,
+                               int withMethodIndex,
+                               boolean readyOnly,
+                               boolean mutable,
+                               BeanPropertyMemberRef @Nullable [] members) {
             this.argument = argument;
             this.getMethodIndex = getMethodIndex;
             this.setMethodIndex = setMethodIndex;
@@ -2043,6 +2483,101 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             this.writeOnly = getMethodIndex == -1 && (setMethodIndex != -1 || withMethodIndex != -1);
             this.writeArgument = writeArgument == null && (setMethodIndex != -1 || withMethodIndex != -1) ? argument : writeArgument;
             this.readArgument = readArgument == null && (getMethodIndex != -1) ? argument : readArgument;
+            this.members = members;
+        }
+    }
+
+    /**
+     * Bean property member compile-time data container.
+     *
+     * @param elementType    The kind of the member, either {@link ElementType#FIELD} or {@link ElementType#METHOD}
+     * @param declaringType  The type declaring the member, by name when the generated code cannot name it
+     * @param name           The name of the member
+     * @param argument       The type of the member including its own annotation metadata
+     * @param readMethodIndex The dispatch index used to read the member, or {@code -1} if it cannot be read
+     * @since 5.2.0
+     */
+    @Internal
+    @UsedByGeneratedCode
+    public record BeanPropertyMemberRef(ElementType elementType,
+                                        AnnotationClassValue<?> declaringType,
+                                        String name,
+                                        Argument<?> argument,
+                                        int readMethodIndex,
+                                        int writeMethodIndex,
+                                        int flags) {
+
+        /**
+         * The flag of a member the generated dispatch reads through reflection.
+         *
+         * @since 5.3.0
+         */
+        public static final int REFLECTION_REQUIRED = 1;
+
+        /**
+         * The flag of a member that repeats a declaration already listed, a record component accessor.
+         *
+         * @since 5.3.0
+         */
+        public static final int SYNTHETIC = 2;
+
+        /**
+         * The shape the generated code created a member by before the flags were written; kept for the
+         * introspections compiled against it.
+         *
+         * @param elementType      The kind of the member
+         * @param declaringType    The type declaring the member
+         * @param name             The name of the member
+         * @param argument         The type of the member including its own annotation metadata
+         * @param readMethodIndex  The dispatch index used to read the member, or {@code -1} if it cannot be read
+         * @param writeMethodIndex The dispatch index used to write the member, or {@code -1} if it cannot be written
+         */
+        @UsedByGeneratedCode
+        public BeanPropertyMemberRef(ElementType elementType,
+                                     AnnotationClassValue<?> declaringType,
+                                     String name,
+                                     Argument<?> argument,
+                                     int readMethodIndex,
+                                     int writeMethodIndex) {
+            this(elementType, declaringType, name, argument, readMethodIndex, writeMethodIndex, 0);
+        }
+
+        /**
+         * The shape the generated code created a member by before a field member could be written; kept for the
+         * introspections compiled against it.
+         *
+         * @param elementType     The kind of the member
+         * @param declaringType   The type declaring the member
+         * @param name            The name of the member
+         * @param argument        The type of the member including its own annotation metadata
+         * @param readMethodIndex The dispatch index used to read the member, or {@code -1} if it cannot be read
+         */
+        @UsedByGeneratedCode
+        public BeanPropertyMemberRef(ElementType elementType,
+                                     AnnotationClassValue<?> declaringType,
+                                     String name,
+                                     Argument<?> argument,
+                                     int readMethodIndex) {
+            this(elementType, declaringType, name, argument, readMethodIndex, -1);
+        }
+
+        /**
+         * The shape the generated code named the declaring type by before it was carried as a class value;
+         * kept for the introspections compiled against it.
+         *
+         * @param elementType     The kind of the member
+         * @param declaringType   The type declaring the member
+         * @param name            The name of the member
+         * @param argument        The type of the member including its own annotation metadata
+         * @param readMethodIndex The dispatch index used to read the member, or {@code -1} if it cannot be read
+         */
+        @UsedByGeneratedCode
+        public BeanPropertyMemberRef(ElementType elementType,
+                                     Class<?> declaringType,
+                                     String name,
+                                     Argument<?> argument,
+                                     int readMethodIndex) {
+            this(elementType, new AnnotationClassValue<>(declaringType), name, argument, readMethodIndex, -1);
         }
     }
 
@@ -2088,13 +2623,32 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         final Argument<?>[] arguments;
 
         final int instantiateIndex;
+        /**
+         * Whether the reference describes a constructor of the bean type, rather than a static creator method.
+         */
+        final boolean constructor;
 
         public BeanConstructorRef(@Nullable AnnotationMetadata annotationMetadata,
                                   Argument<?> @Nullable [] arguments,
                                   int instantiateIndex) {
+            this(annotationMetadata, arguments, instantiateIndex, true);
+        }
+
+        /**
+         * @param annotationMetadata The annotation metadata
+         * @param arguments          The arguments
+         * @param instantiateIndex   The dispatch index
+         * @param constructor        Whether a constructor of the bean type, rather than a static creator method
+         * @since 5.2.2
+         */
+        public BeanConstructorRef(@Nullable AnnotationMetadata annotationMetadata,
+                                  Argument<?> @Nullable [] arguments,
+                                  int instantiateIndex,
+                                  boolean constructor) {
             this.annotationMetadata = annotationMetadata == null ? AnnotationMetadata.EMPTY_METADATA : EvaluatedAnnotationMetadata.wrapIfNecessary(annotationMetadata);
             this.arguments = arguments == null ? Argument.ZERO_ARGUMENTS : arguments;
             this.instantiateIndex = instantiateIndex;
+            this.constructor = constructor;
         }
     }
 

@@ -16,6 +16,8 @@
 package io.micronaut.python.processing.visitor;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.Nullable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -32,25 +34,44 @@ import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap;
 import io.micronaut.expressions.context.ExpressionCompilationContextFactory;
+import io.micronaut.inject.annotation.AnnotationBuilderRegistrations;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementFactory;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
+import io.micronaut.inject.ast.beans.BeanElementBuilder;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.inject.visitor.util.VisitorContextUtils;
 import io.micronaut.inject.writer.GeneratedFile;
 import io.micronaut.python.processing.PythonProcessingEnvironment;
 import io.micronaut.python.processing.annotation.PythonAnnotationMetadataBuilder;
 import io.micronaut.python.processing.annotation.PythonElementAnnotationMetadataFactory;
+import io.micronaut.python.processing.element.PythonAnnotationElement;
+import io.micronaut.python.processing.element.PythonClassElement;
+import io.micronaut.python.processing.element.PythonElementFactory;
+import io.micronaut.python.processing.model.ArgumentsDef;
+import io.micronaut.python.processing.model.ClassDef;
+import io.micronaut.python.processing.model.DecoratorDef;
+import io.micronaut.python.processing.model.FunctionDef;
+import io.micronaut.python.processing.model.ReturnDef;
+import io.micronaut.python.processing.model.TypeRef;
+import io.micronaut.python.processing.util.PythonTypeResolver;
 
 /**
  * Visitor context implementation backed by the Python processing environment.
  */
 @Experimental
 public final class PythonVisitorContext implements VisitorContext {
+
+    private static final String INFO_PREFIX = "INFO: ";
     private final MutableConvertibleValues<Object> visitorAttributes = new MutableConvertibleValuesMap<>();
     private final Map<String, DecoratorDef> decorators;
     private final PythonProcessingEnvironment processingEnvironment;
     private final JavaVisitorContext javaVisitorContext;
+
+    private @Nullable PythonAnnotationMetadataBuilder annotationMetadataBuilder;
+    private @Nullable PythonElementAnnotationMetadataFactory elementAnnotationMetadataFactory;
+    private @Nullable PythonTypeResolver typeResolver;
 
     public PythonVisitorContext(Map<String, DecoratorDef> decorators, PythonProcessingEnvironment processingEnvironment) {
         this(decorators, processingEnvironment, null);
@@ -64,6 +85,23 @@ public final class PythonVisitorContext implements VisitorContext {
 
     public JavaVisitorContext getJavaVisitorContext() {
         return javaVisitorContext;
+    }
+
+    @Override
+    public BeanElementBuilder registerBean(ClassElement beanType, Element... originatingElements) {
+        if (javaVisitorContext == null) {
+            return VisitorContext.super.registerBean(beanType, originatingElements);
+        }
+        return javaVisitorContext.registerBean(beanType, originatingElements);
+    }
+
+    @Override
+    public AnnotationBuilderRegistrations getAnnotationBuilderRegistrations() {
+        // the classes are written through the Java context, which knows the builders of the compilation
+        if (javaVisitorContext == null) {
+            return VisitorContext.super.getAnnotationBuilderRegistrations();
+        }
+        return javaVisitorContext.getAnnotationBuilderRegistrations();
     }
 
     public PythonProcessingEnvironment getProcessingEnvironment() {
@@ -82,10 +120,12 @@ public final class PythonVisitorContext implements VisitorContext {
 
     @Override
     public PythonElementAnnotationMetadataFactory getElementAnnotationMetadataFactory() {
-        return new PythonElementAnnotationMetadataFactory(
-            false,
-            getAnnotationMetadataBuilder()
-        );
+        PythonElementAnnotationMetadataFactory factory = elementAnnotationMetadataFactory;
+        if (factory == null) {
+            factory = new PythonElementAnnotationMetadataFactory(false, getAnnotationMetadataBuilder());
+            elementAnnotationMetadataFactory = factory;
+        }
+        return factory;
     }
 
     @Override
@@ -96,23 +136,52 @@ public final class PythonVisitorContext implements VisitorContext {
         throw new UnsupportedOperationException("Expressions require a Java visitor context");
     }
 
-    @Override
-    public PythonAnnotationMetadataBuilder getAnnotationMetadataBuilder() {
-        return new PythonAnnotationMetadataBuilder(decorators, this);
+    /**
+     * @return The resolver of Python types to Java class elements for this processing run
+     */
+    public PythonTypeResolver getTypeResolver() {
+        PythonTypeResolver resolver = typeResolver;
+        if (resolver == null) {
+            resolver = new PythonTypeResolver(this);
+            typeResolver = resolver;
+        }
+        return resolver;
     }
 
     @Override
+    public PythonAnnotationMetadataBuilder getAnnotationMetadataBuilder() {
+        // One builder per visitor context so the annotation mirror and member caches are shared by
+        // every element created during the same processing run.
+        PythonAnnotationMetadataBuilder builder = annotationMetadataBuilder;
+        if (builder == null) {
+            builder = new PythonAnnotationMetadataBuilder(decorators, this);
+            annotationMetadataBuilder = builder;
+        }
+        return builder;
+    }
+
+    // Diagnostics go to the compiler's messager when a Java visitor context is present, so they
+    // are attributed and surface with javac's own; the console is only for the bare parser.
+    @Override
     public void info(String message, Element element) {
+        if (javaVisitorContext != null) {
+            javaVisitorContext.info(message, element);
+            return;
+        }
         if (element != null) {
-            System.out.println("INFO: " + message + " @ " + element);
+            System.out.println(INFO_PREFIX + message + " @ " + element);
         } else {
-            System.out.println("INFO: " + message);
+            System.out.println(INFO_PREFIX + message);
         }
     }
 
     @Override
     public void info(String message) {
-        System.out.println("INFO: " + message);
+        if (javaVisitorContext != null) {
+            javaVisitorContext.info(message);
+            return;
+        }
+        System.out.println(INFO_PREFIX + message);
     }
 
     @Override
@@ -130,11 +199,30 @@ public final class PythonVisitorContext implements VisitorContext {
 
     @Override
     public void warn(String message, Element element) {
+        if (javaVisitorContext != null) {
+            javaVisitorContext.warn(message, element);
+            return;
+        }
         if (element != null) {
             System.out.println("WARN: " + message + " @ " + element);
         } else {
             System.out.println("WARN: " + message);
         }
+    }
+
+    /**
+     * The options of the compilation: the {@code -A} annotation processor options of the javac invocation the
+     * Python compiler drives, merged with the {@code micronaut.*} system properties, exactly as the Java visitor
+     * context reports them. Without a Java visitor context only the system properties are available.
+     *
+     * @return The options whose names start with {@link #MICRONAUT_BASE_OPTION_NAME}
+     */
+    @Override
+    public Map<String, String> getOptions() {
+        if (javaVisitorContext != null) {
+            return javaVisitorContext.getOptions();
+        }
+        return VisitorContextUtils.getSystemOptions();
     }
 
     @Override
@@ -288,6 +376,21 @@ public final class PythonVisitorContext implements VisitorContext {
     }
 
     private ClassElement toDecoratorClassElement(DecoratorDef decoratorDef) {
+        return new PythonAnnotationElement(annotationClassDef(decoratorDef), processingEnvironment);
+    }
+
+    /**
+     * The class definition of the annotation type a Python decorator declares, as the annotation element answers
+     * it: a function for each member, whose annotations are the member's. The definition is derived from the
+     * decorator alone, so two derivations are equal, and the annotation metadata of a member element is keyed by
+     * it (see {@link io.micronaut.python.processing.annotation.PythonElementAnnotationMetadataFactory}).
+     *
+     * @param decoratorDef The decorator
+     * @return The class definition
+     * @since 5.3.0
+     */
+    @Internal
+    public ClassDef annotationClassDef(DecoratorDef decoratorDef) {
         String annotationName = decoratorDef.annotationName();
         int packageIndex = annotationName.lastIndexOf('.');
         String packageName = packageIndex > -1 ? annotationName.substring(0, packageIndex) : "";
@@ -324,7 +427,7 @@ public final class PythonVisitorContext implements VisitorContext {
             List.of(),
             null
         );
-        return new PythonClassElement(annotationDef, processingEnvironment);
+        return annotationDef;
     }
 
     @Override
@@ -333,7 +436,7 @@ public final class PythonVisitorContext implements VisitorContext {
         // Add Python classes from the environment
         for (var entry : processingEnvironment.classes().entrySet()) {
             var classElement = entry.getValue();
-            if (classElement.getPackageName().equals(aPackage)) {
+            if (classElement.getPackageName().equals(aPackage) && matchesStereotypes(classElement, stereotypes)) {
                 pythonClasses.add(classElement);
             }
         }
@@ -341,7 +444,7 @@ public final class PythonVisitorContext implements VisitorContext {
         if (scripts != null) {
             for (var entry : scripts.entrySet()) {
                 var classElement = entry.getValue();
-                if (classElement.getPackageName().equals(aPackage)) {
+                if (classElement.getPackageName().equals(aPackage) && matchesStereotypes(classElement, stereotypes)) {
                     pythonClasses.add(classElement);
                 }
             }
@@ -352,6 +455,18 @@ public final class PythonVisitorContext implements VisitorContext {
             pythonClasses.addAll(javaClasses);
         }
         return pythonClasses.toArray(new io.micronaut.inject.ast.ClassElement[0]);
+    }
+
+    private static boolean matchesStereotypes(io.micronaut.inject.ast.ClassElement classElement, String... stereotypes) {
+        if (stereotypes == null || stereotypes.length == 0) {
+            return true;
+        }
+        for (String stereotype : stereotypes) {
+            if ("*".equals(stereotype) || classElement.hasStereotype(stereotype)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

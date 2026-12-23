@@ -8,10 +8,12 @@ In practice this means that to bind regular form data, the only change required 
 
 snippet::io.micronaut.docs.server.form.PersonController[tags="class,formbinding,endclass", title="Binding Form Data to POJOs"]
 
-TIP: To avoid denial-of-service attacks, collection types and arrays created during binding are limited by the setting `jackson.arraySizeThreshold` in your configuration file (e.g `application.yml`)
+TIP: To avoid denial-of-service attacks, collection types and arrays created during binding are limited by the setting `jackson.arraySizeThreshold` in your configuration file (e.g `application.yml`). The nesting depth of a form key is limited to 100 levels, and the total array padding of a request is limited to the threshold plus the length of its keys.
 
 Alternatively, instead of using a POJO you can bind form data directly to method parameters (which works with JSON too!):
 
 snippet::io.micronaut.docs.server.form.PersonController[tags="class,formsaveWithArgs,endclass", title="Binding Form Data to Parameters"]
 
 As you can see from the example above, this approach lets you use features such as support for `@Nullable` or link:{jdkapi}/java.base/java/util/Optional.html[Optional] types and restrict the parameters to be bound. When using POJOs you must be careful to use Jackson annotations to exclude properties that should not be bound.
+
+TIP: To read the fields of a form without binding them to a POJO, e.g. when the names are not known in advance, declare a api:http.form.FormData[] argument, see <<formUploads, Form Data and File Uploads>>.

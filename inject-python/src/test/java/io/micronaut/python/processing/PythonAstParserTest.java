@@ -1,6 +1,13 @@
 package io.micronaut.python.processing;
 
 import java.io.IOException;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Name;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.micronaut.annotation.processing.visitor.JavaNativeElement;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.context.annotation.BeanProperties;
 import io.micronaut.inject.ast.ClassElement;
@@ -31,18 +39,21 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.visitor.VisitorContext;
-import io.micronaut.python.processing.visitor.ArgumentDef;
-import io.micronaut.python.processing.visitor.ArgumentsDef;
-import io.micronaut.python.processing.visitor.ClassDef;
-import io.micronaut.python.processing.visitor.DecoratorDef;
-import io.micronaut.python.processing.visitor.FunctionDef;
-import io.micronaut.python.processing.visitor.PythonClassElement;
-import io.micronaut.python.processing.visitor.PythonConstructorElement;
-import io.micronaut.python.processing.visitor.PythonEnumElement;
-import io.micronaut.python.processing.visitor.PythonFieldElement;
-import io.micronaut.python.processing.visitor.PythonMethodElement;
-import io.micronaut.python.processing.visitor.PythonParameterElement;
-import io.micronaut.python.processing.visitor.ScriptDef;
+import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
+import io.micronaut.python.processing.model.ArgumentDef;
+import io.micronaut.python.processing.model.ArgumentsDef;
+import io.micronaut.python.processing.model.ClassDef;
+import io.micronaut.python.processing.model.DecoratorDef;
+import io.micronaut.python.processing.model.FunctionDef;
+import io.micronaut.python.processing.element.PythonClassElement;
+import io.micronaut.python.processing.element.PythonConstructorElement;
+import io.micronaut.python.processing.element.PythonEnumElement;
+import io.micronaut.python.processing.element.PythonFieldElement;
+import io.micronaut.python.processing.element.PythonMethodElement;
+import io.micronaut.python.processing.element.PythonParameterElement;
+import io.micronaut.python.processing.model.ScriptDef;
+import io.micronaut.python.processing.model.SourceSpan;
+import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.sourcegen.model.EnumDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
@@ -53,6 +64,14 @@ import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Source;
 
 public class PythonAstParserTest {
+
+    @Test
+    void recognizesWindowsSourceUriWithinWindowsSourceDirectory() {
+        assertTrue(PythonAstParser.isWithinSourceDir(
+            "C:\\builds\\project\\src\\main\\python",
+            "/C:/builds/project/src/main/python/example/micronaut/forecast_controller.py"
+        ));
+    }
 
     @Test
     void incrementalProcessorTransformsOnlyAffectedSourcesUnlessAggregationIsRequired(
@@ -123,6 +142,34 @@ public class PythonAstParserTest {
     }
 
     @Test
+    void parseFailsOnAnErrorOfTheSourceWhileParseTransformedReportsIt() {
+        // an annotation declared in the source, as the processor reads it without a Java visitor context
+        String source = """
+            @micronaut_annotation("jakarta.inject.Inject")
+            def Inject(*args, **kwargs):
+                def decorator(func):
+                    return func
+                return decorator
+
+            def micronaut_annotation(name):
+                return lambda func: func
+
+            class Service:
+                @staticmethod
+                def make(ctx: str = Inject()) -> str:
+                    return "x"
+            """;
+        PythonAstParser parser = new PythonAstParser();
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> parseAndClose(parser, source));
+        assertTrue(error.getMessage().contains("[python:injected-parameter]"), error.getMessage());
+        assertTrue(error.getMessage().contains("-->"), error.getMessage());
+    }
+
+    private static void parseAndClose(PythonAstParser parser, String source) {
+        parser.parse(source).close();
+    }
+
+    @Test
     void testParse() {
         try (PythonEnvironment environment = buildEnv()) {
             ClassDef myClass = environment.classes().get("MyClass");
@@ -164,7 +211,7 @@ public class PythonAstParserTest {
             assertNotNull(script);
             assertEquals(1, script.decorators().size());
             assertEquals("example.ModuleMarker", script.decorators().getFirst().annotationName());
-            assertEquals("/module", script.decorators().getFirst().members().get("value").asString());
+            assertEquals("/module", script.decorators().getFirst().members().get("value"));
             assertEquals(1, script.functions().size());
 
             try (PythonProcessingEnvironment processingEnvironment = new PythonProcessingEnvironment(environment)) {
@@ -216,10 +263,11 @@ public class PythonAstParserTest {
         }
     }
 
-    @Test
-    void testRuntimeTransformAddsFutureAnnotationsBeforeGeneratedCode() {
-        PythonAstParser pythonProcessor = new PythonAstParser();
-        VisitorContext visitorContext = (VisitorContext) Proxy.newProxyInstance(
+    /**
+     * A visitor context resolving the given Java class and nothing else.
+     */
+    private static VisitorContext visitorContextResolving(Class<?> resolvable) {
+        return (VisitorContext) Proxy.newProxyInstance(
             VisitorContext.class.getClassLoader(),
             new Class<?>[] { VisitorContext.class },
             (proxy, method, args) -> {
@@ -234,8 +282,8 @@ public class PythonAstParserTest {
                 if ("getClassElement".equals(method.getName())
                     && args != null
                     && args.length == 1
-                    && "java.security.Principal".equals(args[0])) {
-                    return Optional.of(ClassElement.of(java.security.Principal.class));
+                    && resolvable.getName().equals(args[0])) {
+                    return Optional.of(ClassElement.of(resolvable));
                 }
                 if ("getClassElements".equals(method.getName())) {
                     return ClassElement.ZERO_CLASS_ELEMENTS;
@@ -252,6 +300,76 @@ public class PythonAstParserTest {
                 return null;
             }
         );
+    }
+
+    @Test
+    void testRuntimeTransformKeepsJavaInterfaceBaseOfClassesDefinedInsideFunctions() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        PythonAstParser.TransformResult transformResult = pythonProcessor.transform(visitorContextResolving(java.security.Principal.class), """
+            from dataclasses import dataclass
+            from java.security import Principal
+
+            class ModulePrincipal(Principal):
+                def getName(self) -> str:
+                    return "module"
+
+            def adapter():
+                class LocalPrincipal(Principal):
+                    def getName(self) -> str:
+                        return "local"
+                return LocalPrincipal()
+
+            def with_parameters(name):
+                class NamedPrincipal(Principal):
+                    def __init__(self, name):
+                        self.name = name
+
+                    def getName(self) -> str:
+                        return self.name
+                return NamedPrincipal(name)
+
+            class Outer:
+                def method(self):
+                    class MethodPrincipal(Principal):
+                        def getName(self) -> str:
+                            return "method"
+                    return MethodPrincipal()
+
+            def parameterized():
+                class TypedPrincipal(Principal[str]):
+                    def getName(self) -> str:
+                        return "typed"
+                return TypedPrincipal()
+
+            def decorated():
+                @dataclass
+                class DataPrincipal(Principal):
+                    name: str
+
+                    def getName(self) -> str:
+                        return self.name
+                return DataPrincipal("data")
+            """);
+
+        String runtimeCode = transformResult.runtimeCode();
+        // a module-level class is stripped of the interface: its generated Java class implements it
+        assertTrue(runtimeCode.contains("@_micronaut_java_interface_defaults('java.security.Principal')\nclass ModulePrincipal:"));
+        // a class defined inside a function keeps the interface: GraalPy's host adapter implements it
+        assertTrue(runtimeCode.contains("    class LocalPrincipal(Principal):"));
+        assertTrue(runtimeCode.contains("        class MethodPrincipal(Principal):"));
+        assertFalse(runtimeCode.contains("_micronaut_java_interface_defaults('java.security.Principal')\n    class LocalPrincipal"));
+        // a class with constructor parameters cannot be an adapter (the adapter constructor takes none): stripped
+        assertTrue(runtimeCode.contains("    @_micronaut_java_interface_defaults('java.security.Principal')\n    class NamedPrincipal:"));
+        // a type argument has no run time meaning: the raw interface is the base of the adapter
+        assertTrue(runtimeCode.contains("    class TypedPrincipal(Principal):"));
+        // a decorator may generate the constructor (@dataclass): stripped as before
+        assertTrue(runtimeCode.contains("    @_micronaut_java_interface_defaults('java.security.Principal')\n    @dataclass\n    class DataPrincipal:"));
+    }
+
+    @Test
+    void testRuntimeTransformAddsFutureAnnotationsBeforeGeneratedCode() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        VisitorContext visitorContext = visitorContextResolving(java.security.Principal.class);
         PythonAstParser.TransformResult transformResult = pythonProcessor.transform(visitorContext, """
             "module docs"
             from java.security import Principal
@@ -270,6 +388,78 @@ public class PythonAstParserTest {
         assertTrue(futureImport > docstring);
         assertTrue(javaImport > futureImport);
         assertTrue(javaTypeAssignment > javaImport);
+    }
+
+    @Test
+    void testTryBlockImportOfJavaClassKeepsTransformedCodeParseable() {
+        PythonAstParser parser = new PythonAstParser();
+        VisitorContext visitorContext = (VisitorContext) Proxy.newProxyInstance(
+            VisitorContext.class.getClassLoader(),
+            new Class<?>[] { VisitorContext.class },
+            (proxy, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                    return switch (method.getName()) {
+                        case "toString" -> "testVisitorContext";
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == args[0];
+                        default -> null;
+                    };
+                }
+                if ("getClassElement".equals(method.getName()) && args != null && args.length == 1
+                    && "java.security.Principal".equals(args[0])) {
+                    return Optional.of(ClassElement.of(java.security.Principal.class));
+                }
+                if ("getClassElement".equals(method.getName()) && args != null && args.length == 1
+                    && "jakarta.inject.Singleton".equals(args[0])) {
+                    return Optional.of(ClassElement.of(jakarta.inject.Singleton.class));
+                }
+                if ("getClassElements".equals(method.getName())) {
+                    return ClassElement.ZERO_CLASS_ELEMENTS;
+                }
+                if (Optional.class.equals(method.getReturnType())) {
+                    return Optional.empty();
+                }
+                if (method.getReturnType().equals(boolean.class)) {
+                    return false;
+                }
+                if (method.getReturnType().equals(int.class)) {
+                    return 0;
+                }
+                return null;
+            }
+        );
+
+        PythonAstParser.TransformResult result = parser.transform(visitorContext, """
+            try:
+                from java.security import Principal
+            except ImportError:
+                Principal = None
+
+            class Demo(Principal):
+                def getName(self) -> str:
+                    return "demo"
+            """);
+
+        // the import became a generated binding in its place, so the try/except guard is kept
+        assertTrue(result.code().contains("try:\n    Principal = java.type('java.security.Principal')\nexcept ImportError:\n    Principal = None\n"));
+        assertTrue(result.javaClassImports().containsKey("java.security"));
+        assertEquals("java.security.Principal", result.javaClassImports().get("java.security").get(0).get("class_name"));
+        // the runtime code strips the interface base
+        assertTrue(result.runtimeCode().contains("try:\n    Principal = java.type('java.security.Principal')\nexcept ImportError:"));
+        assertTrue(result.runtimeCode().contains("class Demo:"));
+        assertTrue(parser.requiresRuntimeBytecode(result));
+
+        PythonAstParser.TransformResult finallyResult = parser.transform(visitorContext, """
+            try:
+                from java.security import Principal
+            finally:
+                from jakarta.inject import Singleton
+            """);
+
+        // a class binding replaces the import in place; an annotation import becomes a hoisted decorator, and
+        // the final body it leaves empty is filled (a try needs a handler or a final body)
+        assertTrue(finallyResult.code().endsWith("try:\n    Principal = java.type('java.security.Principal')\nfinally:\n    pass"));
+        assertTrue(finallyResult.code().contains("def Singleton("));
     }
 
     @Test
@@ -390,8 +580,11 @@ public class PythonAstParserTest {
             """);
 
         assertTrue(result.code().contains("class Worker(Thread)"));
-        assertTrue(result.runtimeCode().contains("Native Python mode does not support Python class [Worker]"));
-        assertTrue(result.runtimeCode().contains("Java class [java.lang.Thread]"));
+        // the runtime class extends the Python base standing in for the Java class
+        assertTrue(result.runtimeCode().contains("class Worker(_micronaut_java_base('java.lang.Thread'))"));
+        assertTrue(result.runtimeCode().contains("def _micronaut_java_base(name):"));
+        assertTrue(result.runtimeCode().contains("PythonJavaBases').baseClass(java.type(name))"));
+        assertFalse(result.runtimeCode().contains("does not support Python class"));
         assertTrue(parser.requiresRuntimeBytecode(result));
 
         PythonAstParser.TransformResult interfaceResult = parser.transform(visitorContext, """
@@ -401,9 +594,47 @@ public class PythonAstParserTest {
                 pass
             """);
 
-        assertFalse(interfaceResult.runtimeCode().contains("does not support Python class"));
+        assertFalse(interfaceResult.runtimeCode().contains("__micronaut_java_base"));
         assertTrue(interfaceResult.runtimeCode().contains("class Worker:"));
+        assertTrue(interfaceResult.runtimeCode().contains("def _micronaut_java_interface_defaults(*interface_names):"));
+        assertTrue(interfaceResult.runtimeCode().contains("@_micronaut_java_interface_defaults('java.lang.Runnable')\nclass Worker:"));
         assertTrue(parser.requiresRuntimeBytecode(interfaceResult));
+        assertTrue(result.validationErrors().isEmpty(), result.validationErrors().toString());
+        assertTrue(interfaceResult.validationErrors().isEmpty(), interfaceResult.validationErrors().toString());
+
+        // a class defined inside a function has no generated Java class: GraalPy adapts it, which
+        // only a JVM supports, so the compilation warns (micronaut-projects/pyronaut#125)
+        PythonAstParser.TransformResult localResult = parser.transform(visitorContext, """
+            from java.lang import Runnable, Thread
+
+            def start():
+                class LocalWorker(Thread):
+                    pass
+
+                class LocalTask(Runnable):
+                    def run(self):
+                        pass
+
+                class StrippedTask(Runnable):
+                    def __init__(self, name):
+                        self.name = name
+
+                    def run(self):
+                        pass
+
+                return LocalWorker(), LocalTask(), StrippedTask("x")
+            """);
+
+        List<PythonDiagnostic> localWarnings = localResult.validationErrors();
+        assertEquals(2, localWarnings.size(), localWarnings.toString());
+        assertTrue(localWarnings.stream().noneMatch(PythonDiagnostic::isError), localWarnings.toString());
+        assertTrue(localWarnings.stream().allMatch(diagnostic -> diagnostic.rule().equals("function-local-java-base")));
+        assertTrue(localWarnings.get(0).message().startsWith(
+            "Python class [LocalWorker] (line 4) is defined inside a function and extends the Java class [java.lang.Thread]"));
+        assertTrue(localWarnings.get(0).message().contains("Java Class can be extended only in JVM mode"));
+        // an interface adapter is a host adapter too; the class with constructor parameters is stripped of the interface
+        assertTrue(localWarnings.get(1).message().startsWith(
+            "Python class [LocalTask] (line 7) is defined inside a function and implements the Java interface [java.lang.Runnable]"));
     }
 
     @Test
@@ -468,7 +699,7 @@ public class PythonAstParserTest {
         ClassElement annotationElement = fakeAnnotationElement(
             "example.BeanProperties",
             "BeanProperties",
-            new FakeNativeAnnotationType()
+            fakeNativeAnnotationType(fakeEnclosedType(ElementKind.ENUM, "AccessKind"))
         );
         ClassElement nestedEnumElement = fakeClassElement(
             "example.BeanProperties$AccessKind",
@@ -531,12 +762,12 @@ public class PythonAstParserTest {
         ClassElement parentAnnotation = fakeAnnotationElement(
             "example.Parent",
             "Parent",
-            new FakeNativeAnnotationTypeWithMethod("example.Nested")
+            fakeNativeAnnotationType(fakeMemberMethod("example.Nested"))
         );
         ClassElement nestedAnnotation = fakeAnnotationElement(
             "example.Nested",
             "Nested",
-            new FakeNativeAnnotationType()
+            fakeNativeAnnotationType()
         );
         VisitorContext visitorContext = (VisitorContext) Proxy.newProxyInstance(
             VisitorContext.class.getClassLoader(),
@@ -600,13 +831,13 @@ public class PythonAstParserTest {
         ClassElement xmlProperty = fakeAnnotationElement(
             "example.XmlProperty",
             "XmlProperty",
-            new FakeNativeAnnotationType(),
+            fakeNativeAnnotationType(),
             annotationMetadata
         );
         ClassElement deprecated = fakeAnnotationElement(
             "java.lang.Deprecated",
             "Deprecated",
-            new FakeNativeAnnotationType()
+            fakeNativeAnnotationType()
         );
         VisitorContext visitorContext = (VisitorContext) Proxy.newProxyInstance(
             VisitorContext.class.getClassLoader(),
@@ -710,92 +941,80 @@ public class PythonAstParserTest {
         );
     }
 
-    public static final class FakeNativeAnnotationType {
-        public FakeNativeAnnotationElement element() {
-            return new FakeNativeAnnotationElement();
-        }
+    /**
+     * A native annotation type backed by a {@link TypeElement} proxy, the shape the Java annotation
+     * processor hands the Python transformer.
+     */
+    private static JavaNativeElement.Class fakeNativeAnnotationType(Element... enclosed) {
+        return new JavaNativeElement.Class(fakeTypeElement(ElementKind.ANNOTATION_TYPE, "Fake", List.of(enclosed)), null, null);
     }
 
-    public static final class FakeNativeAnnotationTypeWithMethod {
-        private final String returnType;
-
-        FakeNativeAnnotationTypeWithMethod(String returnType) {
-            this.returnType = returnType;
-        }
-
-        public FakeNativeAnnotationElementWithMethod element() {
-            return new FakeNativeAnnotationElementWithMethod(returnType);
-        }
+    private static TypeElement fakeTypeElement(ElementKind kind, String simpleName, List<Element> enclosed) {
+        return (TypeElement) Proxy.newProxyInstance(
+            TypeElement.class.getClassLoader(),
+            new Class<?>[] { TypeElement.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getKind" -> kind;
+                case "getSimpleName" -> fakeName(simpleName);
+                case "getQualifiedName" -> fakeName("example." + simpleName);
+                case "getEnclosedElements" -> enclosed;
+                case "getAnnotationMirrors" -> List.of();
+                case "getAnnotation", "getAnnotationsByType" -> null;
+                case "toString" -> simpleName;
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> null;
+            }
+        );
     }
 
-    public static final class FakeNativeAnnotationElement {
-        public FakeElementKind getKind() {
-            return new FakeElementKind("ANNOTATION_TYPE");
-        }
-
-        public List<FakeEnclosedElement> getEnclosedElements() {
-            return List.of(new FakeEnclosedElement("ENUM", "AccessKind"));
-        }
+    private static Element fakeEnclosedType(ElementKind kind, String simpleName) {
+        return fakeTypeElement(kind, simpleName, List.of());
     }
 
-    public static final class FakeNativeAnnotationElementWithMethod {
-        private final String returnType;
-
-        FakeNativeAnnotationElementWithMethod(String returnType) {
-            this.returnType = returnType;
-        }
-
-        public FakeElementKind getKind() {
-            return new FakeElementKind("ANNOTATION_TYPE");
-        }
-
-        public List<FakeEnclosedMethodElement> getEnclosedElements() {
-            return List.of(new FakeEnclosedMethodElement(returnType));
-        }
+    private static Element fakeMemberMethod(String returnTypeName) {
+        TypeMirror returnType = (TypeMirror) Proxy.newProxyInstance(
+            TypeMirror.class.getClassLoader(),
+            new Class<?>[] { TypeMirror.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "toString" -> returnTypeName;
+                case "getKind" -> TypeKind.DECLARED;
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> null;
+            }
+        );
+        return (ExecutableElement) Proxy.newProxyInstance(
+            ExecutableElement.class.getClassLoader(),
+            new Class<?>[] { ExecutableElement.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getKind" -> ElementKind.METHOD;
+                case "getReturnType" -> returnType;
+                case "getSimpleName" -> fakeName("member");
+                case "getEnclosedElements", "getAnnotationMirrors", "getParameters" -> List.of();
+                case "toString" -> "member()";
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> null;
+            }
+        );
     }
 
-    public static final class FakeEnclosedMethodElement {
-        private final String returnType;
-
-        FakeEnclosedMethodElement(String returnType) {
-            this.returnType = returnType;
-        }
-
-        public FakeElementKind getKind() {
-            return new FakeElementKind("METHOD");
-        }
-
-        public FakeReturnType getReturnType() {
-            return new FakeReturnType(returnType);
-        }
-    }
-
-    public static final class FakeEnclosedElement {
-        private final String kind;
-        private final String simpleName;
-
-        FakeEnclosedElement(String kind, String simpleName) {
-            this.kind = kind;
-            this.simpleName = simpleName;
-        }
-
-        public FakeElementKind getKind() {
-            return new FakeElementKind(kind);
-        }
-
-        public String getSimpleName() {
-            return simpleName;
-        }
-    }
-
-    public record FakeElementKind(String name) {
-    }
-
-    public record FakeReturnType(String name) {
-        @Override
-        public String toString() {
-            return name;
-        }
+    private static Name fakeName(String value) {
+        return (Name) Proxy.newProxyInstance(
+            Name.class.getClassLoader(),
+            new Class<?>[] { Name.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "toString" -> value;
+                case "contentEquals" -> value.contentEquals((CharSequence) args[0]);
+                case "length" -> value.length();
+                case "charAt" -> value.charAt((int) args[0]);
+                case "subSequence" -> value.subSequence((int) args[0], (int) args[1]);
+                case "hashCode" -> value.hashCode();
+                case "equals" -> proxy == args[0];
+                default -> null;
+            }
+        );
     }
 
     @Test
@@ -959,9 +1178,9 @@ class ProductMappers:
                 .findFirst()
                 .orElseThrow();
 
-            assertEquals("price", directMapping.members().get("to").asString());
-            assertEquals("#{product.price * 2}", directMapping.members().get("from").asString());
-            assertEquals("$#.00", directMapping.members().get("format").asString());
+            assertEquals("price", directMapping.members().get("to"));
+            assertEquals("#{product.price * 2}", directMapping.members().get("from"));
+            assertEquals("$#.00", directMapping.members().get("format"));
 
             FunctionDef manufacturerDto = productMappers.functions()
                 .stream()
@@ -974,14 +1193,14 @@ class ProductMappers:
                 .findFirst()
                 .orElseThrow();
 
-            org.graalvm.polyglot.Value value = mapper.members().get("value");
-            assertTrue(value.hasArrayElements());
-            Object nested = value.getArrayElement(0).asHostObject();
+            Object value = mapper.members().get("value");
+            assertInstanceOf(List.class, value);
+            Object nested = ((List<?>) value).getFirst();
             assertInstanceOf(DecoratorDef.class, nested);
             DecoratorDef nestedMapping = (DecoratorDef) nested;
             assertEquals("io.micronaut.context.annotation.Mapper$Mapping", nestedMapping.annotationName());
-            assertEquals("product.manufacturer", nestedMapping.members().get("from").asString());
-            assertEquals("distributor", nestedMapping.members().get("to").asString());
+            assertEquals("product.manufacturer", nestedMapping.members().get("from"));
+            assertEquals("distributor", nestedMapping.members().get("to"));
         }
     }
 
@@ -1052,35 +1271,35 @@ class ProductMappers:
                 .filter(attr -> "simple_attr".equals(attr.name()))
                 .findFirst();
             assertTrue(simpleAttr.isPresent(), "simple_attr should be parsed");
-            assertEquals(42, simpleAttr.get().value().asInt(), "simple_attr should have value 42");
+            assertEquals(42, simpleAttr.get().value(), "simple_attr should have value 42");
             assertNull(simpleAttr.get().annotation(), "simple_attr should have no annotation");
 
             var nameAttr = testClass.attributes().stream()
                 .filter(attr -> "name".equals(attr.name()))
                 .findFirst();
             assertTrue(nameAttr.isPresent(), "name attribute should be parsed");
-            assertEquals("test", nameAttr.get().value().asString(), "name should have value 'test'");
+            assertEquals("test", nameAttr.get().value(), "name should have value 'test'");
 
             var annotatedAttr = testClass.attributes().stream()
                 .filter(attr -> "annotated_attr".equals(attr.name()))
                 .findFirst();
             assertTrue(annotatedAttr.isPresent(), "annotated_attr should be parsed");
             assertEquals("int", annotatedAttr.get().annotation(), "annotated_attr should have int annotation");
-            assertEquals(100, annotatedAttr.get().value().asInt(), "annotated_attr should have value 100");
+            assertEquals(100, annotatedAttr.get().value(), "annotated_attr should have value 100");
 
             var finalAttr = testClass.attributes().stream()
                 .filter(attr -> "final_attr".equals(attr.name()))
                 .findFirst();
             assertTrue(finalAttr.isPresent(), "final_attr should be parsed");
             assertTrue(finalAttr.get().annotation().contains("Final"), "final_attr should have Final annotation");
-            assertEquals(200, finalAttr.get().value().asInt(), "final_attr should have value 200");
+            assertEquals(200, finalAttr.get().value(), "final_attr should have value 200");
 
             var complexAttr = testClass.attributes().stream()
                 .filter(attr -> "complex_attr".equals(attr.name()))
                 .findFirst();
             assertTrue(complexAttr.isPresent(), "complex_attr should be parsed");
             assertTrue(complexAttr.get().annotation().contains("Annotated"), "complex_attr should have Annotated annotation");
-            assertEquals("value", complexAttr.get().value().asString(), "complex_attr should have value 'value'");
+            assertEquals("value", complexAttr.get().value(), "complex_attr should have value 'value'");
 
             // Should still parse the regular method (properties are ignored)
             assertEquals(1, testClass.functions().size());
@@ -1468,6 +1687,45 @@ class ProductMappers:
     }
 
     @Test
+    void aModuleNamedInDecomposedFormClashesWithItsComposedClassName() {
+        // a macOS file name is often NFD ("e" + combining acute); Python and the parser report the class NFKC
+        String decomposed = "éclair";
+        assertEquals("Éclair", ScriptDef.toJavaClassName(decomposed));
+        assertEquals("ÉclairModule", ScriptDef.toJavaClassName(decomposed, Set.of("Éclair")));
+    }
+
+    @Test
+    void scriptsOfFileBackedSourcesAreKeyedByScriptName(@TempDir Path tempDir) throws IOException {
+        Path appPackage = tempDir.resolve("app");
+        Files.createDirectories(appPackage);
+        Path otherRoutes = appPackage.resolve("other_routes.py");
+        Path widget = appPackage.resolve("widget.py");
+        Files.writeString(otherRoutes, """
+            LIMIT: int = 10
+            """);
+        Files.writeString(widget, """
+            class Widget:
+                pass
+
+            LIMIT: int = 20
+            """);
+
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        List<Source> sources = List.of(
+            Source.newBuilder("python", otherRoutes.toFile()).build(),
+            Source.newBuilder("python", widget.toFile()).build()
+        );
+
+        try (PythonEnvironment environment = pythonProcessor.parse(sources, List.of(tempDir.toString()), null)) {
+            // the keys stay the script names; the Java names are only used to detect duplicate generated types
+            assertEquals(Set.of("app.other_routes.py", "app.widget.py"), environment.scripts().keySet());
+            assertEquals("OtherRoutes", environment.scripts().get("app.other_routes.py").javaSimpleName());
+            assertEquals("WidgetModule", environment.scripts().get("app.widget.py").javaSimpleName());
+            assertEquals("app.WidgetModule", environment.scripts().get("app.widget.py").qualifiedName());
+        }
+    }
+
+    @Test
     void testDottedSourcePackageImportsResolveBeforeMicronautJavaNormalization(@TempDir Path tempDir) throws IOException {
         Path namedPackage = tempDir.resolve("micronaut/docs/inject/qualifiers/named");
         Path anyPackage = tempDir.resolve("micronaut/docs/inject/qualifiers/any");
@@ -1571,7 +1829,7 @@ class ProductMappers:
                 .filter(decorator -> "example.Marker".equals(decorator.annotationName()))
                 .findFirst()
                 .orElseThrow();
-            assertEquals("resolved-local", marker.members().get("value").asString());
+            assertEquals("resolved-local", marker.members().get("value"));
         }
     }
 
@@ -1618,7 +1876,7 @@ class ProductMappers:
                 .filter(decorator -> "example.Marker".equals(decorator.annotationName()))
                 .findFirst()
                 .orElseThrow();
-            assertEquals("resolved-import", marker.members().get("value").asString());
+            assertEquals("resolved-import", marker.members().get("value"));
         }
     }
 
@@ -2005,7 +2263,7 @@ class ProductMappers:
                 assertTrue(weightAttr.isPresent(), "weight attribute should be parsed");
                 assertEquals("Annotated[float, Gt(0)]", weightAttr.get().annotation(), "weight should have full annotation string");
                 assertEquals("float", weightAttr.get().typeName().name(), "weight should have full annotation as typeName for now");
-                assertEquals(1.5, weightAttr.get().value().asDouble(), 0.01, "weight should have value 1.5");
+                assertEquals(1.5, (Double) weightAttr.get().value(), 0.01, "weight should have value 1.5");
 
                 // Check that weight has Gt decorator
                 List<DecoratorDef> weightDecorators = weightAttr.get().decorators();
@@ -2015,8 +2273,7 @@ class ProductMappers:
                 assertEquals("Gt", gtDecorator.annotationName(), "annotation name should be Gt");
                 assertTrue(gtDecorator.members().containsKey("value"), "Gt should have value member");
                 var gtMemberValue = gtDecorator.members().get("value");
-                assertTrue(gtMemberValue instanceof org.graalvm.polyglot.Value, "Gt value should be a GraalVM Value");
-                assertEquals(0, gtMemberValue.asInt(), "Gt value should be 0");
+                assertEquals(0, gtMemberValue, "Gt value should be 0");
 
                 // Check count attribute - should have extracted int type and Min/Max decorators
                 var countAttr = fruitClass.attributes().stream()
@@ -2025,7 +2282,7 @@ class ProductMappers:
                 assertTrue(countAttr.isPresent(), "count attribute should be parsed");
                 assertEquals("Annotated[int, Min(1), Max(100)]", countAttr.get().annotation(), "count should have full annotation string");
                 assertEquals("int", countAttr.get().typeName().name(), "count should have full annotation as typeName for now");
-                assertEquals(10, countAttr.get().value().asInt(), "count should have value 10");
+                assertEquals(10, countAttr.get().value(), "count should have value 10");
 
                 // Check that count has Min and Max decorators
                 List<DecoratorDef> countDecorators = countAttr.get().decorators();
@@ -2036,13 +2293,13 @@ class ProductMappers:
                     .filter(d -> "Min".equals(d.name()))
                     .findFirst();
                 assertTrue(minDecorator.isPresent(), "count should have Min decorator");
-                assertEquals(1, minDecorator.get().members().get("value").asInt(), "Min value should be 1");
+                assertEquals(1, minDecorator.get().members().get("value"), "Min value should be 1");
 
                 var maxDecorator = countDecorators.stream()
                     .filter(d -> "Max".equals(d.name()))
                     .findFirst();
                 assertTrue(maxDecorator.isPresent(), "count should have Max decorator");
-                assertEquals(100, maxDecorator.get().members().get("value").asInt(), "Max value should be 100");
+                assertEquals(100, maxDecorator.get().members().get("value"), "Max value should be 100");
 
                 // Test that PythonFieldElement creates correct annotation metadata
                 ClassElement fruitElement = processingEnvironment.classes().get("Fruit");
@@ -2097,7 +2354,7 @@ class ProductMappers:
                 assertTrue(validatedNameAttr.isPresent(), "validated_name attribute should be parsed");
                 assertEquals("Annotated[str, NotBlank]", validatedNameAttr.get().annotation(), "validated_name should have full annotation string");
                 assertEquals("str", validatedNameAttr.get().typeName().name(), "validated_name should have full annotation as typeName");
-                assertEquals("apple", validatedNameAttr.get().value().asString(), "validated_name should have value 'apple'");
+                assertEquals("apple", validatedNameAttr.get().value(), "validated_name should have value 'apple'");
 
                 // Check that validated_name has NotBlank decorator
                 List<DecoratorDef> validatedNameDecorators = validatedNameAttr.get().decorators();
@@ -2188,8 +2445,7 @@ class ProductMappers:
                 assertEquals("Gt", gtDecorator.annotationName(), "annotation name should be Gt");
                 assertTrue(gtDecorator.members().containsKey("value"), "Gt should have value member");
                 var gtMemberValue = gtDecorator.members().get("value");
-                assertTrue(gtMemberValue instanceof org.graalvm.polyglot.Value, "Gt value should be a GraalVM Value");
-                assertEquals(0, ((org.graalvm.polyglot.Value) gtMemberValue).asInt(), "Gt value should be 0");
+                assertEquals(0, gtMemberValue, "Gt value should be 0");
 
                 // Check count argument - should have extracted int type and Min/Max decorators
                 ArgumentDef countArg = args.arguments().get(2);
@@ -2207,13 +2463,13 @@ class ProductMappers:
                     .filter(d -> "Min".equals(d.name()))
                     .findFirst();
                 assertTrue(minDecorator.isPresent(), "count should have Min decorator");
-                assertEquals(1, minDecorator.get().members().get("value").asInt(), "Min value should be 1");
+                assertEquals(1, minDecorator.get().members().get("value"), "Min value should be 1");
 
                 var maxDecorator = countDecorators.stream()
                     .filter(d -> "Max".equals(d.name()))
                     .findFirst();
                 assertTrue(maxDecorator.isPresent(), "count should have Max decorator");
-                assertEquals(100, maxDecorator.get().members().get("value").asInt(), "Max value should be 100");
+                assertEquals(100, maxDecorator.get().members().get("value"), "Max value should be 100");
 
                 // Test that PythonParameterElement creates correct annotation metadata
                 ClassElement fruitServiceElement = processingEnvironment.classes().get("FruitService");
@@ -2265,6 +2521,418 @@ class ProductMappers:
                 assertTrue(countMaxValue.isPresent(), "Max annotation should have value");
                 assertEquals(100, countMaxValue.getAsInt(), "Max annotation should have value 100");
             }
+        }
+    }
+
+    @Test
+    void testDataclassClassVarsAreStaticAndNotConstructorArguments() {
+        for (String annotation : List.of("ClassVar[str]", "Shared[str]", "typing.ClassVar[str]", "t.ClassVar[str]",
+            "'ClassVar[str]'", "ClassVar")) {
+            try (PythonEnvironment environment = new PythonAstParser().parse("""
+                from dataclasses import dataclass
+                from typing import ClassVar, ClassVar as Shared
+                import typing
+                import typing as t
+
+                @dataclass
+                class Contact:
+                    name: str
+                    kind: %s = "service"
+                    VERSION: int = 1
+                """.formatted(annotation))) {
+                var contact = environment.classes().get("Contact");
+                var kind = contact.attributes().get(1);
+                assertTrue(kind.isStatic(), annotation);
+                assertEquals(annotation.equals("ClassVar") ? "object" : "str", kind.typeName().name());
+                assertEquals("service", kind.value());
+                assertFalse(contact.attributes().get(2).isStatic(), "capitalization is not a static-field marker");
+                assertEquals(List.of("name", "VERSION"), contact.constructor().arguments().arguments().stream()
+                    .map(ArgumentDef::name).toList(), annotation);
+
+                try (PythonProcessingEnvironment processingEnvironment = new PythonProcessingEnvironment(environment)) {
+                    ClassElement element = processingEnvironment.classes().get("Contact");
+                    assertEquals(List.of("kind"), element.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyStatic())
+                        .stream().map(FieldElement::getName).toList(), annotation);
+                    assertEquals(List.of("name", "VERSION"), element.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance())
+                        .stream().map(FieldElement::getName).toList(), annotation);
+                    assertEquals(List.of("name", "VERSION"), element.getBeanProperties().stream()
+                        .map(PropertyElement::getName).toList(), annotation);
+                    assertEquals(List.of("name", "kind", "VERSION"), element.getBeanProperties(
+                        PropertyElementQuery.of(element).allowStaticProperties(true)).stream()
+                        .map(PropertyElement::getName).toList(), annotation);
+                    assertEquals(annotation.equals("ClassVar") ? "java.lang.Object" : "java.lang.String",
+                        element.findField("kind").orElseThrow().getType().getName(), annotation);
+                }
+            }
+        }
+    }
+
+    @Test
+    void testDataclassClassVarDetectionRequiresTheTopLevelTypingType() {
+        try (PythonEnvironment environment = new PythonAstParser().parse("""
+            from dataclasses import dataclass
+            from typing import Annotated, ClassVar as TypingClassVar
+            from other_package import ClassVar as Foreign
+
+            class ClassVar:
+                pass
+
+            Wrapped = Annotated[TypingClassVar[str], "not a class variable"]
+
+            @dataclass
+            class Contact:
+                local: ClassVar = None
+                foreign: Foreign[str] = "foreign"
+                nested: list[TypingClassVar[str]] = None
+                wrapped: Wrapped = "wrapped"
+                VERSION: int = 1
+            """)) {
+            var contact = environment.classes().get("Contact");
+            assertTrue(contact.attributes().stream().noneMatch(attribute -> attribute.isStatic()));
+            assertEquals(List.of("local", "foreign", "nested", "wrapped", "VERSION"),
+                contact.constructor().arguments().arguments().stream().map(ArgumentDef::name).toList());
+        }
+    }
+
+    @Test
+    void testDataclassClassVarsStayStaticAcrossInheritedOverrides() {
+        try (PythonEnvironment environment = new PythonAstParser().parse("""
+            from dataclasses import dataclass
+            from typing import ClassVar
+
+            @dataclass
+            class Base:
+                name: str
+                kind: ClassVar[str] = "shared"
+
+            @dataclass
+            class Child(Base):
+                kind = "changed"
+
+            class Mid(Base):
+                kind: str = "annotated change"
+
+            @dataclass
+            class Leaf(Mid):
+                pass
+            """)) {
+            try (PythonProcessingEnvironment processingEnvironment = new PythonProcessingEnvironment(environment)) {
+                ClassElement child = processingEnvironment.classes().get("Child");
+                FieldElement kind = child.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared()).stream()
+                    .filter(field -> field.getName().equals("kind")).findFirst().orElseThrow();
+                assertTrue(kind.isStatic());
+                assertTrue(kind.getModifiers().contains(io.micronaut.inject.ast.ElementModifier.STATIC));
+                assertEquals("changed", kind.getConstantValue());
+                assertEquals(List.of("name"), java.util.Arrays.stream(child.getPrimaryConstructor().orElseThrow().getParameters())
+                    .map(ParameterElement::getName).toList());
+                assertEquals(List.of("name"), child.getBeanProperties().stream().map(PropertyElement::getName).toList());
+                assertEquals(List.of("kind"), child.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyStatic().onlyDeclared()).stream()
+                    .map(FieldElement::getName).toList());
+                assertEquals(List.of("name"), child.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance()).stream()
+                    .map(FieldElement::getName).toList());
+                ClassElement mid = processingEnvironment.classes().get("Mid");
+                assertTrue(mid.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared()).getFirst().isStatic());
+                assertEquals(List.of("name"), processingEnvironment.classes().get("Leaf").getBeanProperties().stream()
+                    .map(PropertyElement::getName).toList());
+            }
+        }
+    }
+
+    @Test
+    void testDataclassAnnotatedDataInfersMappedEntity() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            from dataclasses import dataclass
+            from typing import Annotated
+            from micronaut.data.annotation import Id, GeneratedValue
+
+            @dataclass
+            class Fruit:
+                name: str
+                id: Annotated[int | None, Id, GeneratedValue] = None
+            """)) {
+            var fruit = environment.classes().get("Fruit");
+            var id = fruit.attributes().get(1);
+            assertTrue(id.decorators().stream().anyMatch(d -> d.annotationName().equals("jakarta.annotation.Nullable")));
+            assertEquals(List.of("io.micronaut.data.annotation.Id", "io.micronaut.data.annotation.GeneratedValue"),
+                id.decorators().stream().map(DecoratorDef::annotationName)
+                    .filter(name -> name.startsWith("io.micronaut.data.annotation.")).toList());
+            assertTrue(id.hasDefaultValue(), "explicit None remains a default");
+            assertNull(id.value());
+            assertTrue(fruit.decorators().stream().anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.MappedEntity")));
+            assertFalse(fruit.decorators().stream().anyMatch(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")),
+                "MappedEntity supplies Data-specific introspection indexes");
+        }
+    }
+
+    @Test
+    void testDataclassAnnotatedDataIdentityDefaultsAndDtoControls() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            import dataclasses as dc
+            from dataclasses import dataclass as data, field as f
+            from typing import Annotated
+            from other_package import dataclass as foreign_data
+            from micronaut.data.annotation import Id, GeneratedValue, MappedEntity
+            from micronaut.core.annotation import Introspected
+            from jakarta.validation.constraints import Min
+
+            STRATEGY = "SEQUENCE"
+
+            @dc.dataclass
+            class Entity:
+                id: Annotated[int, Id, Min(0)] = dc.field(metadata={"help": object()})
+                label: str = f(default="ready")
+                tags: list[str] = f(default_factory=list)
+
+            @MappedEntity("configured")
+            @Introspected(excludes=["secret"])
+            @data
+            class Configured:
+                id: Annotated[int | None, Id, GeneratedValue(value=STRATEGY,
+                    definition="CREATE SEQUENCE fruit_seq", ref="fruit_seq")] = f(default=None)
+                secret: str = "hidden"
+
+            @data
+            class Plain:
+                id: int
+
+            @data
+            class Validated:
+                id: Annotated[int, Min(0)]
+
+            @data
+            class Metadata:
+                id: int = f(metadata={"data": {"id": True, "generated_value": True}, "third_party": object()})
+
+            @foreign_data
+            class ForeignClass:
+                id: Annotated[int, Id]
+
+            class NotDataclass:
+                id: Annotated[int, Id]
+
+            @data
+            class Outer:
+                id: int
+
+                @dc.dataclass
+                class Nested:
+                    id: Annotated[int, Id]
+            """)) {
+            var entity = environment.classes().get("Entity");
+            assertTrue(entity.decorators().stream().anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.MappedEntity")));
+            var id = entity.attributes().getFirst();
+            assertFalse(id.hasDefaultValue());
+            assertTrue(id.decorators().stream().anyMatch(d -> d.annotationName().equals("jakarta.validation.constraints.Min")));
+            assertTrue(id.decorators().stream().anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.Id")));
+            assertEquals("ready", entity.attributes().get(1).value());
+            assertEquals("list", entity.attributes().get(2).defaultFactoryName());
+            var configured = environment.classes().get("Configured");
+            assertEquals(1, configured.decorators().stream().filter(d -> d.annotationName().equals("io.micronaut.data.annotation.MappedEntity")).count());
+            assertEquals(List.of("secret"), configured.decorators().stream()
+                .filter(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")).findFirst().orElseThrow().members().get("excludes"));
+            var generation = configured.attributes().getFirst().decorators().stream()
+                .filter(d -> d.annotationName().equals("io.micronaut.data.annotation.GeneratedValue")).findFirst().orElseThrow();
+            assertEquals("SEQUENCE", generation.members().get("value"));
+            assertEquals("fruit_seq", generation.members().get("ref"));
+            assertEquals("CREATE SEQUENCE fruit_seq", generation.members().get("definition"));
+            for (String name : List.of("Plain", "Validated", "Metadata", "ForeignClass", "NotDataclass", "Outer")) {
+                assertFalse(environment.classes().get(name).decorators().stream()
+                    .anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.MappedEntity")), name);
+            }
+            assertTrue(environment.classes().get("Metadata").attributes().getFirst().decorators().isEmpty(),
+                "dataclass field metadata does not declare Data annotations");
+            assertTrue(environment.classes().get("Outer").nestedClasses().getFirst().decorators().stream()
+                .anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.MappedEntity")));
+        }
+    }
+
+    @Test
+    void testDataclassAnnotatedDataAliases() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            from dataclasses import dataclass
+            from typing import Annotated
+            from micronaut.data.annotation import Id as Identity, GeneratedValue
+            import micronaut.data.annotation as data
+
+            @dataclass
+            class Called:
+                id: Annotated[int, Identity()]
+
+            @dataclass
+            class Module:
+                id: Annotated[int, data.Id]
+
+            @dataclass
+            class ModuleCalled:
+                id: Annotated[int, data.Id()]
+
+            @dataclass
+            class GeneratedOnly:
+                value: Annotated[int, GeneratedValue]
+
+            """)) {
+            for (String name : List.of("Called", "Module", "ModuleCalled", "GeneratedOnly")) {
+                assertTrue(environment.classes().get(name).decorators().stream()
+                    .anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.MappedEntity")), name);
+            }
+            var generated = environment.classes().get("GeneratedOnly").attributes().getFirst();
+            assertFalse(generated.decorators().stream().anyMatch(d -> d.annotationName().equals("io.micronaut.data.annotation.Id")),
+                "GeneratedValue does not imply Id");
+        }
+    }
+
+    @Test
+    void testDataclassFieldMetadataIsNotAValidationDsl() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            from dataclasses import dataclass, field
+
+            @dataclass
+            class Contact:
+                name: str = field(metadata={"validation": {"not_blank": True}})
+                label: str = field(default="ready", metadata={"validation": {"not_blanc": True}})
+            """)) {
+            var contact = environment.classes().get("Contact");
+            assertTrue(contact.attributes().stream().allMatch(a -> a.decorators().isEmpty()),
+                "field metadata is available to other Python libraries, not interpreted as constraints");
+            assertFalse(contact.attributes().getFirst().hasDefaultValue());
+            assertEquals("ready", contact.attributes().get(1).value());
+            assertTrue(contact.decorators().stream().anyMatch(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")));
+        }
+    }
+
+    @Test
+    void testDataclassAnnotatedValidation() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            from dataclasses import dataclass, field
+            from typing import Annotated
+            from jakarta.validation.constraints import NotBlank
+
+            @dataclass
+            class Contact:
+                name: Annotated[str, NotBlank] = field(metadata={"help": "Contact name"})
+            """)) {
+            ClassDef contact = environment.classes().get("Contact");
+            var field = contact.attributes().getFirst();
+            assertEquals(List.of("jakarta.validation.constraints.NotBlank"),
+                field.decorators().stream().map(DecoratorDef::annotationName).toList());
+            assertFalse(field.hasDefaultValue(), "metadata-only field() is required");
+            assertFalse(contact.constructor().arguments().arguments().getFirst().hasDefaultValue());
+        }
+    }
+
+    @Test
+    void testDataclassFieldDefaultsAndImportIdentity() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            import dataclasses as dc
+            from dataclasses import dataclass as data, field as f
+            from other_package import field as other_field, dataclass as other_dataclass
+            from micronaut.core.annotation import Introspected as Inspect
+            from typing import Annotated
+            from jakarta.validation.constraints import NotBlank, Size, NotEmpty
+
+            SHARED_OPTIONS = {"default": "shared"}
+
+            @dc.dataclass
+            class Contact:
+                name: Annotated[str, NotBlank] = dc.field(metadata={"help": object()})
+                optional: str | None = f(default=None)
+                label: Annotated[str, Size(min=1)] = f(default="ready")
+                tags: Annotated[list[str], NotEmpty] = f(default_factory=list)
+                foreign: str = other_field(metadata={"help": "Other library"})
+
+            @data
+            class ThirdParty:
+                first: str = f(metadata=OTHER_LIBRARY_METADATA)
+                second: str = f(metadata={**OTHER_LIBRARY_METADATA})
+                third: str = f(**options)
+                fourth: str = f(**{"metadata": {"help": "Required"}})
+                fifth: str = f(**SHARED_OPTIONS)
+                sixth: str | None = f(**{"default": None})
+                seventh: str = f(**{**{"default": "nested"}})
+
+            @Inspect(excludes=["secret"])
+            @data(frozen=True)
+            class Configured:
+                secret: str
+
+            @other_dataclass
+            class Foreign:
+                name: str = f(metadata={"help": "Foreign dataclass"})
+
+            class Plain:
+                name: str = f(metadata={"help": "Plain class"})
+            """)) {
+            var contact = environment.classes().get("Contact");
+            var fields = contact.attributes();
+            assertEquals(List.of(false, true, true, true, true), fields.stream().map(a -> a.hasDefaultValue()).toList());
+            assertNull(fields.get(1).value());
+            assertEquals("ready", fields.get(2).value());
+            assertEquals("list", fields.get(3).defaultFactoryName());
+            assertTrue(fields.get(4).decorators().isEmpty(), "other libraries' field helpers do not carry Jakarta constraints");
+            assertEquals(List.of(false, true, true, true, true), contact.constructor().arguments().arguments().stream().map(a -> a.hasDefaultValue()).toList());
+            assertEquals(1, contact.decorators().stream().filter(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")).count());
+            var configured = environment.classes().get("Configured");
+            assertTrue(configured.frozenDataclass());
+            assertEquals("dataclass", configured.decorators().stream().filter(d -> d.annotationName().equals("dataclasses.dataclass")).findFirst().orElseThrow().name());
+            assertEquals(1, configured.decorators().stream().filter(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")).count());
+            assertEquals(List.of("secret"), configured.decorators().stream().filter(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")).findFirst().orElseThrow().members().get("excludes"));
+            var thirdPartyFields = environment.classes().get("ThirdParty").attributes();
+            assertTrue(thirdPartyFields.stream().noneMatch(a -> a.decorators().stream()
+                .anyMatch(d -> d.annotationName().startsWith("jakarta.validation."))));
+            assertEquals(List.of(false, false, true, false, true, true, true),
+                thirdPartyFields.stream().map(a -> a.hasDefaultValue()).toList());
+            assertFalse(thirdPartyFields.get(3).hasDefaultValue());
+            assertEquals("shared", thirdPartyFields.get(4).value());
+            assertNull(thirdPartyFields.get(5).value());
+            assertEquals("nested", thirdPartyFields.get(6).value());
+            for (String name : List.of("Foreign", "Plain")) {
+                var ordinary = environment.classes().get(name);
+                assertTrue(ordinary.decorators().stream().noneMatch(d -> d.annotationName().equals("io.micronaut.core.annotation.Introspected")));
+                assertTrue(ordinary.attributes().getFirst().decorators().isEmpty());
+                assertNull(ordinary.constructor());
+            }
+        }
+    }
+
+    @Test
+    void testDataclassAnnotatedStandardConstraintCatalog() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        try (PythonEnvironment environment = pythonProcessor.parse("""
+            from dataclasses import dataclass
+            from typing import Annotated
+            from jakarta.validation import Valid
+            from jakarta.validation.constraints import (
+                NotBlank, NotNull, Null, NotEmpty, Size, Min, Max, DecimalMin, DecimalMax,
+                Positive, PositiveOrZero, Negative, NegativeOrZero, Digits, Pattern, Email,
+                AssertTrue, AssertFalse, Past, PastOrPresent, Future, FutureOrPresent,
+            )
+
+            @dataclass
+            class AllConstraints:
+                value: Annotated[str,
+                    NotBlank(message="required"), NotNull, Null, NotEmpty,
+                    Size(min=1, max=20), Min(0), Max(9),
+                    DecimalMin("0.001"), DecimalMax("9.99", inclusive=False),
+                    Positive, PositiveOrZero, Negative, NegativeOrZero,
+                    Digits(integer=2, fraction=3),
+                    Pattern(regexp="[a-z]+", flags=[Pattern.Flag.CASE_INSENSITIVE]),
+                    Email(regexp=".*example.com"), AssertTrue, AssertFalse,
+                    Past, PastOrPresent, Future, FutureOrPresent, Valid]
+            """)) {
+            var decorators = environment.classes().get("AllConstraints").attributes().getFirst().decorators();
+            assertEquals(23, decorators.size());
+            assertEquals(23, decorators.stream().map(DecoratorDef::annotationName).distinct().count());
+            assertTrue(decorators.stream().allMatch(d -> d.annotationName().startsWith("jakarta.validation.")));
+            assertEquals(0, decorators.stream().filter(d -> d.name().equals("Min")).findFirst().orElseThrow().members().get("value"));
+            assertEquals("0.001", decorators.stream().filter(d -> d.name().equals("DecimalMin")).findFirst().orElseThrow().members().get("value"));
+            assertEquals(List.of("jakarta.validation.constraints.Pattern.Flag.CASE_INSENSITIVE"), decorators.stream().filter(d -> d.name().equals("Pattern")).findFirst().orElseThrow().members().get("flags"));
+            assertNull(decorators.stream().filter(d -> d.name().equals("Valid")).findFirst().orElseThrow().repeatedName());
         }
     }
 
@@ -2640,5 +3308,251 @@ class ProductMappers:
         List<PropertyElement> noStaticProperties = pythonClass.getBeanProperties(noStaticQuery);
         // All our test properties are non-static, so size should remain the same
         assertEquals(allProperties.size(), noStaticProperties.size(), "Should include all non-static properties");
+    }
+    /**
+     * The run time strips a leading "io." from every Java package
+     * (context-python/.../micronaut_java_imports.py), so io.swagger.v3.oas.annotations is imported from
+     * Python as swagger.v3.oas.annotations. The compiler restored the prefix only for micronaut.*, which
+     * left every other io. library unresolvable -- and unresolvable annotations are dropped silently.
+     *
+     * <p>The stand-in here is io.example.oas.SampleJavaType; the visitor context below deliberately
+     * resolves only the io.-prefixed spelling, which is the situation a real compile classpath presents.
+     */
+    @Test
+    void testImportOfAnIoPackageOtherThanMicronautResolvesToTheIoPrefixedName() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        VisitorContext visitorContext = ioPrefixedVisitorContext();
+
+        PythonAstParser.TransformResult transformResult = pythonProcessor.transform(visitorContext, """
+            from example.oas import SampleJavaType
+
+            class Demo:
+                def index(self, sample: SampleJavaType | None = None) -> dict:
+                    return {}
+            """);
+
+        assertTrue(
+            transformResult.runtimeCode().contains("SampleJavaType = java.type('io.example.oas.SampleJavaType')"),
+            transformResult.runtimeCode()
+        );
+    }
+
+    /**
+     * The same asymmetry on the package lookup, which backs a wildcard import.
+     */
+    @Test
+    void testWildcardImportOfAnIoPackageOtherThanMicronautResolves() {
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        VisitorContext visitorContext = ioPrefixedVisitorContext();
+
+        PythonAstParser.TransformResult transformResult = pythonProcessor.transform(visitorContext, """
+            from example.oas import *
+
+            class Demo:
+                def index(self, sample: SampleJavaType | None = None) -> dict:
+                    return {}
+            """);
+
+        assertTrue(
+            transformResult.runtimeCode().contains("java.type('io.example.oas.SampleJavaType')"),
+            transformResult.runtimeCode()
+        );
+    }
+
+    /**
+     * A visitor context that knows io.example.oas.SampleJavaType and nothing else -- in particular it
+     * does not answer to the "example.oas" spelling Python uses.
+     */
+
+    @Test
+    void definitionsKeepTheirOriginalPositionsThroughTheTransform(@TempDir Path directory) throws Exception {
+        // the two annotation imports become generated decorator functions hoisted to the top of the
+        // module, which used to shift every line number the processor saw
+        String source = """
+            from typing import Annotated
+
+            from jakarta.inject import Singleton
+            from micronaut.context.annotation import Executable, Parameter
+            from java.util import ArrayList
+
+
+            @Singleton
+            class Greeter:
+                greeting: str = "hello"
+                count = 0; nämé: str = "é"
+
+                def __init__(self, service: Annotated[str, Parameter]):
+                    self.service = service
+
+                @Executable
+                def greet(self, name: str, *rest: str) -> str:
+                    return self.greeting + name
+
+                @property
+                def label(self) -> str:
+                    return "x"
+            """;
+        Path file = Files.writeString(directory.resolve("greeter.py"), source);
+        Source pythonSource = Source.newBuilder("python", file.toFile()).build();
+        VisitorContext visitorContext = visitorContextResolving(Map.of(
+            "jakarta.inject.Singleton", jakarta.inject.Singleton.class,
+            "io.micronaut.context.annotation.Executable", io.micronaut.context.annotation.Executable.class,
+            "io.micronaut.context.annotation.Parameter", io.micronaut.context.annotation.Parameter.class,
+            "java.util.ArrayList", java.util.ArrayList.class
+        ));
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            List<PythonAstParser.TransformResult> transformed = parser.transform(visitorContext, List.of(directory.toString()), pythonSource);
+            assertTrue(transformed.get(0).code().contains("def Singleton("));
+            try (PythonEnvironment environment = parser.parseTransformed(transformed, List.of(directory.toString()), visitorContext)) {
+                ClassDef greeter = environment.classes().get("python.Greeter");
+                assertNotNull(greeter);
+                // the source reports its real path (/private/var rather than /var on macOS)
+                String path = pythonSource.getPath();
+
+                assertEquals(new SourceSpan(path, 9, 1, 22, 19), greeter.span());
+                DecoratorDef singleton = greeter.decorators().get(0);
+                assertEquals("jakarta.inject.Singleton", singleton.annotationName());
+                assertEquals(new SourceSpan(path, 8, 2, 8, 11), singleton.span());
+
+                AttributeDef greeting = greeter.attributes().stream().filter(attribute -> attribute.name().equals("greeting")).findFirst().orElseThrow();
+                assertEquals(new SourceSpan(path, 10, 5, 10, 28), greeting.span());
+                // columns count characters, not the UTF-8 bytes the AST counts
+                AttributeDef accented = greeter.attributes().stream().filter(attribute -> attribute.name().equals("nämé")).findFirst().orElseThrow();
+                assertEquals(new SourceSpan(path, 11, 16, 11, 31), accented.span());
+                AttributeDef service = greeter.attributes().stream().filter(attribute -> attribute.name().equals("service")).findFirst().orElseThrow();
+                assertEquals(new SourceSpan(path, 14, 9, 14, 31), service.span());
+
+                FunctionDef greet = greeter.functions().stream().filter(function -> function.name().equals("greet")).findFirst().orElseThrow();
+                // a function starts at its def line, its decorators are located separately
+                assertEquals(new SourceSpan(path, 17, 5, 18, 36), greet.span());
+                assertEquals(new SourceSpan(path, 16, 6, 16, 16), greet.decorators().get(0).span());
+                assertEquals(new SourceSpan(path, 17, 21, 17, 30), greet.arguments().arguments().get(0).span());
+                // *rest is located at its name, after the star
+                ArgumentDef rest = greet.arguments().arguments().get(1);
+                assertTrue(rest.variadic());
+                assertEquals(new SourceSpan(path, 17, 33, 17, 42), rest.span());
+                assertEquals(new SourceSpan(path, 13, 5, 14, 31), greeter.constructor().span());
+                assertEquals(new SourceSpan(path, 21, 5, 22, 19), greeter.properties().get(0).span());
+                assertEquals(new SourceSpan(path, 21, 5, 22, 19), greeter.properties().get(0).getter().span());
+
+                // the generated decorator functions have no position in the source
+                DecoratorDef generated = environment.decorators().get("jakarta.inject.Singleton");
+                assertNotNull(generated);
+                assertNull(generated.span());
+            }
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void definitionsOfInlineSourcesAreLocatedByName() {
+        try (PythonEnvironment environment = new PythonAstParser().parse("""
+            class Plain:
+                value: int = 1
+            """)) {
+            ClassDef plain = environment.classes().get("Plain");
+            assertEquals(new SourceSpan("Unknown", 1, 1, 2, 19), plain.span());
+        }
+    }
+
+    @Test
+    void definitionsOfCrLfSourcesAreLocatedByLine() {
+        // a module annotation invoked through a name imported from a Java package, in a source with Windows line endings
+        String source = String.join("\r\n",
+            "from micronaut.test.extensions.junit5.annotation import MicronautTest",
+            "",
+            "MicronautTest()",
+            "",
+            "def test_handler(first: str, *rest: str) -> None:",
+            "    pass",
+            "");
+        try (PythonEnvironment environment = new PythonAstParser().parse(source, "example")) {
+            ScriptDef script = environment.scripts().get("example.Unknown");
+            assertNotNull(script);
+            assertEquals(new SourceSpan("Unknown", 1, 1, 7, 1), script.span());
+
+            DecoratorDef micronautTest = script.decorators().getFirst();
+            assertEquals("io.micronaut.test.extensions.junit5.annotation.MicronautTest", micronautTest.annotationName());
+            assertEquals(new SourceSpan("Unknown", 3, 1, 3, 16), micronautTest.span());
+
+            FunctionDef handler = script.functions().getFirst();
+            assertEquals(new SourceSpan("Unknown", 5, 1, 6, 9), handler.span());
+            assertEquals(new SourceSpan("Unknown", 5, 18, 5, 28), handler.arguments().arguments().get(0).span());
+            assertEquals(new SourceSpan("Unknown", 5, 31, 5, 40), handler.arguments().arguments().get(1).span());
+        }
+    }
+
+    private static VisitorContext ioPrefixedVisitorContext() {
+        return (VisitorContext) Proxy.newProxyInstance(
+            VisitorContext.class.getClassLoader(),
+            new Class<?>[] { VisitorContext.class },
+            (proxy, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                    return switch (method.getName()) {
+                        case "toString" -> "testVisitorContext";
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == args[0];
+                        default -> null;
+                    };
+                }
+                if ("getClassElement".equals(method.getName())
+                    && args != null
+                    && args.length >= 1
+                    && "io.example.oas.SampleJavaType".equals(args[0])) {
+                    return Optional.of(ClassElement.of(io.example.oas.SampleJavaType.class));
+                }
+                if ("getClassElements".equals(method.getName())) {
+                    if (args != null && args.length >= 1 && "io.example.oas".equals(args[0])) {
+                        return new ClassElement[] { ClassElement.of(io.example.oas.SampleJavaType.class) };
+                    }
+                    return ClassElement.ZERO_CLASS_ELEMENTS;
+                }
+                if (Optional.class.equals(method.getReturnType())) {
+                    return Optional.empty();
+                }
+                if (method.getReturnType().equals(boolean.class)) {
+                    return false;
+                }
+                if (method.getReturnType().equals(int.class)) {
+                    return 0;
+                }
+                return null;
+            }
+        );
+    }
+
+    private static VisitorContext visitorContextResolving(Map<String, Class<?>> classes) {
+        return (VisitorContext) Proxy.newProxyInstance(
+            VisitorContext.class.getClassLoader(),
+            new Class<?>[] { VisitorContext.class },
+            (proxy, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                    return switch (method.getName()) {
+                        case "toString" -> "testVisitorContext";
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == args[0];
+                        default -> null;
+                    };
+                }
+                if ("getClassElement".equals(method.getName()) && args != null && args.length >= 1 && classes.containsKey((String) args[0])) {
+                    return Optional.of(ClassElement.of(classes.get((String) args[0])));
+                }
+                if ("getClassElements".equals(method.getName())) {
+                    return ClassElement.ZERO_CLASS_ELEMENTS;
+                }
+                if (Optional.class.equals(method.getReturnType())) {
+                    return Optional.empty();
+                }
+                if (method.getReturnType().equals(boolean.class)) {
+                    return false;
+                }
+                if (method.getReturnType().equals(int.class)) {
+                    return 0;
+                }
+                return null;
+            }
+        );
     }
 }

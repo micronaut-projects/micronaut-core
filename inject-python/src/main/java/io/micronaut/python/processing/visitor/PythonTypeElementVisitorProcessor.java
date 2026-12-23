@@ -20,10 +20,12 @@ import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.aop.Around;
 import io.micronaut.aop.InterceptorBinding;
 import io.micronaut.aop.runtime.RuntimeProxy;
+import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Mixin;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.visitor.VisitorUtils;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Generated;
@@ -42,16 +44,25 @@ import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.TypeElementQuery;
+import io.micronaut.inject.validation.RequiresValidation;
 import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder;
 import io.micronaut.inject.writer.ByteCodeWriterUtils;
 import io.micronaut.inject.writer.OriginatingElements;
 import io.micronaut.python.processing.PythonProcessingEnvironment;
+import io.micronaut.python.processing.PythonStubGenerator;
+import io.micronaut.python.processing.element.AbstractPythonClassElement;
+import io.micronaut.python.processing.element.PythonMethodElement;
+import io.micronaut.python.processing.staticcompile.EventLoopSafety;
+import io.micronaut.python.processing.staticcompile.Ir;
+import io.micronaut.python.processing.staticcompile.StaticCompilationPlan;
 import io.micronaut.sourcegen.model.ObjectDef;
 
 import java.io.IOException;
@@ -74,6 +85,12 @@ import java.util.stream.Collectors;
  */
 @Experimental
 public final class PythonTypeElementVisitorProcessor {
+    private static final String ANN_VALIDATED = "io.micronaut.validation.Validated";
+    private static final String ANN_CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
+    private static final String ANN_EVENT_LOOP_SAFE = "io.micronaut.context.python.annotation.EventLoopSafe";
+    private static final String ANN_EVENT_LOOP_SAFE_OWNER = "io.micronaut.context.python.annotation.EventLoopSafeOwner";
+    private static final String ANN_HTTP_METHOD_MAPPING = "io.micronaut.http.annotation.HttpMethodMapping";
+
     private final ClassLoader classLoader;
     private final TypeElementVisitor.VisitorKind visitorKind;
 
@@ -91,8 +108,34 @@ public final class PythonTypeElementVisitorProcessor {
     @Internal
     public PythonTypeElementVisitorProcessor(ClassLoader classLoader,
                                              TypeElementVisitor.VisitorKind visitorKind) {
+        this(classLoader, visitorKind, null);
+    }
+
+    @Internal
+    public PythonTypeElementVisitorProcessor(ClassLoader classLoader,
+                                             TypeElementVisitor.VisitorKind visitorKind,
+                                             @Nullable Collection<? extends TypeElementVisitor<?, ?>> preloadedVisitors) {
         this.classLoader = classLoader;
         this.visitorKind = visitorKind;
+        this.typeElementVisitors = preloadedVisitors;
+    }
+
+    /**
+     * Load enabled core {@link TypeElementVisitor} instances once so aggregating and isolating
+     * passes can reuse the same service-loader lookup.
+     *
+     * @param classLoader The visitor class loader
+     * @return The loaded visitors
+     * @since 5.3.1
+     */
+    @Internal
+    public static Collection<? extends TypeElementVisitor<?, ?>> loadVisitors(ClassLoader classLoader) {
+        HashSet<String> warnings = new HashSet<>();
+        Collection<? extends TypeElementVisitor<?, ?>> visitors = findCoreTypeElementVisitors(classLoader, warnings);
+        for (String visitorWarning : warnings) {
+            System.err.println("WARNING: " + visitorWarning);
+        }
+        return visitors;
     }
 
     /**
@@ -151,13 +194,6 @@ public final class PythonTypeElementVisitorProcessor {
                         boolean applyMixins,
                         boolean writeAssociatedBeans) {
         PythonVisitorContext pythonVisitorContext = environment.visitorContext();
-        for (LoadedVisitor loadedVisitor : loadedVisitors) {
-            try {
-                loadedVisitor.getVisitor().start(pythonVisitorContext);
-            } catch (Throwable e) {
-                failVisitor(pythonVisitorContext, loadedVisitor, "start", e);
-            }
-        }
 
         if (applyMixins) {
             applyMixins(environment, pythonVisitorContext, sourceFilter);
@@ -179,15 +215,87 @@ public final class PythonTypeElementVisitorProcessor {
             }
         }
 
+        // A Python compilation is a single round
         for (LoadedVisitor loadedVisitor : loadedVisitors) {
             try {
-                loadedVisitor.getVisitor().finish(pythonVisitorContext);
+                loadedVisitor.getVisitor().finishRound(pythonVisitorContext);
             } catch (Throwable e) {
-                failVisitor(pythonVisitorContext, loadedVisitor, "finish", e);
+                failVisitor(pythonVisitorContext, loadedVisitor, "finishRound", e);
             }
         }
+        // ... and so its last round
+        for (LoadedVisitor loadedVisitor : loadedVisitors) {
+            try {
+                loadedVisitor.getVisitor().finishCompilation(pythonVisitorContext);
+            } catch (Exception e) {
+                failVisitor(pythonVisitorContext, loadedVisitor, "finishCompilation", e);
+            }
+        }
+
+        // The stubs are written when the stub generator finishes, so it finishes after every other visitor:
+        // the producer methods of the associated beans a visitor registers in visitClass or in its own finish
+        // are bridged into the stubs before they are written
+        LoadedVisitor stubGeneratorVisitor = findStubGeneratorVisitor();
+        for (LoadedVisitor loadedVisitor : loadedVisitors) {
+            if (loadedVisitor != stubGeneratorVisitor) {
+                finishVisitor(loadedVisitor, pythonVisitorContext);
+            }
+        }
+        List<AbstractBeanDefinitionBuilder> associatedBeanBuilders = new ArrayList<>();
         if (writeAssociatedBeans) {
-            writeAssociatedBeanDefinitions(pythonVisitorContext);
+            associatedBeanBuilders.addAll(takeAssociatedBeanBuilders(pythonVisitorContext));
+            if (stubGeneratorVisitor != null) {
+                bridgeProducerMethods((PythonStubGenerator) stubGeneratorVisitor.getVisitor(), associatedBeanBuilders, pythonVisitorContext);
+            }
+        }
+        if (stubGeneratorVisitor != null) {
+            finishVisitor(stubGeneratorVisitor, pythonVisitorContext);
+            // the stubs tell which generated constructors enter Python; the bean definitions are written afterwards
+            markEventLoopSafeMethods(environment, allClasses, (PythonStubGenerator) stubGeneratorVisitor.getVisitor());
+        }
+        if (writeAssociatedBeans) {
+            associatedBeanBuilders.addAll(takeAssociatedBeanBuilders(pythonVisitorContext));
+            writeAssociatedBeanDefinitions(pythonVisitorContext, associatedBeanBuilders);
+        }
+    }
+
+    private void finishVisitor(LoadedVisitor loadedVisitor, PythonVisitorContext pythonVisitorContext) {
+        try {
+            loadedVisitor.getVisitor().finish(pythonVisitorContext);
+        } catch (Throwable e) {
+            failVisitor(pythonVisitorContext, loadedVisitor, "finish", e);
+        }
+    }
+
+    private @Nullable LoadedVisitor findStubGeneratorVisitor() {
+        for (LoadedVisitor loadedVisitor : loadedVisitors) {
+            if (loadedVisitor.getVisitor() instanceof PythonStubGenerator) {
+                return loadedVisitor;
+            }
+        }
+        return null;
+    }
+
+    private static List<AbstractBeanDefinitionBuilder> takeAssociatedBeanBuilders(PythonVisitorContext pythonVisitorContext) {
+        JavaVisitorContext javaVisitorContext = pythonVisitorContext.getJavaVisitorContext();
+        if (javaVisitorContext == null) {
+            return List.of();
+        }
+        return javaVisitorContext.getBeanElementBuilders();
+    }
+
+    /**
+     * A child bean produced with {@code BeanElementBuilder.produceBeans(...)} invokes its producer method on the
+     * bean type, which for a Python class is the generated Java stub. The stub only bridges the Python methods
+     * Micronaut needs to see, so the producer methods of the associated beans are bridged explicitly.
+     */
+    private static void bridgeProducerMethods(PythonStubGenerator stubGenerator, List<AbstractBeanDefinitionBuilder> beanElementBuilders, PythonVisitorContext pythonVisitorContext) {
+        for (AbstractBeanDefinitionBuilder beanElementBuilder : beanElementBuilders) {
+            for (AbstractBeanDefinitionBuilder childBean : beanElementBuilder.getChildBeans()) {
+                if (childBean.getProducingElement() instanceof PythonMethodElement producerMethod) {
+                    stubGenerator.bridgeProducerMethod(producerMethod, pythonVisitorContext);
+                }
+            }
         }
     }
 
@@ -300,8 +408,81 @@ public final class PythonTypeElementVisitorProcessor {
         return true;
     }
 
+    /**
+     * Annotates the methods whose compiled body never enters Python ({@link EventLoopSafety}) with
+     * {@code EventLoopSafe}, which the executor selection of the runtime reads from the metadata of the
+     * method: such a route runs where a Java route runs, on the event loop unless it names an executor.
+     * The class declaring a route among them is annotated with {@code EventLoopSafeOwner}: the runtime
+     * creates its singleton bean at startup, since creating it runs Python.
+     *
+     * @param environment   The processing environment, holding the static compilation plan
+     * @param classes       The classes being processed
+     * @param stubGenerator The stub generator, which knows the generated constructors that enter Python
+     */
+    private static void markEventLoopSafeMethods(PythonProcessingEnvironment environment, List<ClassElement> classes, PythonStubGenerator stubGenerator) {
+        StaticCompilationPlan plan = environment.staticCompilationPlan().get();
+        if (plan == null || plan.bodies().isEmpty()) {
+            return;
+        }
+        Set<String> safe = EventLoopSafety.safeBodies(List.copyOf(plan.bodies().values()), stubGenerator::constructsWithoutPython);
+        for (ClassElement element : classes) {
+            boolean owner = false;
+            for (Ir.CompiledBody body : plan.bodiesOf(element.getName())) {
+                if (!safe.contains(body.key())) {
+                    continue;
+                }
+                List<MethodElement> methods = element.getEnclosedElements(
+                    ElementQuery.ALL_METHODS.onlyDeclared().named(body.methodName())
+                );
+                for (MethodElement method : methods) {
+                    // only the bridge of the compiled signature runs the body: another overload of the name calls Python
+                    if (compiledSignature(method, body) && !method.hasDeclaredAnnotation(ANN_EVENT_LOOP_SAFE)) {
+                        method.annotate(ANN_EVENT_LOOP_SAFE);
+                        owner |= method.hasStereotype(ANN_HTTP_METHOD_MAPPING);
+                    }
+                }
+            }
+            if (owner && !element.hasDeclaredAnnotation(ANN_EVENT_LOOP_SAFE_OWNER)) {
+                element.annotate(ANN_EVENT_LOOP_SAFE_OWNER);
+            }
+        }
+    }
+
+    /**
+     * Whether a method has the signature of a compiled body, whose bridge runs the body (see
+     * {@code PythonStubGenerator.sameLayout}): the same erased parameter types, a return type that is
+     * the body's or {@code Object}, and no type variables of its own.
+     */
+    private static boolean compiledSignature(MethodElement method, Ir.CompiledBody body) {
+        ParameterElement[] parameters = method.getParameters();
+        if (!method.getDeclaredTypeVariables().isEmpty() || parameters.length != body.parameterTypes().size()) {
+            return false;
+        }
+        for (int i = 0; i < parameters.length; i++) {
+            if (!parameters[i].getType().getName().equals(erasedName(body.parameterTypes().get(i)))) {
+                return false;
+            }
+        }
+        String returned = method.getReturnType().getName();
+        return returned.equals(erasedName(body.returnType())) || Object.class.getName().equals(returned);
+    }
+
+    private static String erasedName(String type) {
+        int generic = type.indexOf('<');
+        return generic < 0 ? type : type.substring(0, generic);
+    }
+
     private void annotatePythonAopProxy(ClassElement element) {
-        if (!(element instanceof AbstractPythonClassElement) || !isAopProxy(element)) {
+        if (!(element instanceof AbstractPythonClassElement)) {
+            return;
+        }
+        adviseConstrainedMethods(element);
+        if (!isAopProxy(element)) {
+            return;
+        }
+        if (element.isInterface()) {
+            // An interface has no Python state or behaviour to proxy: Micronaut compiles the
+            // introduction proxy for the generated Java interface as it does for a Java one.
             return;
         }
         if (element.hasStereotype(Around.class)) {
@@ -313,12 +494,42 @@ public final class PythonTypeElementVisitorProcessor {
         );
     }
 
-    private void writeAssociatedBeanDefinitions(PythonVisitorContext pythonVisitorContext) {
-        JavaVisitorContext javaVisitorContext = pythonVisitorContext.getJavaVisitorContext();
-        if (javaVisitorContext == null) {
+    /**
+     * Applies the validation advice a Java bean receives while its definition is written: every method
+     * that declares {@link RequiresValidation} (a constrained parameter or return value) is annotated
+     * with {@code Validated}, which is around advice. A Python bean decides whether it is proxied at
+     * runtime, and which methods its generated stub bridges, before the definition is written, so the
+     * advice has to be applied here for the bean to be proxied the way a Java bean is. Configuration
+     * beans are validated after construction and get no advice; the synthetic accessors of a
+     * constrained attribute keep the advice the bean definition gives them.
+     *
+     * @param element The Python class
+     */
+    private void adviseConstrainedMethods(ClassElement element) {
+        if (element.hasStereotype(ANN_CONFIGURATION_READER) || !isBeanCandidate(element)) {
             return;
         }
-        List<AbstractBeanDefinitionBuilder> beanElementBuilders = javaVisitorContext.getBeanElementBuilders();
+        List<MethodElement> constrainedMethods = element.getEnclosedElements(
+            ElementQuery.ALL_METHODS
+                .onlyInstance()
+                .onlyAccessible()
+                .filter(PythonMethodElement.class::isInstance)
+                .annotated(annotationMetadata -> annotationMetadata.hasDeclaredAnnotation(RequiresValidation.class)
+                    && !annotationMetadata.hasDeclaredAnnotation(ANN_VALIDATED))
+        );
+        for (MethodElement constrainedMethod : constrainedMethods) {
+            constrainedMethod.annotate(ANN_VALIDATED);
+        }
+    }
+
+    private static boolean isBeanCandidate(ClassElement element) {
+        return BeanDefinitionCreatorFactory.isDeclaredBeanInMetadata(element)
+            || element.hasStereotype(Executable.class)
+            || element.hasStereotype(AnnotationUtil.QUALIFIER)
+            || element.hasStereotype(InterceptorBinding.class);
+    }
+
+    private void writeAssociatedBeanDefinitions(PythonVisitorContext pythonVisitorContext, List<AbstractBeanDefinitionBuilder> beanElementBuilders) {
         if (beanElementBuilders.isEmpty()) {
             return;
         }
@@ -437,22 +648,15 @@ public final class PythonTypeElementVisitorProcessor {
     @NonNull
     synchronized Collection<? extends TypeElementVisitor<?, ?>> findTypeElementVisitors() {
         if (typeElementVisitors == null) {
-            HashSet<String> warnings = new HashSet<>();
-            typeElementVisitors = findCoreTypeElementVisitors(warnings);
-            for (String visitorWarning : warnings) {
-                warning(visitorWarning);
-            }
+            typeElementVisitors = loadVisitors(classLoader);
         }
         return typeElementVisitors;
     }
 
-    private void warning(String visitorWarning) {
-        System.err.println("WARNING: " + visitorWarning);
-    }
-
     @SuppressWarnings("rawtypes")
     @NonNull
-    private Collection<? extends TypeElementVisitor<?, ?>> findCoreTypeElementVisitors(@Nullable Set<String> warnings) {
+    private static Collection<? extends TypeElementVisitor<?, ?>> findCoreTypeElementVisitors(ClassLoader classLoader,
+                                                                                                @Nullable Set<String> warnings) {
         List visitors = SoftServiceLoader.load(TypeElementVisitor.class, classLoader)
             .disableFork()
             .collectAll(visitor -> {

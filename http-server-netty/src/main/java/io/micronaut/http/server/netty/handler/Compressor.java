@@ -15,28 +15,23 @@
  */
 package io.micronaut.http.server.netty.handler;
 
+import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.http.server.netty.DefaultHttpCompressionStrategy;
 import io.micronaut.http.server.netty.HttpCompressionStrategy;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.handler.codec.compression.Brotli;
-import io.netty.handler.codec.compression.BrotliEncoder;
-import io.netty.handler.codec.compression.BrotliOptions;
 import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.handler.codec.compression.DeflateOptions;
 import io.netty.handler.codec.compression.GzipOptions;
-import io.netty.handler.codec.compression.SnappyFrameEncoder;
-import io.netty.handler.codec.compression.SnappyOptions;
 import io.netty.handler.codec.compression.StandardCompressionOptions;
-import io.netty.handler.codec.compression.ZlibCodecFactory;
+import io.micronaut.http.netty.compression.NettyZlibCodecFactory;
+import io.micronaut.http.netty.compression.DefaultNettyZlibCodecFactory;
 import io.netty.handler.codec.compression.ZlibWrapper;
-import io.netty.handler.codec.compression.Zstd;
-import io.netty.handler.codec.compression.ZstdEncoder;
-import io.netty.handler.codec.compression.ZstdOptions;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
@@ -44,37 +39,66 @@ import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpVersion;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Iterator;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Supplier;
 
-final class Compressor {
+/**
+ * Response compressor for the HTTP server. It holds no per-connection state, so the server
+ * creates one instance with {@link #create(HttpCompressionStrategy)} and shares it between all
+ * of its connections.
+ *
+ * @since 5.3.0
+ */
+@Internal
+public final class Compressor {
+    private final NettyZlibCodecFactory zlibCodecFactory;
     private final HttpCompressionStrategy strategy;
-    @Nullable
-    private final BrotliOptions brotliOptions;
     private final GzipOptions gzipOptions;
     private final DeflateOptions deflateOptions;
-    @Nullable
-    private final ZstdOptions zstdOptions;
-    private final SnappyOptions snappyOptions;
+    /**
+     * The algorithms with options, i.e. those {@link #determineEncoding(Iterator)} may pick.
+     */
+    private final Set<Algorithm> available;
 
     Compressor(HttpCompressionStrategy strategy) {
+        this(strategy, DefaultNettyZlibCodecFactory.INSTANCE);
+    }
+
+    Compressor(HttpCompressionStrategy strategy, NettyZlibCodecFactory zlibCodecFactory) {
+        this.zlibCodecFactory = zlibCodecFactory;
         assert strategy.isEnabled();
 
         this.strategy = strategy;
         // only use configured compression level for gzip and deflate, other algos have different semantics for the level
-        this.brotliOptions = Brotli.isAvailable() ? StandardCompressionOptions.brotli() : null;
         GzipOptions stdGzip = StandardCompressionOptions.gzip();
         this.gzipOptions = StandardCompressionOptions.gzip(strategy.getCompressionLevel(), stdGzip.windowBits(), stdGzip.memLevel());
         DeflateOptions stdDeflate = StandardCompressionOptions.deflate();
         this.deflateOptions = StandardCompressionOptions.deflate(strategy.getCompressionLevel(), stdDeflate.windowBits(), stdDeflate.memLevel());
-        this.zstdOptions = Zstd.isAvailable()
-            ? StandardCompressionOptions.zstd(strategy.getCompressionLevel(),
-            StandardCompressionOptions.zstd().blockSize(),
-            strategy.getMaxZstdEncodeSize())
-            : null;
-        this.snappyOptions = StandardCompressionOptions.snappy();
+        // snappy, gzip and deflate need no options and are always available
+        EnumSet<Algorithm> algorithms = EnumSet.of(Algorithm.SNAPPY, Algorithm.GZIP, Algorithm.DEFLATE);
+        if (zlibCodecFactory.isBrotliAvailable()) {
+            algorithms.add(Algorithm.BR);
+        }
+        if (zlibCodecFactory.isZstdAvailable()) {
+            algorithms.add(Algorithm.ZSTD);
+        }
+        this.available = Collections.unmodifiableSet(algorithms);
+    }
+
+    /**
+     * Create a compressor for the given strategy. The result holds no per-connection state and
+     * can be shared by all connections of a server.
+     *
+     * @param strategy The compression strategy
+     * @return The compressor, or {@code null} if compression is disabled
+     */
+    @Nullable
+    public static Compressor create(HttpCompressionStrategy strategy) {
+        return create(strategy, DefaultNettyZlibCodecFactory.INSTANCE);
     }
 
     @Nullable
@@ -86,39 +110,126 @@ final class Compressor {
             response.protocolVersion() == HttpVersion.HTTP_1_0) {
             return null;
         }
-        if (strategy instanceof DefaultHttpCompressionStrategy def ? !def.shouldCompress(response, contentLength) : !strategy.shouldCompress(response)) {
-            return null;
-        }
         if (response.headers().contains(HttpHeaderNames.CONTENT_ENCODING)) {
             // already encoded
             return null;
         }
-        List<String> acceptEncoding = new ArrayList<>();
-        for (String s : request.headers().getAll(HttpHeaderNames.ACCEPT_ENCODING)) {
-            acceptEncoding.addAll(Arrays.asList(s.split(",")));
+        if (code == 206 || response.headers().contains(HttpHeaderNames.CONTENT_RANGE)) {
+            // the Content-Range describes the bytes of the representation as it is
+            return null;
         }
-        Algorithm encoding = determineEncoding(acceptEncoding);
+        if (!request.headers().contains(HttpHeaderNames.ACCEPT_ENCODING)) {
+            // without the header there is nothing to iterate
+            return null;
+        }
+        // The default strategy compares the length with its threshold before it looks at any header,
+        // so it goes first: a body below the threshold, as most responses of an API are, is then
+        // turned down without parsing what the request accepts.
+        boolean defaultStrategy = strategy instanceof DefaultHttpCompressionStrategy;
+        if (defaultStrategy && !((DefaultHttpCompressionStrategy) strategy).shouldCompress(response, contentLength)) {
+            return null;
+        }
+        Algorithm encoding = determineEncoding(request.headers().valueStringIterator(HttpHeaderNames.ACCEPT_ENCODING));
         if (encoding == null) {
             return null;
         }
+        // a custom strategy may do more work, so it is asked only once the request accepts a compression we can do
+        if (!defaultStrategy && !strategy.shouldCompress(response)) {
+            return null;
+        }
         response.headers().add(HttpHeaderNames.CONTENT_ENCODING, encoding.contentEncoding);
-        ChannelHandler handler = switch (encoding) {
-            case BR -> makeBrotliEncoder();
-            case ZSTD -> new ZstdEncoder(Objects.requireNonNull(zstdOptions, "ZSTD not available").compressionLevel(), zstdOptions.blockSize(), strategy.getMaxZstdEncodeSize());
-            case SNAPPY -> new SnappyFrameEncoder();
-            case GZIP -> ZlibCodecFactory.newZlibEncoder(ZlibWrapper.GZIP, gzipOptions.compressionLevel(), gzipOptions.windowBits(), gzipOptions.memLevel());
-            case DEFLATE -> ZlibCodecFactory.newZlibEncoder(ZlibWrapper.ZLIB, deflateOptions.compressionLevel(), deflateOptions.windowBits(), deflateOptions.memLevel());
+        String entityTag = response.headers().get(HttpHeaderNames.ETAG);
+        if (entityTag != null && !entityTag.startsWith("W/")) {
+            // a strong entity tag names the bytes as they are: the compressed bytes are only a
+            // semantically equivalent representation, as with the gzip module of nginx
+            response.headers().set(HttpHeaderNames.ETAG, "W/" + entityTag);
+        }
+        Supplier<ChannelHandler> handler = switch (encoding) {
+            case BR -> zlibCodecFactory::newBrotliEncoder;
+            case ZSTD -> () -> zlibCodecFactory.newZstdEncoder(strategy.getCompressionLevel(), strategy.getMaxZstdEncodeSize());
+            case SNAPPY -> zlibCodecFactory::newSnappyFrameEncoder;
+            case GZIP -> () -> zlibCodecFactory.newZlibEncoder(ZlibWrapper.GZIP, gzipOptions.compressionLevel(), gzipOptions.windowBits(), gzipOptions.memLevel());
+            case DEFLATE -> () -> zlibCodecFactory.newZlibEncoder(ZlibWrapper.ZLIB, deflateOptions.compressionLevel(), deflateOptions.windowBits(), deflateOptions.memLevel());
         };
-        return new Session(ctx, handler);
+        OneShot oneShot = switch (encoding) {
+            case BR -> zlibCodecFactory::compressBrotli;
+            case GZIP -> (body, allocator) -> zlibCodecFactory.compressZlib(ZlibWrapper.GZIP, gzipOptions.compressionLevel(), gzipOptions.windowBits(), gzipOptions.memLevel(), body, allocator);
+            case DEFLATE -> (body, allocator) -> zlibCodecFactory.compressZlib(ZlibWrapper.ZLIB, deflateOptions.compressionLevel(), deflateOptions.windowBits(), deflateOptions.memLevel(), body, allocator);
+            default -> null;
+        };
+        return new Session(ctx, handler, oneShot);
     }
 
-    private BrotliEncoder makeBrotliEncoder() {
-        return new BrotliEncoder(Objects.requireNonNull(brotliOptions, "Brotli not available").parameters());
+    /**
+     * Creates a compressor using the given streaming codec factory.
+     *
+     * @param strategy The compression policy
+     * @param zlibCodecFactory The codec factory
+     * @return The compressor, or {@code null} if disabled
+     */
+    @Nullable
+    public static Compressor create(HttpCompressionStrategy strategy, NettyZlibCodecFactory zlibCodecFactory) {
+        return strategy.isEnabled() ? new Compressor(strategy, zlibCodecFactory) : null;
     }
 
+    /**
+     * Pick the response encoding from the {@code Accept-Encoding} header values among the
+     * algorithms this compressor has options for.
+     *
+     * @param acceptEncodingValues The raw header values
+     * @return The algorithm to use, or {@code null} for no compression
+     */
+    @Nullable
+    Algorithm determineEncoding(Iterator<String> acceptEncodingValues) {
+        return determineEncoding(acceptEncodingValues, available);
+    }
+
+    /**
+     * Parse a weight without throwing for malformed input: an exception per malformed entry makes
+     * a long header expensive to examine.
+     *
+     * @param header The header
+     * @param start  The start of the weight, inclusive
+     * @param end    The end of the weight, exclusive
+     * @return The weight, or {@code 0} (ignore the encoding) if it is malformed
+     */
+    private static float parseWeight(String header, int start, int end) {
+        while (start < end && Character.isWhitespace(header.charAt(start))) {
+            start++;
+        }
+        while (end > start && Character.isWhitespace(header.charAt(end - 1))) {
+            end--;
+        }
+        boolean digits = false;
+        boolean dot = false;
+        for (int i = start; i < end; i++) {
+            char c = header.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digits = true;
+            } else if (c == '.' && !dot) {
+                dot = true;
+            } else {
+                return 0.0f;
+            }
+        }
+        if (!digits) {
+            return 0.0f;
+        }
+        return Float.parseFloat(header.substring(start, end));
+    }
+
+    /**
+     * Pick the response encoding from the {@code Accept-Encoding} header values. Each value is
+     * a comma-separated list of {@code encoding[;q=weight]} entries; the entries are examined in
+     * place, without splitting the header into strings.
+     *
+     * @param acceptEncodingValues The raw header values
+     * @param available            The algorithms that may be chosen
+     * @return The algorithm to use, or {@code null} for no compression
+     */
     @SuppressWarnings("FloatingPointEquality")
     @Nullable
-    private Algorithm determineEncoding(List<String> acceptEncoding) {
+    static Algorithm determineEncoding(Iterator<String> acceptEncodingValues, Set<Algorithm> available) {
         // from HttpContentCompressor, slightly modified
         float starQ = -1.0f;
         float brQ = -1.0f;
@@ -126,70 +237,72 @@ final class Compressor {
         float snappyQ = -1.0f;
         float gzipQ = -1.0f;
         float deflateQ = -1.0f;
-        for (String encoding : acceptEncoding) {
-            float q = 1.0f;
-            int equalsPos = encoding.indexOf('=');
-            if (equalsPos != -1) {
-                try {
-                    q = Float.parseFloat(encoding.substring(equalsPos + 1));
-                } catch (NumberFormatException e) {
-                    // Ignore encoding
-                    q = 0.0f;
+        while (acceptEncodingValues.hasNext()) {
+            String header = acceptEncodingValues.next();
+            int length = header.length();
+            int start = 0;
+            while (start <= length) {
+                int end = header.indexOf(',', start);
+                if (end == -1) {
+                    end = length;
                 }
-            }
-            if (encoding.contains("*")) {
-                starQ = q;
-            } else if (encoding.contains("br") && q > brQ) {
-                brQ = q;
-            } else if (encoding.contains("zstd") && q > zstdQ) {
-                zstdQ = q;
-            } else if (encoding.contains("snappy") && q > snappyQ) {
-                snappyQ = q;
-            } else if (encoding.contains("gzip") && q > gzipQ) {
-                gzipQ = q;
-            } else if (encoding.contains("deflate") && q > deflateQ) {
-                deflateQ = q;
-            }
-        }
-        if (brQ > 0.0f || zstdQ > 0.0f || snappyQ > 0.0f || gzipQ > 0.0f || deflateQ > 0.0f) {
-            if (brQ != -1.0f && brQ >= zstdQ && this.brotliOptions != null) {
-                return Algorithm.BR;
-            } else if (zstdQ != -1.0f && zstdQ >= snappyQ && this.zstdOptions != null) {
-                return Algorithm.ZSTD;
-            } else if (snappyQ != -1.0f && snappyQ >= gzipQ && this.snappyOptions != null) {
-                return Algorithm.SNAPPY;
-            } else if (gzipQ != -1.0f && gzipQ >= deflateQ && this.gzipOptions != null) {
-                return Algorithm.GZIP;
-            } else if (deflateQ != -1.0f && this.deflateOptions != null) {
-                return Algorithm.DEFLATE;
+                float q = 1.0f;
+                int equalsPos = header.indexOf('=', start, end);
+                if (equalsPos != -1) {
+                    q = parseWeight(header, equalsPos + 1, end);
+                }
+                if (header.indexOf("*", start, end) != -1) {
+                    starQ = q;
+                } else if (header.indexOf("br", start, end) != -1 && q > brQ) {
+                    brQ = q;
+                } else if (header.indexOf("zstd", start, end) != -1 && q > zstdQ) {
+                    zstdQ = q;
+                } else if (header.indexOf("snappy", start, end) != -1 && q > snappyQ) {
+                    snappyQ = q;
+                } else if (header.indexOf("gzip", start, end) != -1 && q > gzipQ) {
+                    gzipQ = q;
+                } else if (header.indexOf("deflate", start, end) != -1 && q > deflateQ) {
+                    deflateQ = q;
+                }
+                start = end + 1;
             }
         }
-        if (starQ > 0.0f) {
-            if (brQ == -1.0f && this.brotliOptions != null) {
-                return Algorithm.BR;
+        // RFC 9110 12.4.2: an encoding the client lists takes its own weight, any other the
+        // weight of "*"; a weight of 0 means "not acceptable". The highest weight wins and the
+        // order of the Algorithm constants (br, zstd, snappy, gzip, deflate) breaks ties.
+        Algorithm best = null;
+        float bestQ = 0.0f;
+        for (Algorithm algorithm : Algorithm.BY_PREFERENCE) {
+            float q = switch (algorithm) {
+                case BR -> brQ;
+                case ZSTD -> zstdQ;
+                case SNAPPY -> snappyQ;
+                case GZIP -> gzipQ;
+                case DEFLATE -> deflateQ;
+            };
+            if (q == -1.0f) {
+                q = starQ;
             }
-            if (zstdQ == -1.0f && this.zstdOptions != null) {
-                return Algorithm.ZSTD;
-            }
-            if (snappyQ == -1.0f && this.snappyOptions != null) {
-                return Algorithm.SNAPPY;
-            }
-            if (gzipQ == -1.0f && this.gzipOptions != null) {
-                return Algorithm.GZIP;
-            }
-            if (deflateQ == -1.0f && this.deflateOptions != null) {
-                return Algorithm.DEFLATE;
+            if (q > bestQ && available.contains(algorithm)) {
+                best = algorithm;
+                bestQ = q;
             }
         }
-        return null;
+        return best;
     }
 
-    private enum Algorithm {
+    enum Algorithm {
         BR(HttpHeaderValues.BR),
         ZSTD(HttpHeaderValues.ZSTD),
         SNAPPY(HttpHeaderValues.SNAPPY),
         GZIP(HttpHeaderValues.GZIP),
         DEFLATE(HttpHeaderValues.DEFLATE);
+
+        /**
+         * All algorithms, in order of preference when the client gives several the same weight. Kept here rather
+         * than in a static field of the compressor, which holds no static state.
+         */
+        static final Algorithm[] BY_PREFERENCE = values();
 
         final CharSequence contentEncoding;
 
@@ -198,42 +311,129 @@ final class Compressor {
         }
     }
 
+    /**
+     * Compresses a complete body in one call, or returns {@code null} to stream it instead.
+     */
+    @FunctionalInterface
+    interface OneShot {
+        @Nullable
+        ByteBuf compress(ByteBuf body, ByteBufAllocator allocator);
+    }
+
     static final class Session {
-        private final EmbeddedChannel compressionChannel;
+        private final ChannelHandlerContext ctx;
+        private final Supplier<ChannelHandler> handler;
+        private final @Nullable OneShot oneShot;
+        private @Nullable EmbeddedChannel compressionChannel;
+        /**
+         * The only data pushed so far, kept back while it may still be the whole body.
+         */
+        private @Nullable ByteBuf held;
+        private @Nullable ByteBuf compressed;
+        private boolean pushed = false;
         private boolean finished = false;
 
-        private Session(ChannelHandlerContext ctx, ChannelHandler handler) {
-            compressionChannel = new EmbeddedChannel(
-                ctx.channel().id(),
-                ctx.channel().metadata().hasDisconnect(),
-                ctx.channel().config(),
-                handler
-            );
+        private Session(ChannelHandlerContext ctx, Supplier<ChannelHandler> handler, @Nullable OneShot oneShot) {
+            this.ctx = ctx;
+            this.handler = handler;
+            this.oneShot = oneShot;
+        }
+
+        /**
+         * @return {@code true} if the encoder has been created
+         */
+        boolean isEncoderCreated() {
+            return compressionChannel != null;
+        }
+
+        private EmbeddedChannel channel() {
+            EmbeddedChannel channel = compressionChannel;
+            if (channel == null) {
+                channel = new EmbeddedChannel(
+                    ctx.channel().id(),
+                    ctx.channel().metadata().hasDisconnect(),
+                    ctx.channel().config(),
+                    handler.get()
+                );
+                compressionChannel = channel;
+            }
+            return channel;
         }
 
         void push(ByteBuf data) {
             if (finished) {
                 throw new IllegalStateException("Compression already finished");
             }
-            if (data.isReadable()) {
-                compressionChannel.writeOutbound(data);
-            } else {
+            if (!data.isReadable()) {
                 data.release();
+            } else if (oneShot != null && !pushed) {
+                held = data;
+                pushed = true;
+            } else {
+                pushed = true;
+                try (OwnedBuffer owned = new OwnedBuffer(data)) {
+                    // if creating the encoder fails, nothing else takes the piece
+                    streamHeld();
+                    channel().writeOutbound(owned.take());
+                }
+            }
+        }
+
+        private void streamHeld() {
+            ByteBuf data = held;
+            if (data != null) {
+                // Creating the encoder may throw; the held body stays owned here until the encoder takes it.
+                EmbeddedChannel channel = channel();
+                held = null;
+                channel.writeOutbound(data);
             }
         }
 
         void finish() {
-            if (!finished) {
-                compressionChannel.finish();
-                finished = true;
+            if (finished) {
+                return;
             }
+            ByteBuf body = held;
+            if (body != null) {
+                held = null;
+                try (OwnedBuffer owned = new OwnedBuffer(body)) {
+                    // until the body reaches the encoder, a failure ends the session
+                    finished = true;
+                    ByteBuf result = Objects.requireNonNull(oneShot).compress(body, ctx.alloc());
+                    if (result != null) {
+                        // the one-shot result replaces the body, which the owner releases
+                        compressed = result;
+                        return;
+                    }
+                    EmbeddedChannel channel = channel();
+                    finished = false;
+                    channel.writeOutbound(owned.take());
+                }
+            }
+            channel().finish();
+            finished = true;
         }
 
         void discard() {
+            ByteBuf body = held;
+            if (body != null) {
+                held = null;
+                body.release();
+            }
+            ByteBuf result = compressed;
+            if (result != null) {
+                compressed = null;
+                result.release();
+            }
             if (!finished) {
-                try {
-                    compressionChannel.finishAndReleaseAll();
-                } catch (DecompressionException ignored) {
+                // Without an encoder there is nothing to release; creating one just to discard it would be waste.
+                EmbeddedChannel channel = compressionChannel;
+                if (channel != null) {
+                    try {
+                        channel.finishAndReleaseAll();
+                    } catch (DecompressionException ignored) {
+                        // the output is discarded, so a failure while finishing it is irrelevant
+                    }
                 }
                 finished = true;
             }
@@ -246,25 +446,41 @@ final class Compressor {
             // fix content-length if necessary
             if (hr.headers().contains(HttpHeaderNames.CONTENT_LENGTH)) {
                 long newContentLength = 0;
-                for (Object outboundMessage : compressionChannel.outboundMessages()) {
-                    newContentLength += ((ByteBuf) outboundMessage).readableBytes();
+                ByteBuf result = compressed;
+                if (result != null) {
+                    newContentLength = result.readableBytes();
+                } else {
+                    for (Object outboundMessage : channel().outboundMessages()) {
+                        newContentLength += ((ByteBuf) outboundMessage).readableBytes();
+                    }
                 }
-                hr.headers().set(HttpHeaderNames.CONTENT_LENGTH, newContentLength);
+                ContentLengthValues.set(hr.headers(), newContentLength);
             }
         }
 
         @Nullable
         ByteBuf poll() {
-            int n = compressionChannel.outboundMessages().size();
+            ByteBuf result = compressed;
+            if (result != null) {
+                compressed = null;
+                return result;
+            }
+            // a caller polling before the end streams what it has pushed so far
+            streamHeld();
+            EmbeddedChannel channel = compressionChannel;
+            if (channel == null) {
+                return null;
+            }
+            int n = channel.outboundMessages().size();
             if (n == 0) {
                 return null;
             } else if (n == 1) {
-                return compressionChannel.readOutbound();
+                return channel.readOutbound();
             }
 
-            CompositeByteBuf buf = compressionChannel.alloc().compositeBuffer(n);
+            CompositeByteBuf buf = channel.alloc().compositeBuffer(n);
             while (true) {
-                ByteBuf item = compressionChannel.readOutbound();
+                ByteBuf item = channel.readOutbound();
                 if (item == null) {
                     break;
                 }

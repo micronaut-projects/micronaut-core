@@ -21,14 +21,23 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.annotation.AbstractElementAnnotationMetadataFactory;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
-import io.micronaut.python.processing.visitor.AbstractPythonClassElement;
-import io.micronaut.python.processing.visitor.ElementDef;
-import io.micronaut.python.processing.visitor.DecoratorDef;
-import io.micronaut.python.processing.visitor.FunctionDef;
-import io.micronaut.python.processing.visitor.PythonMethodElement;
-import io.micronaut.python.processing.visitor.PythonScriptElement;
-import io.micronaut.python.processing.visitor.ScriptDef;
+import io.micronaut.python.processing.element.AbstractPythonClassElement;
+import io.micronaut.python.processing.model.ArgumentDef;
+import io.micronaut.python.processing.model.ClassDef;
+import io.micronaut.python.processing.model.ElementDef;
+import io.micronaut.python.processing.model.DecoratorDef;
+import io.micronaut.python.processing.model.FunctionDef;
+import io.micronaut.python.processing.element.PythonMethodElement;
+import io.micronaut.python.processing.element.PythonScriptElement;
+import io.micronaut.python.processing.model.ScriptDef;
+import io.micronaut.python.processing.model.SourceSpan;
+import io.micronaut.python.processing.model.TypeRef;
+
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Factory for creating and managing annotation metadata for Python elements.
@@ -55,6 +64,8 @@ import io.micronaut.python.processing.visitor.ScriptDef;
 @Experimental
 public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnotationMetadataFactory<ElementDef, DecoratorDef> {
 
+    private final Map<TypeRef, ElementAnnotationMetadata> typeUseAnnotations = new IdentityHashMap<>();
+
     /**
      * Constructs a new factory for Python element annotation metadata.
      *
@@ -76,6 +87,32 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
         return new PythonElementAnnotationMetadataFactory(true, (PythonAnnotationMetadataBuilder) metadataBuilder);
     }
 
+    /**
+     * The type-use annotation metadata of one type node of a Python source: the decorators of an
+     * {@code Annotated[...]} type argument, or the synthetic nullability of a union. Every resolution of the same
+     * node answers the same mutable metadata, so an annotation a visitor adds to a type argument (the validation
+     * visitor marks the constrained element type of a collection parameter) is still there when the argument
+     * metadata is written, like the type-use annotations of a Java type argument.
+     *
+     * @param typeNode       The type node the metadata belongs to
+     * @param typeUseElement The synthetic element carrying the decorators of the node
+     * @return The metadata
+     */
+    public ElementAnnotationMetadata buildTypeUseAnnotations(TypeRef typeNode, ElementDef typeUseElement) {
+        return typeUseAnnotations.computeIfAbsent(typeNode, node -> new AbstractElementAnnotationMetadata() {
+
+            @Override
+            protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookup() {
+                return metadataBuilder.lookupOrBuild(new TypeUseAnnotationKey(node), typeUseElement);
+            }
+
+            @Override
+            public String toString() {
+                return node.toString();
+            }
+        });
+    }
+
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupTypeAnnotationsForClass(ClassElement classElement) {
         if (classElement instanceof PythonScriptElement scriptElement) {
@@ -90,7 +127,11 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
             if (typeAnnotationsKey != null) {
                 if (typeAnnotationsKey instanceof FunctionDef functionDef) {
                     return metadataBuilder.lookupOrBuild(
-                        new FunctionTypeAnnotationKey(classElement.getNativeType(), functionDef.name()),
+                        new FunctionTypeAnnotationKey(
+                            classElement.getNativeType(),
+                            declaringScope(functionDef),
+                            methodMetadataKey(functionDef).name()
+                        ),
                         functionDef.returnType()
                     );
                 }
@@ -108,7 +149,7 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForMethod(MethodElement methodElement) {
         if (methodElement instanceof PythonMethodElement pythonMethodElement) {
             return metadataBuilder.lookupOrBuildForMethod(
-                getNativeElement(methodElement.getDeclaringType()),
+                getNativeElement(methodElement.getOwningType()),
                 methodMetadataKey(pythonMethodElement.getNativeType())
             );
         }
@@ -118,19 +159,45 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForParameter(ParameterElement parameterElement) {
         if (parameterElement.getMethodElement() instanceof PythonMethodElement pythonMethodElement) {
+            // keyed by the method as its metadata is: a parameter is equal to the parameter of the same name of
+            // another function of the same name, so the overloads of a function would share its metadata
             return metadataBuilder.lookupOrBuildForParameter(
+                getNativeElement(pythonMethodElement.getOwningType()),
                 getNativeElement(pythonMethodElement.getDeclaringType()),
-                getNativeElement(pythonMethodElement),
+                methodMetadataKey(pythonMethodElement.getNativeType()),
                 getNativeElement(parameterElement)
             );
         }
         return super.lookupForParameter(parameterElement);
     }
 
-    private static FunctionDef methodMetadataKey(FunctionDef functionDef) {
-        int arity = functionDef.arguments().arguments().size();
+    /**
+     * The key the annotation metadata of a method is cached under, for the method's owning type: the function
+     * named with its arity and parameter types, so that overloads of the same Python name are told apart.
+     *
+     * @param functionDef The function
+     * @return The key
+     */
+    static FunctionDef methodMetadataKey(FunctionDef functionDef) {
+        List<ArgumentDef> arguments = functionDef.arguments().arguments();
+        int arity = arguments.size();
+        StringBuilder key = new StringBuilder(functionDef.name())
+            .append('/')
+            .append(arity)
+            .append('(');
+        for (int i = 0; i < arguments.size(); i++) {
+            if (i > 0) {
+                key.append(',');
+            }
+            ArgumentDef argument = arguments.get(i);
+            if (argument.variadic()) {
+                key.append('*');
+            }
+            key.append(formatParameterType(argument));
+        }
+        key.append(')');
         return new FunctionDef(
-            functionDef.name() + "/" + arity,
+            key.toString(),
             functionDef.arguments(),
             functionDef.decorators(),
             functionDef.returnType(),
@@ -141,13 +208,75 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
             functionDef.isStatic(),
             functionDef.isAsync(),
             functionDef.hasReturnValue(),
-            functionDef.declaringClass()
+            functionDef.hasPlaceholderBody(),
+            functionDef.declaringClass(),
+            null,
+            functionDef.isGenerator()
         );
+    }
+
+    /**
+     * The scope declaring a function: the qualified name of its class, or the source of a module-level
+     * function, so that the functions of the same name of two modules are told apart.
+     */
+    private static String declaringScope(FunctionDef functionDef) {
+        ClassDef declaringClass = functionDef.declaringClass();
+        if (declaringClass != null) {
+            return declaringClass.qualifiedName();
+        }
+        SourceSpan span = functionDef.span();
+        return span != null ? span.path() : "";
+    }
+
+    private static String formatParameterType(ArgumentDef argument) {
+        TypeRef typeRef = argument.typeAnnotation();
+        if (typeRef != null) {
+            return formatTypeRef(typeRef);
+        }
+        return argument.annotation() != null ? argument.annotation() : "";
+    }
+
+    private static String formatTypeRef(TypeRef typeRef) {
+        List<TypeRef> args = typeRef.typeArguments();
+        if (args.isEmpty()) {
+            return typeRef.name();
+        }
+        StringBuilder sb = new StringBuilder(typeRef.name()).append('[');
+        for (int i = 0; i < args.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(formatTypeRef(args.get(i)));
+        }
+        return sb.append(']').toString();
     }
 
     private record TypeAnnotationKey(Object nativeType, Object typeAnnotationsKey) {
     }
 
-    private record FunctionTypeAnnotationKey(Object nativeType, String functionName) {
+    /**
+     * Identifies a type node by identity: two spellings of the same type in one source ({@code Annotated[str,
+     * NotBlank]} as the key and the value of a dict) are equal records but distinct type uses.
+     */
+    private static final class TypeUseAnnotationKey {
+
+        private final TypeRef typeNode;
+
+        TypeUseAnnotationKey(TypeRef typeNode) {
+            this.typeNode = typeNode;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof TypeUseAnnotationKey key && key.typeNode == typeNode;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(typeNode);
+        }
+    }
+
+    private record FunctionTypeAnnotationKey(Object nativeType, String declaringScope, String methodKey) {
     }
 }

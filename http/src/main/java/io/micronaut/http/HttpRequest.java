@@ -147,9 +147,13 @@ public interface HttpRequest<B> extends HttpMessage<B> {
     }
 
     /**
-     * @return Obtain the remote address
+     * The address of the peer of the connection that the request came in on.
+     *
+     * @return The remote address, or {@code null} if the peer has no IP address, e.g. on a UNIX
+     * domain socket. Behind a load balancer this is the load balancer: see
+     * {@code HttpClientAddressResolver} in the server module for the address of the client.
      */
-    default InetSocketAddress getRemoteAddress() {
+    default @Nullable InetSocketAddress getRemoteAddress() {
         return getServerAddress();
     }
 
@@ -232,8 +236,16 @@ public interface HttpRequest<B> extends HttpMessage<B> {
     /**
      * Gets the Fetch Metadata request headers.
      *
-     * @return The Fetch Metadata, or {@code null} if the request does not contain
-     * all recognized Fetch Metadata headers
+     * <p>Individual components of the result are {@code null} when the corresponding header is
+     * absent or carries an unrecognised value; the headers that did parse stay readable.
+     *
+     * @return The Fetch Metadata, or {@code null} if the request carries none of the
+     * {@code Sec-Fetch-*} headers.
+     * <p><strong>A {@code null} return means only that the client sent no Fetch Metadata</strong>
+     * — an older browser, or a non-browser client — and is not an indication that the request is
+     * safe. Resource isolation policies should decide deliberately what to do with unclassified
+     * requests rather than treating {@code null} as an implicit allow
+     * @see SecFetch#of(HttpHeaders)
      * @see SecFetch
      * @since 5.1.12
      */

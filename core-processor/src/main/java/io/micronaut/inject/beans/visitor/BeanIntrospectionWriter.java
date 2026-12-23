@@ -19,6 +19,7 @@ import io.micronaut.core.type.Buildable;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Generated;
+import io.micronaut.core.graal.GraalReflectionConfigurer;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.beans.BeanIntrospection;
@@ -39,7 +40,6 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.FieldElement;
-import io.micronaut.inject.ast.KotlinParameterElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
@@ -47,6 +47,8 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.beans.AbstractEnumBeanIntrospectionAndReference;
 import io.micronaut.inject.beans.AbstractInitializableBeanIntrospection;
 import io.micronaut.inject.beans.AbstractInitializableBeanIntrospectionAndReference;
+import io.micronaut.inject.beans.GeneratedBeanTypeHierarchy;
+import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.writer.ArgumentExpUtils;
 import io.micronaut.inject.writer.DispatchWriter;
@@ -67,6 +69,7 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
+import java.lang.annotation.ElementType;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -95,6 +98,11 @@ import java.util.stream.IntStream;
 @Internal
 final class BeanIntrospectionWriter implements OriginatingElements, Buildable<List<OutputObjectDef>> {
     private static final String INTROSPECTION_SUFFIX = "$Introspection";
+    /**
+     * The longest name a generated introspection may have. The name is used as a single file name
+     * component, and file systems commonly cap those at 255 bytes.
+     */
+    private static final int MAX_INTROSPECTION_NAME_LENGTH = 240;
 
     private static final String FIELD_CONSTRUCTOR_ANNOTATION_METADATA = "$FIELD_CONSTRUCTOR_ANNOTATION_METADATA";
     private static final String FIELD_CONSTRUCTOR_ARGUMENTS = "$CONSTRUCTOR_ARGUMENTS";
@@ -102,15 +110,34 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     private static final String FIELD_BEAN_METHODS_REFERENCES = "$METHODS_REFERENCES";
     private static final String FIELD_BEAN_CONSTRUCTORS_REFERENCES = "$CONSTRUCTORS_REFERENCES";
     private static final String FIELD_ENUM_CONSTANTS_REFERENCES = "$ENUM_CONSTANTS_REFERENCES";
+    private static final String FIELD_TYPE_ARGUMENTS = "$TYPE_ARGUMENTS";
     private static final String METADATA_METHOD_SUFFIX = "$metadata";
+    /**
+     * The name the JDK gives the synthetic enclosing instance parameter of an inner class constructor.
+     */
+    private static final String ENCLOSING_INSTANCE_PARAMETER_NAME = "this$0";
     private static final java.lang.reflect.Method FIND_PROPERTY_BY_INDEX_METHOD =
         ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanIntrospection.class, "getPropertyByIndex", int.class);
+
+    private static final java.lang.reflect.Method SEPARATES_DECLARATIONS_METHOD = ReflectionUtils.getRequiredMethod(
+        BeanIntrospection.class,
+        "separatesDeclarations"
+    );
 
     private static final java.lang.reflect.Method FIND_INDEXED_PROPERTY_METHOD =
         ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanIntrospection.class, "findIndexedProperty", Class.class, String.class);
 
     private static final java.lang.reflect.Method GET_INDEXED_PROPERTIES =
         ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanIntrospection.class, "getIndexedProperties", Class.class);
+
+    private static final java.lang.reflect.Method GET_TYPE_ARGUMENTS_MAP_METHOD =
+        ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanIntrospection.class, "getTypeArgumentsMap");
+
+    private static final java.lang.reflect.Method BUILD_TYPE_HIERARCHY_METHOD =
+        ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanIntrospection.class, "buildTypeHierarchy");
+
+    private static final java.lang.reflect.Constructor<?> BEAN_TYPE_HIERARCHY_CONSTRUCTOR = ReflectionUtils.getRequiredInternalConstructor(
+        GeneratedBeanTypeHierarchy.class, Class.class, AnnotationClassValue[].class, int[][].class, int[][].class, BeanIntrospection.class);
 
     private static final java.lang.reflect.Method GET_BP_INDEXED_SUBSET_METHOD =
         ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanIntrospection.class, "getBeanPropertiesIndexedSubset", int[].class);
@@ -162,7 +189,8 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         AbstractInitializableBeanIntrospection.BeanConstructorRef.class,
         AnnotationMetadata.class,
         Argument[].class,
-        int.class
+        int.class,
+        boolean.class
     );
 
     private static final java.lang.reflect.Constructor<?> ENUM_INTROSPECTION_SUPER_CONSTRUCTOR = ReflectionUtils.getRequiredInternalConstructor(
@@ -199,6 +227,30 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         boolean.class
     );
 
+    private static final java.lang.reflect.Constructor<?> BEAN_PROPERTY_REF_WITH_MEMBERS_CONSTRUCTOR = ReflectionUtils.getRequiredInternalConstructor(
+        AbstractInitializableBeanIntrospection.BeanPropertyRef.class,
+        Argument.class,
+        Argument.class,
+        Argument.class,
+        int.class,
+        int.class,
+        int.class,
+        boolean.class,
+        boolean.class,
+        AbstractInitializableBeanIntrospection.BeanPropertyMemberRef[].class
+    );
+
+    private static final java.lang.reflect.Constructor<?> BEAN_PROPERTY_MEMBER_REF_CONSTRUCTOR = ReflectionUtils.getRequiredInternalConstructor(
+        AbstractInitializableBeanIntrospection.BeanPropertyMemberRef.class,
+        ElementType.class,
+        AnnotationClassValue.class,
+        String.class,
+        Argument.class,
+        int.class,
+        int.class,
+        int.class
+    );
+
     private static final java.lang.reflect.Method INSTANTIATE_METHOD = ReflectionUtils.getRequiredMethod(
             AbstractInitializableBeanIntrospection.class,
         "instantiate"
@@ -207,6 +259,11 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     private static final java.lang.reflect.Method INSTANTIATE_INTERNAL_METHOD = ReflectionUtils.getRequiredMethod(
             AbstractInitializableBeanIntrospection.class,
         "instantiateInternal", Object[].class
+    );
+
+    private static final java.lang.reflect.Method INSTANTIATE_INTERNAL_PROVIDED_METHOD = ReflectionUtils.getRequiredInternalMethod(
+            AbstractInitializableBeanIntrospection.class,
+        "instantiateProvidedInternal", Object[].class, boolean[].class
     );
 
     private static final java.lang.reflect.Method HAS_BUILDER_METHOD = ReflectionUtils.getRequiredMethod(
@@ -221,6 +278,11 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     private static final java.lang.reflect.Method HAS_CONSTRUCTOR_METHOD = ReflectionUtils.getRequiredMethod(
         AbstractInitializableBeanIntrospection.class,
         "hasConstructor"
+    );
+
+    private static final java.lang.reflect.Method IS_STATIC_CREATOR_METHOD = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanIntrospection.class,
+        "isStaticCreator"
     );
 
     private static final java.lang.reflect.Method INSTANTIATE_CONSTRUCTOR_INTERNAL_METHOD = ReflectionUtils.getRequiredInternalMethod(
@@ -255,7 +317,12 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     private final OriginatingElements originatingElements;
 
     private CopyConstructorDispatchTarget copyConstructorDispatchTarget;
-    private VisitorContext visitorContext;
+    /**
+     * Whether the members of the properties are described, each by the type declaring it: the introspection
+     * then reports that it separates the declarations.
+     */
+    private boolean membersDescribed;
+    private boolean hierarchyDescribed;
 
     /**
      * Default constructor.
@@ -277,7 +344,6 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         evaluatedExpressionProcessor = new EvaluatedExpressionProcessor(visitorContext, beanClassElement);
         evaluatedExpressionProcessor.processEvaluatedExpressions(annotationMetadata, null);
         enumValueOfMethod = enumValueOfMethod(beanClassElement);
-        this.visitorContext = visitorContext;
     }
 
     /**
@@ -313,9 +379,24 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
 
     private static Optional<MethodElement> enumValueOfMethod(ClassElement beanClassElement) {
         if (beanClassElement instanceof EnumElement enumElement) {
-            return enumElement.getEnumValueOfMethod();
+            return enumElement.getEnumValueOfMethod().map(method -> validateEnumValueOfMethod(beanClassElement, method));
         }
         return Optional.empty();
+    }
+
+    private static MethodElement validateEnumValueOfMethod(ClassElement beanClassElement, MethodElement method) {
+        ParameterElement[] parameters = method.getParameters();
+        boolean validParameter = parameters.length == 1 && (
+            String.class.getName().equals(parameters[0].getType().getName()) ||
+                CharSequence.class.getName().equals(parameters[0].getType().getName())
+        );
+        if (!method.isStatic() || method.isPrivate() || !validParameter || !method.getReturnType().isAssignable(beanClassElement)) {
+            throw new ProcessingException(beanClassElement,
+                "The enum value lookup method [" + method.getName() + "] for [" + beanClassElement.getName() + "] " +
+                    "must be static, non-private, accept exactly one java.lang.String or java.lang.CharSequence parameter, " +
+                    "and return a value assignable to the enum type.");
+        }
+        return method;
     }
 
     /**
@@ -353,6 +434,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
      * @param writeMember The write member
      * @param writeType   The write type
      * @param isReadOnly  Is read only
+     * @param members     The individual members the property is composed of, empty if not requested
      */
     void visitProperty(
         ClassElement type,
@@ -362,7 +444,8 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         @Nullable MemberElement writeMember,
         @Nullable ClassElement readType,
         @Nullable ClassElement writeType,
-        boolean isReadOnly) {
+        boolean isReadOnly,
+        List<PropertyMemberDef> members) {
         this.evaluatedExpressionProcessor.processEvaluatedExpressions(genericType.getAnnotationMetadata(), beanClassElement);
         int readDispatchIndex = -1;
         if (readMember != null) {
@@ -437,8 +520,107 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             readDispatchIndex,
             writeDispatchIndex,
             withMethodIndex,
-            isReadOnly
+            isReadOnly,
+            visitPropertyMembers(members, readMember, readDispatchIndex, writeMember, writeDispatchIndex)
         ));
+    }
+
+    /**
+     * Marks the members of the properties as described: the introspection reports that it
+     * {@link BeanIntrospection#separatesDeclarations() separates the declarations}.
+     */
+    void describeMembers() {
+        this.membersDescribed = true;
+    }
+
+    /**
+     * Marks the hierarchy of the bean type as described: the introspection builds its
+     * {@link BeanIntrospection#getTypeHierarchy() type hierarchy}.
+     */
+    void describeHierarchy() {
+        this.hierarchyDescribed = true;
+    }
+
+    private List<BeanPropertyMemberData> visitPropertyMembers(List<PropertyMemberDef> members,
+                                                              @Nullable MemberElement readMember,
+                                                              int readDispatchIndex,
+                                                              @Nullable MemberElement writeMember,
+                                                              int writeDispatchIndex) {
+        if (members.isEmpty()) {
+            return List.of();
+        }
+        List<BeanPropertyMemberData> result = new ArrayList<>(members.size());
+        // the members of a hierarchy are read through one accessor of the bean type: the getter an interface
+        // declares is read by invoking the getter overriding it, which is the same virtual call
+        Map<MemberElement, Integer> dispatchByAccessor = new HashMap<>();
+        for (PropertyMemberDef propertyMember : members) {
+            MemberElement member = propertyMember.member();
+            MemberElement accessor = propertyMember.accessor();
+            this.evaluatedExpressionProcessor.processEvaluatedExpressions(propertyMember.type().getAnnotationMetadata(), beanClassElement);
+            int memberReadDispatchIndex;
+            if (accessor == null) {
+                // a hidden field is read through the class declaring it, where the owning type finds the field
+                // hiding it; the introspection has to be able to name that class
+                memberReadDispatchIndex = dispatchWriter.addGetHiddenField((FieldElement) member);
+            } else if (accessor.equals(readMember)) {
+                // Reuse the accessor that was already generated for reading the property
+                memberReadDispatchIndex = readDispatchIndex;
+            } else {
+                memberReadDispatchIndex = dispatchByAccessor.computeIfAbsent(accessor, key -> {
+                    if (key instanceof FieldElement fieldElement) {
+                        return dispatchWriter.addGetField(fieldElement);
+                    } else if (key instanceof MethodElement methodElement && methodElement.getParameters().length == 0) {
+                        return dispatchWriter.addMethod(beanClassElement, methodElement, true);
+                    } else {
+                        // A write method cannot be read
+                        return -1;
+                    }
+                });
+            }
+            result.add(new BeanPropertyMemberData(
+                member instanceof FieldElement ? ElementType.FIELD : ElementType.METHOD,
+                member.getDeclaringType(),
+                member.getName(),
+                propertyMember.type(),
+                memberReadDispatchIndex,
+                memberWriteDispatchIndex(member, accessor, writeMember, writeDispatchIndex),
+                memberFlags(member, members, memberReadDispatchIndex)
+            ));
+        }
+        return result;
+    }
+
+    /**
+     * The flags of a member: whether its read dispatch is reflective, and whether it is a record accessor whose field is listed.
+     */
+    private int memberFlags(MemberElement member, List<PropertyMemberDef> members, int readDispatchIndex) {
+        Object target = readDispatchIndex < 0 ? null : dispatchWriter.getDispatchTargets().get(readDispatchIndex);
+        boolean reflective = target instanceof DispatchWriter.FieldGetReflectionDispatchTarget || target instanceof DispatchWriter.MethodReflectionDispatchTarget;
+        boolean synthetic = member instanceof MethodElement method && method.getParameters().length == 0 && method.getDeclaringType().isRecord()
+            && members.stream().anyMatch(other -> other.member() instanceof FieldElement field && field.getName().equals(method.getName())
+                && field.getDeclaringType().getName().equals(method.getDeclaringType().getName()));
+        return (reflective ? AbstractInitializableBeanIntrospection.BeanPropertyMemberRef.REFLECTION_REQUIRED : 0)
+            | (synthetic ? AbstractInitializableBeanIntrospection.BeanPropertyMemberRef.SYNTHETIC : 0);
+    }
+
+    /**
+     * The dispatch index writing a field member: the field of the property is written as the property writes
+     * it, a field it hides through the class declaring it. A method member and a final field cannot be written.
+     */
+    private int memberWriteDispatchIndex(MemberElement member,
+                                         @Nullable MemberElement accessor,
+                                         @Nullable MemberElement writeMember,
+                                         int writeDispatchIndex) {
+        if (!(member instanceof FieldElement field) || field.isFinal()) {
+            return -1;
+        }
+        if (accessor == null) {
+            return dispatchWriter.addSetHiddenField(field);
+        }
+        if (accessor.equals(writeMember)) {
+            return writeDispatchIndex;
+        }
+        return dispatchWriter.addSetField(field);
     }
 
     /**
@@ -477,6 +659,15 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             BeanIntrospectionReference.class,
             originatingElements
         ));
+        // the members dispatched to reflectively are registered for a native image beside the introspection
+        IntrospectionReflectionConfig reflectionConfig = IntrospectionReflectionConfig.of(dispatchWriter.getDispatchTargets());
+        if (!reflectionConfig.isEmpty()) {
+            result.add(new OutputObjectDef(
+                reflectionConfig.build(introspectionName + GraalReflectionConfigurer.CLASS_SUFFIX),
+                GraalReflectionConfigurer.class,
+                originatingElements
+            ));
+        }
         result.addAll(evaluatedExpressionProcessor.build());
         return result;
     }
@@ -528,8 +719,22 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 loadClassValueExpressionFn
             );
         }
+        if (beanPropertyData.members.isEmpty()) {
+            return beanPropertyRefDef.instantiate(
+                BEAN_PROPERTY_REF_CONSTRUCTOR,
+
+                mainArgument,
+                readArgument == null ? ExpressionDef.nullValue() : readArgument,
+                writeArgument == null ? ExpressionDef.nullValue() : writeArgument,
+                ExpressionDef.constant(beanPropertyData.getDispatchIndex),
+                ExpressionDef.constant(beanPropertyData.setDispatchIndex),
+                ExpressionDef.constant(beanPropertyData.withMethodDispatchIndex),
+                ExpressionDef.constant(beanPropertyData.isReadOnly),
+                ExpressionDef.constant(mutable)
+            );
+        }
         return beanPropertyRefDef.instantiate(
-            BEAN_PROPERTY_REF_CONSTRUCTOR,
+            BEAN_PROPERTY_REF_WITH_MEMBERS_CONSTRUCTOR,
 
             mainArgument,
             readArgument == null ? ExpressionDef.nullValue() : readArgument,
@@ -538,8 +743,46 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             ExpressionDef.constant(beanPropertyData.setDispatchIndex),
             ExpressionDef.constant(beanPropertyData.withMethodDispatchIndex),
             ExpressionDef.constant(beanPropertyData.isReadOnly),
-            ExpressionDef.constant(mutable)
+            ExpressionDef.constant(mutable),
+            ClassTypeDef.of(AbstractInitializableBeanIntrospection.BeanPropertyMemberRef.class)
+                .array()
+                .instantiate(
+                    beanPropertyData.members.stream()
+                        .map(member -> newBeanPropertyMemberRef(beanPropertyData.name, member, loadClassValueExpressionFn))
+                        .toList()
+                )
         );
+    }
+
+    private ExpressionDef newBeanPropertyMemberRef(String propertyName,
+                                                   BeanPropertyMemberData member,
+                                                   Function<String, ExpressionDef> loadClassValueExpressionFn) {
+        return ClassTypeDef.of(AbstractInitializableBeanIntrospection.BeanPropertyMemberRef.class)
+            .instantiate(
+                BEAN_PROPERTY_MEMBER_REF_CONSTRUCTOR,
+
+                // 1: element type
+                ClassTypeDef.of(ElementType.class).getStaticField(member.elementType.name(), TypeDef.of(ElementType.class)),
+                // 2: declaring type
+                loadClassValueExpressionFn.apply(member.declaringType.getName()),
+                // 3: member name
+                ExpressionDef.constant(member.name),
+                // 4: argument
+                ArgumentExpUtils.pushCreateArgument(
+                    annotationMetadata,
+                    beanClassElement,
+                    introspectionTypeDef,
+                    propertyName,
+                    member.type,
+                    loadClassValueExpressionFn
+                ),
+                // 5: read dispatch index
+                ExpressionDef.constant(member.readDispatchIndex),
+                // 6: write dispatch index
+                ExpressionDef.constant(member.writeDispatchIndex),
+                // 7: flags
+                ExpressionDef.constant(member.flags)
+            );
     }
 
     private ExpressionDef newBeanMethodRef(BeanMethodData beanMethodData, Function<String, ExpressionDef> loadClassValueExpressionFn) {
@@ -572,47 +815,30 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     }
 
     private ExpressionDef newEnumConstantRef(EnumConstantElement enumConstantElement, Function<String, ExpressionDef> loadClassValueExpressionFn) {
-        Class<?> enumConstantRefType = enumValueOfMethod.isPresent()
-            ? AbstractEnumBeanIntrospectionAndReference.EnumConstantObjectRef.class
-            : AbstractEnumBeanIntrospectionAndReference.EnumConstantDynamicRef.class;
-        java.lang.reflect.Constructor<?> enumConstantRefConstructor = enumValueOfMethod.isPresent()
-            ? ENUM_CONSTANT_OBJECT_REF_CONSTRUCTOR
-            : ENUM_CONSTANT_DYNAMIC_REF_CONSTRUCTOR;
         ExpressionDef annotationMetadataExpression;
         if (enumConstantElement.getAnnotationMetadata() == null || enumConstantElement.getAnnotationMetadata().isEmpty()) {
             annotationMetadataExpression = ClassTypeDef.of(AnnotationMetadata.class).getStaticField("EMPTY_METADATA", TypeDef.of(AnnotationMetadata.class));
         } else {
             annotationMetadataExpression = getAnnotationMetadataExpression(enumConstantElement.getAnnotationMetadata(), loadClassValueExpressionFn);
         }
-        if (enumValueOfMethod.isPresent()) {
-            return ClassTypeDef.of(enumConstantRefType).instantiate(
-                enumConstantRefConstructor,
-                enumValueExpression(enumConstantElement),
+        MethodElement valueOfMethod = enumValueOfMethod.orElse(null);
+        if (valueOfMethod != null) {
+            return ClassTypeDef.of(AbstractEnumBeanIntrospectionAndReference.EnumConstantObjectRef.class).instantiate(
+                ENUM_CONSTANT_OBJECT_REF_CONSTRUCTOR,
+                ClassTypeDef.of(enumConstantElement.getOwningType())
+                    .invokeStatic(valueOfMethod, List.of(ExpressionDef.constant(enumConstantElement.getName()))),
                 annotationMetadataExpression
             );
         }
-        return ClassTypeDef.of(enumConstantRefType).instantiate(
-            enumConstantRefConstructor,
+        return ClassTypeDef.of(AbstractEnumBeanIntrospectionAndReference.EnumConstantDynamicRef.class).instantiate(
+            ENUM_CONSTANT_DYNAMIC_REF_CONSTRUCTOR,
+            // 1: push annotation class value
             loadClassValueExpressionFn.apply(enumConstantElement.getOwningType().getName()),
+            // 2: push enum name
             ExpressionDef.constant(enumConstantElement.getName()),
+            // 3: annotation metadata
             annotationMetadataExpression
         );
-    }
-
-    private ExpressionDef enumValueExpression(EnumConstantElement enumConstantElement) {
-        if (enumValueOfMethod.isPresent()) {
-            return ClassTypeDef.of(enumConstantElement.getOwningType())
-                .invokeStatic(
-                    enumValueOfMethod.get(),
-                    List.of(ExpressionDef.constant(enumConstantElement.getName()))
-                );
-        }
-        return ClassTypeDef.of(enumConstantElement.getOwningType())
-            .invokeStatic(
-                "valueOf",
-                TypeDef.erasure(enumConstantElement.getOwningType()),
-                ExpressionDef.constant(enumConstantElement.getName())
-            );
     }
 
     private boolean hasAssociatedConstructorArgument(String name, TypedElement typedElement) {
@@ -640,6 +866,14 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         classDefBuilder.superclass(isEnum ? ClassTypeDef.of(AbstractEnumBeanIntrospectionAndReference.class) : ClassTypeDef.of(AbstractInitializableBeanIntrospectionAndReference.class));
 
         classDefBuilder.addAnnotation(AnnotationDef.builder(Generated.class).addMember("service", introspectionName).build());
+        if (membersDescribed) {
+            classDefBuilder.addMethod(
+                MethodDef.builder(SEPARATES_DECLARATIONS_METHOD.getName())
+                    .addModifiers(Modifier.PUBLIC)
+                    .returns(TypeDef.Primitive.BOOLEAN)
+                    .build((aThis, methodParameters) -> ExpressionDef.trueValue().returning())
+            );
+        }
         // init expressions at build time
         evaluatedExpressionProcessor.registerExpressionForBuildTimeInit(classDefBuilder);
 
@@ -807,6 +1041,11 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             enumsField = null;
         }
 
+        FieldDef typeArgumentsField = buildTypeArgumentsField(thisType, loadClassValueExpressionFn);
+        if (typeArgumentsField != null) {
+            classDefBuilder.addField(typeArgumentsField);
+        }
+
         int indexesIndex = 0;
         for (String annotationName : indexByAnnotations.keySet()) {
             int[] indexes = indexByAnnotations.get(annotationName)
@@ -917,6 +1156,13 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 getBooleanMethod(HAS_CONSTRUCTOR_METHOD, true)
             );
         }
+        MethodElement instantiatingConstructor = constructor != null ? constructor : defaultConstructor;
+        if (beanClassElement.isEnum() || (instantiatingConstructor != null && instantiatingConstructor.isStatic())) {
+            // an enum valueOf or a static @Creator: the bean is not created through a constructor of its type
+            classDefBuilder.addMethod(
+                getBooleanMethod(IS_STATIC_CREATOR_METHOD, true)
+            );
+        }
         if (defaultConstructor != null) {
             classDefBuilder.addMethod(
                 getInstantiateMethod(defaultConstructor, INSTANTIATE_METHOD)
@@ -939,9 +1185,10 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                         getInstantiateMethod(constructor, INSTANTIATE_METHOD)
                     );
                 } else {
-                    boolean kotlinAllDefault = Arrays.stream(constructor.getParameters())
-                        .allMatch(p -> p instanceof KotlinParameterElement kp && kp.hasDefault());
-                    if (kotlinAllDefault) {
+                    boolean allParametersHaveDefaults = MethodGenUtils.hasAllDefaultsParameters(
+                        Arrays.asList(constructor.getParameters())
+                    );
+                    if (allParametersHaveDefaults) {
                         classDefBuilder.addMethod(
                             getInstantiateMethod(constructor, INSTANTIATE_METHOD)
                         );
@@ -951,6 +1198,12 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             classDefBuilder.addMethod(
                 getInstantiateMethod(constructor, INSTANTIATE_INTERNAL_METHOD)
             );
+            if (MethodGenUtils.hasDefaultsParameters(Arrays.asList(constructor.getParameters()))) {
+                // only parameters with defaults can tell a provided null from an omitted argument
+                classDefBuilder.addMethod(
+                    getInstantiateWithProvidedMethod(constructor)
+                );
+            }
             classDefBuilder.addMethod(
                 getBooleanMethod(IS_BUILDABLE_METHOD, true)
             );
@@ -963,9 +1216,64 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             getBooleanMethod(HAS_BUILDER_METHOD, hasBuilder)
         );
 
+        if (typeArgumentsField != null) {
+            classDefBuilder.addMethod(
+                MethodDef.override(GET_TYPE_ARGUMENTS_MAP_METHOD)
+                    .build((aThis, methodParameters) -> thisType.getStaticField(typeArgumentsField).returning())
+            );
+        }
+        if (hierarchyDescribed) {
+            // built in the method, not in static fields: nothing is created until the hierarchy is asked for
+            TypeHierarchyDef hierarchy = TypeHierarchyDef.of(beanClassElement,
+                beanMethods.stream().map(BeanMethodData::methodElement).toList(), loadClassValueExpressionFn);
+            classDefBuilder.addMethod(
+                MethodDef.override(BUILD_TYPE_HIERARCHY_METHOD)
+                    .build((aThis, methodParameters) -> ClassTypeDef.of(GeneratedBeanTypeHierarchy.class).instantiate(
+                        BEAN_TYPE_HIERARCHY_CONSTRUCTOR, ExpressionDef.constant(beanType), hierarchy.types(), hierarchy.superTypes(),
+                        hierarchy.methodLevels(), aThis).returning())
+            );
+        }
+
         loadTypeMethods.values().forEach(classDefBuilder::addMethod);
 
         return classDefBuilder.build();
+    }
+
+    /**
+     * Builds the field holding the type arguments the bean binds in each of its super types, mirroring what
+     * {@code BeanDefinitionWriter} writes for a bean definition. Super types that bind nothing are left out; the
+     * accessor answers an empty list for a name it does not hold, so the result is the same and the metadata smaller.
+     *
+     * @param thisType                   The introspection type
+     * @param loadClassValueExpressionFn The load type expression fn
+     * @return The field, or {@code null} if the bean binds no type argument anywhere in its hierarchy
+     */
+    @Nullable
+    private FieldDef buildTypeArgumentsField(ClassTypeDef thisType, Function<String, ExpressionDef> loadClassValueExpressionFn) {
+        Map<String, Map<String, ClassElement>> allTypeArguments = beanClassElement.getAllTypeArguments();
+        Map<String, Map<String, ClassElement>> typeArguments = new LinkedHashMap<>(allTypeArguments.size());
+        for (Map.Entry<String, Map<String, ClassElement>> entry : allTypeArguments.entrySet()) {
+            if (!entry.getValue().isEmpty()) {
+                typeArguments.put(entry.getKey(), entry.getValue());
+            }
+        }
+        if (typeArguments.isEmpty()) {
+            return null;
+        }
+        return FieldDef.builder(FIELD_TYPE_ARGUMENTS, Map.class)
+            .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
+            .initializer(
+                GenUtils.stringMapOf(
+                    typeArguments, true, null, types -> ArgumentExpUtils.pushTypeArgumentElements(
+                        annotationMetadata,
+                        thisType,
+                        ClassElement.of(introspectionName),
+                        types,
+                        loadClassValueExpressionFn
+                    )
+                )
+            )
+            .build();
     }
 
     private void addPrimitiveDispatchMethods(ClassDef.ClassDefBuilder classDefBuilder) {
@@ -1117,7 +1425,36 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 ordered.add(0, instantiatingConstructor);
             }
         }
-        return ordered;
+        return ordered.stream().map(BeanIntrospectionWriter::withEnclosingInstanceParameter).toList();
+    }
+
+    /**
+     * The constructor of a non-static inner class takes the enclosing instance as an implicit first
+     * parameter. {@link java.lang.reflect.Constructor#getParameterTypes()} reports it, the source level
+     * view of the element does not. Describe it, so that a described constructor lines up with its
+     * reflective counterpart and can be instantiated through
+     * {@link io.micronaut.core.beans.BeanConstructor#instantiate(Object...)}.
+     *
+     * @param constructor The declared constructor
+     * @return The constructor, with the enclosing instance parameter prepended if one is implied
+     */
+    private static MethodElement withEnclosingInstanceParameter(MethodElement constructor) {
+        if (!(constructor instanceof ConstructorElement)) {
+            // a static creator takes no enclosing instance
+            return constructor;
+        }
+        ClassElement declaringType = constructor.getDeclaringType();
+        if (!declaringType.isInner() || declaringType.isStatic()) {
+            return constructor;
+        }
+        ClassElement enclosingType = declaringType.getEnclosingType().orElse(null);
+        if (enclosingType == null) {
+            return constructor;
+        }
+        return constructor.withParameters(ArrayUtils.concat(
+            new ParameterElement[]{ParameterElement.of(enclosingType, ENCLOSING_INSTANCE_PARAMETER_NAME)},
+            constructor.getParameters()
+        ));
     }
 
     private static boolean isSameConstructor(MethodElement a, MethodElement b) {
@@ -1155,7 +1492,9 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                     loadClassValueExpressionFn
                 ),
                 // 3: instantiate dispatch index
-                ExpressionDef.constant(constructorIndex)
+                ExpressionDef.constant(constructorIndex),
+                // 4: a constructor of the bean type, or a static creator method
+                ExpressionDef.constant(!declaredConstructor.isStatic())
             );
     }
 
@@ -1204,6 +1543,40 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             });
     }
 
+    /**
+     * Builds the override of {@code instantiateProvidedInternal(Object[], boolean[])}: the presence of each
+     * argument comes from the second parameter instead of from the value not being {@code null}, so an
+     * argument that was not provided takes its parameter's default and a provided {@code null} stays
+     * {@code null}.
+     *
+     * @param constructor The constructor
+     * @return The method
+     */
+    private MethodDef getInstantiateWithProvidedMethod(MethodElement constructor) {
+        return MethodDef.override(INSTANTIATE_INTERNAL_PROVIDED_METHOD)
+            .build((aThis, methodParameters) -> {
+                List<StatementDef> statements = new ArrayList<>();
+                int length = constructor.getParameters().length;
+                List<ExpressionDef> values = IntStream.range(0, length)
+                    .<ExpressionDef>mapToObj(index -> methodParameters.get(0).arrayElement(index))
+                    .toList();
+                List<ExpressionDef> provided = IntStream.range(0, length)
+                    .<ExpressionDef>mapToObj(index -> methodParameters.get(1).arrayElement(index))
+                    .toList();
+                statements.add(
+                    MethodGenUtils.invokeBeanConstructor(
+                        constructor,
+                        constructor.isReflectionRequired(ClassElement.of(introspectionName)),
+                        true,
+                        values,
+                        provided,
+                        statements
+                    ).returning()
+                );
+                return StatementDef.multi(statements);
+            });
+    }
+
     private ExpressionDef getAnnotationMetadataExpression(AnnotationMetadata annotationMetadata, Function<String, ExpressionDef> loadClassValueExpressionFn) {
         MutableAnnotationMetadata.contributeDefaults(
             this.annotationMetadata,
@@ -1225,12 +1598,44 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     }
 
     private static String computeShortIntrospectionName(String packageName, String className) {
-        final String shortName = NameUtils.getSimpleName(className);
-        return packageName + ".$" + shortName + INTROSPECTION_SUFFIX;
+        return computeIntrospectionName(packageName, NameUtils.getSimpleName(className), className);
     }
 
     private static String computeIntrospectionName(String packageName, String className) {
-        return packageName + ".$" + className.replace('.', '_') + INTROSPECTION_SUFFIX;
+        return computeIntrospectionName(packageName, className.replace('.', '_'), className);
+    }
+
+    /**
+     * Computes the name of the generated introspection, shortening it if it would be too long to
+     * be used as a file name.
+     *
+     * <p>The name is written to the file system twice: as {@code <name>.class} and, more
+     * importantly, as the file name of the
+     * {@code META-INF/micronaut/io.micronaut.core.beans.BeanIntrospectionReference/<name>} service
+     * descriptor, where the whole name including the package is a single path segment. Most file
+     * systems reject a path segment longer than 255 bytes, which an introspection generated on
+     * behalf of another element exceeds as soon as the package is deeply nested, because such a
+     * name repeats the fully qualified class name after the package.</p>
+     *
+     * @param packageName The package the introspection is generated into
+     * @param simpleName  The name of the introspection within that package, without the marker or suffix
+     * @param className   The introspected type, used to keep a shortened name unique
+     * @return The introspection name
+     */
+    private static String computeIntrospectionName(String packageName, String simpleName, String className) {
+        String introspectionName = packageName + ".$" + simpleName + INTROSPECTION_SUFFIX;
+        if (introspectionName.length() <= MAX_INTROSPECTION_NAME_LENGTH) {
+            return introspectionName;
+        }
+        // Keep the tail of the name, which carries the simple name of the introspected type, and
+        // make it unique again with a stable hash of the type the introspection is generated for
+        String hash = "_" + Integer.toHexString(className.hashCode());
+        int available = MAX_INTROSPECTION_NAME_LENGTH - packageName.length() - 2 - hash.length() - INTROSPECTION_SUFFIX.length();
+        if (available < 1) {
+            // the package alone is already too long, nothing but the hash can be kept
+            return packageName + ".$" + hash.substring(1) + INTROSPECTION_SUFFIX;
+        }
+        return packageName + ".$" + simpleName.substring(simpleName.length() - available) + hash + INTROSPECTION_SUFFIX;
     }
 
     /**
@@ -1575,6 +1980,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
      * @param setDispatchIndex
      * @param withMethodDispatchIndex
      * @param isReadOnly
+     * @param members
      */
     private record BeanPropertyData(String name,
                                     ClassElement type,
@@ -1583,7 +1989,39 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                                     int getDispatchIndex,
                                     int setDispatchIndex,
                                     int withMethodDispatchIndex,
-                                    boolean isReadOnly) {
+                                    boolean isReadOnly,
+                                    List<BeanPropertyMemberData> members) {
+    }
+
+    /**
+     * A member of a property to be included in the introspection.
+     *
+     * @param member   The field, read method or write method, of the bean type or of a super type declaring it
+     * @param accessor The member of the bean type the value of the member is read through: the field, the
+     *                 read method the bean type declares or inherits, which overrides the read method of a
+     *                 super type, or the write method; {@code null} for a field hidden by the field of the
+     *                 property, which is read through the class declaring it
+     * @param type     The type of the member carrying the member's own annotation metadata
+     */
+    record PropertyMemberDef(MemberElement member, @Nullable MemberElement accessor, ClassElement type) {
+    }
+
+    /**
+     * @param elementType       The kind of the member
+     * @param declaringType     The type declaring the member
+     * @param name              The name of the member
+     * @param type              The type of the member carrying the member's own annotation metadata
+     * @param readDispatchIndex The dispatch index to read the member, or -1
+     * @param writeDispatchIndex The dispatch index to write the member, or -1
+     * @param flags             The flags of {@link AbstractInitializableBeanIntrospection.BeanPropertyMemberRef}
+     */
+    private record BeanPropertyMemberData(ElementType elementType,
+                                          ClassElement declaringType,
+                                          String name,
+                                          ClassElement type,
+                                          int readDispatchIndex,
+                                          int writeDispatchIndex,
+                                          int flags) {
     }
 
     /**

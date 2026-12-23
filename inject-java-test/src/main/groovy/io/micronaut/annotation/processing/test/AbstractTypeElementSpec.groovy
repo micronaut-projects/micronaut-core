@@ -24,6 +24,7 @@ import io.micronaut.annotation.processing.ModelUtils
 import io.micronaut.annotation.processing.TypeElementVisitorProcessor
 import io.micronaut.annotation.processing.visitor.JavaElementFactory
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext
+import io.micronaut.aop.internal.InterceptorChainFactoryBean
 import io.micronaut.aop.internal.InterceptorRegistryBean
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextBuilder
@@ -46,6 +47,7 @@ import io.micronaut.inject.BeanDefinitionReference
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder
 import io.micronaut.inject.annotation.AnnotationMapper
 import io.micronaut.inject.annotation.AnnotationMetadataWriter
+import io.micronaut.inject.annotation.AnnotationRemapper
 import io.micronaut.inject.annotation.AnnotationTransformer
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.GenericPlaceholderElement
@@ -136,7 +138,8 @@ abstract class AbstractTypeElementSpec extends Specification {
             )
 
             def classElement = new JavaElementFactory(visitorContext).newClassElement(typeElement, visitorContext.getElementAnnotationMetadataFactory())
-            return closure.call(classElement)
+            // a closure of two parameters is given the visitor context as well
+            return closure.maximumNumberOfParameters == 2 ? closure.call(classElement, visitorContext) : closure.call(classElement)
         }
     }
 
@@ -330,6 +333,7 @@ class Test {
      */
     List<BeanDefinitionReference<?>> getBuiltInBeanReferences() {
         return [
+                new InterceptorChainFactoryBean(),
                 new InterceptorRegistryBean(),
                 new BeanProviderDefinition(),
                 new JakartaProviderBeanDefinition(),
@@ -512,6 +516,15 @@ class Test {
     }
 
     /**
+     * Retrieve additional annotation remappers to apply
+     * @param packageName The annotation package name
+     * @return The remappers for the annotation package
+     */
+    protected List<AnnotationRemapper> getLocalAnnotationRemappers(@NonNull String packageName) {
+        return Collections.emptyList()
+    }
+
+    /**
      * Retrieve additional annotation transformers  to apply
      * @param annotationName The annotation name
      * @return The transformers for the annotation
@@ -630,6 +643,21 @@ class Test {
                     } else {
                         return loadedTransformers
                     }
+                }
+
+                @Override
+                protected List<AnnotationRemapper> getAnnotationRemappers(@NonNull String packageName) {
+                    def loadedRemappers = super.getAnnotationRemappers(packageName)
+                    def localRemappers = getLocalAnnotationRemappers(packageName)
+                    if (localRemappers) {
+                        def newList = []
+                        if (loadedRemappers) {
+                            newList.addAll(loadedRemappers)
+                        }
+                        newList.addAll(localRemappers)
+                        return newList
+                    }
+                    return loadedRemappers
                 }
             }
             return builder

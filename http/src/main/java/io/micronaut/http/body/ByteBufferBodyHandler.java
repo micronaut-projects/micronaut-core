@@ -27,6 +27,7 @@ import io.micronaut.core.type.Headers;
 import io.micronaut.core.type.MutableHeaders;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.body.stream.PieceReaders;
 import io.micronaut.http.codec.CodecException;
 import jakarta.inject.Singleton;
 import org.reactivestreams.Publisher;
@@ -46,6 +47,11 @@ import java.io.OutputStream;
 @BootstrapContextCompatible
 @Internal
 final class ByteBufferBodyHandler implements TypedMessageBodyHandler<ByteBuffer<?>>, ChunkedMessageBodyReader<ByteBuffer<?>> {
+    /**
+     * The type this handler is for, resolved once: isWriteable asks for it on every response.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static final Argument<ByteBuffer<?>> TYPE = Argument.of((Class) ByteBuffer.class);
 
     private final ByteBufferFactory<?, ?> byteBufferFactory;
 
@@ -55,7 +61,7 @@ final class ByteBufferBodyHandler implements TypedMessageBodyHandler<ByteBuffer<
 
     @Override
     public Argument<ByteBuffer<?>> getType() {
-        return Argument.of((Class) ByteBuffer.class);
+        return TYPE;
     }
 
     @Override
@@ -100,6 +106,11 @@ final class ByteBufferBodyHandler implements TypedMessageBodyHandler<ByteBuffer<
     @Override
     public Publisher<ByteBuffer<?>> readChunked(Argument<ByteBuffer<?>> type, @Nullable MediaType mediaType, Headers httpHeaders, Publisher<ByteBuffer<?>> input) {
         return input;
+    }
+
+    @Override
+    public PieceReader<ByteBuffer<?>> openPieceReader(Argument<ByteBuffer<?>> type, @Nullable MediaType mediaType, Headers httpHeaders, long maxElementSize) {
+        return PieceReaders.eachPiece(byteBuffer -> byteBuffer);
     }
 
 }

@@ -29,6 +29,7 @@ dependencies {
         exclude(group = "io.micronaut")
     }
 
+    testImplementation(projects.micronautInjectTestUtils)
     testImplementation(libs.managed.kotlin.compiler.embeddable)
     testImplementation(projects.micronautContext)
     testImplementation(projects.micronautJacksonDatabind)
@@ -86,7 +87,10 @@ tasks {
 //        showStandardStreams = true
 //    }
         maxHeapSize = "3G"
-        forkEvery = 40
         maxParallelForks = 4
+        // The annotation processing tests run short compilations: C2 costs more CPU than it saves.
+        // A C1-only JVM defaults to a 48 MB code cache, which the forks kept for the whole run outgrow,
+        // so give it the size of the default tiered code cache
+        jvmArgs("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=240m")
     }
 }

@@ -16,7 +16,10 @@
 package io.micronaut.inject.processing;
 
 import io.micronaut.aop.Adapter;
+import io.micronaut.aop.Around;
+import io.micronaut.aop.Introduction;
 import io.micronaut.aop.internal.intercepted.InterceptedMethodUtil;
+import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Value;
@@ -24,11 +27,13 @@ import io.micronaut.core.type.Buildable;
 import io.micronaut.context.processor.ExecutableMethodProcessor;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationMetadataProvider;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Indexed;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
+import io.micronaut.core.annotation.Order;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilder;
@@ -37,6 +42,7 @@ import io.micronaut.inject.processing.definition.ElementProxyBuilder;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
@@ -45,13 +51,16 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.TypedElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.validation.RequiresValidation;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -74,11 +83,30 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     private static final String MSG_ADAPTER_METHOD_PREFIX = "Cannot adapt method [";
     private static final String MSG_TARGET_METHOD_PREFIX = "] to target method [";
 
+    private static final String MEMBER_PRE_DESTROY = "preDestroy";
+
+    /**
+     * The stereotypes that mark an annotation as interceptor advice. An annotation declared with more than one
+     * {@code @InterceptorBinding} carries them under their repeatable container rather than as the binding itself.
+     */
+    private static final List<String> ADVICE_STEREOTYPES = List.of(
+        Around.class.getName(),
+        Introduction.class.getName(),
+        AnnotationUtil.ANN_INTERCEPTOR_BINDING,
+        AnnotationUtil.ANN_INTERCEPTOR_BINDINGS
+    );
+
     protected final boolean isAopProxy;
     protected final List<Buildable<List<R>>> additionalBuilders = new ArrayList<>();
     private final AtomicInteger adaptedMethodIndex = new AtomicInteger(0);
     @Nullable
     private ElementProxyBuilder<R> aopProxyBuilder;
+    /**
+     * The method named by {@link Bean#preDestroy()} on the bean class, resolved before the members are visited so
+     * that it can be claimed as a lifecycle callback instead of being advised or made executable.
+     */
+    @Nullable
+    private MethodElement declaredPreDestroyMethod;
 
     protected DeclaredBeanElementCreator(ClassElement classElement, VisitorContext visitorContext, boolean isAopProxy, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilderFactory) {
         super(classElement, visitorContext, beanDefinitionBuilderFactory);
@@ -157,6 +185,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     }
 
     protected void build(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder) {
+        declaredPreDestroyMethod = resolveDeclaredPreDestroyMethod();
         Set<FieldElement> processedFields = new HashSet<>();
         ElementQuery<MemberElement> memberQuery = ElementQuery.ALL_FIELD_AND_METHODS.includeHiddenElements();
         if (processAsProperties()) {
@@ -184,6 +213,56 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
                 throw new IllegalStateException("Unknown element");
             }
         }
+        if (declaredPreDestroyMethod != null) {
+            beanDefinitionBuilder.addPreDestroy(
+                declaredPreDestroyMethod,
+                declaredPreDestroyMethod.isReflectionRequired(classElement),
+                visitorContext
+            );
+        }
+    }
+
+    /**
+     * Resolves the pre-destroy callback the bean class names with {@link Bean#preDestroy()}. This mirrors what
+     * {@link FactoryBeanElementCreator} does for a produced bean: the member names a no-argument, accessible instance
+     * method of the bean type, and a name that resolves to nothing is a compilation error rather than silence.
+     *
+     * @return The method, {@code null} when the member is not declared or the method it names is already registered
+     * as a callback because it declares {@code @PreDestroy} itself
+     */
+    @Nullable
+    private MethodElement resolveDeclaredPreDestroyMethod() {
+        AnnotationMetadata annotationMetadata = classElement.getAnnotationMetadata();
+        if (!annotationMetadata.isPresent(Bean.class, MEMBER_PRE_DESTROY)) {
+            return null;
+        }
+        String destroyMethodName = annotationMetadata.stringValue(Bean.class, MEMBER_PRE_DESTROY).orElse(null);
+        if (StringUtils.isEmpty(destroyMethodName)) {
+            return null;
+        }
+        MethodElement destroyMethod = classElement.getEnclosedElement(
+            // Named filtering should avoid processing all methods and fail on possible missing classes and compilation errors
+            ElementQuery.ALL_METHODS.onlyAccessible(classElement)
+                .onlyInstance()
+                .named(destroyMethodName)
+                .filter(e -> !e.hasParameters())
+        ).orElseThrow(() -> new ProcessingException(classElement, "@Bean defines a preDestroy method that does not exist or is not public: " + destroyMethodName));
+        if (destroyMethod.hasDeclaredAnnotation(AnnotationUtil.PRE_DESTROY)) {
+            // Already registered as a callback by the member visitor
+            return null;
+        }
+        return destroyMethod;
+    }
+
+    /**
+     * @param methodElement The method
+     * @return true if the method is the pre-destroy callback named by {@link Bean#preDestroy()} on the bean class
+     */
+    private boolean isDeclaredPreDestroyCallback(MethodElement methodElement) {
+        return declaredPreDestroyMethod != null
+            && !methodElement.hasParameters()
+            && !methodElement.isStatic()
+            && methodElement.getName().equals(declaredPreDestroyMethod.getName());
     }
 
     private void visitFieldInternal(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, FieldElement fieldElement) {
@@ -309,17 +388,55 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     protected boolean visitPropertyWriteElement(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder,
                                                 PropertyElement propertyElement,
                                                 MethodElement writeElement) {
-        makeInterceptedForValidationIfNeeded(writeElement);
-        if (visitInjectAndLifecycleMethod(beanDefinitionBuilder, writeElement)) {
-            makeInterceptedForValidationIfNeeded(writeElement);
+        MethodElement setter = withOwnValidationAdvice(writeElement);
+        makeInterceptedForValidationIfNeeded(setter);
+        if (visitInjectAndLifecycleMethod(beanDefinitionBuilder, setter)) {
+            makeInterceptedForValidationIfNeeded(setter);
             return true;
-        } else if (!writeElement.isStatic() && writeElement.getMethodAnnotationMetadata().hasStereotype(AnnotationUtil.QUALIFIER)) {
-            staticMethodCheck(writeElement);
+        } else if (!setter.isStatic() && setter.getMethodAnnotationMetadata().hasStereotype(AnnotationUtil.QUALIFIER)) {
+            staticMethodCheck(setter);
             // TODO: Require @ReflectiveAccess for private methods in Micronaut 4
-            visitMethodInjectionPoint(beanDefinitionBuilder, writeElement);
+            visitMethodInjectionPoint(beanDefinitionBuilder, setter);
             return true;
         }
-        return visitAopAndExecutableMethod(beanDefinitionBuilder, writeElement);
+        return visitAopAndExecutableMethod(beanDefinitionBuilder, setter);
+    }
+
+    /**
+     * The validation advice of a property is its setter's alone. A synthetic setter is annotated through its property,
+     * which would advise the getter too, so one that requires validation continues on its own copy of the annotations.
+     *
+     * @param setter The setter
+     * @return The setter to mark for validation
+     */
+    private MethodElement withOwnValidationAdvice(MethodElement setter) {
+        AnnotationMetadata methodMetadata = setter.getMethodAnnotationMetadata().getAnnotationMetadata();
+        if (!setter.isSynthetic() || !(methodMetadata instanceof ElementAnnotationMetadata) || !setter.hasDeclaredAnnotation(ANN_REQUIRES_VALIDATION)) {
+            return setter;
+        }
+        return MethodElement.of(
+            setter.getOwningType(),
+            setter.getDeclaringType(),
+            copyOf(methodMetadata),
+            copyOf(setter.getAnnotationMetadata()),
+            visitorContext.getAnnotationMetadataBuilder(),
+            setter.getReturnType(),
+            setter.getGenericReturnType(),
+            setter.getName(),
+            setter.isStatic(),
+            setter.isFinal(),
+            setter.getParameters()
+        );
+    }
+
+    private static AnnotationMetadataProvider copyOf(AnnotationMetadata annotationMetadata) {
+        AnnotationMetadata copy = annotationMetadata.copyAnnotationMetadata();
+        return new AnnotationMetadataProvider() {
+            @Override
+            public AnnotationMetadata getAnnotationMetadata() {
+                return copy;
+            }
+        };
     }
 
     /**
@@ -379,6 +496,11 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     }
 
     private boolean visitAopAndExecutableMethod(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, MethodElement methodElement) {
+        if (isDeclaredPreDestroyCallback(methodElement)) {
+            // The callback is a lifecycle method of the bean, not an executable method of it, so it must not be
+            // advised. This is the same rule a method annotated with @PreDestroy gets from visitInjectAndLifecycleMethod.
+            return true;
+        }
         if (methodElement.isStatic() && !isStaticExecutableMethod(methodElement)) {
             // Only allow static executable methods when the method itself is annotated with @Executable
             // (directly or via an annotation meta-annotated with @Executable)
@@ -483,6 +605,28 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     }
 
     /**
+     * Whether a final field's {@link Value} or {@link Property} is also on the parameter of the same name of a
+     * constructor of its class, which is where the value is bound: Lombok's generated constructors copy an annotation
+     * listed in {@code lombok.copyableAnnotations} from the field to the parameter and leave it on the field too.
+     */
+    private static boolean boundThroughConstructor(FieldElement fieldElement, AnnotationMetadata fieldAnnotationMetadata) {
+        boolean value = fieldAnnotationMetadata.hasStereotype(Value.class);
+        boolean property = fieldAnnotationMetadata.hasStereotype(Property.class);
+        if (!value && !property) {
+            return false;
+        }
+        for (ConstructorElement constructor : fieldElement.getDeclaringType().getEnclosedElements(ElementQuery.CONSTRUCTORS)) {
+            for (ParameterElement parameter : constructor.getParameters()) {
+                if (parameter.getName().equals(fieldElement.getName())
+                    && (value && parameter.hasStereotype(Value.class) || property && parameter.hasStereotype(Property.class))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Visit a field.
      *
      * @param beanDefinitionBuilder The bean definition builder
@@ -490,10 +634,23 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
      * @return true if processed
      */
     protected boolean visitField(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, FieldElement fieldElement) {
-        if (fieldElement.isStatic() || fieldElement.isFinal()) {
+        if (fieldElement.isStatic()) {
             return false;
         }
         AnnotationMetadata fieldAnnotationMetadata = fieldElement.getAnnotationMetadata();
+        if (fieldElement.isFinal()) {
+            // Records and Kotlin constructor properties copy the parameter annotations to the final backing field
+            if (!classElement.isRecord()
+                && visitorContext.getLanguage() != VisitorContext.Language.KOTLIN
+                && (fieldAnnotationMetadata.hasStereotype(Value.class)
+                || fieldAnnotationMetadata.hasStereotype(Property.class)
+                || fieldAnnotationMetadata.hasStereotype(AnnotationUtil.INJECT))
+                && !boundThroughConstructor(fieldElement, fieldAnnotationMetadata)) {
+                throw new ProcessingException(fieldElement, "Cannot inject into final field [" + fieldElement.getName() + "] of ["
+                    + fieldElement.getDeclaringType().getName() + "]: use constructor injection or remove the final modifier");
+            }
+            return false;
+        }
         if (fieldAnnotationMetadata.hasStereotype(Value.class) || fieldAnnotationMetadata.hasStereotype(Property.class)) {
             beanDefinitionBuilder.addFieldPropertyInjection(fieldElement, fieldElement, fieldElement.isReflectionRequired(classElement), visitorContext);
             return true;
@@ -639,9 +796,16 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         ClassElement finalInterfaceToAdapt1 = interfaceToAdapt;
         interfaceToAdapt.annotate(Indexed.class, builder -> builder.member(AnnotationMetadata.VALUE_MEMBER, new AnnotationClassValue<>(finalInterfaceToAdapt1.getName())));
 
+        // The adapter is a bean of its own, so an @Order declared on the adapted method (which wins over one declared
+        // on the class) has to be carried over for the adapter to be ordered, e.g. among event listeners
+        methodAnnotationMetadata.intValue(Order.class)
+            .ifPresent(order -> finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(order)));
+
         MutableAnnotationMetadata proxyAnnotationMetadata = MutableAnnotationMetadata.of(
             new AnnotationMetadataHierarchy(classElement, interfaceToAdapt)
         );
+
+        removeInheritedInterceptorAdvice(proxyAnnotationMetadata, interfaceToAdapt);
 
         // TODO: The best would be to add a requires for the adapted bean instead of copying all the annotations
         ElementProxyBuilder<R> aopProxyWriter = beanDefinitionBuilderFactory.introductionProxy(
@@ -649,9 +813,65 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
             proxyAnnotationMetadata,
             interfaceToAdapt
         );
+        // The proxy name is synthetic and the adapted interface usually comes from a library, so neither ties the
+        // adapter to a source file. Incremental processors drop outputs that originate from no source file.
+        aopProxyWriter.addOriginatingElement(classElement);
+        aopProxyWriter.addOriginatingElement(sourceMethod.getDeclaringType());
         additionalBuilders.add(aopProxyWriter);
 
         aopProxyWriter.implementInterface(interfaceToAdapt);
+    }
+
+    /**
+     * Removes the interceptor advice that the generated adapter inherited from the class declaring the adapted
+     * method.
+     *
+     * <p>The adapter is a separate bean that does nothing but delegate to a method of the declaring bean, which
+     * is itself a bean and keeps its own advice. Class level advice therefore describes the declaring bean, not
+     * the adapter, and copying it over applies the same advice twice to what is logically one target: once when
+     * the adapter's SAM method is called and once again when the adapter delegates. Modules that keep per-target
+     * state, such as a lifecycle interceptor instance per object, see two targets where there is one.</p>
+     *
+     * <p>Advice declared on the adapted method itself is unaffected: it was never copied here, it stays on the
+     * declaring bean, and it still runs when the adapter delegates. Advice declared on the adapted interface is
+     * kept, since it describes the adapter.</p>
+     *
+     * @param proxyAnnotationMetadata The metadata of the generated adapter
+     * @param interfaceToAdapt        The adapted interface
+     */
+    private static void removeInheritedInterceptorAdvice(MutableAnnotationMetadata proxyAnnotationMetadata,
+                                                         ClassElement interfaceToAdapt) {
+        Set<String> adviceFromDeclaringClass = new LinkedHashSet<>();
+        for (String stereotype : ADVICE_STEREOTYPES) {
+            adviceFromDeclaringClass.addAll(proxyAnnotationMetadata.getAnnotationNamesByStereotype(stereotype));
+        }
+        // Anything the adapted interface contributes describes the adapter and is kept, including the advice that
+        // a composed annotation on the interface is meta-annotated with, which the declaring class may share
+        AnnotationMetadata interfaceMetadata = interfaceToAdapt.getAnnotationMetadata();
+        adviceFromDeclaringClass.removeAll(interfaceMetadata.getAnnotationNames());
+        adviceFromDeclaringClass.removeAll(interfaceMetadata.getStereotypeAnnotationNames());
+        if (adviceFromDeclaringClass.isEmpty()) {
+            return;
+        }
+        for (String annotationName : adviceFromDeclaringClass) {
+            proxyAnnotationMetadata.removeAnnotation(annotationName);
+            proxyAnnotationMetadata.removeStereotype(annotationName);
+        }
+        // The bindings are resolved from the repeatable container rather than from the advice annotations, so
+        // the entries of the removed advice have to go too
+        List<AnnotationValue<Annotation>> remainingBindings = proxyAnnotationMetadata
+            .getAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING)
+            .stream()
+            .filter(av -> av.stringValue().filter(adviceFromDeclaringClass::contains).isEmpty())
+            .map(av -> (AnnotationValue<Annotation>) av)
+            .toList();
+        proxyAnnotationMetadata.removeAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS);
+        proxyAnnotationMetadata.removeAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
+        proxyAnnotationMetadata.removeStereotype(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS);
+        proxyAnnotationMetadata.removeStereotype(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
+        for (AnnotationValue<Annotation> binding : remainingBindings) {
+            proxyAnnotationMetadata.addDeclaredRepeatable(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS, binding);
+        }
     }
 
     private static String getClassName(ClassElement element) {

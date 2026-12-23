@@ -16,15 +16,18 @@
 package io.micronaut.context.python;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.core.graal.Boxed;
-import io.micronaut.core.reflect.ReflectionUtils;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
 
 import java.beans.Transient;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Generated Java wrapper for a Python object that can expose its underlying polyglot value.
@@ -40,6 +43,21 @@ import java.beans.Transient;
 public interface ValueCoercible extends Boxed<Value>, ProxyObject {
     String HOST_OBJECT_MEMBER = "__micronaut_value_coercible_host__";
     String AS_POLYGLOT_VALUE_MEMBER = "asPolyglotValue";
+    /**
+     * The member the Python view of a wrapper reads its Python object from, as opposed to the public
+     * {@link #AS_POLYGLOT_VALUE_MEMBER}, which always answers with the object of the wrapper itself.
+     * <p>
+     * The name is dunder-style so that Python does not mangle it inside the class body of the view,
+     * and carries the {@link #RUNTIME_MEMBER_PREFIX} so that it stays out of member enumeration.
+     */
+    String PYTHON_OBJECT_MEMBER = "__micronaut_python_object__";
+    /**
+     * The accessors of the Java exception a generated exception wrapper exposes to Python.
+     */
+    List<String> THROWABLE_MEMBERS = List.of("getMessage", "getLocalizedMessage", "getCause", "getStackTrace", "getSuppressed");
+
+    /** The prefix of the attributes the runtime stores on a Python object, hidden from member enumeration. */
+    String RUNTIME_MEMBER_PREFIX = "__micronaut_";
 
     /**
      * Returns the wrapped Python value.
@@ -47,6 +65,10 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
      * The returned value belongs to the runtime context that created this wrapper, except for
      * pooled wrappers where {@link PooledValueCoercible#asPolyglotValue(org.graalvm.polyglot.Context)}
      * can resolve an equivalent value for a specific event-loop context.
+     * <p>
+     * A generated wrapper that does not hold a Python object yet creates one on the first call, so
+     * the value is never {@code null}: the default methods of this interface and the generated
+     * accessors read it without a null check.
      *
      * @return The wrapped Python polyglot value.
      */
@@ -66,16 +88,20 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
      * Exposes the wrapped Python value as a polyglot proxy member.
      * <p>
      * Generated Python bridge classes implement {@link ProxyObject} through this interface so
-     * GraalPy can read members from the underlying Python object. Two Micronaut-specific members
+     * GraalPy can read members from the underlying Python object. Three Micronaut-specific members
      * are handled before delegating to Python:
      * {@link #HOST_OBJECT_MEMBER} exposes a private host reference used to recover the generated
-     * Java wrapper, and {@link #AS_POLYGLOT_VALUE_MEMBER} exposes a zero-argument callable that
-     * returns the wrapped {@link Value}. JavaBean-style generated accessor aliases are resolved
-     * after direct Python members.
+     * Java wrapper, {@link #AS_POLYGLOT_VALUE_MEMBER} exposes a zero-argument callable that
+     * returns the wrapped {@link Value} of this wrapper, and {@link #PYTHON_OBJECT_MEMBER} the
+     * callable the Python view of the wrapper reads, which answers with the object of the context
+     * the caller runs in. JavaBean-style generated accessor aliases are resolved
+     * after direct Python members, and a wrapper that is a {@link Throwable} exposes the
+     * accessors of the Java exception ({@code getMessage()}, {@code getCause()}, ...), so a
+     * Python exception handler reads the Java view of a Python exception that crossed Java.
      *
      * @param key The requested member name.
-     * @return The member value, a generated accessor callable, or {@code null} when the Python
-     * member is {@code None} or no member is available.
+     * @return The member value, a generated accessor callable, the {@code None} of the caller's
+     * context when the Python member is {@code None}, or {@code null} when no member is available.
      */
     @Override
     default @Nullable Object getMember(String key) {
@@ -90,17 +116,38 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
                 return asPolyglotValue();
             };
         }
+        if (PYTHON_OBJECT_MEMBER.equals(key)) {
+            return (ProxyExecutable) arguments -> {
+                if (arguments.length != 0) {
+                    throw new IllegalArgumentException(PYTHON_OBJECT_MEMBER + " expects no arguments");
+                }
+                return PythonCoercion.pythonObjectInCurrentContext(this);
+            };
+        }
+        if (PythonHostMembers.isInstalledAccessorAlias(getClass(), key)) {
+            // an accessor alias installed on the class of the object (see PythonHostMembers.accessorAliases)
+            // is still answered by the wrapper, which keeps its Java fields in sync
+            Object getter = generatedGetter(key);
+            return getter != null ? getter : generatedSetter(key);
+        }
         Value value = asPolyglotValue();
-        if (value.hasMember(key)) {
-            Value member = value.getMember(key);
-            if (GraalPyRuntimeUtil.isNone(member)) {
-                return null;
+        // getMember answers null for a missing member: one interop call where hasMember made it two
+        Value member = value.getMember(key);
+        if (member != null) {
+            if (member.isNull()) {
+                return PythonCoercion.noneInEnteredContext();
             }
-            return member;
+            // a coroutine of this object's context cannot be awaited on the loop of a caller in another one
+            Object asyncMember = PythonContextRuntime.crossContextAsyncMember(value, key, member);
+            return asyncMember != null ? asyncMember : PythonCoercion.memberInEnteredContext(member);
         }
         Object getter = generatedGetter(key);
         if (getter != null) {
             return getter;
+        }
+        Object throwableMember = throwableMember(key);
+        if (throwableMember != null) {
+            return throwableMember;
         }
         return generatedSetter(key);
     }
@@ -118,10 +165,18 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
     @Transient
     default Object getMemberKeys() {
         Value value = asPolyglotValue();
+        Set<String> keys = new LinkedHashSet<>();
         if (value.hasMembers()) {
-            return value.getMemberKeys().toArray(new String[0]);
+            for (String key : value.getMemberKeys()) {
+                if (!key.startsWith(RUNTIME_MEMBER_PREFIX) && !PythonHostMembers.isInstalledAccessorAlias(getClass(), key)) {
+                    keys.add(key);
+                }
+            }
         }
-        return new String[0];
+        if (this instanceof Throwable) {
+            keys.addAll(THROWABLE_MEMBERS);
+        }
+        return keys.toArray(new String[0]);
     }
 
     /**
@@ -138,7 +193,9 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
     default boolean hasMember(String key) {
         return HOST_OBJECT_MEMBER.equals(key) ||
             AS_POLYGLOT_VALUE_MEMBER.equals(key) ||
+            PYTHON_OBJECT_MEMBER.equals(key) ||
             asPolyglotValue().hasMember(key) ||
+            throwableMember(key) != null ||
             (this instanceof GeneratedPropertyMembers generatedMembers &&
                 (generatedMembers.micronautValueCoercibleGetterPropertyName(key) != null ||
                     generatedMembers.micronautValueCoercibleSetterPropertyName(key) != null));
@@ -207,6 +264,50 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
         default boolean micronautValueCoerciblePutMember(String key, Value value) {
             return false;
         }
+
+        /**
+         * The Python attributes whose values the generated wrapper keeps in Java fields, which
+         * {@link #micronautValueCoerciblePutMember(String, Value)} updates.
+         * <p>
+         * A generated bridge that hands the Python object of a wrapper to a Python method, rather
+         * than the wrapper, reads the attributes the method reassigned back into the fields.
+         * <p>
+         * A wrapper generated before this method existed inherits the default, {@code null}: its
+         * fields cannot be written back, so such a wrapper is still passed to Python methods as the
+         * wrapper, whose attribute writes go through {@link ValueCoercible#putMember(String, Value)}.
+         *
+         * @return The attribute names, empty when the wrapper keeps no property fields, or
+         * {@code null} when the wrapper was generated without them
+         * @since 5.2.27
+         */
+        @Internal
+        @Transient
+        default String @Nullable [] micronautValueCoerciblePropertyNames() {
+            return null;
+        }
+    }
+
+    /**
+     * The Java base class members of a generated class that extends a Java class.
+     * <p>
+     * The Python object of such a class has the Java base stripped from its bases: the generated
+     * Java class is the only instance of the base. A Python call of an inherited method
+     * ({@code self.baseMethod(...)}, {@code super().baseMethod(...)}) reaches the base implementation
+     * through this contract, which the generated class implements with a non-virtual call for every
+     * accessible instance method of the base.
+     */
+    interface JavaBaseMembers {
+        /**
+         * Invokes a method of the Java base class on this instance, bypassing a Python override.
+         *
+         * @param name The Java method name
+         * @param arguments The Python arguments
+         * @return The result, or {@code null} for a void method
+         * @throws Exception The checked exception the base method declares
+         */
+        @SuppressWarnings("java:S112") // the base method may declare any checked exception
+        @Transient
+        @Nullable Object micronautInvokeJavaBaseMethod(String name, List<Value> arguments) throws Exception;
     }
 
     private @Nullable Object generatedGetter(String key) {
@@ -222,10 +323,31 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
                 throw new IllegalArgumentException("Getter [" + key + "] expects no arguments");
             }
             Value member = asPolyglotValue().getMember(propertyName);
-            if (GraalPyRuntimeUtil.isNone(member)) {
-                return null;
+            if (PythonConversion.isNone(member)) {
+                return PythonCoercion.noneInEnteredContext();
             }
-            return member;
+            return PythonCoercion.memberInEnteredContext(member);
+        };
+    }
+
+    /**
+     * The accessors of a generated exception wrapper, for Python code that handles the exception
+     * after it crossed Java and reads it the Java way. A generated accessor alias of a Python
+     * attribute ({@code getMessage} for a {@code message} attribute) is resolved first, by
+     * {@link #getMember(String)}, and takes precedence over the accessor of the Java exception.
+     */
+    private @Nullable Object throwableMember(String key) {
+        if (!(this instanceof Throwable throwable)) {
+            return null;
+        }
+        return switch (key) {
+            case "getMessage" -> (ProxyExecutable) arguments -> throwable.getMessage();
+            case "getLocalizedMessage" -> (ProxyExecutable) arguments -> throwable.getLocalizedMessage();
+            case "getCause" -> (ProxyExecutable) arguments -> throwable.getCause();
+            case "getStackTrace" -> (ProxyExecutable) arguments -> throwable.getStackTrace();
+            // without Truffle's guest stack trace, which is not an exception the application suppressed
+            case "getSuppressed" -> (ProxyExecutable) arguments -> PythonExceptions.suppressed(throwable);
+            default -> null;
         };
     }
 
@@ -244,8 +366,8 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
             Value target = asPolyglotValue();
             Value value = arguments[0];
             if (!generatedMembers.micronautValueCoercibleSetMember(key, value)) {
-                if (GraalPyRuntimeUtil.isNone(value)) {
-                    target.putMember(propertyName, null);
+                if (PythonConversion.isNone(value)) {
+                    target.putMember(propertyName, PythonContextRuntime.none(target.getContext()));
                 } else {
                     target.putMember(propertyName, value);
                 }
@@ -258,7 +380,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
     /**
      * Writes a member to the wrapped Python object.
      * <p>
-     * Python {@code None} is converted to Java {@code null}. Host objects that are themselves
+     * Python {@code None} is written as the {@code None} of the target context. Host objects that are themselves
      * {@link ValueCoercible} instances are unwrapped to their Python value before assignment, and
      * {@link PooledValueCoercible} instances are resolved in the target Python context so pooled
      * event-loop objects are not mixed between contexts.
@@ -274,8 +396,8 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
         }
         Value target = asPolyglotValue();
         Object member = value;
-        if (GraalPyRuntimeUtil.isNone(value)) {
-            member = null;
+        if (PythonConversion.isNone(value)) {
+            member = PythonContextRuntime.none(target.getContext());
         } else if (value.isHostObject()) {
             Object hostObject = value.asHostObject();
             if (hostObject instanceof PooledValueCoercible pooledValueCoercible) {
@@ -295,163 +417,12 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
      * <p>
      * GraalPy can box proxy members as host objects, and this record gives Micronaut a stable
      * marker that distinguishes an intentional bridge back-reference from ordinary user members.
+     * A Python scoped proxy exposes the AOP proxy it stands in for the same way, so the proxy
+     * rather than the bean it currently resolves to is what returns to Java.
      *
-     * @param value The generated Java wrapper behind the Python proxy.
+     * @param value The generated Java wrapper behind the Python proxy, or the AOP proxy behind a
+     *              Python scoped proxy.
      */
-    record HostObjectReference(ValueCoercible value) {
+    record HostObjectReference(Object value) {
     }
-
-    /**
-     * Extracts a generated Java wrapper from a polyglot value when one is available.
-     * <p>
-     * This method recognizes both direct host objects and Micronaut's synthetic
-     * {@link #HOST_OBJECT_MEMBER} back-reference.
-     *
-     * @param value The polyglot value to inspect.
-     * @return The generated wrapper, or {@code null} when the value is not backed by a
-     * {@link ValueCoercible}.
-     */
-    static @Nullable ValueCoercible hostObject(@Nullable Value value) {
-        Object hostObject = rawHostObject(value);
-        return hostObject instanceof ValueCoercible valueCoercible ? valueCoercible : null;
-    }
-
-    /**
-     * Extracts a generated Java wrapper from a proxy object when one is available.
-     * <p>
-     * This overload is used when code already has a {@link ProxyObject} view and needs to inspect
-     * Micronaut's synthetic {@link #HOST_OBJECT_MEMBER} without first wrapping it as a
-     * {@link Value}.
-     *
-     * @param value The proxy object to inspect.
-     * @return The generated wrapper, or {@code null} when the proxy does not expose one.
-     */
-    static @Nullable ValueCoercible hostObject(@Nullable ProxyObject value) {
-        Object hostObject = rawHostObject(value);
-        return hostObject instanceof ValueCoercible valueCoercible ? valueCoercible : null;
-    }
-
-    /**
-     * Extracts a host object of the requested type from a polyglot value.
-     * <p>
-     * The returned object may be a direct GraalPy host object or the generated Java wrapper
-     * recovered through {@link #HOST_OBJECT_MEMBER}.
-     *
-     * @param value The polyglot value to inspect.
-     * @param targetType The required host object type.
-     * @return The host object when it is assignable to {@code targetType}; otherwise {@code null}.
-     */
-    static @Nullable Object hostObject(@Nullable Value value, Class<?> targetType) {
-        Object hostObject = rawHostObject(value);
-        return targetType.isInstance(hostObject) ? hostObject : null;
-    }
-
-    /**
-     * Extracts a host object of the requested type from a proxy object.
-     * <p>
-     * This method checks Micronaut's synthetic {@link #HOST_OBJECT_MEMBER} and verifies the
-     * recovered host object before returning it.
-     *
-     * @param value The proxy object to inspect.
-     * @param targetType The required host object type.
-     * @return The host object when it is assignable to {@code targetType}; otherwise {@code null}.
-     */
-    static @Nullable Object hostObject(@Nullable ProxyObject value, Class<?> targetType) {
-        Object hostObject = rawHostObject(value);
-        return targetType.isInstance(hostObject) ? hostObject : null;
-    }
-
-    private static @Nullable Object rawHostObject(@Nullable Value value) {
-        try {
-            if (value == null || value.isNull()) {
-                return null;
-            }
-            if (value.isHostObject()) {
-                Object hostObject = value.asHostObject();
-                if (hostObject instanceof HostObjectReference reference) {
-                    return reference.value();
-                }
-                return hostObject;
-            }
-            if (!value.hasMembers() || !value.hasMember(HOST_OBJECT_MEMBER)) {
-                return null;
-            }
-            Value hostReferenceValue = value.getMember(HOST_OBJECT_MEMBER);
-            if (hostReferenceValue == null || !hostReferenceValue.isHostObject()) {
-                return null;
-            }
-            Object hostReference = hostReferenceValue.asHostObject();
-            return hostReference instanceof HostObjectReference reference ? reference.value() : null;
-        } catch (UnsupportedOperationException e) {
-            return null;
-        }
-    }
-
-    private static @Nullable Object rawHostObject(@Nullable ProxyObject value) {
-        try {
-            if (value == null || !value.hasMember(HOST_OBJECT_MEMBER)) {
-                return null;
-            }
-            Object hostReference = value.getMember(HOST_OBJECT_MEMBER);
-            return hostReference instanceof HostObjectReference reference ? reference.value() : null;
-        } catch (UnsupportedOperationException e) {
-            return null;
-        }
-    }
-
-    /**
-     * Match one Python argument against a Java parameter type without conversion.
-     * <p>
-     * Runtime proxies expose all overloads for a Java method name through one Python callable.
-     * This quick check uses generated {@code ExecutableMethod} metadata and only boxes primitive
-     * types through {@link ReflectionUtils}; it deliberately avoids reflective probing of the
-     * generated proxy class while still letting Python-backed values expose their host wrapper via
-     * {@link #HOST_OBJECT_MEMBER}.
-     *
-     * @param value The Python argument
-     * @param targetType The Java parameter type
-     * @return Whether the argument can be passed to the generated method
-     */
-    static boolean matchesArgument(Value value, Class<?> targetType) {
-        Class<?> boxedType = ReflectionUtils.getWrapperType(targetType);
-        if (GraalPyRuntimeUtil.isNone(value)) {
-            return !targetType.isPrimitive();
-        }
-        if (boxedType == Object.class || boxedType == Value.class) {
-            return true;
-        }
-        Object hostObject = ValueCoercible.hostObject(value, boxedType);
-        if (hostObject != null) {
-            return true;
-        }
-        if (boxedType == String.class) {
-            return value.isString();
-        }
-        if (boxedType == Boolean.class) {
-            return value.isBoolean();
-        }
-        if (boxedType == Byte.class) {
-            return value.fitsInByte();
-        }
-        if (boxedType == Short.class) {
-            return value.fitsInShort();
-        }
-        if (boxedType == Integer.class) {
-            return value.fitsInInt();
-        }
-        if (boxedType == Long.class) {
-            return value.fitsInLong();
-        }
-        if (boxedType == Float.class) {
-            return value.fitsInFloat();
-        }
-        if (boxedType == Double.class) {
-            return value.fitsInDouble();
-        }
-        if (boxedType == Character.class) {
-            return value.isString() && value.asString().length() == 1;
-        }
-        return false;
-    }
-
 }

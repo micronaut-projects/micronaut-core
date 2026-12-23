@@ -30,7 +30,11 @@ import io.micronaut.python.processing.PythonSourceVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.python.processing.PythonAnnotationProcessor;
 import io.micronaut.python.processing.PythonProcessingSession;
+import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
+import io.micronaut.python.processing.diagnostic.PythonDiagnostics;
+import io.micronaut.python.processing.staticcompile.StaticCompilationDecision;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.Processor;
 import javax.tools.Diagnostic;
@@ -43,12 +47,16 @@ import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -61,7 +69,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.function.Consumer;
@@ -78,27 +85,47 @@ import java.util.stream.Stream;
 final class PyronautJavaCompiler {
 
     private static final Object COMPILATION_LOCK = new Object();
+    /**
+     * The codes javac gives the diagnostics an annotation processor reports through its {@code Messager}.
+     */
+    private static final Set<String> PROCESSOR_MESSAGE_CODES = Set.of(
+        "compiler.note.proc.messager",
+        "compiler.warn.proc.messager"
+    );
     private static final String MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER = "micronaut.introspections.use.context.classloader";
     private static final String ISOLATING_PROCESSOR = "org.gradle.annotation.processing.isolating";
     private static final Pattern SOURCE_IN_MESSAGE = Pattern.compile("Python source \\[([^]]+)]");
     private static final Pattern LINE_IN_MESSAGE = Pattern.compile("line (\\d+)");
     private static final DateTimeFormatter DUMP_FILE_TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
-    private static final File DEFAULT_ERROR_DUMP_DIRECTORY = new File(
-        System.getProperty("user.home"),
-        ".pyronaut/processor-error-dumps"
-    );
+    private static final String ERROR_DUMP_DIRECTORY_NAME = "processor-error-dumps";
+    // No static field may hold a path derived from user.home, user.dir or java.io.tmpdir: this
+    // package is initialised at build time in native images, so such a value would be baked in
+    // from the image build host.
 
-    private final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    private final @Nullable JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     private Consumer<ClassElement> classElementCallback;
+    private Consumer<PythonDiagnostic> pythonDiagnosticCallback;
+    private Consumer<StaticCompilationDecision> staticCompilationDecisionCallback;
     private boolean verboseErrors;
-    private File errorDumpDirectory = DEFAULT_ERROR_DUMP_DIRECTORY;
+    private File errorDumpDirectory;
     private List<SourceSnapshot> sourceSnapshots = List.of();
+    private java.util.function.Supplier<List<SourceSnapshot>> sourceSnapshotSupplier;
     private boolean compilePythonBytecode;
     private List<PythonSourceVisitor> pythonSourceVisitors = List.of();
     private List<Processor> annotationProcessors = List.of();
     private PythonProcessingSession pythonProcessingSession;
     private Set<String> incrementalPythonSources;
     private boolean processAggregatingPythonVisitors = true;
+    private CompilationProfiler profiler;
+
+    /**
+     * Sets the profiler of the compilation, or null when it is not profiled.
+     *
+     * @param profiler The profiler
+     */
+    void setProfiler(CompilationProfiler profiler) {
+        this.profiler = profiler;
+    }
 
     /**
      * Set the callback to be invoked for each class element created during processing.
@@ -108,6 +135,26 @@ final class PyronautJavaCompiler {
      */
     public void setClassElementCallback(Consumer<ClassElement> callback) {
         this.classElementCallback = callback;
+    }
+
+    /**
+     * Set the callback to be invoked for each problem found in the Python sources.
+     *
+     * @param callback The callback function
+     * @since 5.3.0
+     */
+    public void setPythonDiagnosticCallback(Consumer<PythonDiagnostic> callback) {
+        this.pythonDiagnosticCallback = callback;
+    }
+
+    /**
+     * Set the callback to be invoked for each static compilation decision.
+     *
+     * @param callback The callback function
+     * @since 5.3.0
+     */
+    public void setStaticCompilationDecisionCallback(Consumer<StaticCompilationDecision> callback) {
+        this.staticCompilationDecisionCallback = callback;
     }
 
     /**
@@ -122,7 +169,13 @@ final class PyronautJavaCompiler {
     /**
      * Set the directory for full compiler error dump files.
      *
-     * @param errorDumpDirectory The dump directory
+     * <p>When not set, dumps are written to a {@code processor-error-dumps} directory next to the
+     * target directory, so they never end up inside the compiled class output. In-memory
+     * compilation without a target directory writes to a freshly created private temporary
+     * directory. The default is resolved when a dump is written, never at class initialisation
+     * time.</p>
+     *
+     * @param errorDumpDirectory The dump directory, or {@code null} to use the default
      */
     public void setErrorDumpDirectory(File errorDumpDirectory) {
         this.errorDumpDirectory = errorDumpDirectory;
@@ -135,6 +188,12 @@ final class PyronautJavaCompiler {
      */
     public void setSourceSnapshots(List<SourceSnapshot> sourceSnapshots) {
         this.sourceSnapshots = sourceSnapshots == null ? List.of() : List.copyOf(sourceSnapshots);
+        this.sourceSnapshotSupplier = null;
+    }
+
+    void setSourceSnapshotSupplier(java.util.function.Supplier<List<SourceSnapshot>> sourceSnapshotSupplier) {
+        this.sourceSnapshots = List.of();
+        this.sourceSnapshotSupplier = sourceSnapshotSupplier;
     }
 
     /**
@@ -182,7 +241,8 @@ final class PyronautJavaCompiler {
         this.processAggregatingPythonVisitors = processAggregatingPythonVisitors;
     }
 
-    Set<String> aggregatingSources(List<File> classpath,
+    Set<String> aggregatingSources(File targetDir,
+                                   List<File> classpath,
                                    List<File> annotationProcessorPath,
                                    String javaSrc,
                                    String pythonSrc) {
@@ -202,12 +262,7 @@ final class PyronautJavaCompiler {
         }
 
         List<File> processorClasspath = mergeClasspath(annotationProcessorPath, classpath);
-        ClassLoader classLoader = pythonProcessingSession == null
-            ? createAnnotationProcessorClassLoader(processorClasspath)
-            : pythonProcessingSession.classLoader(
-                processorClasspath,
-                () -> createAnnotationProcessorClassLoader(processorClasspath)
-            );
+        ClassLoader classLoader = processorClassLoader(processorClasspath, targetDir);
         try {
             @SuppressWarnings({"rawtypes", "unchecked"})
             List<TypeElementVisitor<?, ?>> visitors = (List) SoftServiceLoader
@@ -349,12 +404,49 @@ final class PyronautJavaCompiler {
                                              List<File> annotationProcessorPath,
                                              List<String> compilerOptions) {
         DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
-        InMemoryJavaFileManager inMemoryJavaFileManager = new InMemoryJavaFileManager(
-            compiler.getStandardFileManager(diagnosticCollector, null, null));
+        try (StandardJavaFileManager fileManager = requireCompiler().getStandardFileManager(diagnosticCollector, null, null)) {
+            InMemoryJavaFileManager inMemoryJavaFileManager = new InMemoryJavaFileManager(fileManager);
 
-        compileJava(sources, classpath, bootclasspath, annotationProcessorPath, compilerOptions, inMemoryJavaFileManager, diagnosticCollector);
+            compileJava(sources, classpath, bootclasspath, annotationProcessorPath, compilerOptions, inMemoryJavaFileManager, diagnosticCollector);
 
-        return inMemoryJavaFileManager.getOutputFiles();
+            return inMemoryJavaFileManager.getOutputFiles();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to release the files of a compilation", e);
+        }
+    }
+
+    /**
+     * The class loader of the annotation processors for a compilation. A session keeps its class loader from one
+     * compilation to the next, so it never holds the output of the compilations: a class it loaded from there would
+     * be the one it serves after the source changed. The compiler itself resolves the output, through its class path.
+     * A compilation without a session gets a new class loader each time and keeps the output on it, so a processor that
+     * loads a class from there finds it only without a session.
+     */
+    private ClassLoader processorClassLoader(List<File> processorClasspath, @Nullable File outputDirectory) {
+        try (var _ = CompilationProfiler.span(profiler, "javac.processor-class-loader")) {
+            if (pythonProcessingSession == null) {
+                return createAnnotationProcessorClassLoader(processorClasspath);
+            }
+            List<File> retained = withoutDirectory(processorClasspath, outputDirectory);
+            return pythonProcessingSession.classLoader(retained, () -> createAnnotationProcessorClassLoader(retained));
+        }
+    }
+
+    private static List<File> withoutDirectory(List<File> classpath, @Nullable File directory) {
+        if (classpath == null || directory == null) {
+            return classpath;
+        }
+        return classpath.stream()
+            .filter(entry -> !isSameDirectory(entry, directory))
+            .toList();
+    }
+
+    private static boolean isSameDirectory(File first, File second) {
+        try {
+            return first.isDirectory() && second.isDirectory() && Files.isSameFile(first.toPath(), second.toPath());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private IncrementalCompilationTrace compileJava(JavaFileObject[] sources,
@@ -365,8 +457,10 @@ final class PyronautJavaCompiler {
                                                     JavaFileManager fileManager,
                                                     DiagnosticCollector<JavaFileObject> diagnosticCollector) {
         synchronized (COMPILATION_LOCK) {
-            Properties systemProperties = System.getProperties();
-            Properties originalSystemProperties = (Properties) systemProperties.clone();
+            // System properties changed by annotation processors are restored one by one. Replacing
+            // the whole property table would briefly expose an empty table to other threads of an
+            // embedding JVM such as a build daemon.
+            Map<String, String> originalSystemProperties = snapshotSystemProperties();
             try {
                 return compileJavaIsolated(
                     sources,
@@ -378,10 +472,7 @@ final class PyronautJavaCompiler {
                     diagnosticCollector
                 );
             } finally {
-                synchronized (systemProperties) {
-                    systemProperties.clear();
-                    systemProperties.putAll(originalSystemProperties);
-                }
+                restoreSystemProperties(originalSystemProperties);
             }
         }
     }
@@ -396,33 +487,32 @@ final class PyronautJavaCompiler {
         List<File> processorClasspath = mergeClasspath(annotationProcessorPath, classpath);
         List<File> compileClasspath = effectiveClasspath(classpath);
         List<String> options = buildCompilerOptions(compileClasspath, bootclasspath, annotationProcessorPath, compilerOptions);
-        ClassLoader classLoader = pythonProcessingSession == null
-            ? createAnnotationProcessorClassLoader(processorClasspath)
-            : pythonProcessingSession.classLoader(
-                processorClasspath,
-                () -> createAnnotationProcessorClassLoader(processorClasspath)
-            );
+        java.nio.file.Path outputDirectory = fileManager instanceof TrackingJavaFileManager trackingFileManager
+            ? trackingFileManager.targetDirectory()
+            : null;
+        ClassLoader classLoader = processorClassLoader(processorClasspath, outputDirectory == null ? null : outputDirectory.toFile());
         System.setProperty(VisitorContext.MICRONAUT_PROCESSING_USE_CONTEXT_CLASSLOADER, StringUtils.TRUE);
         System.setProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, StringUtils.TRUE);
         ClassLoader previous = Thread.currentThread().getContextClassLoader();
         Thread.currentThread().setContextClassLoader(classLoader);
 
-        java.nio.file.Path outputDirectory = fileManager instanceof TrackingJavaFileManager trackingFileManager
-            ? trackingFileManager.targetDirectory()
-            : null;
         List<Processor> processors;
-        try {
+        try (var _ = CompilationProfiler.span(profiler, "javac.processors")) {
             processors = getAnnotationProcessors(classLoader, outputDirectory);
         } catch (RuntimeException | LinkageError e) {
+            Thread.currentThread().setContextClassLoader(previous);
             if (pythonProcessingSession == null) {
                 closeClassLoader(classLoader);
+            } else {
+                pythonProcessingSession.compilationFinished(false);
             }
             throw e;
         }
 
         boolean success;
+        boolean completed = false;
         try {
-            JavaCompiler.CompilationTask task = compiler.getTask(
+            JavaCompiler.CompilationTask task = requireCompiler().getTask(
                 null, // Writer for additional output
                 fileManager, // File manager
                 diagnosticCollector, // Diagnostic collector
@@ -431,21 +521,22 @@ final class PyronautJavaCompiler {
                 Arrays.asList(sources) // Source files
             );
 
+            // the tracker records the dependencies of an incremental compilation, which only a compilation
+            // to a directory has, and counts the rounds and times the phases of a profiled one, in memory too
+            TrackingJavaFileManager trackingFileManager = fileManager instanceof TrackingJavaFileManager tracking ? tracking : null;
             JavaCompilationTracker compilationTracker = null;
-            IncrementalProcessorTracker processorTracker = null;
-            if (task instanceof JavacTask javacTask) {
+            if (task instanceof JavacTask javacTask && (trackingFileManager != null || profiler != null)) {
                 compilationTracker = new JavaCompilationTracker(javacTask);
+                compilationTracker.setProfiler(profiler);
                 javacTask.addTaskListener(compilationTracker);
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    trackingFileManager.setSourceResolver(
-                        compilationTracker::sourceKey,
-                        compilationTracker::isPythonGeneratedSource
-                    );
-                }
             }
+            IncrementalProcessorTracker processorTracker = null;
             List<Processor> taskProcessors = processors;
-            if (compilationTracker != null
-                && fileManager instanceof TrackingJavaFileManager trackingFileManager) {
+            if (trackingFileManager != null && compilationTracker != null) {
+                trackingFileManager.setSourceResolver(
+                    compilationTracker::sourceKey,
+                    compilationTracker::isPythonGeneratedSource
+                );
                 processorTracker = new IncrementalProcessorTracker(
                     compilationTracker,
                     trackingFileManager.targetDirectory()
@@ -455,54 +546,102 @@ final class PyronautJavaCompiler {
             if (!taskProcessors.isEmpty()) {
                 task.setProcessors(taskProcessors);
             }
-            success = task.call();
-            if (success && compilationTracker != null) {
-                Map<String, Set<String>> outputs = new LinkedHashMap<>();
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    mergeOutputs(outputs, trackingFileManager.outputs());
-                }
-                if (processorTracker != null) {
-                    mergeOutputs(outputs, processorTracker.isolatingOutputs());
-                }
-                Set<String> pythonProcessorOutputs = new LinkedHashSet<>();
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    pythonProcessorOutputs.addAll(trackingFileManager.pythonGeneratedOutputs());
-                }
-                if (processorTracker != null) {
-                    pythonProcessorOutputs.addAll(processorTracker.pythonProcessorOutputs());
-                }
-                IncrementalCompilationTrace trace = compilationTracker.trace(outputs);
-                return new IncrementalCompilationTrace(
-                    trace.analyzedSources(),
-                    trace.dependencies(),
-                    trace.declaredTypes(),
-                    trace.outputs(),
-                    processorTracker == null ? Set.of() : processorTracker.aggregatingInputs(),
-                    processorTracker == null ? Set.of() : processorTracker.aggregatingOutputs(),
-                    Set.copyOf(pythonProcessorOutputs),
-                    processorTracker == null ? Set.of() : processorTracker.contractViolatingOutputs(),
-                    processorTracker == null || processorTracker.processorCompatible()
-                );
+            try (var _ = CompilationProfiler.span(profiler, "javac.task")) {
+                success = task.call();
+            }
+            completed = true;
+            if (success) {
+                reportProcessorMessages(diagnosticCollector);
+            }
+            if (success && processorTracker != null) {
+                return incrementalTrace(compilationTracker, processorTracker, trackingFileManager, processors);
             }
         } catch (RuntimeException e) {
             RuntimeException propagated = propagatedException(e);
             if (propagated != null) {
                 throw propagated;
             }
-            throw processingFailure(diagnosticCollector, e);
+            throw processingFailure(diagnosticCollector, e, outputDirectory);
         } finally {
             Thread.currentThread().setContextClassLoader(previous);
-            System.clearProperty(VisitorContext.MICRONAUT_PROCESSING_USE_CONTEXT_CLASSLOADER);
-            System.clearProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER);
             shutdownProcessors(processors);
             if (pythonProcessingSession == null) {
                 closeClassLoader(classLoader);
+            } else {
+                pythonProcessingSession.compilationFinished(completed);
             }
         }
         if (!success) {
-            throw processingFailure(diagnosticCollector, null);
+            throw processingFailure(diagnosticCollector, null, outputDirectory);
         }
         return IncrementalCompilationTrace.empty();
+    }
+
+    private IncrementalCompilationTrace incrementalTrace(JavaCompilationTracker compilationTracker,
+                                                         IncrementalProcessorTracker processorTracker,
+                                                         TrackingJavaFileManager trackingFileManager,
+                                                         List<Processor> processors) {
+        Map<String, Set<String>> outputs = new LinkedHashMap<>();
+        mergeOutputs(outputs, trackingFileManager.outputs());
+        mergeOutputs(outputs, processorTracker.isolatingOutputs());
+        Set<String> pythonProcessorOutputs = new LinkedHashSet<>(trackingFileManager.pythonGeneratedOutputs());
+        pythonProcessorOutputs.addAll(processorTracker.pythonProcessorOutputs());
+        IncrementalCompilationTrace trace = compilationTracker.trace(outputs);
+        return new IncrementalCompilationTrace(
+            trace.analyzedSources(),
+            trace.dependencies(),
+            trace.declaredTypes(),
+            trace.outputs(),
+            processorTracker.aggregatingInputs(),
+            processorTracker.aggregatingOutputs(),
+            Set.copyOf(pythonProcessorOutputs),
+            processorTracker.contractViolatingOutputs(),
+            processorTracker.processorCompatible(),
+            pythonTypeSources(processors)
+        );
+    }
+
+    /**
+     * Prints the notes and warnings the annotation processors reported through the {@code Messager}
+     * of a successful compilation. The diagnostics of a compilation are collected rather than printed
+     * as javac would, and were only reported when the compilation failed: a note such as the one naming
+     * the option that copies the runtime annotations of a class, or a warning about an annotation that
+     * could not be copied, was never seen. Javac's own notes and warnings (unchecked operations,
+     * deprecation) are still left out.
+     *
+     * @param diagnosticCollector The diagnostics of the compilation
+     */
+    @SuppressWarnings("java:S106") // the compiler reports its diagnostics on the console, as javac does
+    private static void reportProcessorMessages(DiagnosticCollector<JavaFileObject> diagnosticCollector) {
+        for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics(diagnosticCollector)) {
+            if (PROCESSOR_MESSAGE_CODES.contains(diagnostic.getCode())) {
+                System.err.println(formatDiagnostic(diagnostic));
+            }
+        }
+    }
+
+    private static Map<String, String> snapshotSystemProperties() {
+        Map<String, String> snapshot = new LinkedHashMap<>();
+        for (String name : System.getProperties().stringPropertyNames()) {
+            String value = System.getProperty(name);
+            if (value != null) {
+                snapshot.put(name, value);
+            }
+        }
+        return snapshot;
+    }
+
+    private static void restoreSystemProperties(Map<String, String> original) {
+        for (String name : System.getProperties().stringPropertyNames()) {
+            if (!original.containsKey(name)) {
+                System.clearProperty(name);
+            }
+        }
+        for (Map.Entry<String, String> entry : original.entrySet()) {
+            if (!entry.getValue().equals(System.getProperty(entry.getKey()))) {
+                System.setProperty(entry.getKey(), entry.getValue());
+            }
+        }
     }
 
     private static void mergeOutputs(Map<String, Set<String>> destination,
@@ -512,10 +651,12 @@ final class PyronautJavaCompiler {
             .addAll(values));
     }
 
-    private RuntimeException processingFailure(DiagnosticCollector<JavaFileObject> diagnosticCollector, RuntimeException exception) {
+    private RuntimeException processingFailure(DiagnosticCollector<JavaFileObject> diagnosticCollector,
+                                               RuntimeException exception,
+                                               java.nio.file.Path outputDirectory) {
         List<Diagnostic<? extends JavaFileObject>> diagnostics = diagnostics(diagnosticCollector);
         String fullDetails = fullDetails(diagnostics, exception);
-        DumpResult dumpResult = writeDump(fullDetails);
+        DumpResult dumpResult = writeDump(fullDetails, outputDirectory);
         String message = verboseErrors
             ? verboseMessage(fullDetails, dumpResult)
             : conciseMessage(diagnostics, exception, dumpResult);
@@ -541,13 +682,37 @@ final class PyronautJavaCompiler {
         String primaryMessage = primaryErrorMessage(primary, exception);
         StringBuilder message = new StringBuilder("Pyronaut processing failed: ")
             .append(primaryMessage);
-        if (primary != null) {
-            appendDiagnosticLocation(message, primary);
-            appendSourceSnippet(message, primary);
+        if (PythonDiagnostics.isLocated(primaryMessage)) {
+            // a Python diagnostic carries its own location and excerpt; the Java element it is
+            // attributed to is only the application class, so the javac location would mislead
+            appendOtherPythonDiagnostics(message, diagnostics, primary);
+        } else {
+            if (primary != null) {
+                appendDiagnosticLocation(message, primary);
+                appendSourceSnippet(message, primary);
+            }
+            appendPythonSnippet(message, primaryMessage);
         }
-        appendPythonSnippet(message, primaryMessage);
         appendDumpResult(message, dumpResult);
         return message.toString();
+    }
+
+    /**
+     * Appends the other located Python diagnostics, so a build failing on several problems in the
+     * Python sources shows all of them, not only the first.
+     */
+    private static void appendOtherPythonDiagnostics(StringBuilder message,
+                                                     List<Diagnostic<? extends JavaFileObject>> diagnostics,
+                                                     Diagnostic<? extends JavaFileObject> primary) {
+        for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics) {
+            if (diagnostic == primary || diagnostic.getKind() != Diagnostic.Kind.ERROR) {
+                continue;
+            }
+            String other = cleanMessage(diagnostic.getMessage(Locale.getDefault()));
+            if (PythonDiagnostics.isLocated(other)) {
+                message.append(System.lineSeparator()).append(System.lineSeparator()).append(other);
+            }
+        }
     }
 
     private String verboseMessage(String fullDetails, DumpResult dumpResult) {
@@ -591,7 +756,8 @@ final class PyronautJavaCompiler {
             if (!cleaned.isEmpty()) {
                 cleaned.append(System.lineSeparator());
             }
-            cleaned.append(trimmed);
+            // the excerpt of a Python diagnostic aligns its caret with the source line, so it keeps its indentation
+            cleaned.append(PythonDiagnostics.isExcerptLine(line) ? line.stripTrailing() : trimmed);
         }
         return cleaned.isEmpty() ? message.strip() : cleaned.toString();
     }
@@ -641,16 +807,22 @@ final class PyronautJavaCompiler {
     }
 
     private SourceSnapshot findSourceSnapshot(String message) {
+        List<SourceSnapshot> snapshots = this.sourceSnapshots;
+        if (snapshots.isEmpty() && sourceSnapshotSupplier != null) {
+            snapshots = List.copyOf(sourceSnapshotSupplier.get());
+            this.sourceSnapshots = snapshots;
+            this.sourceSnapshotSupplier = null;
+        }
         Matcher matcher = SOURCE_IN_MESSAGE.matcher(message);
         if (matcher.find()) {
             String sourceName = matcher.group(1);
-            for (SourceSnapshot snapshot : sourceSnapshots) {
+            for (SourceSnapshot snapshot : snapshots) {
                 if (snapshot.name().equals(sourceName) || snapshot.path().endsWith(sourceName)) {
                     return snapshot;
                 }
             }
         }
-        return sourceSnapshots.size() == 1 ? sourceSnapshots.get(0) : null;
+        return snapshots.size() == 1 ? snapshots.get(0) : null;
     }
 
     private static int findLine(String message) {
@@ -721,11 +893,12 @@ final class PyronautJavaCompiler {
         return formatted.toString();
     }
 
-    private DumpResult writeDump(String details) {
+    private DumpResult writeDump(String details, java.nio.file.Path outputDirectory) {
         try {
-            Files.createDirectories(errorDumpDirectory.toPath());
+            File dumpDirectory = resolveErrorDumpDirectory(outputDirectory);
+            Files.createDirectories(dumpDirectory.toPath());
             File dumpFile = new File(
-                errorDumpDirectory,
+                dumpDirectory,
                 "pyronaut-compiler-error-" + DUMP_FILE_TIMESTAMP.format(LocalDateTime.now(ZoneId.systemDefault())) + ".log"
             );
             Files.writeString(dumpFile.toPath(), details);
@@ -733,6 +906,54 @@ final class PyronautJavaCompiler {
         } catch (IOException | RuntimeException e) {
             return DumpResult.failed(e);
         }
+    }
+
+    /**
+     * Resolve the dump directory for the current compilation. Resolved lazily so nothing derived
+     * from the running JVM's environment is captured in a static initialiser.
+     *
+     * @param outputDirectory The compiled classes directory, or {@code null} for in-memory compilation
+     * @return The dump directory
+     */
+    private File resolveErrorDumpDirectory(java.nio.file.Path outputDirectory) throws IOException {
+        if (errorDumpDirectory != null) {
+            return errorDumpDirectory;
+        }
+        if (outputDirectory != null) {
+            return defaultErrorDumpDirectory(outputDirectory.toFile());
+        }
+        // A shared, predictable path under java.io.tmpdir would be writable by the first user only
+        // and open to interference on multi-user hosts, so create a private directory per dump.
+        return Files.createTempDirectory(
+            "pyronaut-" + ERROR_DUMP_DIRECTORY_NAME + "-",
+            ownerOnlyDirectoryAttributes()
+        ).toFile();
+    }
+
+    private static FileAttribute<?>[] ownerOnlyDirectoryAttributes() {
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return new FileAttribute<?>[] {
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
+            };
+        }
+        // Non-POSIX file systems (Windows) already place the temporary directory under the
+        // user's own profile.
+        return new FileAttribute<?>[0];
+    }
+
+    /**
+     * The default dump directory for a target directory: a {@code processor-error-dumps} directory
+     * next to it, in the same way the incremental cache sits next to the target directory. Dumps
+     * are kept out of the target directory itself so that a later successful build cannot package
+     * stale diagnostics with the compiled classes.
+     *
+     * @param targetDir The compiled classes directory
+     * @return The dump directory
+     */
+    static File defaultErrorDumpDirectory(File targetDir) {
+        File absoluteTarget = targetDir.getAbsoluteFile();
+        File parent = absoluteTarget.getParentFile();
+        return new File(parent == null ? absoluteTarget : parent, ERROR_DUMP_DIRECTORY_NAME);
     }
 
     private static void appendDumpResult(StringBuilder message, DumpResult dumpResult) {
@@ -780,30 +1001,39 @@ final class PyronautJavaCompiler {
                                               List<File> annotationProcessorPath,
                                               List<String> compilerOptions) {
         DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
-        StandardJavaFileManager fileManager =
-            compiler.getStandardFileManager(diagnosticCollector, null, null);
-        TrackingJavaFileManager trackingFileManager = new TrackingJavaFileManager(
-            fileManager,
-            targetDir.toPath()
-        );
+        try (StandardJavaFileManager fileManager = requireCompiler().getStandardFileManager(diagnosticCollector, null, null)) {
+            TrackingJavaFileManager trackingFileManager = new TrackingJavaFileManager(
+                fileManager,
+                targetDir.toPath()
+            );
 
-        // Set the class output location
-        try {
-            fileManager.setLocation(StandardLocation.CLASS_OUTPUT,
-                Collections.singletonList(targetDir));
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to set output location", e);
+            // Set the class output location
+            try {
+                fileManager.setLocation(StandardLocation.CLASS_OUTPUT,
+                    Collections.singletonList(targetDir));
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to set output location", e);
+            }
+
+            return compileJava(
+                sources,
+                classpath,
+                bootclasspath,
+                annotationProcessorPath,
+                compilerOptions,
+                trackingFileManager,
+                diagnosticCollector
+            );
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to release the files of a compilation", e);
         }
+    }
 
-        return compileJava(
-            sources,
-            classpath,
-            bootclasspath,
-            annotationProcessorPath,
-            compilerOptions,
-            trackingFileManager,
-            diagnosticCollector
-        );
+    private JavaCompiler requireCompiler() {
+        if (compiler == null) {
+            throw new IllegalStateException("No system Java compiler is available; ensure you are running on a JDK");
+        }
+        return compiler;
     }
 
     private List<String> buildCompilerOptions(List<File> classpath,
@@ -908,14 +1138,34 @@ final class PyronautJavaCompiler {
         pythonProcessor.setProcessAggregatingVisitors(processAggregatingPythonVisitors);
         pythonProcessor.setOutputDirectory(outputDirectory);
         pythonProcessor.setProcessingSession(pythonProcessingSession);
+        pythonProcessor.setProfiler(profiler);
         if (classElementCallback != null) {
             pythonProcessor.setClassElementCallback(classElementCallback);
+        }
+        if (pythonDiagnosticCallback != null) {
+            pythonProcessor.setDiagnosticCallback(pythonDiagnosticCallback);
+        }
+        if (staticCompilationDecisionCallback != null) {
+            pythonProcessor.setStaticCompilationDecisionCallback(staticCompilationDecisionCallback);
         }
         // Enable testing mode to ensure proper cleanup of GraalVM contexts
         // This prevents memory leaks in test environments
         processors.add(pythonProcessor);
 
         return processors;
+    }
+
+    /**
+     * The path of the Python source each Java type the Python processing generated is built from.
+     */
+    private static Map<String, String> pythonTypeSources(List<Processor> processors) {
+        Map<String, String> typeSources = new LinkedHashMap<>();
+        for (Processor processor : processors) {
+            if (processor instanceof PythonAnnotationProcessor pythonProcessor) {
+                typeSources.putAll(pythonProcessor.generatedTypeSources());
+            }
+        }
+        return typeSources;
     }
 
     private static RuntimeException propagatedException(RuntimeException exception) {
@@ -929,8 +1179,12 @@ final class PyronautJavaCompiler {
         return null;
     }
 
-    private static ClassLoader createAnnotationProcessorClassLoader(List<File> annotationProcessorPath) {
-        ClassLoader classLoader = PythonAnnotationProcessor.class.getClassLoader();
+    static ClassLoader createAnnotationProcessorClassLoader(List<File> annotationProcessorPath) {
+        return createAnnotationProcessorClassLoader(annotationProcessorPath, PythonAnnotationProcessor.class.getClassLoader());
+    }
+
+    static ClassLoader createAnnotationProcessorClassLoader(List<File> annotationProcessorPath, ClassLoader parent) {
+        ClassLoader classLoader = parent;
         if (annotationProcessorPath != null) {
             List<URL> cp = annotationProcessorPath.stream().flatMap(f -> {
                 try {
@@ -939,7 +1193,7 @@ final class PyronautJavaCompiler {
                     return Stream.empty();
                 }
             }).toList();
-            classLoader = new URLClassLoader(cp.toArray(new URL[0]), classLoader);
+            classLoader = new AnnotationProcessorClassLoader(cp.toArray(new URL[0]), classLoader);
         }
         return classLoader;
     }
@@ -950,6 +1204,45 @@ final class PyronautJavaCompiler {
                 urlClassLoader.close();
             } catch (IOException ignored) {
                 // Nothing useful can be done while releasing a compiler class loader.
+            }
+        }
+    }
+
+    /**
+     * Keeps application annotation processors isolated from processors bundled
+     * with the launcher. Micronaut Data discovers its method matchers through
+     * {@code RepositoryTypeElementVisitor.class.getClassLoader()}; if the
+     * launcher has already loaded that visitor, a parent-first loader prevents
+     * it from seeing an application's document processor service entries.
+     */
+    private static final class AnnotationProcessorClassLoader extends URLClassLoader {
+        private static final List<String> CHILD_FIRST_PACKAGES = List.of(
+            "io.micronaut.data.processor.",
+            "io.micronaut.data.document."
+        );
+
+        private AnnotationProcessorClassLoader(URL[] urls, ClassLoader parent) {
+            super(urls, parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!CHILD_FIRST_PACKAGES.stream().anyMatch(name::startsWith)) {
+                return super.loadClass(name, resolve);
+            }
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> loaded = findLoadedClass(name);
+                if (loaded == null) {
+                    try {
+                        loaded = findClass(name);
+                    } catch (ClassNotFoundException ignored) {
+                        loaded = super.loadClass(name, false);
+                    }
+                }
+                if (resolve) {
+                    resolveClass(loaded);
+                }
+                return loaded;
             }
         }
     }

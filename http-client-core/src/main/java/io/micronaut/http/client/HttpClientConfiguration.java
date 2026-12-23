@@ -16,6 +16,7 @@
 package io.micronaut.http.client;
 
 import io.micronaut.context.env.CachedEnvironment;
+import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.http.HttpHeaders;
@@ -38,10 +39,12 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -64,16 +67,24 @@ public abstract class HttpClientConfiguration {
     public static final long DEFAULT_READ_TIMEOUT_SECONDS = 10;
 
     /**
+     * The default time to wait for {@code 100 Continue} before sending the body anyway, in seconds.
+     *
+     * @since 5.3.0
+     */
+    public static final long DEFAULT_EXPECT_CONTINUE_TIMEOUT_SECONDS = 1;
+
+    /**
      * The default read idle timeout in minutes.
      */
     @SuppressWarnings("WeakerAccess")
     public static final long DEFAULT_READ_IDLE_TIMEOUT_MINUTES = 5;
 
     /**
-     * The default pool idle timeout in seconds.
+     * The default pool idle timeout in seconds. A pooled connection that has had no request for
+     * this time is closed.
      */
     @SuppressWarnings("WeakerAccess")
-    public static final long DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS = 0;
+    public static final long DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS = 60;
 
     /**
      * The default shutdown timeout in millis.
@@ -129,16 +140,45 @@ public abstract class HttpClientConfiguration {
     public static final boolean DEFAULT_EXCEPTION_ON_ERROR_STATUS = true;
 
     /**
+     * The default buffer error body for streaming value.
+     */
+    public static final boolean DEFAULT_BUFFER_ERROR_BODY_FOR_STREAMING = false;
+
+    /**
      * The default value.
      */
     @SuppressWarnings("WeakerAccess")
     public static final boolean DEFAULT_ALLOW_BLOCK_EVENT_LOOP = false;
 
     /**
+     * The default value for {@link #isBlockingCallerStackTrace()}.
+     *
+     * @since 5.3.0
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final boolean DEFAULT_BLOCKING_CALLER_STACK_TRACE = false;
+
+    /**
      * The default value.
      */
     @SuppressWarnings("WeakerAccess")
     public static final DnsResolutionMode DEFAULT_DNS_RESOLUTION_MODE = DnsResolutionMode.DEFAULT;
+
+    /**
+     * The default value for {@link #isFollowAltSvc()}.
+     *
+     * @since 5.3.0
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final boolean DEFAULT_FOLLOW_ALT_SVC = false;
+
+    /**
+     * The default value for {@link #isFollowAltSvcOtherHosts()}.
+     *
+     * @since 5.3.0
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final boolean DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS = false;
 
     private Map<String, Object> channelOptions = Collections.emptyMap();
 
@@ -161,13 +201,19 @@ public abstract class HttpClientConfiguration {
     private Duration readTimeout = Duration.ofSeconds(DEFAULT_READ_TIMEOUT_SECONDS);
 
     @Nullable
+    private Duration expectContinueTimeout = Duration.ofSeconds(DEFAULT_EXPECT_CONTINUE_TIMEOUT_SECONDS);
+
+    @Nullable
+    private Duration handshakeTimeout;
+
+    @Nullable
     private Duration requestTimeout = null;
 
     @Nullable
     private Duration readIdleTimeout = Duration.of(DEFAULT_READ_IDLE_TIMEOUT_MINUTES, ChronoUnit.MINUTES);
 
     @Nullable
-    private Duration connectionPoolIdleTimeout = DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS == 0 ? null : Duration.ofSeconds(DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS);
+    private Duration connectionPoolIdleTimeout = Duration.ofSeconds(DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS);
 
     @Nullable
     private Duration shutdownQuietPeriod = Duration.ofMillis(DEFAULT_SHUTDOWN_QUIET_PERIOD_MILLISECONDS);
@@ -197,6 +243,11 @@ public abstract class HttpClientConfiguration {
     @Nullable
     private ProxySelector proxySelector;
 
+    @Nullable
+    private SslConfiguration proxySslConfiguration;
+
+    private HttpProxyMode proxyMode = HttpProxyMode.TUNNEL;
+
     private Charset defaultCharset = StandardCharsets.UTF_8;
 
     private boolean followRedirects = DEFAULT_FOLLOW_REDIRECTS;
@@ -221,7 +272,10 @@ public abstract class HttpClientConfiguration {
     private int maxRedirects = DEFAULT_MAX_REDIRECTS;
 
     private boolean exceptionOnErrorStatus = DEFAULT_EXCEPTION_ON_ERROR_STATUS;
+    private boolean bufferErrorBodyForStreaming = DEFAULT_BUFFER_ERROR_BODY_FOR_STREAMING;
     private boolean decompressionEnabled = true;
+    private boolean followAltSvc = DEFAULT_FOLLOW_ALT_SVC;
+    private boolean followAltSvcOtherHosts = DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS;
 
     private SslConfiguration sslConfiguration = new ClientSslConfiguration();
 
@@ -245,6 +299,8 @@ public abstract class HttpClientConfiguration {
     private LogLevel logLevel;
 
     private boolean allowBlockEventLoop = DEFAULT_ALLOW_BLOCK_EVENT_LOOP;
+
+    private boolean blockingCallerStackTrace = DEFAULT_BLOCKING_CALLER_STACK_TRACE;
 
     private DnsResolutionMode dnsResolutionMode = DEFAULT_DNS_RESOLUTION_MODE;
 
@@ -280,8 +336,12 @@ public abstract class HttpClientConfiguration {
             this.numOfThreads = copy.numOfThreads;
             this.connectTimeout = copy.connectTimeout;
             this.connectTtl = copy.connectTtl;
+            this.bufferErrorBodyForStreaming = copy.bufferErrorBodyForStreaming;
             this.defaultCharset = copy.defaultCharset;
             this.exceptionOnErrorStatus = copy.exceptionOnErrorStatus;
+            this.decompressionEnabled = copy.decompressionEnabled;
+            this.followAltSvc = copy.followAltSvc;
+            this.followAltSvcOtherHosts = copy.followAltSvcOtherHosts;
             this.eventLoopGroup = copy.eventLoopGroup;
             this.followRedirects = copy.followRedirects;
             this.redirectAlwaysFilteredHeaders = copy.redirectAlwaysFilteredHeaders;
@@ -299,14 +359,34 @@ public abstract class HttpClientConfiguration {
             this.proxySelector = copy.proxySelector;
             this.proxyType = copy.proxyType;
             this.proxyUsername = copy.proxyUsername;
+            this.proxySslConfiguration = copy.proxySslConfiguration;
+            this.proxyMode = copy.proxyMode;
+            this.requestTimeout = copy.requestTimeout;
             this.readIdleTimeout = copy.readIdleTimeout;
             this.connectionPoolIdleTimeout = copy.connectionPoolIdleTimeout;
             this.readTimeout = copy.readTimeout;
+            this.expectContinueTimeout = copy.expectContinueTimeout;
+            this.handshakeTimeout = copy.handshakeTimeout;
             this.shutdownTimeout = copy.shutdownTimeout;
             this.shutdownQuietPeriod = copy.shutdownQuietPeriod;
             this.sslConfiguration = copy.sslConfiguration;
             this.threadFactory = copy.threadFactory;
             this.httpVersion = copy.httpVersion;
+            // these have non-null defaults, so only overwrite them when the source
+            // actually carries a value
+            if (copy.plaintextMode != null) {
+                this.plaintextMode = copy.plaintextMode;
+            }
+            if (copy.alpnModes != null) {
+                this.alpnModes = new ArrayList<>(copy.alpnModes);
+            }
+            this.allowBlockEventLoop = copy.allowBlockEventLoop;
+            this.blockingCallerStackTrace = copy.blockingCallerStackTrace;
+            if (copy.dnsResolutionMode != null) {
+                this.dnsResolutionMode = copy.dnsResolutionMode;
+            }
+            this.addressResolverGroupName = copy.addressResolverGroupName;
+            this.pcapLoggingPathPattern = copy.pcapLoggingPathPattern;
         }
     }
 
@@ -407,6 +487,32 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * Whether the error response body should be buffered for streaming clients when no error type is set,
+     * configured by {@code micronaut.http.client.buffer-error-body-for-streaming}.
+     *
+     * @return Whether the error response body should be buffered for streaming clients when no error type is set
+     * @since 5.2.0
+     */
+    public boolean isBufferErrorBodyForStreaming() {
+        return bufferErrorBodyForStreaming;
+    }
+
+    /**
+     * Sets whether the error response body should be buffered for streaming clients when no error type is set, so
+     * that {@code getResponse().getBody(..)} is populated on error. Configured by
+     * {@code micronaut.http.client.buffer-error-body-for-streaming}. Default value
+     * ({@value io.micronaut.http.client.HttpClientConfiguration#DEFAULT_BUFFER_ERROR_BODY_FOR_STREAMING}), because
+     * the error body has no size limit of its own: enabling this holds the whole of it in memory for every
+     * streaming request that fails.
+     *
+     * @param bufferErrorBodyForStreaming Whether the error response body should be buffered for streaming clients
+     * @since 5.2.0
+     */
+    public void setBufferErrorBodyForStreaming(boolean bufferErrorBodyForStreaming) {
+        this.bufferErrorBodyForStreaming = bufferErrorBodyForStreaming;
+    }
+
+    /**
      * @return Whether redirects should be followed
      */
     public boolean isFollowRedirects() {
@@ -450,6 +556,63 @@ public abstract class HttpClientConfiguration {
      */
     public void setDecompressionEnabled(boolean decompressionEnabled) {
         this.decompressionEnabled = decompressionEnabled;
+    }
+
+    /**
+     * Whether the client follows {@code Alt-Svc} advertisements (RFC 7838) of HTTPS origins to
+     * HTTP/3. When enabled, the first requests to an origin go over TCP as usual (HTTP/1.1 or
+     * HTTP/2). Once a response advertises an {@code h3} alternative, the client remembers it
+     * for the advertised {@code ma} (max age) and sends the following requests to that origin
+     * over QUIC. Only alternatives on the host of the origin are used. If the QUIC connection
+     * cannot be established within the {@link #getConnectTimeout() connect timeout} (three
+     * seconds at most), the request falls back to TCP and the alternative is not used again for
+     * a while. Only implemented by
+     * the Netty client, and requires the netty HTTP/3 codec on the classpath. Has no effect when
+     * the client already uses HTTP/3 for all requests, or when a proxy is used. Default:
+     * {@value #DEFAULT_FOLLOW_ALT_SVC}.
+     *
+     * @return Whether {@code Alt-Svc} advertisements are followed to HTTP/3
+     * @since 5.3.0
+     */
+    public boolean isFollowAltSvc() {
+        return followAltSvc;
+    }
+
+    /**
+     * Whether the client follows {@code Alt-Svc} advertisements (RFC 7838) of HTTPS origins to
+     * HTTP/3. Default: {@value #DEFAULT_FOLLOW_ALT_SVC}.
+     *
+     * @param followAltSvc Whether {@code Alt-Svc} advertisements are followed to HTTP/3
+     * @since 5.3.0
+     */
+    public void setFollowAltSvc(boolean followAltSvc) {
+        this.followAltSvc = followAltSvc;
+    }
+
+    /**
+     * Whether {@code Alt-Svc} alternatives on another host than the origin are used, when
+     * {@link #isFollowAltSvc()} is enabled. By default, only alternatives on the host of the
+     * origin ({@code h3=":443"}) are used, so that a server cannot make the client resolve other
+     * names or send QUIC packets to other addresses, such as internal ones. The TLS handshake
+     * with an alternative on another host still authenticates the origin host. Default:
+     * {@value #DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS}.
+     *
+     * @return Whether alternatives on other hosts are used
+     * @since 5.3.0
+     */
+    public boolean isFollowAltSvcOtherHosts() {
+        return followAltSvcOtherHosts;
+    }
+
+    /**
+     * Whether {@code Alt-Svc} alternatives on another host than the origin are used. Default:
+     * {@value #DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS}.
+     *
+     * @param followAltSvcOtherHosts Whether alternatives on other hosts are used
+     * @since 5.3.0
+     */
+    public void setFollowAltSvcOtherHosts(boolean followAltSvcOtherHosts) {
+        this.followAltSvcOtherHosts = followAltSvcOtherHosts;
     }
 
     /**
@@ -515,6 +678,8 @@ public abstract class HttpClientConfiguration {
     /**
      * @return Header names that are additionally filtered for cross-origin redirects.
      * By default this includes {@code Authorization}, {@code Proxy-Authorization}, and {@code Cookie}.
+     * The JDK HTTP client additionally always filters {@code Authorization}, {@code Cookie},
+     * {@code Origin} and {@code Referer} for cross-origin redirects.
      */
     public Set<String> getRedirectCrossOriginFilteredHeaders() {
         return Collections.unmodifiableSet(redirectCrossOriginFilteredHeaders);
@@ -589,6 +754,18 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * How long a request with {@code Expect: 100-continue} waits for the {@code 100 Continue}
+     * response before it sends the body anyway, as RFC 9110 allows: a server that ignores the
+     * expectation waits for the body. Empty to wait until the read timeout.
+     *
+     * @return The time to wait for {@code 100 Continue}. Defaults to 1 second
+     * @since 5.3.0
+     */
+    public Optional<Duration> getExpectContinueTimeout() {
+        return Optional.ofNullable(expectContinueTimeout);
+    }
+
+    /**
      * The request timeout for non-streaming requests. This is the maximum time until the response
      * must be completely received. Defaults to one second more than read-timeout.
      *
@@ -626,7 +803,10 @@ public abstract class HttpClientConfiguration {
     /**
      * [available in the Netty HTTP client].
      *
-     * @return The idle timeout for connection in the client connection pool. Defaults to 0.
+     * @return The idle timeout for connections in the client connection pool. A connection is
+     * closed once it has had no running request for this time, counted from the end of the last
+     * request. Defaults to 60 seconds. {@code null}, zero or a negative value disables the
+     * timeout.
      */
     public Optional<Duration> getConnectionPoolIdleTimeout() {
         return Optional.ofNullable(connectionPoolIdleTimeout);
@@ -698,6 +878,46 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * Sets how long a request with {@code Expect: 100-continue} waits for {@code 100 Continue}
+     * before it sends the body anyway. Default value
+     * ({@value io.micronaut.http.client.HttpClientConfiguration#DEFAULT_EXPECT_CONTINUE_TIMEOUT_SECONDS} second).
+     * {@code null} waits until the read timeout.
+     *
+     * @param expectContinueTimeout The time to wait for {@code 100 Continue}
+     * @since 5.3.0
+     */
+    public void setExpectContinueTimeout(@Nullable Duration expectContinueTimeout) {
+        this.expectContinueTimeout = expectContinueTimeout;
+    }
+
+    /**
+     * How long a WebSocket connect waits for the response to its upgrade request once connected:
+     * a server that does not answer in time fails the connect with a
+     * {@link io.micronaut.http.client.exceptions.ReadTimeoutException}, and the connection is
+     * closed. Empty, the default, to wait without a limit.
+     * [available in the Netty HTTP client]
+     *
+     * @return The WebSocket handshake timeout
+     * @since 5.3.0
+     */
+    @Experimental
+    public Optional<Duration> getHandshakeTimeout() {
+        return Optional.ofNullable(handshakeTimeout);
+    }
+
+    /**
+     * Sets how long a WebSocket connect waits for the response to its upgrade request once
+     * connected. {@code null}, the default, waits without a limit.
+     *
+     * @param handshakeTimeout The WebSocket handshake timeout
+     * @since 5.3.0
+     */
+    @Experimental
+    public void setHandshakeTimeout(@Nullable Duration handshakeTimeout) {
+        this.handshakeTimeout = handshakeTimeout;
+    }
+
+    /**
      * For WebSockets, the {@link #getReadTimeout()} method does not apply instead a configurable
      * idle timeout is applied.
      *
@@ -708,7 +928,9 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Sets the idle timeout for connection in the client connection pool. Defaults to 0.
+     * Sets the idle timeout for connections in the client connection pool. A connection is closed
+     * once it has had no running request for this time, counted from the end of the last request.
+     * Defaults to 60 seconds. {@code null}, zero or a negative value disables the timeout.
      *
      * @param connectionPoolIdleTimeout The connection pool idle timeout
      */
@@ -888,7 +1110,7 @@ public abstract class HttpClientConfiguration {
      * @return The proxy username to use
      */
     public Optional<String> getProxyUsername() {
-        String type = proxyType.name().toLowerCase();
+        String type = proxyType.name().toLowerCase(Locale.ROOT);
         return proxyUsername != null ? Optional.of(proxyUsername) : Optional.ofNullable(CachedEnvironment.getProperty(type + ".proxyUser"));
     }
 
@@ -906,7 +1128,7 @@ public abstract class HttpClientConfiguration {
      */
     @SuppressWarnings("WeakerAccess")
     public Optional<String> getProxyPassword() {
-        String type = proxyType.name().toLowerCase();
+        String type = proxyType.name().toLowerCase(Locale.ROOT);
         return proxyPassword != null ? Optional.of(proxyPassword) : Optional.ofNullable(CachedEnvironment.getProperty(type + ".proxyPassword"));
     }
 
@@ -917,6 +1139,59 @@ public abstract class HttpClientConfiguration {
      */
     public void setProxyPassword(String proxyPassword) {
         this.proxyPassword = proxyPassword;
+    }
+
+    /**
+     * The TLS configuration of the connection to an HTTP proxy. When set and
+     * {@link SslConfiguration#isEnabled() enabled}, the client connects to the HTTP proxy over TLS
+     * (an HTTPS proxy) and sends the {@code CONNECT} request for the target inside that
+     * connection. A request to an {@code https} target is then encrypted twice: once to the proxy,
+     * and once end to end inside the tunnel. The settings of this configuration only apply to the
+     * connection to the proxy, the connection to the target keeps using
+     * {@link #getSslConfiguration()}. It applies to the proxies of the {@link Proxy.Type#HTTP} type,
+     * including those a {@link #getProxySelector() proxy selector} returns. A SOCKS proxy is
+     * always connected to in plaintext.
+     *
+     * [available in the Netty HTTP client].
+     *
+     * @return The TLS configuration of the connection to the proxy, if any
+     * @since 5.3.0
+     */
+    public Optional<SslConfiguration> getProxySslConfiguration() {
+        return Optional.ofNullable(proxySslConfiguration);
+    }
+
+    /**
+     * Sets the TLS configuration of the connection to an HTTP proxy. See
+     * {@link #getProxySslConfiguration()}.
+     *
+     * @param proxySslConfiguration The TLS configuration of the connection to the proxy, or
+     *                              {@code null} to connect to the proxy in plaintext
+     * @since 5.3.0
+     */
+    public void setProxySslConfiguration(@Nullable SslConfiguration proxySslConfiguration) {
+        this.proxySslConfiguration = proxySslConfiguration;
+    }
+
+    /**
+     * How the client sends requests through an HTTP proxy, see {@link HttpProxyMode}. Default:
+     * {@link HttpProxyMode#TUNNEL}. [available in the Netty HTTP client].
+     *
+     * @return The proxy mode
+     * @since 5.3.4
+     */
+    public HttpProxyMode getProxyMode() {
+        return proxyMode;
+    }
+
+    /**
+     * Sets how the client sends requests through an HTTP proxy. See {@link #getProxyMode()}.
+     *
+     * @param proxyMode The proxy mode
+     * @since 5.3.4
+     */
+    public void setProxyMode(HttpProxyMode proxyMode) {
+        this.proxyMode = Objects.requireNonNull(proxyMode, "proxyMode");
     }
 
     /**
@@ -1046,6 +1321,36 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * Whether exceptions thrown from a {@link BlockingHttpClient} call (including declarative
+     * clients with a synchronous return type) should have their stack trace replaced with the
+     * stack trace of the calling thread. Such exceptions are usually constructed on an event
+     * loop, so by default their stack trace does not mention the code that made the call. When
+     * enabled, the original stack trace is kept as a suppressed exception.
+     *
+     * @return {@code true} if the stack trace of the caller should be used
+     * @since 5.3.0
+     */
+    public boolean isBlockingCallerStackTrace() {
+        return blockingCallerStackTrace;
+    }
+
+    /**
+     * Whether exceptions thrown from a {@link BlockingHttpClient} call (including declarative
+     * clients with a synchronous return type) should have their stack trace replaced with the
+     * stack trace of the calling thread. Such exceptions are usually constructed on an event
+     * loop, so by default their stack trace does not mention the code that made the call. When
+     * enabled, the original stack trace is kept as a suppressed exception.
+     * <br>
+     * Default value: {@value DEFAULT_BLOCKING_CALLER_STACK_TRACE}
+     *
+     * @param blockingCallerStackTrace {@code true} if the stack trace of the caller should be used
+     * @since 5.3.0
+     */
+    public void setBlockingCallerStackTrace(boolean blockingCallerStackTrace) {
+        this.blockingCallerStackTrace = blockingCallerStackTrace;
+    }
+
+    /**
      * Configure how DNS records are resolved. Ignored if {@link #getAddressResolverGroupName()} is
      * non-null. This option is specific to the netty client.
      *
@@ -1153,6 +1458,35 @@ public abstract class HttpClientConfiguration {
         private HttpClientConfiguration.ConnectionPoolConfiguration.ConnectionLocality connectionLocality = ConnectionLocality.PREFERRED;
 
         private PoolVersion version = PoolVersion.V4_9;
+
+        /**
+         * Default constructor.
+         */
+        public ConnectionPoolConfiguration() {
+        }
+
+        /**
+         * Copy constructor.
+         *
+         * @param copy The connection pool configuration to copy
+         */
+        protected ConnectionPoolConfiguration(@Nullable ConnectionPoolConfiguration copy) {
+            if (copy != null) {
+                this.maxPendingConnections = copy.maxPendingConnections;
+                this.maxConcurrentRequestsPerHttp2Connection = copy.maxConcurrentRequestsPerHttp2Connection;
+                this.maxConcurrentHttp1Connections = copy.maxConcurrentHttp1Connections;
+                this.maxConcurrentHttp2Connections = copy.maxConcurrentHttp2Connections;
+                this.maxPendingAcquires = copy.maxPendingAcquires;
+                this.acquireTimeout = copy.acquireTimeout;
+                this.enabled = copy.enabled;
+                if (copy.connectionLocality != null) {
+                    this.connectionLocality = copy.connectionLocality;
+                }
+                if (copy.version != null) {
+                    this.version = copy.version;
+                }
+            }
+        }
 
         /**
          * Whether connection pooling is enabled.
@@ -1317,7 +1651,7 @@ public abstract class HttpClientConfiguration {
 
         /**
          * The version of the connection pool implementation. Defaults to {@code V4_9}, can be set
-         * to {@code V4_0} for compatibility.
+         * to the deprecated {@code V4_0} for compatibility.
          *
          * @return The pool version
          */
@@ -1327,7 +1661,7 @@ public abstract class HttpClientConfiguration {
 
         /**
          * The version of the connection pool implementation. Defaults to {@code V4_9}, can be set
-         * to {@code V4_0} for compatibility.
+         * to the deprecated {@code V4_0} for compatibility.
          *
          * @param version The pool version
          */
@@ -1376,7 +1710,11 @@ public abstract class HttpClientConfiguration {
         public enum PoolVersion {
             /**
              * The connection pool introduced in micronaut-core 4.0.0.
+             *
+             * @deprecated Kept for compatibility only, will be removed in a future release. Use
+             * the default {@link #V4_9} instead. Selecting this version logs a warning.
              */
+            @Deprecated(since = "5.3.0")
             V4_0,
             /**
              * The connection pool introduced in micronaut-core 4.9.0.
@@ -1441,6 +1779,21 @@ public abstract class HttpClientConfiguration {
         @SuppressWarnings("WeakerAccess")
         public static final int DEFAULT_MAX_HEADER_LIST_SIZE = 8192;
 
+        /**
+         * The default initial flow-control window size of a stream, in bytes.
+         *
+         * @since 5.3.0
+         */
+        @SuppressWarnings("WeakerAccess")
+        public static final int DEFAULT_INITIAL_WINDOW_SIZE = 1024 * 1024;
+
+        /**
+         * The flow-control window size every HTTP/2 endpoint starts with, as fixed by the
+         * protocol. Kept as a literal because this module does not depend on netty, where it is
+         * {@code Http2CodecUtil.DEFAULT_WINDOW_SIZE}.
+         */
+        private static final int PROTOCOL_DEFAULT_WINDOW_SIZE = 65535;
+
         @Nullable
         private Duration pingIntervalRead = null;
 
@@ -1451,6 +1804,12 @@ public abstract class HttpClientConfiguration {
         private Duration pingIntervalIdle = null;
 
         private int maxHeaderListSize = DEFAULT_MAX_HEADER_LIST_SIZE;
+
+        @Nullable
+        private Integer initialWindowSize = DEFAULT_INITIAL_WINDOW_SIZE;
+
+        @Nullable
+        private Integer initialConnectionWindowSize;
 
         /**
          * Default constructor.
@@ -1469,6 +1828,8 @@ public abstract class HttpClientConfiguration {
                 this.pingIntervalWrite = copy.pingIntervalWrite;
                 this.pingIntervalIdle = copy.pingIntervalIdle;
                 this.maxHeaderListSize = copy.maxHeaderListSize;
+                this.initialWindowSize = copy.initialWindowSize;
+                this.initialConnectionWindowSize = copy.initialConnectionWindowSize;
             }
         }
 
@@ -1552,6 +1913,84 @@ public abstract class HttpClientConfiguration {
          */
         public void setMaxHeaderListSize(@ReadableBytes int maxHeaderListSize) {
             this.maxHeaderListSize = maxHeaderListSize;
+        }
+
+        /**
+         * [available in the Netty HTTP client].
+         *
+         * @return The {@code SETTINGS_INITIAL_WINDOW_SIZE} the client advertises, or {@code null}
+         * to leave it unset and keep netty's default.
+         * @see #setInitialWindowSize(Integer)
+         * @since 5.3.0
+         */
+        @Nullable
+        public Integer getInitialWindowSize() {
+            return initialWindowSize;
+        }
+
+        /**
+         * Sets the {@code SETTINGS_INITIAL_WINDOW_SIZE} the client advertises, i.e. how many
+         * response body bytes a server may send on one stream before the client has to
+         * acknowledge them with a {@code WINDOW_UPDATE}. Default value
+         * ({@value io.micronaut.http.client.HttpClientConfiguration.Http2ClientConfiguration#DEFAULT_INITIAL_WINDOW_SIZE}),
+         * {@code null} to leave the setting unset and keep netty's default.
+         * <p>
+         * The receive window of the connection as a whole follows: it is raised by twice the
+         * amount by which this value exceeds the protocol default of 65535 bytes, so that a single
+         * stream cannot use up the whole connection window, and
+         * {@link #setInitialConnectionWindowSize(Integer)} raises it further. Both windows are
+         * only refilled as the response body is consumed, so a client that holds on to unread
+         * response data can buffer that much per connection. The protocol default is restored by
+         * setting this to 65535.
+         *
+         * @param initialWindowSize The initial flow-control window size of a stream, in bytes
+         * @throws IllegalArgumentException if the value is negative
+         * @since 5.3.0
+         */
+        public void setInitialWindowSize(@ReadableBytes @Nullable Integer initialWindowSize) {
+            if (initialWindowSize != null && initialWindowSize < 0) {
+                throw new IllegalArgumentException("initial-window-size must not be negative but was " + initialWindowSize);
+            }
+            this.initialWindowSize = initialWindowSize;
+        }
+
+        /**
+         * [available in the Netty HTTP client].
+         *
+         * @return The initial flow-control window size of the connection as a whole, or
+         * {@code null} to derive it from {@link #setInitialWindowSize(Integer)}.
+         * @see #setInitialConnectionWindowSize(Integer)
+         * @since 5.3.0
+         */
+        @Nullable
+        public Integer getInitialConnectionWindowSize() {
+            return initialConnectionWindowSize;
+        }
+
+        /**
+         * Sets the initial flow-control window size of the connection as a whole (HTTP/2 stream
+         * 0), i.e. how many response body bytes a server may send across all streams of one
+         * connection before the client has to acknowledge them with a {@code WINDOW_UPDATE}.
+         * <p>
+         * {@code SETTINGS_INITIAL_WINDOW_SIZE} ({@link #setInitialWindowSize(Integer)}) only
+         * applies to individual streams. The connection window always starts at the protocol
+         * default of 65535 bytes. By default it is raised by twice the amount by which
+         * {@code initial-window-size} exceeds 65535 — by that amount once doubling it would
+         * exceed 2^31-1 — so that a single stream cannot use up the whole connection window.
+         * This property raises the connection window further, to the given number of bytes; it
+         * has no effect when the default derived from the stream window is already larger. The
+         * value must be at least 65535 and at most 2^31-1; the connection window can only be
+         * raised above the protocol default, never lowered.
+         *
+         * @param initialConnectionWindowSize The connection window size in bytes
+         * @throws IllegalArgumentException if the value is out of range
+         * @since 5.3.0
+         */
+        public void setInitialConnectionWindowSize(@ReadableBytes @Nullable Integer initialConnectionWindowSize) {
+            if (initialConnectionWindowSize != null && initialConnectionWindowSize < PROTOCOL_DEFAULT_WINDOW_SIZE) {
+                throw new IllegalArgumentException("initial-connection-window-size must be at least " + PROTOCOL_DEFAULT_WINDOW_SIZE + " but was " + initialConnectionWindowSize);
+            }
+            this.initialConnectionWindowSize = initialConnectionWindowSize;
         }
     }
 

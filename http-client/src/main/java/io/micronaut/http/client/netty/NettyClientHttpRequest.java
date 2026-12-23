@@ -51,7 +51,6 @@ import org.reactivestreams.Publisher;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.charset.Charset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -77,7 +76,8 @@ public class NettyClientHttpRequest<B> implements MutableHttpRequest<B>, NettyHt
     @Nullable
     private Object body;
     @Nullable
-    private NettyHttpParameters httpParameters;
+    @SuppressWarnings("java:S3077") // volatile only publishes the double-checked creation
+    private volatile NettyHttpParameters httpParameters;
     private ConversionService conversionService = ConversionService.SHARED;
 
     /**
@@ -213,8 +213,9 @@ public class NettyClientHttpRequest<B> implements MutableHttpRequest<B>, NettyHt
      * @return The query string decoder
      */
     protected QueryStringDecoder createDecoder(URI uri) {
-        Charset charset = getCharacterEncoding();
-        return charset != null ? new QueryStringDecoder(uri, charset) : new QueryStringDecoder(uri);
+        // No parameter limit: the mutation callback rebuilds the URI from this view, so a
+        // truncated view would drop or replace parameters of the outgoing request.
+        return new QueryStringDecoder(uri, getCharacterEncoding(), Integer.MAX_VALUE);
     }
 
     private static io.netty.handler.codec.http.HttpMethod getMethod(String httpMethodName) {
@@ -309,11 +310,33 @@ public class NettyClientHttpRequest<B> implements MutableHttpRequest<B>, NettyHt
 
     @Override
     public HttpRequest toHttpRequestWithoutBody() {
+        return toHttpRequestWithoutBody(resolveUriPath());
+    }
+
+    @Override
+    public HttpRequest toHttpRequestWithoutBody(String requestTarget) {
         return new DefaultHttpRequest(
             HttpVersion.HTTP_1_1,
             getMethod(httpMethodName),
-            resolveUriPath(),
+            requestTarget,
             headers.getNettyHeaders()
+        );
+    }
+
+    /**
+     * Create the netty request that the client sends for this request. Unlike
+     * {@link #toHttpRequestWithoutBody()}, the headers are a copy, so that the client can add
+     * the headers it generates without modifying this request.
+     *
+     * @param uri The request URI to send
+     * @return The netty request, without body
+     */
+    HttpRequest toOutgoingHttpRequest(String uri) {
+        return new DefaultHttpRequest(
+            HttpVersion.HTTP_1_1,
+            getMethod(httpMethodName),
+            uri,
+            headers.getNettyHeaders().copy()
         );
     }
 

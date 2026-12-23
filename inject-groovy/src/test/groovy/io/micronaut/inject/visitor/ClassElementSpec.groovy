@@ -67,6 +67,57 @@ class Test {
             element.getPackageName() == ""
     }
 
+    void "test sealed class"() {
+        given:
+            def element = buildClassElement("test.Test", """
+package test
+
+sealed class Test permits TestOne, TestTwo {
+}
+
+non-sealed class TestOne extends Test {
+}
+
+final class TestTwo extends Test {
+}
+""")
+
+        expect:
+            element.isSealed()
+            element.getPermittedSubclasses()*.getName() as Set == ['test.TestOne', 'test.TestTwo'] as Set
+    }
+
+    void "test sealed interface"() {
+        given:
+            def element = buildClassElement("test.Test", """
+package test
+
+sealed interface Test permits TestOne {
+}
+
+non-sealed interface TestOne extends Test {
+}
+""")
+
+        expect:
+            element.isSealed()
+            element.getPermittedSubclasses()*.getName() == ['test.TestOne']
+    }
+
+    void "test non-sealed class"() {
+        given:
+            def element = buildClassElement("""
+package test
+
+class Test {
+}
+""")
+
+        expect:
+            !element.isSealed()
+            element.getPermittedSubclasses().isEmpty()
+    }
+
     void "test equals with primitive"() {
         given:
             def element = buildClassElement("""
@@ -1221,7 +1272,6 @@ final class TrackedSortedSet<T extends @io.micronaut.inject.visitor.TypeUseRunti
             typeArgument.getAnnotationNames().asList() == ['io.micronaut.inject.visitor.TypeUseRuntimeAnn']
     }
 
-    @PendingFeature
     void "test annotations on recursive generic type parameter 2"() {
         given:
             ClassElement ce = buildClassElement('''\
@@ -1971,6 +2021,35 @@ class UserController implements MyApi {
             ce.getMethods().get(0).overriddenMethods.size() == 1
     }
 
+    void "test inherited method reports the interface methods the subclass introduces"() {
+        given:
+        ClassElement ce = buildClassElement('''
+package test
+
+interface Deep {
+    void run()
+}
+
+interface Contract {
+    void run()
+}
+
+class Parent implements Deep {
+    void run() {
+    }
+}
+
+class Child extends Parent implements Contract, Runnable {
+}
+''')
+        def method = ce.getEnclosedElements(ElementQuery.ALL_METHODS.named("run"))
+            .find { it.declaringType.name == "test.Parent" }
+
+        expect:
+        ce.name == "test.Child"
+        method.overriddenMethods*.declaringType*.name == ["test.Deep", "test.Contract", "java.lang.Runnable"]
+    }
+
     void "test how the annotations from the type are propagated"() {
         given:
             ClassElement ce = buildClassElement('''\
@@ -2172,7 +2251,7 @@ class MyBean {
             def saveAll2 = ce.findMethod("saveAll2").get()
             def listTypeArgument2 = saveAll2.getParameters()[0].getGenericType().getTypeArguments(List).get("E")
         then:
-            validateBookArgument(listTypeArgument2)
+            validateBookArgumentOfAnnotatedTypeParameter(listTypeArgument2)
 
 //        when:
 //            def saveAll3 = ce.findMethod("saveAll3").get()
@@ -2202,7 +2281,7 @@ class MyBean {
             def save3 = ce.findMethod("save3").get()
             def parameter3 = save3.getParameters()[0].getGenericType()
         then:
-            validateBookArgument(parameter3)
+            validateBookArgumentOfAnnotatedTypeParameter(parameter3)
 
         when:
             def save4 = ce.findMethod("save4").get()
@@ -2252,7 +2331,6 @@ class MyBean {
             validateBookArgument(listTypeArgument3)
     }
 
-    @PendingFeature
     void "test how the type annotations from the type are propagated 2"() {
         given:
             ClassElement ce = buildClassElement('''\
@@ -2377,6 +2455,14 @@ class MyBean {
             def type = method.parameters[0].getGenericType()
         then:
             type.hasAnnotation(Valid)
+    }
+
+    void validateBookArgumentOfAnnotatedTypeParameter(ClassElement classElement) {
+        // The annotations of the type parameter declaration don't apply to its uses
+        assert !classElement.hasAnnotation(TypeUseRuntimeAnn.class)
+        assert classElement.hasAnnotation(MyEntity.class)
+        assert classElement.hasAnnotation(Introspected.class)
+        assert !classElement.getTypeAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
     }
 
     void validateBookArgument(ClassElement classElement) {

@@ -27,6 +27,7 @@ import org.slf4j.helpers.NOPLogger;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.JarURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -44,6 +45,8 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -58,14 +61,16 @@ import java.util.stream.Stream;
 public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
 
     private final Logger log;
+    private final boolean logEnabled;
 
     private final ClassLoader classLoader;
     @Nullable
     private final String basePath;
     @Nullable
     private final URL baseURL;
-    private final Map<String, Boolean> isDirectoryCache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
-        .maximumWeightedCapacity(50).build();
+    @Nullable
+    @SuppressWarnings("java:S3077") // a concurrent map, created once: volatile only publishes it
+    private volatile Map<String, Boolean> isDirectoryCache;
     private final boolean missingPath;
     private final boolean checkBase;
 
@@ -109,6 +114,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
      */
     public DefaultClassPathResourceLoader(ClassLoader classLoader, @Nullable String basePath, boolean checkBase, boolean logEnabled) {
 
+        this.logEnabled = logEnabled;
         log = logEnabled ? LoggerFactory.getLogger(getClass()) : NOPLogger.NOP_LOGGER;
 
         this.classLoader = classLoader;
@@ -147,10 +153,15 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
             // configuration files that are usually absent, so the miss is the common case.
             return Optional.empty();
         }
+        if (!isWithinBaseDirectory(url, path)) {
+            return Optional.empty();
+        }
         if (startsWithBase(url)) {
             try {
                 URI uri = url.toURI();
-                if (uri.getScheme().equals("jar")) {
+                if (uri.getScheme().equals("jar") && isEntryOfJarFile(uri)) {
+                    return readJarEntry(url);
+                } else if (uri.getScheme().equals("jar")) {
                     synchronized (DefaultClassPathResourceLoader.class) {
                         FileSystem fileSystem = null;
                         try {
@@ -202,7 +213,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
             }
         }
         // fallback to less sophisticated approach
-        if (path.indexOf('.') == -1) {
+        if (path.indexOf('.') == -1 && !isNativeImageResource(url)) {
             return Optional.empty();
         }
         final URL u = getResource(path).orElse(null);
@@ -214,6 +225,98 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Whether the URI names an entry of a jar file, {@code jar:file:/app.jar!/entry}, rather than an entry of a
+     * jar nested in another one or of a jar that is not on the file system.
+     *
+     * @param uri The jar URI
+     * @return True if the URI names an entry of a jar file
+     */
+    private static boolean isEntryOfJarFile(URI uri) {
+        String spec = uri.getRawSchemeSpecificPart();
+        int sep = spec.indexOf("!/");
+        return sep != -1 && spec.indexOf("!/", sep + 2) == -1 && spec.startsWith("file:");
+    }
+
+    /**
+     * Reads an entry of a jar file through the jar the class loader has already opened. Opening the jar as a zip file
+     * system instead reads and indexes its whole central directory again, on every call.
+     *
+     * @param url The URL of the entry
+     * @return The content of the entry, or empty if it is a directory
+     * @throws IOException If the entry cannot be read
+     */
+    private static Optional<InputStream> readJarEntry(URL url) throws IOException {
+        JarURLConnection connection = (JarURLConnection) url.openConnection();
+        // do not keep the jar open in the cache of the jar protocol handler, closing the stream closes the jar
+        connection.setUseCaches(false);
+        JarFile jarFile = connection.getJarFile();
+        try {
+            JarEntry entry = connection.getJarEntry();
+            if (entry == null || entry.isDirectory()) {
+                return Optional.empty();
+            }
+            try (InputStream input = jarFile.getInputStream(entry)) {
+                return Optional.of(new ByteArrayInputStream(input.readAllBytes()));
+            }
+        } finally {
+            jarFile.close();
+        }
+    }
+
+    private static boolean isDirectoryEntry(URL url) throws IOException {
+        JarURLConnection connection = (JarURLConnection) url.openConnection();
+        // do not keep the jar open in the cache of the jar protocol handler, closing it closes the jar
+        connection.setUseCaches(false);
+        JarFile jarFile = connection.getJarFile();
+        try {
+            JarEntry entry = connection.getJarEntry();
+            return entry == null || entry.isDirectory();
+        } finally {
+            jarFile.close();
+        }
+    }
+
+    /**
+     * Whether the URL names a resource that is embedded in a native image. The stream of a directory lists its files.
+     *
+     * @param url The URL the class loader resolved
+     * @return True if the resource is embedded in a native image
+     */
+    private static boolean isNativeImageResource(URL url) {
+        return "resource".equals(url.getProtocol());
+    }
+
+    /**
+     * Whether a resource of a directory on the class path stays, once symbolic links are followed, inside the base
+     * directory of that class path entry. A loader with a base path, such as the one serving static resources,
+     * must not reach files outside of it through a symbolic link.
+     *
+     * @param url  The URL the class loader resolved
+     * @param path The requested path
+     * @return True if the resource is within the base directory, or is not a file of a directory with a base path
+     */
+    private boolean isWithinBaseDirectory(URL url, String path) {
+        if (StringUtils.isEmpty(basePath) || !"file".equals(url.getProtocol())) {
+            return true;
+        }
+        try {
+            Path file = Paths.get(url.toURI());
+            Path root = file;
+            int segments = file.getFileSystem().getPath(prefixPath(path)).normalize().getNameCount();
+            for (int i = 0; i < segments && root != null; i++) {
+                root = root.getParent();
+            }
+            if (root == null) {
+                return false;
+            }
+            Path baseDirectory = root.resolve(basePath).toRealPath();
+            return file.toRealPath().startsWith(baseDirectory);
+        } catch (URISyntaxException | IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     private boolean startsWithBase(URL url) {
@@ -246,7 +349,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
 
         if (!isDirectory) {
             URL url = classLoader.getResource(prefixPath(path));
-            if (url != null && startsWithBase(url)) {
+            if (url != null && startsWithBase(url) && isWithinBaseDirectory(url, path)) {
                 return Optional.of(url);
             }
         }
@@ -277,10 +380,13 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         } catch (IOException e) {
             return Stream.empty();
         }
+        if (!all.hasMoreElements()) {
+            return Stream.empty();
+        }
         Stream.Builder<URL> builder = Stream.builder();
         while (all.hasMoreElements()) {
             URL url = all.nextElement();
-            if (startsWithBase(url)) {
+            if (startsWithBase(url) && isWithinBaseDirectory(url, path)) {
                 builder.accept(url);
             }
         }
@@ -301,7 +407,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
      */
     @Override
     public ResourceLoader forBase(String basePath) {
-        return new DefaultClassPathResourceLoader(classLoader, basePath);
+        return forBase(basePath, logEnabled);
     }
 
     /**
@@ -315,11 +421,10 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         return new DefaultClassPathResourceLoader(classLoader, basePath, false, logEnabled);
     }
 
-    @SuppressWarnings("MagicNumber")
     private @Nullable String normalize(@Nullable String path) {
         if (path != null) {
-            if (path.startsWith("classpath:")) {
-                path = path.substring(10);
+            if (path.startsWith(PREFIX)) {
+                path = path.substring(PREFIX.length());
             }
             if (path.startsWith("/")) {
                 path = path.substring(1);
@@ -331,15 +436,33 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         return path;
     }
 
+    private Map<String, Boolean> getIsDirectoryCache() {
+        Map<String, Boolean> cache = isDirectoryCache;
+        if (cache == null) {
+            cache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
+                .maximumWeightedCapacity(50).build();
+            isDirectoryCache = cache;
+        }
+        return cache;
+    }
+
     @SuppressWarnings("ConstantConditions")
     private boolean isDirectory(String path) {
-        return isDirectoryCache.computeIfAbsent(path, s -> {
-            URL url = classLoader.getResource(prefixPath(path));
+        return getIsDirectoryCache().computeIfAbsent(path, s -> {
+            String name = prefixPath(path);
+            URL url = classLoader.getResource(name);
             if (url != null) {
+                if (isNativeImageResource(url)) {
+                    // a native image finds a name with a trailing slash only if it is a directory
+                    return name.isEmpty() || name.endsWith("/") || classLoader.getResource(name + "/") != null;
+                }
                 try {
                     URI uri = url.toURI();
                     Path pathObject;
-                    if (uri.getScheme().equals("jar")) {
+                    if (uri.getScheme().equals("jar") && isEntryOfJarFile(uri)) {
+                        // the entry the class loader resolved, under the base path
+                        return isDirectoryEntry(url);
+                    } else if (uri.getScheme().equals("jar")) {
                         synchronized (DefaultClassPathResourceLoader.class) {
                             FileSystem fileSystem = null;
                             try {
@@ -389,10 +512,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         });
     }
 
-    @SuppressWarnings("MagicNumber")
     private String prefixPath(String path) {
-        if (path.startsWith("classpath:")) {
-            path = path.substring(10);
+        if (path.startsWith(PREFIX)) {
+            path = path.substring(PREFIX.length());
         }
         if (basePath != null) {
             if (path.startsWith("/")) {

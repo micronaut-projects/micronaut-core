@@ -48,6 +48,76 @@ record Product2(Double price, String name) {
             properties.get(1).name == "name"
     }
 
+    void "test inherited method reports the interface methods the subclass introduces"() {
+        expect:
+        buildClassElement('test.Child', """
+package test
+
+interface Deep {
+    fun run()
+}
+
+interface Contract {
+    fun run()
+}
+
+open class Parent : Deep {
+    override fun run() {
+    }
+}
+
+open class Child : Parent(), Contract, Runnable
+""") { ClassElement ce ->
+            def method = ce.getEnclosedElements(ElementQuery.ALL_METHODS.named("run"))
+                .find { it.declaringType.name == "test.Parent" }
+            assert method.overriddenMethods*.declaringType*.name == ["test.Deep", "test.Contract", "java.lang.Runnable"]
+            ce
+        }
+    }
+
+    void "test sealed class"() {
+        expect:
+            // getPermittedSubclasses() resolves through KSP, so it has to be read while the resolver session is live
+            buildClassElement('test.Test', """
+package test
+
+sealed class Test
+
+class TestOne : Test()
+
+class TestTwo : Test()
+""") { ClassElement classElement ->
+                assert classElement.isSealed()
+                assert classElement.getPermittedSubclasses()*.getName() as Set == ['test.TestOne', 'test.TestTwo'] as Set
+            }
+    }
+
+    void "test sealed interface"() {
+        expect:
+            buildClassElement('test.Test', """
+package test
+
+sealed interface Test
+
+class TestOne : Test
+""") { ClassElement classElement ->
+                assert classElement.isSealed()
+                assert classElement.getPermittedSubclasses()*.getName() == ['test.TestOne']
+            }
+    }
+
+    void "test non-sealed class"() {
+        expect:
+            buildClassElement('test.Test', """
+package test
+
+open class Test
+""") { ClassElement classElement ->
+                assert !classElement.isSealed()
+                assert classElement.getPermittedSubclasses().isEmpty()
+            }
+    }
+
     void "test Java annotations"() {
         def ce = buildClassElementJava('test.Product', '''
 package test;
@@ -252,6 +322,47 @@ class Test {
 
         cleanup:
             AllElementsVisitor.WRITE_FILE == false
+            AllElementsVisitor.WRITE_IN_METAINF = false
+    }
+
+    void "test visitGeneratedFile twice"() {
+        given:
+            AllElementsVisitor.WRITE_IN_METAINF = false
+            AllElementsVisitor.VISIT_TWICE = true
+
+        when:
+            def definition = buildBeanDefinition('test.visit.Test', '''
+package test.visit
+
+@jakarta.inject.Singleton
+class Test
+''')
+
+        then:
+            definition.getClass().getClassLoader().getResource("foo/bar.txt").text == 'All good'
+
+        cleanup:
+            AllElementsVisitor.VISIT_TWICE = false
+    }
+
+    void "test visitMetaInfFile twice"() {
+        given:
+            AllElementsVisitor.WRITE_IN_METAINF = true
+            AllElementsVisitor.VISIT_TWICE = true
+
+        when:
+            def definition = buildBeanDefinition('test.visit.Test', '''
+package test.visit
+
+@jakarta.inject.Singleton
+class Test
+''')
+
+        then:
+            definition.getClass().getClassLoader().getResource("META-INF/foo/bar.txt").text == 'All good'
+
+        cleanup:
+            AllElementsVisitor.VISIT_TWICE = false
             AllElementsVisitor.WRITE_IN_METAINF = false
     }
 
@@ -1223,13 +1334,13 @@ class MyBean {
             def saveAll2 = ce.findMethod("saveAll2").get()
             def listTypeArgument2 = saveAll2.getParameters()[0].getType().getTypeArguments(List).get("E")
         then:
-            validateMyBookArgument(listTypeArgument2)
+            validateMyBookArgumentOfAnnotatedTypeParameter(listTypeArgument2)
 
         when:
             def saveAll3 = ce.findMethod("saveAll3").get()
             def listTypeArgument3 = saveAll3.getParameters()[0].getType().getTypeArguments(List).get("E")
         then:
-            validateMyBookArgument(listTypeArgument3)
+            validateMyBookArgumentOfAnnotatedTypeParameter(listTypeArgument3)
 
         when:
             def saveAll4 = ce.findMethod("saveAll4").get()
@@ -1254,7 +1365,7 @@ class MyBean {
             def save3 = ce.findMethod("save3").get()
             def parameter3 = save3.getParameters()[0].getType()
         then:
-            validateMyBookArgument(parameter3)
+            validateMyBookArgumentOfAnnotatedTypeParameter(parameter3)
 
         when:
             def save4 = ce.findMethod("save4").get()
@@ -1275,8 +1386,7 @@ class MyBean {
             validateMyBookArgument(returnType)
     }
 
-    @PendingFeature
-    void "test how the type annotations from the type are propagated - pending 1"() {
+    void "test type annotations on a generic occurrence are propagated"() {
         given:
             ClassElement ce = buildClassElementTransformed('test.MyBean','''\
 package test;
@@ -1342,8 +1452,7 @@ class MyBean {
             validateMyBookArgument(listTypeArgument5)
     }
 
-    @PendingFeature
-    void "test how the type annotations from the type are propagated - pending 2"() {
+    void "test type annotations on a type parameter use are propagated"() {
         given:
             ClassElement ce = buildClassElementTransformed('test.MyBean','''\
 package test;
@@ -1380,6 +1489,14 @@ class MyBean {
         then:
             validateMyBookArgument(parameter5)
 
+    }
+
+    void validateMyBookArgumentOfAnnotatedTypeParameter(ClassElement classElement) {
+        // The annotations of the type parameter declaration don't apply to its uses
+        assert !classElement.hasAnnotation(TypeUseRuntimeAnn.class)
+        assert classElement.hasAnnotation(MyEntity.class)
+        assert classElement.hasAnnotation(Introspected.class)
+        assert !classElement.getTypeAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
     }
 
     void validateMyBookArgument(ClassElement classElement) {
@@ -1507,6 +1624,28 @@ class MyBean {
 
             !field2.type.type.hasAnnotation(TypeUseRuntimeAnn)
             !field2.genericType.type.hasAnnotation(TypeUseRuntimeAnn)
+    }
+
+    void "test native types of one class at different use sites have different hash codes"() {
+        given:
+            ClassElement ce = buildClassElement('test.MyBean', '''\
+package test
+
+class MyBean {
+    fun save1(book: MyBook) {}
+    fun save2(book: MyBook) {}
+}
+
+class MyBook
+''')
+
+        when:
+            def type1 = ce.findMethod("save1").get().parameters[0].type
+            def type2 = ce.findMethod("save2").get().parameters[0].type
+
+        then: "equals compares the owner (use site), so hashCode includes it too"
+            type1.nativeType != type2.nativeType
+            type1.nativeType.hashCode() != type2.nativeType.hashCode()
     }
 
     void "test generics model"() {

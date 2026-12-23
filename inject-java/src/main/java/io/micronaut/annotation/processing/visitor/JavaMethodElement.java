@@ -20,7 +20,6 @@ import com.github.javaparser.javadoc.Javadoc;
 import com.github.javaparser.javadoc.JavadocBlockTag;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.CollectionUtils;
@@ -51,7 +50,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import static io.micronaut.inject.ast.ParameterElement.ZERO_PARAMETER_ELEMENTS;
 
@@ -99,7 +97,7 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
 
     @Override
     protected AnnotationMetadata getTypeAnnotationMetadata() {
-        return getReturnType().getTypeAnnotationMetadata();
+        return getTypeNullabilityAnnotationMetadata(getReturnType());
     }
 
     @Override
@@ -239,7 +237,7 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
     @Override
     public List<? extends GenericPlaceholderElement> getDeclaredTypeVariables() {
         return executableElement.getTypeParameters().stream()
-            .map(tpe -> (GenericPlaceholderElement) newClassElement(tpe.asType(), Collections.emptyMap()))
+            .map(this::newTypeParameterElement)
             .toList();
     }
 
@@ -351,17 +349,24 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
             }
         }
         final TypeMirror returnType = executableElement.getReturnType();
+        if (returnType.getKind() == TypeKind.VOID) {
+            return PrimitiveElement.VOID;
+        }
 
         String docComment = visitorContext.getElements().getDocComment(executableElement);
         ClassElement returnClassElement = newClassElement(getNativeType(), returnType, genericInfo, findReturnDoc(docComment));
         if (returnClassElement instanceof AbstractJavaElement && canBeMarkedWithNonNull(returnClassElement)) {
-            returnClassElement.getTypeAnnotationMetadata().annotate(NonNull.class);
+            markTypeAsNonNull(returnClassElement);
         }
         return returnClassElement;
     }
 
     @Nullable
     private static String findReturnDoc(String javadocString) {
+        if (javadocString == null || javadocString.isBlank()) {
+            // the parser rejects a missing comment by throwing, and most members have none
+            return null;
+        }
         try {
             Javadoc javadoc = StaticJavaParser.parseJavadoc(javadocString, false);
             if (javadoc == null) {
@@ -392,15 +397,20 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
 
     @Override
     public Collection<MethodElement> getOverriddenMethods() {
-        return visitorContext.getNativeElementsHelper()
-            .findOverriddenMethods(owningType.classElement, executableElement)
-            .stream()
-            .map(overriddenMethod -> new JavaMethodElement(
-                    owningType,
-                    new JavaNativeElement.Method(overriddenMethod),
-                    elementAnnotationMetadataFactory,
-                    visitorContext
-                )
-            ).collect(Collectors.toList());
+        Collection<ExecutableElement> overridden = visitorContext.getNativeElementsHelper()
+            .findOverriddenMethods(owningType.classElement, executableElement);
+        if (overridden.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<MethodElement> result = new ArrayList<>(overridden.size());
+        for (ExecutableElement overriddenMethod : overridden) {
+            result.add(new JavaMethodElement(
+                owningType,
+                new JavaNativeElement.Method(overriddenMethod),
+                elementAnnotationMetadataFactory,
+                visitorContext
+            ));
+        }
+        return result;
     }
 }

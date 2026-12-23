@@ -79,6 +79,14 @@ public sealed interface BeanDefinitionService permits DefaultBeanDefinitionServi
     Iterable<BeanDefinition<Object>> getProcessedBeans(BeanContext beanContext);
 
     /**
+     * Returns whether any bean definition is eligible for parallel creation during startup.
+     *
+     * @return true if at least one parallel bean definition exists
+     * @since 5.3.0
+     */
+    boolean hasParallelBeans();
+
+    /**
      * Returns bean definitions that are safe to be instantiated in parallel during startup.
      *
      * @param beanContext the bean context to eliminate disabled beans
@@ -93,6 +101,16 @@ public sealed interface BeanDefinitionService permits DefaultBeanDefinitionServi
      * @return an iterable of bean definitions that should be treated as target proxy candidates
      */
     Iterable<BeanDefinition<Object>> getTargetProxyBeans(BeanContext beanContext);
+
+    /**
+     * Returns the enabled bean definitions that replace another, those declaring
+     * {@link io.micronaut.context.annotation.Replaces}.
+     *
+     * @param beanContext the bean context to eliminate disabled beans
+     * @return an iterable of the bean definitions that replace another
+     * @since 5.3
+     */
+    Iterable<BeanDefinition<Object>> getReplacingBeans(BeanContext beanContext);
 
     /**
      * Returns a disabled beans.
@@ -195,6 +213,24 @@ public sealed interface BeanDefinitionService permits DefaultBeanDefinitionServi
      * @return a list of all known bean definition references
      */
     List<BeanDefinitionReference<Object>> getBeanReferences();
+
+    /**
+     * Finds the bean definition that was compiled as the given definition class.
+     *
+     * <p>Candidates are narrowed by the definition's own class name, as reported by
+     * {@link BeanDefinitionReference#getBeanDefinitionName()}, so unmatched definitions are never loaded; each
+     * candidate is then loaded until one of them is the requested class, so a name that two references share,
+     * as separate class loaders can make happen, does not hide the definition that was asked for.
+     * The instance returned is the one this service hands out for every other lookup.</p>
+     *
+     * @param beanContext     the bean context to eliminate disabled beans
+     * @param definitionClass the class of the compiled definition
+     * @param <T>             the bean type
+     * @return the enabled definition compiled as that class, or {@code null} if there is none
+     * @since 5.2.0
+     */
+    @Nullable
+    <T> BeanDefinition<T> findBeanDefinitionByDefinitionClass(BeanContext beanContext, Class<? extends BeanDefinition<T>> definitionClass);
 
     /**
      * Registers a bean configuration.

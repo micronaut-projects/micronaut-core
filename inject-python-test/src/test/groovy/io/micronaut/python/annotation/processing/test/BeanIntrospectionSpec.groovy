@@ -22,10 +22,13 @@ import io.micronaut.core.type.GenericPlaceholder
 import io.micronaut.python.compiler.Serdeable
 
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.util.UUID
 
 /**
@@ -84,6 +87,58 @@ class StandardValues:
         context?.close()
     }
 
+    void "Annotated selects the Java type an aware datetime property maps to"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Annotated
+from java.time import Instant, OffsetDateTime, ZonedDateTime
+from micronaut.core.annotation import Introspected
+
+@Introspected
+@dataclass
+class FetchLogEntry:
+    run: Annotated[datetime, Instant]
+    offset: Annotated[datetime, OffsetDateTime]
+    zoned: Annotated[datetime | None, ZonedDateTime]
+    naive: datetime
+
+    def utc_run(self) -> bool:
+        return self.run.tzinfo is not None and self.run == datetime(2026, 10, 7, tzinfo=timezone.utc)
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.FetchLogEntry")
+        def run = Instant.parse("2026-10-07T00:00:00Z")
+        def offset = OffsetDateTime.parse("2026-10-07T05:30:00+05:30")
+        def zoned = ZonedDateTime.parse("2026-10-07T00:00:00-03:00")
+        def naive = LocalDateTime.of(2026, 10, 7, 0, 0)
+        def instance = introspection.instantiate(run, offset, zoned, naive)
+
+        then:
+        introspection.getRequiredProperty("run", Instant).type == Instant
+        introspection.getRequiredProperty("offset", OffsetDateTime).type == OffsetDateTime
+        introspection.getRequiredProperty("zoned", ZonedDateTime).type == ZonedDateTime
+        introspection.getRequiredProperty("zoned", ZonedDateTime).isNullable()
+        introspection.getRequiredProperty("naive", LocalDateTime).type == LocalDateTime
+        instance.run == run
+        instance.offset == offset
+        instance.zoned == zoned
+        instance.naive == naive
+        instance.utc_run()
+
+        when:
+        def empty = introspection.instantiate(run, offset, null, naive)
+
+        then:
+        empty.zoned == null
+
+        cleanup:
+        context?.close()
+    }
+
     void "test nullable annotated generated id resolves to boxed Integer"() {
         given:
         def pythonCode = '''
@@ -111,6 +166,34 @@ class MyPerson:
         idProperty.type == Integer
         idProperty.hasAnnotation("io.micronaut.data.annotation.Id")
         idProperty.hasAnnotation("io.micronaut.data.annotation.GeneratedValue")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an Annotated attribute whose type argument is nullable is not nullable itself"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from typing import Annotated
+from micronaut.core.annotation import Introspected
+from jakarta.validation.constraints import NotEmpty
+
+@Introspected
+@dataclass
+class Tags:
+    items: Annotated[list[str | None], NotEmpty]
+    label: Annotated[str | None, NotEmpty]
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Tags")
+
+        then:
+        // the list may hold None, the attribute may not
+        !introspection.getRequiredProperty("items", List).isNullable()
+        introspection.getRequiredProperty("label", String).isNullable()
 
         cleanup:
         context?.close()
@@ -543,6 +626,46 @@ class TestPropertyClass:
         instance.full_name() == 'John Doe'
         // Note: Property access will depend on whether getters/setters are properly generated
         // This test verifies the basic structure is in place
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test @property class constructed without arguments has a Python object"() {
+        given:"an introspected class whose properties are Python properties and whose constructor takes no arguments"
+        def pythonCode = '''
+from micronaut.core.annotation import Introspected
+
+@Introspected
+class LazyCounter:
+    def __init__(self):
+        self._items = []
+
+    @property
+    def item_count(self) -> int:
+        return len(self._items)
+
+    def add(self, item: str):
+        self._items.append(item)
+'''
+
+        when:"the stub is created through its no-argument constructor, which leaves the Python object uncreated"
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.LazyCounter")
+        def instance = introspection.instantiate()
+
+        then:"asPolyglotValue() creates the Python object rather than returning null"
+        instance.asPolyglotValue() != null
+        instance.item_count() == 0
+        introspection.getProperty("item_count").get().get(instance) == 0
+
+        when:"the Python object is used"
+        instance.add("first")
+
+        then:"the same object answers the property, and the proxy members of the wrapper resolve"
+        instance.item_count() == 1
+        instance.hasMember("add")
+        instance.getMemberKeys().contains("add")
 
         cleanup:
         context?.close()

@@ -35,6 +35,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -47,16 +48,55 @@ final class JavaCompilationTracker implements TaskListener {
     private final Map<String, Set<String>> declaredTypes = new LinkedHashMap<>();
     private final Map<String, String> generatedSourceOrigins = new LinkedHashMap<>();
     private final Set<String> pythonGeneratedSources = new LinkedHashSet<>();
+    // resolving a file object's real path costs two syscalls and is asked for once per recorded
+    // reference, so remember it; a compilation does not move its sources underneath itself
+    private final Map<URI, Optional<String>> sourceKeys = new LinkedHashMap<>();
+    private CompilationProfiler profiler;
+    // the units javac analyses and generates follow one another, so one open span each suffices
+    private CompilationProfiler.Span analyzing;
+    private CompilationProfiler.Span generating;
 
     JavaCompilationTracker(JavacTask task) {
         this.trees = Trees.instance(task);
     }
 
     @Override
+    public void started(TaskEvent event) {
+        if (event.getKind() == TaskEvent.Kind.ANNOTATION_PROCESSING_ROUND) {
+            CompilationProfiler.increment(profiler, "javac.rounds", 1);
+        } else if (profiler != null && event.getKind() == TaskEvent.Kind.ANALYZE && analyzing == null) {
+            analyzing = profiler.phase("javac.analyze");
+        } else if (profiler != null && event.getKind() == TaskEvent.Kind.GENERATE && generating == null) {
+            generating = profiler.phase("javac.generate");
+        }
+    }
+
+    /**
+     * Sets the profiler counting the rounds and the units javac analyses and generates, and timing
+     * the analysis (attribution and flow) and the generation of the class files, or null.
+     *
+     * @param profiler The profiler
+     */
+    void setProfiler(CompilationProfiler profiler) {
+        this.profiler = profiler;
+    }
+
+    @Override
     public void finished(TaskEvent event) {
+        if (event.getKind() == TaskEvent.Kind.GENERATE) {
+            CompilationProfiler.increment(profiler, "javac.generated-types", 1);
+            if (generating != null) {
+                generating.close();
+                generating = null;
+            }
+        } else if (event.getKind() == TaskEvent.Kind.ANALYZE && analyzing != null) {
+            analyzing.close();
+            analyzing = null;
+        }
         if (event.getKind() != TaskEvent.Kind.ANALYZE || event.getCompilationUnit() == null) {
             return;
         }
+        CompilationProfiler.increment(profiler, "javac.analyzed-units", 1);
         CompilationUnitTree compilationUnit = event.getCompilationUnit();
         String source = sourceKey(compilationUnit.getSourceFile());
         if (source == null) {
@@ -78,7 +118,8 @@ final class JavaCompilationTracker implements TaskListener {
             Set.of(),
             Set.of(),
             Set.of(),
-            true
+            true,
+            Map.of()
         );
     }
 
@@ -104,16 +145,19 @@ final class JavaCompilationTracker implements TaskListener {
     void recordGeneratedSource(JavaFileObject generatedSource,
                                boolean pythonProcessor,
                                Element... originatingElements) {
-        if (originatingElements.length != 1) {
+        String generated = fileSourceKey(generatedSource);
+        if (generated == null) {
             return;
         }
-        String generated = fileSourceKey(generatedSource);
-        String origin = sourceKey(originatingElements[0]);
-        if (generated != null && origin != null) {
+        String origin = originatingElements.length == 1 ? sourceKey(originatingElements[0]) : null;
+        if (origin != null) {
             generatedSourceOrigins.put(generated, origin);
-            if (pythonProcessor) {
-                pythonGeneratedSources.add(generated);
-            }
+        }
+        // a source Python processing generates without an origin among the sources, such as the
+        // provider of the functional interfaces of all of them, is tracked too: the classes and the
+        // resources derived from it are then Python processing outputs rather than unknown ones
+        if (pythonProcessor) {
+            pythonGeneratedSources.add(generated);
         }
     }
 
@@ -130,21 +174,30 @@ final class JavaCompilationTracker implements TaskListener {
         return current instanceof TypeElement typeElement ? typeElement : null;
     }
 
-    private static String fileSourceKey(JavaFileObject source) {
+    private String fileSourceKey(JavaFileObject source) {
         if (source == null) {
             return null;
         }
+        URI uri;
         try {
-            URI uri = source.toUri();
-            if (!"file".equalsIgnoreCase(uri.getScheme())) {
-                return null;
-            }
-            Path path = Path.of(uri);
-            return Files.exists(path)
-                ? path.toRealPath().normalize().toString()
-                : path.toAbsolutePath().normalize().toString();
+            uri = source.toUri();
         } catch (Exception e) {
             return null;
+        }
+        return sourceKeys.computeIfAbsent(uri, JavaCompilationTracker::resolveSourceKey).orElse(null);
+    }
+
+    private static Optional<String> resolveSourceKey(URI uri) {
+        try {
+            if (!"file".equalsIgnoreCase(uri.getScheme())) {
+                return Optional.empty();
+            }
+            Path path = Path.of(uri);
+            return Optional.of(Files.exists(path)
+                ? path.toRealPath().normalize().toString()
+                : path.toAbsolutePath().normalize().toString());
+        } catch (Exception e) {
+            return Optional.empty();
         }
     }
 

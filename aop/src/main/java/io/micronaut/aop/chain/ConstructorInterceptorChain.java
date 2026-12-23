@@ -15,31 +15,29 @@
  */
 package io.micronaut.aop.chain;
 
-import io.micronaut.aop.ConstructorInvocationContext;
 import io.micronaut.aop.Interceptor;
 import io.micronaut.aop.InterceptorKind;
-import io.micronaut.aop.InterceptorRegistry;
 import io.micronaut.aop.InvocationContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.BeanResolutionContext;
-import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.context.exceptions.ConstructorAdviceException;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.beans.BeanConstructor;
+import io.micronaut.core.beans.TargetConstructorCache;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.inject.AdvisedBeanType;
 import io.micronaut.inject.BeanDefinition;
-import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
-import io.micronaut.inject.qualifiers.Qualifiers;
 
-import java.util.ArrayList;
+import java.lang.reflect.Constructor;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Implementation of {@link InvocationContext} for constructor interception.
@@ -50,44 +48,47 @@ import java.util.Objects;
  */
 @Internal
 @UsedByGeneratedCode
-public final class ConstructorInterceptorChain<T> extends AbstractInterceptorChain<T, T> implements ConstructorInvocationContext<T> {
-
-    private final BeanConstructor<T> beanConstructor;
-    private @Nullable Object[] internalParameters = ArrayUtils.EMPTY_OBJECT_ARRAY;
+public final class ConstructorInterceptorChain<T> extends AbstractInterceptorChain<T, T> implements ConstructorInvocation<T> {
 
     /**
-     * Default constructor.
-     *
-     * @param beanConstructor The bean constructor
-     * @param interceptors The method interceptors to be passed to the final object to be constructed
-     * @param originalParameters The parameters
+     * The constructor that is actually invoked. For a proxied bean this is the generated proxy constructor, which
+     * declares the bean's own parameters followed by {@code additionalInterceptorParametersCount} internal ones.
      */
-    private ConstructorInterceptorChain(
-        BeanConstructor<T> beanConstructor,
-        Interceptor<T, T> [] interceptors,
-        @Nullable Object... originalParameters) {
-        super(interceptors, originalParameters);
-        this.beanConstructor = Objects.requireNonNull(beanConstructor, "Bean constructor cannot be null");
-    }
+    private final BeanDefinition<T> beanDefinition;
+    private final BeanConstructor<T> beanConstructor;
+    /**
+     * The constructor made visible to interceptors: the constructor of the intercepted bean type with only the
+     * parameters declared by the bean, so that it is consistent with {@link #getParameterValues()}.
+     */
+    private final BeanConstructor<T> interceptedConstructor;
+    private final @Nullable Object[] internalParameters;
+    /**
+     * The exception the intercepted constructor's own body threw, if it threw one. Kept so that
+     * {@link #instantiate} can tell it apart from an exception thrown by the advice around it: the two are
+     * propagated differently.
+     */
+    private @Nullable RuntimeException bodyFailure;
 
     /**
      * Default constructor.
      *
-     * @param beanDefinition The bean constructor
+     * @param beanDefinition The bean definition
      * @param beanConstructor The bean constructor
      * @param interceptors The interceptors
-     * @param originalParameters The parameters
-     * @param additionalInterceptorParametersCount The additional interceptor parameters count
+     * @param declaredParameters The arguments the bean declares, which interceptors see and may change
+     * @param internalParameters The internal arguments a proxy constructor declares after them, empty otherwise
      */
-    @UsedByGeneratedCode
-    private ConstructorInterceptorChain(
+    public ConstructorInterceptorChain(
         BeanDefinition<T> beanDefinition,
         BeanConstructor<T> beanConstructor,
         Interceptor<T, T>[] interceptors,
-        int additionalInterceptorParametersCount,
-        @Nullable Object... originalParameters) {
-        this(beanConstructor, interceptors, resolveConcreteSubset(beanDefinition, originalParameters, additionalInterceptorParametersCount));
-        internalParameters = resolveInterceptorArguments(beanDefinition, originalParameters, additionalInterceptorParametersCount);
+        @Nullable Object[] declaredParameters,
+        @Nullable Object[] internalParameters) {
+        super(interceptors, declaredParameters);
+        this.beanDefinition = Objects.requireNonNull(beanDefinition, "Bean definition cannot be null");
+        this.beanConstructor = Objects.requireNonNull(beanConstructor, "Bean constructor cannot be null");
+        this.internalParameters = internalParameters;
+        this.interceptedConstructor = resolveInterceptedConstructor(beanDefinition, beanConstructor, internalParameters);
     }
 
     @Override
@@ -105,16 +106,21 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
         Interceptor<T, T> interceptor;
         if (interceptorCount == 0 || index == interceptorCount) {
             final @Nullable Object[] finalParameters;
-            if (ArrayUtils.isNotEmpty(internalParameters)) {
+            if (internalParameters.length > 0) {
                 finalParameters = ArrayUtils.concat(getParameterValues(), internalParameters);
             } else {
                 finalParameters = getParameterValues();
             }
-            return beanConstructor.instantiate(finalParameters);
+            try {
+                return beanConstructor.instantiate(finalParameters);
+            } catch (RuntimeException e) {
+                bodyFailure = e;
+                throw e;
+            }
         } else {
             interceptor = this.interceptors[index++];
             if (LOG.isTraceEnabled()) {
-                LOG.trace("Proceeded to next interceptor [{}] in chain for constructor invocation: {}", interceptor, beanConstructor);
+                LOG.trace("Proceeded to next interceptor [{}] in chain for constructor invocation: {}", interceptor, interceptedConstructor.getDescription());
             }
 
             return Objects.requireNonNull(interceptor.intercept(this), "Constructor interceptor cannot return null");
@@ -123,7 +129,7 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
 
     @Override
     public Argument<?>[] getArguments() {
-        return beanConstructor.getArguments();
+        return interceptedConstructor.getArguments();
     }
 
     @Override
@@ -133,7 +139,12 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
 
     @Override
     public BeanConstructor<T> getConstructor() {
-        return beanConstructor;
+        return interceptedConstructor;
+    }
+
+    @Override
+    public Optional<BeanDefinition<T>> findBeanDefinition() {
+        return Optional.of(beanDefinition);
     }
 
     /**
@@ -148,7 +159,9 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
      * @param <T1> The bean type
      * @return The instantiated bean
      * @since 3.0.0
+     * @deprecated Bean definitions instantiate through {@link InterceptorChainFactory#instantiate}. Kept for definitions compiled by earlier versions.
      */
+    @Deprecated(since = "5.3.0")
     @Internal
     @UsedByGeneratedCode
     public static <T1> T1 instantiate(
@@ -158,6 +171,7 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
         BeanDefinition<T1> definition,
         BeanConstructor<T1> constructor,
         @Nullable Object... parameters) {
+        LegacyGeneratedCode.warn("ConstructorInterceptorChain.instantiate");
         int micronaut3additionalProxyConstructorParametersCount = 3;
         return instantiate(resolutionContext, beanContext, interceptors, definition, constructor, micronaut3additionalProxyConstructorParametersCount, parameters);
     }
@@ -175,7 +189,9 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
      * @param <T1> The bean type
      * @return The instantiated bean
      * @since 3.0.0
+     * @deprecated Bean definitions instantiate through {@link InterceptorChainFactory#instantiate}. Kept for definitions compiled by earlier versions.
      */
+    @Deprecated(since = "5.3.0")
     @Internal
     @UsedByGeneratedCode
     public static <T1> T1 instantiate(
@@ -186,68 +202,132 @@ public final class ConstructorInterceptorChain<T> extends AbstractInterceptorCha
         BeanConstructor<T1> constructor,
         int additionalProxyConstructorParametersCount,
         @Nullable Object... parameters) {
+        LegacyGeneratedCode.warn("ConstructorInterceptorChain.instantiate");
 
-        if (interceptors == null) {
-            final AnnotationMetadataHierarchy hierarchy = new AnnotationMetadataHierarchy(definition.getAnnotationMetadata(), constructor.getAnnotationMetadata());
-            final Collection<AnnotationValue<?>> annotationValues = resolveInterceptorValues(hierarchy, InterceptorKind.AROUND_CONSTRUCT);
-
-            final Collection<BeanRegistration<Interceptor<?, ?>>> resolved = resolutionContext.getBeanRegistrations(
-                Interceptor.ARGUMENT,
-                Qualifiers.byInterceptorBindingValues(annotationValues)
-            );
-            interceptors = new ArrayList(resolved);
-        }
-        final InterceptorRegistry interceptorRegistry = beanContext.getBean(InterceptorRegistry.ARGUMENT);
-        final Interceptor<T1, T1>[] resolvedInterceptors = interceptorRegistry
-            .resolveConstructorInterceptors(constructor, interceptors);
-        return Objects.requireNonNull(new ConstructorInterceptorChain<>(
-            definition,
-            constructor,
-            resolvedInterceptors,
-            additionalProxyConstructorParametersCount,
-            parameters
-        ).proceed(), "Constructor interceptor chain illegally returned null for constructor: " + constructor.getDescription());
+        // Callers compiled by earlier versions pass a count for every definition; only a proxy declares internal arguments.
+        int internalCount = definition instanceof AdvisedBeanType ? additionalProxyConstructorParametersCount : 0;
+        return beanContext.getBean(InterceptorChainFactory.ARGUMENT).instantiate(
+            resolutionContext, definition, constructor, interceptors, internalCount, parameters
+        );
     }
 
-    private static @Nullable Object[] resolveConcreteSubset(BeanDefinition<?> beanDefinition,
-                                                            @Nullable Object[] originalParameters,
-                                                            int additionalProxyConstructorParametersCount) {
-
-        if (beanDefinition instanceof AdvisedBeanType) {
-
-            // intercepted bean constructors include additional arguments in
-            // addition to the arguments declared in the bean
-            // Here we subtract these from the parameters made visible to the interceptor consumer
-            if (originalParameters.length < additionalProxyConstructorParametersCount) {
-                throw new IllegalStateException("Invalid intercepted bean constructor. This should never happen. Report an issue to the project maintainers.");
+    /**
+     * Executes construction advice, preserving the distinction between constructor-body and advice failures.
+     * Unlike {@link #proceed()}, this entry point carries advice failures to the bean creation boundary and
+     * rejects a null construction result even when no advice matches.
+     * @return The constructed bean
+     * @since 5.3.0
+     */
+    @Override
+    public T instantiate() {
+        T bean;
+        try {
+            bean = proceed();
+        } catch (ConstructorAdviceException e) {
+            // Already carried, by the advice around a bean this one's construction depends on
+            throw e;
+        } catch (RuntimeException e) {
+            if (e == bodyFailure) {
+                // The constructor's own body threw. Keep the wrapping an unadvised constructor's throwable gets
+                throw e;
             }
-            return Arrays.copyOfRange(
-                originalParameters,
-                0,
-                originalParameters.length - additionalProxyConstructorParametersCount
-            );
+            // The advice around the constructor threw. Advice around a method reaches its caller as it was
+            // thrown; carry this one so that construction advice does too
+            throw new ConstructorAdviceException(e);
         }
-        return originalParameters;
+        return Objects.requireNonNull(bean, "Constructor interceptor chain illegally returned null for constructor: " + beanConstructor.getDescription());
     }
 
-    private static @Nullable Object[] resolveInterceptorArguments(BeanDefinition<?> beanDefinition,
-                                                                  @Nullable Object[] originalParameters,
-                                                                  int additionalProxyConstructorParametersCount) {
-
-        if (beanDefinition instanceof AdvisedBeanType) {
-
-            // intercepted bean constructors include additional arguments in
-            // addition to the arguments declared in the bean
-            // Here we subtract these from the parameters made visible to the interceptor consumer
-            if (originalParameters.length < additionalProxyConstructorParametersCount) {
-                throw new IllegalStateException("Invalid intercepted bean constructor. This should never happen. Report an issue to the project maintainers.");
+    /**
+     * Resolves the constructor that interceptors see.
+     *
+     * <p>The constructor of a proxied bean is the generated proxy constructor: it declares the parameters of the
+     * intercepted bean's constructor followed by the internal parameters the proxy needs. The parameter values are
+     * already trimmed to the ones declared by the bean, so the constructor is
+     * trimmed the same way to keep {@link #getConstructor()}, {@link #getArguments()} and
+     * {@link #getDeclaringType()} consistent with {@link #getParameterValues()}.</p>
+     *
+     * @param beanDefinition The bean definition
+     * @param beanConstructor The constructor that is invoked
+     * @param internalParameters The values of the additional proxy constructor parameters
+     * @param <T> The bean type
+     * @return The constructor to expose to interceptors
+     */
+    @SuppressWarnings("unchecked")
+    private static <T> BeanConstructor<T> resolveInterceptedConstructor(BeanDefinition<T> beanDefinition,
+                                                                        BeanConstructor<T> beanConstructor,
+                                                                        @Nullable Object[] internalParameters) {
+        if (internalParameters.length > 0 && beanDefinition instanceof AdvisedBeanType<?> advisedBeanType) {
+            Argument<?>[] proxyArguments = beanConstructor.getArguments();
+            if (proxyArguments.length >= internalParameters.length) {
+                return new InterceptedTargetConstructor<>(
+                    beanConstructor,
+                    (Class<T>) advisedBeanType.getInterceptedType(),
+                    Arrays.copyOfRange(proxyArguments, 0, proxyArguments.length - internalParameters.length),
+                    internalParameters
+                );
             }
-            return Arrays.copyOfRange(
-                originalParameters,
-                originalParameters.length - additionalProxyConstructorParametersCount,
-                originalParameters.length
-            );
         }
-        return originalParameters;
+        return beanConstructor;
+    }
+
+    /**
+     * The view of a proxy constructor that describes the constructor of the intercepted bean type.
+     *
+     * @param <T> The bean type
+     */
+    private static final class InterceptedTargetConstructor<T> implements BeanConstructor<T> {
+
+        private final BeanConstructor<T> proxyConstructor;
+        private final Class<T> declaringBeanType;
+        private final Argument<?>[] arguments;
+        /**
+         * The values of the internal parameters the proxy constructor declares after the bean's own ones. Never
+         * empty: this view only exists when the proxy constructor declares such parameters.
+         */
+        private final @Nullable Object[] internalParameters;
+        private final TargetConstructorCache<T> targetConstructor = new TargetConstructorCache<>();
+
+        private InterceptedTargetConstructor(BeanConstructor<T> proxyConstructor,
+                                             Class<T> declaringBeanType,
+                                             Argument<?>[] arguments,
+                                             @Nullable Object[] internalParameters) {
+            this.proxyConstructor = proxyConstructor;
+            this.declaringBeanType = declaringBeanType;
+            this.arguments = arguments;
+            this.internalParameters = internalParameters;
+        }
+
+        @Override
+        public Class<T> getDeclaringBeanType() {
+            return declaringBeanType;
+        }
+
+        @Override
+        public Argument<?>[] getArguments() {
+            return arguments;
+        }
+
+        @Override
+        public AnnotationMetadata getAnnotationMetadata() {
+            return proxyConstructor.getAnnotationMetadata();
+        }
+
+        @Override
+        public @Nullable Constructor<T> getTargetConstructor() {
+            // Resolved against the intercepted type and the parameters the bean declares, not the proxy
+            // constructor, which appends the internal parameters
+            return targetConstructor.get(() -> TargetConstructorCache.resolve(this));
+        }
+
+        @Override
+        public T instantiate(@Nullable Object... parameterValues) {
+            return proxyConstructor.instantiate(ArrayUtils.concat(parameterValues, internalParameters));
+        }
+
+        @Override
+        public String toString() {
+            return getDescription();
+        }
     }
 }

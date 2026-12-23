@@ -23,11 +23,17 @@ import io.micronaut.sourcegen.bytecode.ByteCodeWriter;
 import io.micronaut.sourcegen.model.ObjectDef;
 import org.objectweb.asm.ClassWriter;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * The byte code writer utils.
  */
 @Internal
 public final class ByteCodeWriterUtils {
+
+    private static final String OBJECT_INTERNAL_NAME = "java/lang/Object";
+    private static final Class<?> MISSING_CLASS = void.class;
 
     private ByteCodeWriterUtils() {
     }
@@ -44,19 +50,23 @@ public final class ByteCodeWriterUtils {
         if (visitorContext != null) {
             classWriter = new ClassWriter(ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES) {
 
+                private final Map<String, Class<?>> loadedClasses = new HashMap<>();
+                private final Map<String, ClassElement> classElements = new HashMap<>();
+
                 @Override
                 protected String getCommonSuperClass(String type1, String type2) {
-                    ClassLoader classLoader = getClassLoader();
-                    Class<?> class1;
-                    try {
-                        class1 = Class.forName(type1.replace('/', '.'), false, classLoader);
-                    } catch (ClassNotFoundException e) {
+                    if (type1.equals(type2)) {
+                        return type1;
+                    }
+                    if (OBJECT_INTERNAL_NAME.equals(type1) || OBJECT_INTERNAL_NAME.equals(type2)) {
+                        return OBJECT_INTERNAL_NAME;
+                    }
+                    Class<?> class1 = loadClass(type1);
+                    if (class1 == MISSING_CLASS) {
                         return getCommonSuperClassUsingVisitorContext(type1, type2);
                     }
-                    Class<?> class2;
-                    try {
-                        class2 = Class.forName(type2.replace('/', '.'), false, classLoader);
-                    } catch (ClassNotFoundException e) {
+                    Class<?> class2 = loadClass(type2);
+                    if (class2 == MISSING_CLASS) {
                         return getCommonSuperClassUsingVisitorContext(type1, type2);
                     }
                     if (class1.isAssignableFrom(class2)) {
@@ -66,13 +76,27 @@ public final class ByteCodeWriterUtils {
                         return type2;
                     }
                     if (class1.isInterface() || class2.isInterface()) {
-                        return "java/lang/Object";
+                        return OBJECT_INTERNAL_NAME;
                     } else {
                         do {
                             class1 = class1.getSuperclass();
                         } while (!class1.isAssignableFrom(class2));
                         return class1.getName().replace('.', '/');
                     }
+                }
+
+                private Class<?> loadClass(String internalName) {
+                    Class<?> loaded = loadedClasses.get(internalName);
+                    if (loaded != null) {
+                        return loaded;
+                    }
+                    try {
+                        loaded = Class.forName(internalName.replace('/', '.'), false, getClassLoader());
+                    } catch (ClassNotFoundException e) {
+                        loaded = MISSING_CLASS;
+                    }
+                    loadedClasses.put(internalName, loaded);
+                    return loaded;
                 }
 
                 private String getCommonSuperClassUsingVisitorContext(String type1, String type2) {
@@ -85,21 +109,27 @@ public final class ByteCodeWriterUtils {
                         return type2;
                     }
                     if (class1.isInterface() || class2.isInterface()) {
-                        return "java/lang/Object";
+                        return OBJECT_INTERNAL_NAME;
                     } else {
                         do {
                             class1 = class1.getSuperType().orElse(null);
                         } while (class1 != null && class1.isAssignable(class2));
                         if (class1 == null) {
-                            return "java/lang/Object";
+                            return OBJECT_INTERNAL_NAME;
                         }
                         return class1.getName().replace('.', '/');
                     }
                 }
 
                 private ClassElement getClassElement(String type) {
-                    return visitorContext.getClassElement(type.replace('/', '.'))
+                    ClassElement cached = classElements.get(type);
+                    if (cached != null) {
+                        return cached;
+                    }
+                    ClassElement resolved = visitorContext.getClassElement(type.replace('/', '.'))
                         .orElseThrow(() -> new TypeNotPresentException("Type " + type + " not found", null));
+                    classElements.put(type, resolved);
+                    return resolved;
                 }
             };
         } else {

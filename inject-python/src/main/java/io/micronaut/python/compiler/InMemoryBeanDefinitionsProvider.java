@@ -16,6 +16,7 @@
 package io.micronaut.python.compiler;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.aop.internal.InterceptorChainFactoryBean;
 import io.micronaut.aop.internal.InterceptorRegistryBean;
 import io.micronaut.context.BeanDefinitionsProvider;
 import io.micronaut.context.DefaultBeanDefinitionsProvider;
@@ -24,7 +25,7 @@ import io.micronaut.core.reflect.InstantiationUtils;
 import io.micronaut.inject.BeanDefinitionReference;
 import io.micronaut.inject.provider.BeanProviderDefinition;
 import io.micronaut.inject.provider.JakartaProviderBeanDefinition;
-import io.micronaut.python.processing.visitor.AbstractPythonClassElement;
+import io.micronaut.python.processing.element.AbstractPythonClassElement;
 
 import java.net.URL;
 import java.net.URLDecoder;
@@ -74,7 +75,7 @@ public final class InMemoryBeanDefinitionsProvider implements BeanDefinitionsPro
             // No bean definitions found, continue
         }
 
-        var allReferences = new DefaultBeanDefinitionsProvider().provide(InMemoryBeanDefinitionsProvider.class.getClassLoader());
+        var allReferences = new DefaultBeanDefinitionsProvider().provide(classLoader);
         List<BeanDefinitionReference<?>> builtInBeanReferences = getBuiltInBeanReferences();
         List<BeanDefinitionReference<?>> finalList;
         if (includeAllBeans) {
@@ -107,6 +108,7 @@ public final class InMemoryBeanDefinitionsProvider implements BeanDefinitionsPro
 
     private List<BeanDefinitionReference<?>> getBuiltInBeanReferences() {
         return List.of(
+                new InterceptorChainFactoryBean(),
                 new InterceptorRegistryBean(),
                 new BeanProviderDefinition(),
                 new JakartaProviderBeanDefinition(),

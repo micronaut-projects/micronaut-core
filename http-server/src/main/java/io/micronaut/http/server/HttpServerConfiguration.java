@@ -17,13 +17,18 @@ package io.micronaut.http.server;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.annotation.Property;
+import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.format.ReadableBytes;
+import io.micronaut.core.io.socket.LoopbackHosts;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.HttpVersion;
 import io.micronaut.http.context.ServerContextPathProvider;
+import io.micronaut.http.server.cors.CrossOriginEmbedderPolicy;
+import io.micronaut.http.server.cors.CrossOriginResourcePolicy;
 import io.micronaut.http.server.cors.CorsOriginConfiguration;
+import io.micronaut.http.server.cors.OriginCheck;
 import io.micronaut.http.server.util.locale.HttpLocaleResolutionConfiguration;
 import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.scheduling.executor.ThreadSelection;
@@ -39,12 +44,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -116,6 +123,12 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     public static final boolean DEFAULT_LOG_HANDLED_EXCEPTIONS = false;
 
     /**
+     * The default value for including exception messages in error responses.
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final ErrorResponseIncludeMessageMode DEFAULT_ERROR_RESPONSE_INCLUDE_MESSAGE = ErrorResponseIncludeMessageMode.NEVER;
+
+    /**
      * The default value for enabling dual protocol (http/https).
      */
     @SuppressWarnings("WeakerAccess")
@@ -139,12 +152,22 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     @SuppressWarnings("WeakerAccess")
     public static final int DEFAULT_MAX_PARAMS = 1024;
 
+    /**
+     * The default value of {@link #isLoopbackHostCheck()}.
+     *
+     * @since 5.3.0
+     */
+    public static final boolean DEFAULT_LOOPBACK_HOST_CHECK = true;
+
     private static final Logger LOG = LoggerFactory.getLogger(HttpServerConfiguration.class);
 
     @Nullable
     private Integer port;
     @Nullable
     private String host;
+    private boolean loopbackHostCheck = DEFAULT_LOOPBACK_HOST_CHECK;
+    private List<String> allowedHostsOnLoopback = List.of();
+    private volatile @Nullable Set<String> loopbackHostNames; // NOSONAR java:S3077 an unmodifiable set, replaced whole
     @Nullable
     private Integer readTimeout;
     private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;
@@ -157,10 +180,12 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     private Duration idleTimeout = Duration.ofMinutes(DEFAULT_IDLE_TIME_MINUTES);
     private MultipartConfiguration multipart = new MultipartConfiguration();
     private CorsConfiguration cors = new CorsConfiguration();
+    private ResponseStreamConfiguration responseStream = new ResponseStreamConfiguration();
     @Nullable
     private String serverHeader;
     private boolean dateHeader = DEFAULT_DATEHEADER;
     private boolean logHandledExceptions = DEFAULT_LOG_HANDLED_EXCEPTIONS;
+    private ErrorResponseIncludeMessageMode errorResponseIncludeMessage = DEFAULT_ERROR_RESPONSE_INCLUDE_MESSAGE;
     @Nullable
     private HostResolutionConfiguration hostResolution;
     @Nullable
@@ -184,6 +209,8 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     private boolean escapeHtmlUrl = false;
     private boolean notFoundOnMissingBody = true;
     private boolean semicolonIsNormalChar = DEFAULT_SEMICOLON_IS_NORMAL_CHAR;
+    private boolean http10KeepAlive;
+    private boolean rejectUnsupportedHttpVersions;
     private int maxParams = DEFAULT_MAX_PARAMS;
 
     /**
@@ -326,6 +353,15 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     }
 
     /**
+     * @return Configuration for the streamed response bodies written without Reactive Streams
+     * @since 5.3.0
+     */
+    @Experimental
+    public ResponseStreamConfiguration getResponseStream() {
+        return responseStream;
+    }
+
+    /**
      * @return The maximum request body size
      */
     public long getMaxRequestSize() {
@@ -381,6 +417,16 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
      */
     public boolean isLogHandledExceptions() {
         return logHandledExceptions;
+    }
+
+    /**
+     * Returns whether unhandled exception messages should be included in error responses.
+     *
+     * @return When unhandled exception messages should be included
+     * @since 5.1.11
+     */
+    public ErrorResponseIncludeMessageMode getErrorResponseIncludeMessage() {
+        return errorResponseIncludeMessage;
     }
 
     /**
@@ -462,6 +508,101 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     public void setHost(String host) {
         if (StringUtils.isNotEmpty(host)) {
             this.host = host;
+            loopbackHostNames = null;
+        }
+    }
+
+    /**
+     * @return Whether a listener bound to a loopback address answers only the hosts of
+     * {@link #getAllowedHostsOnLoopback()}. Defaults to {@value #DEFAULT_LOOPBACK_HOST_CHECK}.
+     * @since 5.3.0
+     */
+    public boolean isLoopbackHostCheck() {
+        return loopbackHostCheck;
+    }
+
+    /**
+     * Sets whether a listener bound to a loopback address, as development mode binds the server, answers only
+     * requests whose {@code Host} (the {@code :authority} of HTTP/2 and HTTP/3) names {@code localhost}, a subdomain
+     * of it, a loopback address, the configured {@link #getHost() host}, or a host of
+     * {@link #getAllowedHostsOnLoopback()}. Other requests, including WebSocket handshakes, are answered with
+     * {@code 421 Misdirected Request} before any filter or route runs. This stops a page of another site whose name
+     * the attacker makes resolve to {@code 127.0.0.1} (DNS rebinding) from reaching the server through the
+     * visitor's browser. A listener bound to the wildcard address or to another address is not checked. Default
+     * value {@value #DEFAULT_LOOPBACK_HOST_CHECK}.
+     *
+     * @param loopbackHostCheck Whether to check the host
+     * @since 5.3.0
+     */
+    public void setLoopbackHostCheck(boolean loopbackHostCheck) {
+        this.loopbackHostCheck = loopbackHostCheck;
+    }
+
+    /**
+     * @return The hosts a listener bound to a loopback address answers besides the loopback names
+     * @since 5.3.0
+     */
+    public List<String> getAllowedHostsOnLoopback() {
+        return allowedHostsOnLoopback;
+    }
+
+    /**
+     * Sets the hosts a listener bound to a loopback address answers besides {@code localhost}, its subdomains and
+     * the loopback addresses, see {@link #setLoopbackHostCheck(boolean)}: host names or addresses, without a port,
+     * compared without case, for example a name in {@code /etc/hosts} that points to this machine. Unlike
+     * {@code micronaut.server.host-resolution.allowed-hosts}, these are names, not patterns. In development mode the
+     * development pages answer these hosts too.
+     *
+     * @param allowedHostsOnLoopback The hosts
+     * @since 5.3.0
+     */
+    public void setAllowedHostsOnLoopback(@Nullable List<String> allowedHostsOnLoopback) {
+        this.allowedHostsOnLoopback = allowedHostsOnLoopback == null ? List.of() : List.copyOf(allowedHostsOnLoopback);
+        for (String allowed : this.allowedHostsOnLoopback) {
+            if (LoopbackHosts.hostName(allowed) == null) {
+                LOG.warn("Ignoring the entry [{}] of micronaut.server.allowed-hosts-on-loopback: it is not a host name or "
+                    + "address. The entries are names, such as myapp.test, not patterns or URLs.", allowed);
+            }
+        }
+        loopbackHostNames = null;
+    }
+
+    /**
+     * The host names, as {@link LoopbackHosts#hostName(String)} gives them, that a listener bound to a loopback
+     * address answers besides the loopback names: the configured {@link #getHost() host} and the hosts of
+     * {@link #getAllowedHostsOnLoopback()}. A wildcard address is no host a client names, and is left out.
+     *
+     * @return The names
+     * @since 5.3.0
+     */
+    @Internal
+    public Set<String> getLoopbackHostNames() {
+        Set<String> names = loopbackHostNames;
+        if (names == null) {
+            Set<String> collected = new HashSet<>();
+            addLoopbackHostName(collected, host);
+            for (String allowed : allowedHostsOnLoopback) {
+                addLoopbackHostName(collected, allowed);
+            }
+            names = Set.copyOf(collected);
+            loopbackHostNames = names;
+        }
+        return names;
+    }
+
+    /**
+     * Adds the name of a host to the {@link #getLoopbackHostNames() names a loopback listener answers}, unless it is
+     * no host or the wildcard address.
+     *
+     * @param names The names
+     * @param host The host
+     * @since 5.3.0
+     */
+    @Internal
+    protected static void addLoopbackHostName(Set<String> names, @Nullable String host) {
+        String name = LoopbackHosts.hostName(host);
+        if (name != null && !LoopbackHosts.isWildcardName(name)) {
+            names.add(name);
         }
     }
 
@@ -557,6 +698,17 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     }
 
     /**
+     * Sets the configuration of the streamed response bodies written without Reactive Streams.
+     *
+     * @param responseStream The configuration
+     * @since 5.3.0
+     */
+    @Experimental
+    public void setResponseStream(ResponseStreamConfiguration responseStream) {
+        this.responseStream = responseStream;
+    }
+
+    /**
      * Sets whether a date header should be sent back. Default value ({@value #DEFAULT_DATEHEADER}).
      *
      * @param dateHeader True if a date header should be sent.
@@ -573,6 +725,17 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
      */
     public void setLogHandledExceptions(boolean logHandledExceptions) {
         this.logHandledExceptions = logHandledExceptions;
+    }
+
+    /**
+     * Sets when unhandled exception messages should be included in error responses.
+     * Default value ({@link #DEFAULT_ERROR_RESPONSE_INCLUDE_MESSAGE}).
+     *
+     * @param errorResponseIncludeMessage When unhandled exception messages should be included
+     * @since 5.1.11
+     */
+    public void setErrorResponseIncludeMessage(ErrorResponseIncludeMessageMode errorResponseIncludeMessage) {
+        this.errorResponseIncludeMessage = errorResponseIncludeMessage;
     }
 
     /**
@@ -715,6 +878,59 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
      */
     public void setSemicolonIsNormalChar(boolean semicolonIsNormalChar) {
         this.semicolonIsNormalChar = semicolonIsNormalChar;
+    }
+
+    /**
+     * Whether the server keeps the connection of an HTTP/1.0 client that sends
+     * {@code Connection: keep-alive} after a response of known length, answering with
+     * {@code Connection: keep-alive}. A response has a known length when it has a
+     * {@code Content-Length} or has no body, e.g. a {@code 204} or {@code 304} response or the
+     * response to a {@code HEAD} request. A
+     * response of unknown length still ends with the connection. Supported by the Netty server.
+     *
+     * @return {@code true} to keep such a connection; {@code false}, the default, to end the
+     * connection of an HTTP/1.0 client after each response
+     * @since 5.3.0
+     */
+    @Experimental
+    public boolean isHttp10KeepAlive() {
+        return http10KeepAlive;
+    }
+
+    /**
+     * @param http10KeepAlive Whether to keep the connection of an HTTP/1.0 keep-alive client
+     * @see #isHttp10KeepAlive()
+     * @since 5.3.0
+     */
+    @Experimental
+    public void setHttp10KeepAlive(boolean http10KeepAlive) {
+        this.http10KeepAlive = http10KeepAlive;
+    }
+
+    /**
+     * Whether the server answers a request of an HTTP major version other than 1, e.g.
+     * {@code HTTP/9.9} or {@code HTTP/2.0} on an HTTP/1 connection, which the request decoder
+     * accepts, with {@code 505} over HTTP/1.1 and closes the connection. A later minor version of
+     * HTTP/1, e.g. {@code HTTP/1.2}, is served as HTTP/1.1 (RFC 9112 section 2.3). Supported by
+     * the Netty server.
+     *
+     * @return {@code true} to reject such a request; {@code false}, the default, to serve it and
+     * answer with its version
+     * @since 5.3.0
+     */
+    @Experimental
+    public boolean isRejectUnsupportedHttpVersions() {
+        return rejectUnsupportedHttpVersions;
+    }
+
+    /**
+     * @param rejectUnsupportedHttpVersions Whether to reject a request of an unsupported HTTP version
+     * @see #isRejectUnsupportedHttpVersions()
+     * @since 5.3.0
+     */
+    @Experimental
+    public void setRejectUnsupportedHttpVersions(boolean rejectUnsupportedHttpVersions) {
+        this.rejectUnsupportedHttpVersions = rejectUnsupportedHttpVersions;
     }
 
     /**
@@ -895,10 +1111,19 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         public static final boolean DEFAULT_ENABLED = false;
         public static final boolean DEFAULT_SINGLE_HEADER = false;
         public static final boolean DEFAULT_LOCALHOST_PASS_THROUGH = false;
+        /**
+         * The default value of {@link #getOriginCheck()}.
+         *
+         * @since 5.3.0
+         */
+        public static final OriginCheck DEFAULT_ORIGIN_CHECK = OriginCheck.LOCALHOST;
 
         private boolean enabled = DEFAULT_ENABLED;
         private boolean singleHeader = DEFAULT_SINGLE_HEADER;
         private boolean localhostPassThrough = DEFAULT_LOCALHOST_PASS_THROUGH;
+        private OriginCheck originCheck = DEFAULT_ORIGIN_CHECK;
+        private @Nullable CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
+        private @Nullable CrossOriginResourcePolicy crossOriginResourcePolicy;
 
         private Map<String, CorsOriginConfiguration> configurations = Collections.emptyMap();
 
@@ -918,6 +1143,31 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
          */
         public boolean isLocalhostPassThrough() {
             return localhostPassThrough;
+        }
+
+        /**
+         * @return Which requests are accepted only from their own origin. Defaults to {@code LOCALHOST}.
+         * @since 5.3.0
+         */
+        public OriginCheck getOriginCheck() {
+            return originCheck;
+        }
+
+        /**
+         * Sets which requests are accepted only from their own origin: a checked request that carries an
+         * {@code Origin} header is answered with 403 unless the origin names the host and port of the request, or a
+         * CORS configuration that applies to the request allows the origin by name or pattern, see
+         * {@link OriginCheck}. A browser sends a "simple" cross-origin request, such as a form post, without a
+         * preflight, so without the check such a request reaches the route and CORS only hides the response from the
+         * page. Default value {@code LOCALHOST}: the routes marked with
+         * {@link io.micronaut.http.annotation.SameOrigin}, such as the management endpoints, and the requests to a
+         * server bound to a loopback address, as in development mode.
+         *
+         * @param originCheck Which requests are checked
+         * @since 5.3.0
+         */
+        public void setOriginCheck(OriginCheck originCheck) {
+            this.originCheck = originCheck;
         }
 
         /**
@@ -950,7 +1200,9 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
 
         /**
          * Sets whether localhost pass-through is enabled. Default value {@value #DEFAULT_LOCALHOST_PASS_THROUGH}.
-         * Setting this to true will allow requests to be made to localhost from any origin.
+         * Setting this to true turns off the drive-by localhost protection, which rejects requests to localhost from
+         * origins that are not local, and the {@code localhost} level of {@link #getOriginCheck()}. The routes marked
+         * with {@link io.micronaut.http.annotation.SameOrigin}, such as the management endpoints, are still checked.
          *
          * @param localhostPassThrough True if localhost pass-through is enabled
          * @since 3.8.5
@@ -975,6 +1227,43 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         public void setSingleHeader(boolean singleHeader) {
             this.singleHeader = singleHeader;
         }
+
+        /**
+         * @return The Cross-Origin-Embedder-Policy header value, or {@code null} if not configured
+         * @since 5.2.0
+         */
+        @Nullable
+        public CrossOriginEmbedderPolicy getCrossOriginEmbedderPolicy() {
+            return crossOriginEmbedderPolicy;
+        }
+
+        /**
+         * Sets the Cross-Origin-Embedder-Policy header value.
+         *
+         * @param crossOriginEmbedderPolicy The Cross-Origin-Embedder-Policy header value
+         * @since 5.2.0
+         */
+        public void setCrossOriginEmbedderPolicy(@Nullable CrossOriginEmbedderPolicy crossOriginEmbedderPolicy) {
+            this.crossOriginEmbedderPolicy = crossOriginEmbedderPolicy;
+        }
+
+        /**
+         * @return The Cross-Origin-Resource-Policy header value, or {@code null} if not configured
+         * @since 5.2.0
+         */
+        public @Nullable CrossOriginResourcePolicy getCrossOriginResourcePolicy() {
+            return crossOriginResourcePolicy;
+        }
+
+        /**
+         * Sets the Cross-Origin-Resource-Policy header value.
+         *
+         * @param crossOriginResourcePolicy The Cross-Origin-Resource-Policy header value
+         * @since 5.2.0
+         */
+        public void setCrossOriginResourcePolicy(@Nullable CrossOriginResourcePolicy crossOriginResourcePolicy) {
+            this.crossOriginResourcePolicy = crossOriginResourcePolicy;
+        }
     }
 
     /**
@@ -984,6 +1273,8 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     public static class HostResolutionConfiguration {
 
         private static final Boolean DEFAULT_PORT_IN_HOST = false;
+        private static final boolean DEFAULT_ALLOW_FORWARDED = false;
+        private static final boolean DEFAULT_ALLOW_XFORWARDED = false;
 
         @Nullable
         private String hostHeader;
@@ -993,6 +1284,8 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         private String portHeader;
         private boolean portInHost = DEFAULT_PORT_IN_HOST;
         private List<Pattern> allowedHosts = Collections.emptyList();
+        private boolean allowForwarded = DEFAULT_ALLOW_FORWARDED;
+        private boolean allowXforwarded = DEFAULT_ALLOW_XFORWARDED;
 
         /**
          * @return The host header name
@@ -1072,6 +1365,57 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
             for (String s: allowedHosts) {
                 this.allowedHosts.add(Pattern.compile(s));
             }
+        }
+
+        /**
+         * Whether host resolution reads the host, protocol and port from the {@code Forwarded} header
+         * (RFC 7239) when no host, protocol or port header is configured.
+         *
+         * @return True if the {@code Forwarded} header is read
+         * @since 5.3.0
+         */
+        public boolean isAllowForwarded() {
+            return allowForwarded;
+        }
+
+        /**
+         * Whether host resolution reads the host, protocol and port from the Forwarded header
+         * (RFC 7239) when no host, protocol or port header is configured. Enable this only behind a
+         * trusted proxy that overwrites or removes this header. Client address resolution separately
+         * reads the for parameter of the Forwarded header. Default value (false).
+         *
+         * @param allowForwarded Whether the {@code Forwarded} header is read
+         * @since 5.3.0
+         */
+        public void setAllowForwarded(boolean allowForwarded) {
+            this.allowForwarded = allowForwarded;
+        }
+
+        /**
+         * Whether host resolution reads the {@code X-Forwarded-Host}, {@code X-Forwarded-Proto} and
+         * {@code X-Forwarded-Port} headers when no host, protocol or port header is configured.
+         *
+         * @return True if the {@code X-Forwarded-*} headers are read
+         * @since 5.3.0
+         */
+        public boolean isAllowXforwarded() {
+            return allowXforwarded;
+        }
+
+        /**
+         * Whether host resolution reads the X-Forwarded-Host, X-Forwarded-Proto and X-Forwarded-Port
+         * headers when no host, protocol or port header is configured. The property is spelled
+         * allow-xforwarded, without a hyphen between x and forwarded, and its environment variable is
+         * MICRONAUT_SERVER_HOST_RESOLUTION_ALLOW_XFORWARDED. Micronaut silently ignores allow-x-forwarded.
+         * Enable this only behind a trusted proxy that overwrites or removes these headers.
+         * Client address resolution separately reads X-Forwarded-For. Default value (false).
+         *
+         * @param allowXforwarded Whether the {@code X-Forwarded-Host}, {@code X-Forwarded-Proto} and
+         *                        {@code X-Forwarded-Port} headers are read
+         * @since 5.3.0
+         */
+        public void setAllowXforwarded(boolean allowXforwarded) {
+            this.allowXforwarded = allowXforwarded;
         }
 
         /**
@@ -1190,7 +1534,27 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     }
 
     /**
-     * Allows configuration of properties for the {@link io.micronaut.http.server.netty.body.AbstractFileBodyWriter}.
+     * When to include unhandled exception messages in error responses.
+     *
+     * @since 5.1.11
+     */
+    public enum ErrorResponseIncludeMessageMode {
+        /**
+         * Never include the exception message.
+         */
+        NEVER,
+        /**
+         * Always include the exception message.
+         */
+        ALWAYS,
+        /**
+         * Include the exception message when the {@code message} request parameter is present and not {@code false}.
+         */
+        ON_PARAM
+    }
+
+    /**
+     * Allows configuration of properties for the {@link io.micronaut.http.server.body.AbstractFileBodyWriter}.
      *
      * @author James Kleeh
      * @author graemerocher
@@ -1297,6 +1661,72 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
             public boolean getPublic() {
                 return publicCache;
             }
+        }
+    }
+
+    /**
+     * Configuration of the streamed response bodies written without Reactive Streams: the events
+     * of an {@link io.micronaut.http.sse.SseEmitter}, and the elements of a
+     * {@link io.micronaut.http.body.BodyElements} body.
+     *
+     * @since 5.3.0
+     */
+    @Experimental
+    @ConfigurationProperties("responses.stream")
+    public static class ResponseStreamConfiguration {
+
+        /**
+         * The default high-water mark, in bytes.
+         */
+        public static final int DEFAULT_HIGH_WATER_MARK = 64 * 1024;
+
+        private int highWaterMark = DEFAULT_HIGH_WATER_MARK;
+        @Nullable
+        private Duration sseHeartbeat;
+
+        /**
+         * @return The high-water mark, in bytes
+         */
+        public int getHighWaterMark() {
+            return highWaterMark;
+        }
+
+        /**
+         * The bytes of a streamed response the connection may not have taken yet before the
+         * stream waits: the send of an event completes, and the next element is pulled, only
+         * below it. An event stream fails when sixteen times as many are queued. Default value
+         * ({@value #DEFAULT_HIGH_WATER_MARK}).
+         *
+         * @param highWaterMark The high-water mark, in bytes, positive
+         */
+        public void setHighWaterMark(@ReadableBytes int highWaterMark) {
+            if (highWaterMark <= 0) {
+                throw new IllegalArgumentException("The high-water mark must be positive: " + highWaterMark);
+            }
+            this.highWaterMark = highWaterMark;
+        }
+
+        /**
+         * @return The heartbeat period of a server-sent events stream, or {@code null} for none
+         */
+        @Nullable
+        public Duration getSseHeartbeat() {
+            return sseHeartbeat;
+        }
+
+        /**
+         * The period of the heartbeat of a server-sent events stream: a comment sent when no event
+         * was sent for the period, see {@link io.micronaut.http.sse.SseEmitter#heartbeat}. It
+         * starts once the response of the stream is sent, and a stream can change it. Default
+         * value: none.
+         *
+         * @param sseHeartbeat The period, or {@code null} for no heartbeat
+         */
+        public void setSseHeartbeat(@Nullable Duration sseHeartbeat) {
+            if (sseHeartbeat != null && sseHeartbeat.isNegative()) {
+                throw new IllegalArgumentException("The heartbeat period must not be negative: " + sseHeartbeat);
+            }
+            this.sseHeartbeat = sseHeartbeat == null || sseHeartbeat.isZero() ? null : sseHeartbeat;
         }
     }
 }

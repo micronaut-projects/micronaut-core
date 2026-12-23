@@ -21,6 +21,7 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.AnnotationValueBuilder;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
@@ -67,6 +68,28 @@ public interface ParameterElement extends TypedElement {
         throw new IllegalStateException("Method element is not supported!");
     }
 
+    /**
+     * Whether the parameter declares a default value in the source language, and is therefore
+     * optional at the call site.
+     *
+     * <p>This reports only that a default <i>exists</i>. How the value is obtained is language
+     * specific and is deliberately not part of this contract:</p>
+     *
+     * <ul>
+     *     <li>some languages evaluate the default in the <i>caller</i>, in which case the language
+     *     module may contribute an {@code io.micronaut.inject.writer.ParameterDefaultValueProvider}
+     *     to supply it;</li>
+     *     <li>others evaluate it in the <i>callee</i> and require a dedicated calling convention,
+     *     as {@link KotlinParameterElement} does.</li>
+     * </ul>
+     *
+     * @return True if the parameter has a default value
+     * @since 5.2.0
+     */
+    default boolean hasDefault() {
+        return false;
+    }
+
     @Override
     default ParameterElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
         return (ParameterElement) TypedElement.super.withAnnotationMetadata(annotationMetadata);
@@ -100,7 +123,9 @@ public interface ParameterElement extends TypedElement {
     }
 
     /**
-     * Creates a parameter element for the given arguments.
+     * Creates a parameter element for the given arguments. When the provider supplies the annotation metadata of
+     * another element, such as a bean property the parameter writes, the parameter is annotated through that
+     * element, so the mutation reaches the members it is made of.
      *
      * @param type                       The element type
      * @param name                       The name
@@ -140,8 +165,7 @@ public interface ParameterElement extends TypedElement {
                 if (consumer != null) {
 
                     consumer.accept(builder);
-                    AnnotationValue<T> av = builder.build();
-                    this.annotationMetadata = metadataBuilder.annotate(getAnnotationMetadata(), av);
+                    annotate(builder.build());
                 }
                 return this;
             }
@@ -157,21 +181,33 @@ public interface ParameterElement extends TypedElement {
             @Override
             public <T extends Annotation> Element annotate(AnnotationValue<T> annotationValue) {
                 ArgumentUtils.requireNonNull("annotationValue", annotationValue);
-                annotationMetadata = metadataBuilder.annotate(getAnnotationMetadata(), annotationValue);
+                if (getAnnotationMetadata() instanceof ElementAnnotationMetadata element) {
+                    element.annotate(annotationValue);
+                } else {
+                    annotationMetadata = metadataBuilder.annotate(getAnnotationMetadata(), annotationValue);
+                }
                 return this;
             }
 
             @Override
             public Element removeAnnotation(String annotationType) {
                 ArgumentUtils.requireNonNull("annotationType", annotationType);
-                annotationMetadata = metadataBuilder.removeAnnotation(getAnnotationMetadata(), annotationType);
+                if (getAnnotationMetadata() instanceof ElementAnnotationMetadata element) {
+                    element.removeAnnotation(annotationType);
+                } else {
+                    annotationMetadata = metadataBuilder.removeAnnotation(getAnnotationMetadata(), annotationType);
+                }
                 return this;
             }
 
             @Override
             public <T extends Annotation> Element removeAnnotationIf(Predicate<AnnotationValue<T>> predicate) {
                 ArgumentUtils.requireNonNull("predicate", predicate);
-                annotationMetadata = metadataBuilder.removeAnnotationIf(getAnnotationMetadata(), predicate);
+                if (getAnnotationMetadata() instanceof ElementAnnotationMetadata element) {
+                    element.removeAnnotationIf(predicate);
+                } else {
+                    annotationMetadata = metadataBuilder.removeAnnotationIf(getAnnotationMetadata(), predicate);
+                }
                 return this;
 
             }
@@ -179,7 +215,11 @@ public interface ParameterElement extends TypedElement {
             @Override
             public Element removeStereotype(String annotationType) {
                 ArgumentUtils.requireNonNull("annotationType", annotationType);
-                annotationMetadata = metadataBuilder.removeStereotype(getAnnotationMetadata(), annotationType);
+                if (getAnnotationMetadata() instanceof ElementAnnotationMetadata element) {
+                    element.removeStereotype(annotationType);
+                } else {
+                    annotationMetadata = metadataBuilder.removeStereotype(getAnnotationMetadata(), annotationType);
+                }
                 return this;
             }
 

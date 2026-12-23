@@ -17,6 +17,8 @@ package io.micronaut.python.compiler;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import io.micronaut.python.processing.PythonAnnotationProcessor;
+import io.micronaut.python.processing.PythonAstParser;
 import io.micronaut.python.processing.PythonProcessingSession;
 
 import javax.annotation.processing.AbstractProcessor;
@@ -24,13 +26,23 @@ import javax.annotation.processing.RoundEnvironment;
 import javax.annotation.processing.SupportedAnnotationTypes;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.TypeElement;
+import java.io.IOException;
+import java.io.File;
+import java.util.jar.JarOutputStream;
+import java.util.zip.ZipEntry;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -140,6 +152,49 @@ final class PyronautCompilerIncrementalTest {
                 "META-INF/GRAALPY-VFS/micronaut-application/src/example.py"
             )).contains("value: int = 2"));
         }
+    }
+
+    @Test
+    void keepsTheWarmContextAcrossCompilationsOfAnUnchangedClasspath(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = Files.createDirectories(directory.resolve("classes"));
+        Path classes = Files.createDirectories(directory.resolve("sibling-classes"));
+        Files.writeString(classes.resolve("Marker.txt"), "unchanged");
+        Path jar = directory.resolve("library.jar");
+        writeJar(jar, "unchanged");
+        Path source = Files.writeString(python.resolve("example.py"), "class Example:\n    value: int = 1\n");
+
+        try (PythonProcessingSession session = new PythonProcessingSession()) {
+            compilePython(python, java, output, List.of(classes.toFile(), jar.toFile()), session);
+            PythonAstParser first = session.parser(getClass().getClassLoader(), false);
+
+            // a compiler daemon compiles the same project again: the sources changed, the class path did not,
+            // and the GraalPy context, the costly half of a cold compilation, is kept
+            Files.writeString(source, "class Example:\n    value: int = 2\n");
+            compilePython(python, java, output, List.of(classes.toFile(), jar.toFile()), session);
+            assertSame(first, session.parser(getClass().getClassLoader(), false));
+            assertTrue(Files.readString(output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/example.py")).contains("value: int = 2"));
+        }
+    }
+
+    private static void writeJar(Path jar, String content) throws IOException {
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new ZipEntry("marker.txt"));
+            out.write(content.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+    }
+
+    private static void compilePython(Path python, Path java, Path output, List<File> classpath, PythonProcessingSession session) {
+        PyronautCompiler.builder()
+            .pythonSrc(python.toString())
+            .javaSrc(java.toString())
+            .targetDir(output.toFile())
+            .classpath(classpath)
+            .pythonProcessingSession(session)
+            .build()
+            .compile();
     }
 
     @Test
@@ -423,6 +478,89 @@ final class PyronautCompilerIncrementalTest {
     }
 
     @Test
+    void functionalInterfaceProviderKeepsPythonCompilationIncremental(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, """
+            from java.util.function import Function
+            from jakarta.inject import Singleton
+            @Singleton
+            class Alpha:
+                def apply(self, fn: Function) -> int:
+                    return 1
+            """);
+        Files.writeString(python.resolve("beta.py"), """
+            from jakarta.inject import Singleton
+            @Singleton
+            class Beta:
+                value: int = 2
+            """);
+
+        compilePython(python, java, output, cache);
+        Set<String> providerOutputs = functionalInterfaceProviderOutputs(output);
+        assertTrue(providerOutputs.stream().anyMatch(path -> path.endsWith("$Definition.class")));
+        assertTrue(providerOutputs.stream().anyMatch(path -> path.startsWith(
+            "META-INF/micronaut/io.micronaut.inject.BeanDefinitionReference/"
+        )));
+        Properties state = state(cache);
+        assertEquals("true", state.getProperty("processor.compatible"));
+        assertTrue(decodeStateList(state.getProperty("python.aggregating.outputs")).containsAll(providerOutputs));
+        assertTrue(decodeStateList(state.getProperty("shared.outputs")).stream()
+            .noneMatch(path -> path.contains("$PythonFunctionalInterfaces$")));
+
+        Path betaBean = findOutput(output, "Beta$Definition.class");
+        Files.setLastModifiedTime(betaBean, UNCHANGED_MARKER);
+        Files.writeString(alpha, Files.readString(alpha).replace("return 1", "return 2"));
+        compilePython(python, java, output, cache);
+
+        assertEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(betaBean));
+        assertEquals(providerOutputs, functionalInterfaceProviderOutputs(output));
+        assertEquals("true", state(cache).getProperty("processor.compatible"));
+    }
+
+    @Test
+    void replacesTheFunctionalInterfaceProviderWhenItsInterfacesChange(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, """
+            from java.util.function import Function
+            from jakarta.inject import Singleton
+            @Singleton
+            class Alpha:
+                def apply(self, fn: Function) -> int:
+                    return 1
+            """);
+
+        compilePython(python, java, output, cache);
+        Set<String> previousOutputs = functionalInterfaceProviderOutputs(output);
+        assertFalse(previousOutputs.isEmpty());
+
+        Files.writeString(alpha, """
+            from java.util.function import Supplier
+            from jakarta.inject import Singleton
+            @Singleton
+            class Alpha:
+                def apply(self, fn: Supplier) -> int:
+                    return 1
+            """);
+        compilePython(python, java, output, cache);
+
+        Set<String> currentOutputs = functionalInterfaceProviderOutputs(output);
+        assertFalse(currentOutputs.isEmpty());
+        assertTrue(currentOutputs.stream().noneMatch(previousOutputs::contains));
+        assertEquals(1, currentOutputs.stream().filter(path -> path.endsWith(".java")).count());
+        Properties state = state(cache);
+        assertEquals("true", state.getProperty("processor.compatible"));
+        assertTrue(decodeStateList(state.getProperty("python.aggregating.outputs")).containsAll(currentOutputs));
+    }
+
+    @Test
     void preservesUnchangedPythonSourceOutputs(@TempDir Path directory) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path java = Files.createDirectories(directory.resolve("java"));
@@ -472,6 +610,57 @@ final class PyronautCompilerIncrementalTest {
     }
 
     @Test
+    void aSourceRootNestedInAnotherOwnsItsModules(@TempDir Path directory) throws Exception {
+        assertNestedRootOwnsItsModules(directory, false);
+    }
+
+    @Test
+    void aSourceRootNestedInAnotherOwnsItsModulesWhenListedFirst(@TempDir Path directory) throws Exception {
+        assertNestedRootOwnsItsModules(directory, true);
+    }
+
+    private static void assertNestedRootOwnsItsModules(Path directory, boolean innerFirst) throws Exception {
+        Path outer = Files.createDirectories(directory.resolve("python"));
+        Path inner = Files.createDirectories(outer.resolve("inner"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Files.writeString(outer.resolve("alpha.py"), """
+            from jakarta.inject import Singleton
+            @Singleton
+            class Alpha:
+                value: int = 1
+            """);
+        Path beta = inner.resolve("beta.py");
+        Files.writeString(beta, """
+            from jakarta.inject import Singleton
+            @Singleton
+            class Beta:
+                value: int = 2
+            """);
+        String roots = innerFirst ? inner + "," + outer : outer + "," + inner;
+        Path vfs = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src");
+
+        for (int value : new int[] {2, 3}) {
+            Files.writeString(beta, Files.readString(beta).replaceAll("value: int = \\d", "value: int = " + value));
+            PyronautCompiler.builder()
+                .pythonSrc(roots)
+                .javaSrc(java.toString())
+                .targetDir(output.toFile())
+                .incremental(true)
+                .incrementalCacheDirectory(cache.toFile())
+                .build()
+                .compile();
+
+            // a module of the inner root is its own, found and copied once
+            assertTrue(Files.readString(vfs.resolve("beta.py")).contains("= " + value), "beta.py of the inner root");
+            assertFalse(Files.exists(vfs.resolve("inner/beta.py")), "beta.py copied again under the outer root");
+            assertTrue(Files.isRegularFile(vfs.resolve("alpha.py")));
+            assertTrue(Files.isRegularFile(findOutput(output, "Beta$Definition.class")));
+        }
+    }
+
+    @Test
     void preservesUnchangedPythonIsolatingVisitorAndBytecodeOutputs(@TempDir Path directory) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path java = Files.createDirectories(directory.resolve("java"));
@@ -513,6 +702,79 @@ final class PyronautCompilerIncrementalTest {
         compilePython(python, java, output, cache, true);
         assertFalse(Files.exists(alphaBytecode));
         assertTrue(Files.isRegularFile(betaBytecode));
+    }
+
+    @Test
+    void tracksFilesOriginatingFromTypeAnnotatedTypesIncrementally(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        String alphaSource = """
+            from enum import Enum
+            from io.micronaut.python.compiler import TestTypeUseOrigin
+
+            class Color(Enum):
+                RED = "red"
+
+            class Shape:
+                sides: int = 3
+
+            @TestTypeUseOrigin
+            class Alpha:
+                color: Color | None = None
+                shape: Shape | None = None
+                label: str | None = None
+
+                def favourite(self) -> Color | None:
+                    return self.color
+            """;
+        Files.writeString(alpha, alphaSource);
+        Files.writeString(python.resolve("beta.py"), """
+            from enum import Enum
+            from io.micronaut.python.compiler import TestTypeUseOrigin
+
+            class Size(Enum):
+                SMALL = "small"
+
+            @TestTypeUseOrigin
+            class Beta:
+                size: Size | None = None
+            """);
+
+        compilePython(python, java, output, cache);
+        Path alphaColor = output.resolve("META-INF/pyronaut/type-use-Alpha-color.txt");
+        Path alphaShape = output.resolve("META-INF/pyronaut/type-use-Alpha-shape.txt");
+        Path alphaFavourite = output.resolve("META-INF/pyronaut/type-use-Alpha-favourite.txt");
+        Path alphaLabel = output.resolve("META-INF/pyronaut/type-use-Alpha-label.txt");
+        Path betaSize = output.resolve("META-INF/pyronaut/type-use-Beta-size.txt");
+        assertEquals("TypeAnnotatedEnumElement", Files.readString(alphaColor));
+        assertEquals("TypeAnnotatedClassElement", Files.readString(alphaShape));
+        assertEquals("TypeAnnotatedEnumElement", Files.readString(alphaFavourite));
+        assertEquals("TypeAnnotatedClassElement", Files.readString(alphaLabel));
+        assertEquals("TypeAnnotatedEnumElement", Files.readString(betaSize));
+        assertTrue(sourceOutputs(cache, "alpha.py").containsAll(Set.of(
+            "META-INF/pyronaut/type-use-Alpha-color.txt",
+            "META-INF/pyronaut/type-use-Alpha-shape.txt",
+            "META-INF/pyronaut/type-use-Alpha-favourite.txt",
+            "META-INF/pyronaut/type-use-Alpha-label.txt"
+        )), Files.readString(cache.resolve("state.properties")));
+        assertTrue(sourceOutputs(cache, "beta.py").contains("META-INF/pyronaut/type-use-Beta-size.txt"));
+        Files.setLastModifiedTime(betaSize, UNCHANGED_MARKER);
+
+        Files.writeString(alpha, alphaSource.replace("RED = \"red\"", "RED = \"crimson\""));
+        compilePython(python, java, output, cache);
+        assertTrue(Files.isRegularFile(alphaColor));
+        assertEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(betaSize));
+
+        Files.delete(alpha);
+        compilePython(python, java, output, cache);
+        assertFalse(Files.exists(alphaColor));
+        assertFalse(Files.exists(alphaShape));
+        assertFalse(Files.exists(alphaFavourite));
+        assertFalse(Files.exists(alphaLabel));
+        assertTrue(Files.isRegularFile(betaSize));
     }
 
     @Test
@@ -1096,8 +1358,9 @@ final class PyronautCompilerIncrementalTest {
         Path alpha = python.resolve("alpha.py");
         Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
         Files.writeString(python.resolve("dynamic.py"), """
+            import importlib
             class Dynamic:
-                value: object = getattr(object(), "value", None)
+                value: object = importlib.import_module("alpha")
             """);
         compilePython(python, java, output, cache);
         Path dynamicVfs = output.resolve(
@@ -1112,6 +1375,442 @@ final class PyronautCompilerIncrementalTest {
     }
 
     @Test
+    void getattrOnAnObjectDoesNotForceReprocessingOfEveryPythonSource(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
+        Files.writeString(python.resolve("plain.py"), """
+            class Plain:
+                value: object = getattr(object(), "value", None)
+            """);
+        compilePython(python, java, output, cache);
+        Path plainVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/plain.py"
+        );
+        Files.setLastModifiedTime(plainVfs, UNCHANGED_MARKER);
+
+        Files.writeString(alpha, "class Alpha:\n    value: int = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(plainVfs));
+    }
+
+    @Test
+    void getattrOnAnImportedModuleReprocessesEveryPythonSource(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
+        Files.writeString(python.resolve("dynamic.py"), """
+            from alpha import (
+                Alpha,
+                Alpha as module,  # the name bound on a continuation line still counts
+            )
+            class Dynamic:
+                value: object = getattr(module, "value", None)
+            """);
+        compilePython(python, java, output, cache);
+        Path dynamicVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/dynamic.py"
+        );
+        Files.setLastModifiedTime(dynamicVfs, UNCHANGED_MARKER);
+
+        Files.writeString(alpha, "class Alpha:\n    value: int = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(dynamicVfs));
+    }
+
+    @Test
+    void getattrOnAModuleBoundByAnImportClauseReprocessesEveryPythonSource(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
+        Files.writeString(python.resolve("dynamic.py"), """
+            import os, alpha as module  # the second clause binds the name getattr reads
+            class Dynamic:
+                value: object = getattr(module, "Alpha", None)
+            """);
+        compilePython(python, java, output, cache);
+        Path dynamicVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/dynamic.py"
+        );
+        Files.setLastModifiedTime(dynamicVfs, UNCHANGED_MARKER);
+
+        Files.writeString(alpha, "class Alpha:\n    value: int = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(dynamicVfs));
+    }
+
+    @Test
+    void getattrOnAModuleBoundOnAContinuedImportLineReprocessesEveryPythonSource(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
+        Files.writeString(python.resolve("dynamic.py"), "import os, \\\n    alpha as module\nclass Dynamic:\n    value: object = getattr(module, \"Alpha\", None)\n");
+        compilePython(python, java, output, cache);
+        Path dynamicVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/dynamic.py"
+        );
+        Files.setLastModifiedTime(dynamicVfs, UNCHANGED_MARKER);
+
+        Files.writeString(alpha, "class Alpha:\n    value: int = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(dynamicVfs));
+    }
+
+    @Test
+    void everyClauseOfADirectImportIsADependency(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Files.writeString(python.resolve("alpha.py"), "class Alpha:\n    value: int = 1\n");
+        Path beta = python.resolve("beta.py");
+        Files.writeString(beta, "class Beta:\n    value: int = 1\n");
+        Files.writeString(python.resolve("user.py"), """
+            import alpha, beta
+            class User:
+                value: beta.Beta = beta.Beta()
+            """);
+        compilePython(python, java, output, cache);
+        Path userVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/user.py"
+        );
+        Files.setLastModifiedTime(userVfs, UNCHANGED_MARKER);
+
+        // only the second clause's module changes
+        Files.writeString(beta, "class Beta:\n    value: int = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(userVfs));
+    }
+
+    @Test
+    void anImportAfterASemicolonIsADependency(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Files.writeString(python.resolve("alpha.py"), "value = 1\n");
+        Path beta = python.resolve("beta.py");
+        Files.writeString(beta, "value = 1\n");
+        // no type of beta is named, so only the import graph can relate user.py to beta.py
+        Path gamma = python.resolve("gamma.py");
+        Files.writeString(gamma, "value = 1\n");
+        Files.writeString(python.resolve("user.py"), """
+            label = "a; b"; import alpha; import beta  # the quoted semicolon is not a statement boundary
+            text = \"\"\"a string spanning
+            import gamma
+            lines\"\"\"; import beta
+            class User:
+                value: int = beta.value
+            """);
+        compilePython(python, java, output, cache);
+        Path userVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/user.py"
+        );
+        Files.setLastModifiedTime(userVfs, UNCHANGED_MARKER);
+
+        Files.writeString(beta, "value = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(userVfs));
+
+        // the import inside the string is text, not a dependency: a change to gamma leaves user alone
+        Files.setLastModifiedTime(userVfs, UNCHANGED_MARKER);
+        Files.writeString(gamma, "value = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(userVfs));
+    }
+
+    @Test
+    void anArrayDeclarationDefaultOutOfRangeIsRejected(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        // a Python annotation declaration whose int[] default overflows the int range (a Python float is
+        // a Java double, so the range check is only observable on the integral members)
+        Files.writeString(python.resolve("ratio.py"), """
+            from jakarta.inject import Singleton
+            @Singleton
+            def Ratio(values: list[int] = [1099511627776]):
+                def decorator(target):
+                    return target
+                return decorator
+            """);
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> compilePython(python, java, output, cache));
+
+        assertTrue(String.valueOf(failure.getMessage()).contains("out of range") || String.valueOf(failure.getCause()).contains("out of range"),
+            "expected the int range error, got " + failure);
+    }
+
+    @Test
+    void aRelativeImportOfANameRelatesOnlyTheModulesThatImportIt(@TempDir Path directory) throws Exception {
+        Map<String, String> sources = Map.of(
+            "pkg/helpers.py", "def greeting() -> str:\n    return \"one\"\n",
+            // nothing but the import relates these two to helpers.py: they name no class of it
+            "pkg/named.py", "from .helpers import greeting\nclass Named:\n    value: str = greeting()\n",
+            "pkg/aliased.py", "from .helpers import (\n    greeting as hello,  # continued\n)\nclass Aliased:\n    value: str = hello()\n",
+            "pkg/sub/nested.py", "from ..helpers import greeting\nclass Nested:\n    value: str = greeting()\n",
+            "pkg/unrelated.py", "class Unrelated:\n    value: int = 1\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/helpers.py", "pkg/named.py", "pkg/aliased.py", "pkg/sub/nested.py"),
+            reprocessedBy(directory, sources, "pkg/helpers.py", "def greeting() -> str:\n    return \"two\"\n")
+        );
+    }
+
+    @Test
+    void anImportOfAModuleFromItsPackageRelatesOnlyTheModulesThatImportIt(@TempDir Path directory) throws Exception {
+        Map<String, String> sources = Map.of(
+            "pkg/beta.py", "value = 1\n",
+            "pkg/named.py", "from . import beta\nclass Named:\n    value: int = beta.value\n",
+            "pkg/aliased.py", "from . import beta as b\nclass Aliased:\n    value: int = b.value\n",
+            "pkg/unrelated.py", "class Unrelated:\n    value: int = 1\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/beta.py", "pkg/named.py", "pkg/aliased.py"),
+            reprocessedBy(directory, sources, "pkg/beta.py", "value = 2\n")
+        );
+    }
+
+    @Test
+    void aClassThePackageInitialiserReExportsRelatesTheModulesThatImportIt(@TempDir Path directory) throws Exception {
+        // the compiler generates the package's initialiser, which serves the classes of its modules
+        Map<String, String> sources = Map.of(
+            "pkg/sub/alpha.py", "class Alpha:\n    value: int = 1\n",
+            "pkg/sibling.py", "from .sub import Alpha\nclass Sibling:\n    value: Alpha\n",
+            "pkg/sub/near.py", "from . import Alpha as Renamed\nclass Near:\n    value: Renamed\n",
+            "pkg/unrelated.py", "class Unrelated:\n    value: int = 1\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/sub/alpha.py", "pkg/sibling.py", "pkg/sub/near.py"),
+            reprocessedBy(directory, sources, "pkg/sub/alpha.py", "class Alpha:\n    value: int = 2\n")
+        );
+    }
+
+    @Test
+    void aChangeReachesEveryModuleOfARelativeImportChain(@TempDir Path directory) throws Exception {
+        Map<String, String> sources = Map.of(
+            "pkg/models.py", "class Model:\n    value: int = 1\n",
+            "pkg/services.py", "from .models import Model\nclass Service(Model):\n    other: int = 1\n",
+            "pkg/routes.py", "from .services import Service\nclass Route:\n    value: Service\n",
+            "pkg/unrelated.py", "class Unrelated:\n    value: int = 1\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/models.py", "pkg/services.py", "pkg/routes.py"),
+            reprocessedBy(directory, sources, "pkg/models.py", "class Model:\n    value: int = 2\n")
+        );
+    }
+
+    @Test
+    void anEditAtTheEndOfARelativeImportChainReprocessesThatModuleAlone(@TempDir Path directory) throws Exception {
+        Map<String, String> sources = Map.of(
+            "pkg/models.py", "class Model:\n    value: int = 1\n",
+            "pkg/services.py", "from .models import Model\nclass Service(Model):\n    other: int = 1\n",
+            "pkg/routes.py", "from .services import Service\nclass Route:\n    value: Service\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/routes.py"),
+            reprocessedBy(directory, sources, "pkg/routes.py", "from .services import Service\nclass Route:\n    value: Service\n    other: int = 2\n")
+        );
+    }
+
+    @Test
+    void anIncrementalCompilationOfARelativeImportChainLeavesWhatACleanOneWrites(@TempDir Path directory) throws Exception {
+        // what a dependent is compiled from changes with its dependency: a member it inherits changes its type, one of
+        // its fields gains a member, so a plan that left a dependent out would leave its previous stub behind
+        Path python = Files.createDirectories(directory.resolve("python/pkg"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path models = python.resolve("models.py");
+        Files.writeString(models, "class Model:\n    value: int = 1\n");
+        Files.writeString(python.resolve("services.py"), "from .models import Model\nclass Service(Model):\n    other: int = 1\n");
+        Files.writeString(python.resolve("routes.py"), "from .services import Service\nclass Route(Service):\n    route: int = 1\n");
+        Files.writeString(python.resolve("unrelated.py"), "class Unrelated:\n    value: int = 1\n");
+        Path incremental = directory.resolve("incremental-classes");
+        compilePython(directory.resolve("python"), java, incremental, directory.resolve("incremental-cache"));
+
+        Files.writeString(models, "class Model:\n    value: str = \"changed\"\n    added: int = 2\n");
+        compilePython(directory.resolve("python"), java, incremental, directory.resolve("incremental-cache"));
+        Path clean = directory.resolve("clean-classes");
+        compilePython(directory.resolve("python"), java, clean, directory.resolve("clean-cache"));
+
+        Map<String, String> incrementalOutputs = textOutputs(incremental);
+        assertTrue(incrementalOutputs.keySet().stream().anyMatch(file -> file.endsWith(".java")), incrementalOutputs.keySet().toString());
+        assertEquals(textOutputs(clean), incrementalOutputs);
+    }
+
+    @Test
+    void aNameTheModuleDoesNotBindReprocessesEveryPythonSource(@TempDir Path directory) throws Exception {
+        Map<String, String> sources = Map.of(
+            "pkg/alpha.py", "class Alpha:\n    value: int = 1\n",
+            "pkg/symbols.py", "VALUE = 1\n",
+            "pkg/consumer.py", "from .symbols import MISSING\nclass Consumer:\n    value: int = 1\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/alpha.py", "pkg/symbols.py", "pkg/consumer.py"),
+            reprocessedBy(directory, sources, "pkg/alpha.py", "class Alpha:\n    value: int = 2\n")
+        );
+    }
+
+    @Test
+    void aDynamicImportStillReprocessesEveryPythonSourceBesideRelativeImports(@TempDir Path directory) throws Exception {
+        Map<String, String> sources = Map.of(
+            "pkg/alpha.py", "class Alpha:\n    value: int = 1\n",
+            "pkg/consumer.py", "from .alpha import Alpha\nclass Consumer:\n    value: Alpha\n",
+            "pkg/dynamic.py", "import importlib\nclass Dynamic:\n    value: object = importlib.import_module(\"pkg.alpha\")\n",
+            "pkg/unrelated.py", "class Unrelated:\n    value: int = 1\n"
+        );
+
+        assertEquals(
+            Set.of("pkg/alpha.py", "pkg/consumer.py", "pkg/dynamic.py", "pkg/unrelated.py"),
+            reprocessedBy(directory, sources, "pkg/alpha.py", "class Alpha:\n    value: int = 2\n")
+        );
+    }
+
+    /**
+     * Compiles the sources, replaces one and compiles again.
+     *
+     * @return The sources the second compilation wrote again, relative to the sources root
+     */
+    private static Set<String> reprocessedBy(Path directory, Map<String, String> sources, String edited, String content) throws IOException {
+        Path python = directory.resolve("python");
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        for (Map.Entry<String, String> source : sources.entrySet()) {
+            Path file = python.resolve(source.getKey());
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, source.getValue());
+        }
+        compilePython(python, java, output, cache);
+        Path vfs = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src");
+        for (String source : sources.keySet()) {
+            Files.setLastModifiedTime(vfs.resolve(source), UNCHANGED_MARKER);
+        }
+
+        Files.writeString(python.resolve(edited), content);
+        compilePython(python, java, output, cache);
+
+        Set<String> reprocessed = new HashSet<>();
+        for (String source : sources.keySet()) {
+            if (!UNCHANGED_MARKER.equals(Files.getLastModifiedTime(vfs.resolve(source)))) {
+                reprocessed.add(source);
+            }
+        }
+        return reprocessed;
+    }
+
+    /**
+     * The Python modules and the generated Java sources under an output, by their path in it.
+     */
+    private static Map<String, String> textOutputs(Path output) throws IOException {
+        Map<String, String> outputs = new TreeMap<>();
+        try (var files = Files.walk(output)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                String name = output.relativize(file).toString();
+                if (name.endsWith(".py") || name.endsWith(".java")) {
+                    outputs.put(name, Files.readString(file));
+                }
+            }
+        }
+        return outputs;
+    }
+
+    @Test
+    void aModuleWithAnUnderscoreInItsNameKeepsItsClassWhenItIsReprocessedAlone(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/pkg"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Files.writeString(python.resolve("alpha.py"), """
+            from jakarta.inject import Singleton
+
+            @Singleton
+            class Alpha:
+                value: int = 1
+            """);
+        Path module = python.resolve("my_module.py");
+        String source = """
+            from typing import Annotated
+            from jakarta.inject import Inject
+            from .alpha import Alpha
+
+            alpha: Annotated[Alpha, Inject]
+
+            def greeting() -> str:
+                return "%s"
+            """;
+        Files.writeString(module, source.formatted("one"));
+        compilePython(directory.resolve("python"), java, output, cache);
+        // the module holds an injection point, so that it is a bean with a class of its own
+        Path definition = output.resolve("pkg/$MyModule$Definition.class");
+        assertTrue(Files.isRegularFile(definition), "the class of the module");
+
+        Files.writeString(module, source.formatted("two"));
+        compilePython(directory.resolve("python"), java, output, cache);
+
+        assertTrue(Files.isRegularFile(definition), "the class of the module is gone");
+    }
+
+    @Test
+    void aSubmoduleImportedFromItsPackageIsADependency(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        // the package initialiser is generated by the compiler; a source one is refused
+        Path pkg = Files.createDirectories(python.resolve("pkg"));
+        Path beta = pkg.resolve("beta.py");
+        Files.writeString(beta, "value = 1\n");
+        // no type of beta is named: only the import edge to pkg.beta, not pkg/__init__.py, can relate them
+        Files.writeString(python.resolve("user.py"), """
+            from pkg import beta
+            class User:
+                value: int = beta.value
+            """);
+        Files.writeString(pkg.resolve("sibling.py"), """
+            from . import beta
+            class Sibling:
+                value: int = beta.value
+            """);
+        compilePython(python, java, output, cache);
+        Path userVfs = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/user.py");
+        Path siblingVfs = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/pkg/sibling.py");
+        Files.setLastModifiedTime(userVfs, UNCHANGED_MARKER);
+        Files.setLastModifiedTime(siblingVfs, UNCHANGED_MARKER);
+
+        Files.writeString(beta, "value = 2\n");
+        compilePython(python, java, output, cache);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(userVfs), "from pkg import beta was not a dependency on pkg/beta.py");
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(siblingVfs), "from . import beta was not a dependency on pkg/beta.py");
+    }
+
+    @Test
     void optimisticModeDoesNotExpandDynamicPythonRelationships(@TempDir Path directory) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path java = Files.createDirectories(directory.resolve("java"));
@@ -1120,8 +1819,9 @@ final class PyronautCompilerIncrementalTest {
         Path alpha = python.resolve("alpha.py");
         Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
         Files.writeString(python.resolve("dynamic.py"), """
+            import importlib
             class Dynamic:
-                value: object = getattr(object(), "value", None)
+                value: object = importlib.import_module("alpha")
             """);
         compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
         Path dynamicVfs = output.resolve(
@@ -1190,14 +1890,47 @@ final class PyronautCompilerIncrementalTest {
     }
 
     @Test
+    void optimisticModeReprocessesImportDependentsWhenAParenthesisedInitializerAttributeIsRenamed(@TempDir Path directory) throws Exception {
+        assertRenamedInitializerAttributeReprocessesDependents(directory.resolve("line"), "(self.alias) = raw", "(self.other) = raw");
+        // the parentheses spread the target over lines
+        assertRenamedInitializerAttributeReprocessesDependents(
+            directory.resolve("lines"), "(\n            self.alias\n        ) = raw", "(\n            self.other\n        ) = raw");
+    }
+
+    private static void assertRenamedInitializerAttributeReprocessesDependents(Path directory, String assignment, String renamed) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path dependency = python.resolve("dependency.py");
+        // the processor models (self.alias) = raw as the property alias of the class, however its lines are laid out
+        Files.writeString(dependency, "class Dependency:\n    def __init__(self, raw: str):\n        " + assignment + "\n");
+        Files.writeString(
+            python.resolve("consumer.py"),
+            "from dependency import Dependency\nclass Consumer:\n    value: Dependency\n"
+        );
+        compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
+        Path consumerVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/consumer.py"
+        );
+        Files.setLastModifiedTime(consumerVfs, UNCHANGED_MARKER);
+
+        Files.writeString(dependency, "class Dependency:\n    def __init__(self, raw: str):\n        " + renamed + "\n");
+        compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(consumerVfs));
+    }
+
+    @Test
     void doesNotReprocessDynamicPythonSourcesForUnrelatedJavaChanges(@TempDir Path directory) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path java = Files.createDirectories(directory.resolve("java"));
         Path output = directory.resolve("classes");
         Path cache = directory.resolve("incremental");
         Files.writeString(python.resolve("dynamic.py"), """
+            import importlib
             class Dynamic:
-                value: object = getattr(object(), "value", None)
+                value: object = importlib.import_module("alpha")
             """);
         Path unrelatedJava = java.resolve("Unrelated.java");
         Files.writeString(unrelatedJava, "class Unrelated { int value = 1; }\n");
@@ -1317,9 +2050,148 @@ final class PyronautCompilerIncrementalTest {
             """);
         compilePython(directory.resolve("python"), java, output, cache);
 
-        String content = Files.readString(initializer);
+        assertTrue(Files.isRegularFile(initializer));
+        // the members module of the previous compilation, named after its content, is replaced
+        String content = packageMembers(initializer.getParent());
         assertTrue(content.contains("from .alpha import Added"));
         assertTrue(content.contains("from .beta import Beta"));
+    }
+
+    @Test
+    void filesListNamesNoMembersModuleItsCompilationReplaced(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/pkg"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        Files.writeString(alpha, "class Alpha:\n    value: int = 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        Path packageOutput = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/pkg");
+        String replaced = packageMembers(packageOutput);
+
+        Files.writeString(alpha, """
+            class Alpha:
+                value: int = 1
+            class Added:
+                value: int = 3
+            """);
+        compilePython(directory.resolve("python"), java, output, cache);
+
+        assertNotEquals(replaced, packageMembers(packageOutput));
+        assertFilesListNamesOnlyOutputs(output);
+    }
+
+    @Test
+    void filesListNamesNoJavaImportsManifestItsCompilationReplaced(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path application = python.resolve("application.py");
+        Files.writeString(application, "from java.util import ArrayList\nvalues = ArrayList()\n");
+        compilePython(python, java, output, cache);
+        Path manifest = findOutput(output, PythonAnnotationProcessor.JAVA_IMPORTS_MANIFEST_PREFIX, ".py");
+
+        Files.writeString(application, "from java.util import ArrayList, HashMap\nvalues = ArrayList()\nnames = HashMap()\n");
+        compilePython(python, java, output, cache);
+
+        assertFalse(Files.exists(manifest));
+        assertTrue(Files.isRegularFile(findOutput(output, PythonAnnotationProcessor.JAVA_IMPORTS_MANIFEST_PREFIX, ".py")));
+        assertFilesListNamesOnlyOutputs(output);
+    }
+
+    /**
+     * The virtual file system takes the file list for what the resources hold, and fails on an entry naming a file
+     * that is gone.
+     */
+    private static void assertFilesListNamesOnlyOutputs(Path output) throws IOException {
+        List<String> entries = Files.readAllLines(output.resolve("META-INF/GRAALPY-VFS/micronaut-application/fileslist.txt"));
+        assertFalse(entries.isEmpty());
+        assertEquals(List.of(), entries.stream()
+            .filter(entry -> !Files.isRegularFile(output.resolve(entry.substring(1))))
+            .toList());
+    }
+
+    @Test
+    void filesListMatchesThePythonOutputsAfterClassesAndModulesChange(@TempDir Path directory)
+        throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/bookshelf"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path widget = python.resolve("widget.py");
+        Files.writeString(widget, "class Widget:\n    value: int = 1\n");
+        Files.writeString(python.resolve("other.py"), "def helper() -> int:\n    return 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        Path packageDirectory = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/bookshelf");
+
+        // renaming a class replaces the members module of the package, named after its content
+        Files.writeString(widget, "class Gadget:\n    value: int = 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .widget import Gadget"));
+
+        // adding a class
+        Files.writeString(widget, "class Gadget:\n    value: int = 1\nclass Sprocket:\n    value: int = 2\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .widget import Sprocket"));
+
+        // removing a class
+        Files.writeString(widget, "class Sprocket:\n    value: int = 2\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertFalse(packageMembers(packageDirectory).contains("Gadget"));
+
+        // adding a module with a class, then deleting it
+        Path extra = python.resolve("extra.py");
+        Files.writeString(extra, "class Extra:\n    value: int = 3\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .extra import Extra"));
+        Files.delete(extra);
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertFalse(packageMembers(packageDirectory).contains("Extra"));
+    }
+
+    /**
+     * Asserts that the VFS file list names exactly the files of the VFS: the GraalPy virtual
+     * file system fails to initialise for a listed file that is missing.
+     */
+    private static void assertFilesListMatchesVfs(Path output) throws IOException {
+        Path metaInf = output.resolve("META-INF");
+        Path vfsRoot = metaInf.resolve("GRAALPY-VFS/micronaut-application");
+        Path filesList = vfsRoot.resolve("fileslist.txt");
+        Set<String> files;
+        try (var paths = Files.walk(vfsRoot)) {
+            files = paths.filter(Files::isRegularFile)
+                .filter(path -> !path.equals(filesList))
+                .map(path -> "/META-INF/" + metaInf.relativize(path).toString().replace('\\', '/'))
+                .collect(Collectors.toCollection(TreeSet::new));
+        }
+        Set<String> listed = Files.readAllLines(filesList).stream()
+            .filter(line -> !line.isBlank())
+            .collect(Collectors.toCollection(TreeSet::new));
+        assertEquals(files, listed, "fileslist.txt entries of " + vfsRoot);
+    }
+
+    /**
+     * The members a compilation contributes to a package, written to a module named after
+     * its content next to the package initialiser that merges them: exactly one such module
+     * is expected, a change of the members replacing the previous one.
+     */
+    private static String packageMembers(Path packageDirectory) throws IOException {
+        List<Path> modules;
+        try (var files = Files.list(packageDirectory)) {
+            modules = files
+                .filter(file -> file.getFileName().toString().startsWith("__micronaut_members_"))
+                .sorted()
+                .toList();
+        }
+        assertEquals(1, modules.size(), "members modules of " + packageDirectory + ": " + modules);
+        return Files.readString(modules.getFirst());
     }
 
     @Test
@@ -1339,8 +2211,9 @@ final class PyronautCompilerIncrementalTest {
                 value: SharedJava
             """);
         Files.writeString(python.resolve("dynamic.py"), """
+            import importlib
             class Dynamic:
-                value: object = getattr(object(), "value", None)
+                value: object = importlib.import_module("alpha")
             """);
 
         compilePython(python, directory.resolve("java"), output, cache);
@@ -1631,6 +2504,17 @@ final class PyronautCompilerIncrementalTest {
         return properties;
     }
 
+    private static Set<String> sourceOutputs(Path cache, String relativePath) throws Exception {
+        Properties state = state(cache);
+        for (String property : state.stringPropertyNames()) {
+            if (property.endsWith(".relative") && state.getProperty(property).endsWith(relativePath)) {
+                String prefix = property.substring(0, property.length() - "relative".length());
+                return decodeStateList(state.getProperty(prefix + "outputs"));
+            }
+        }
+        return Set.of();
+    }
+
     private static Set<String> decodeStateList(String value) {
         if (value == null || value.isEmpty()) {
             return Set.of();
@@ -1674,6 +2558,15 @@ final class PyronautCompilerIncrementalTest {
                 .filter(path -> path.getFileName().toString().endsWith(suffix))
                 .findFirst()
                 .orElseThrow();
+        }
+    }
+
+    private static Set<String> functionalInterfaceProviderOutputs(Path output) throws Exception {
+        try (var paths = Files.walk(output)) {
+            return paths.filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().contains("$PythonFunctionalInterfaces$"))
+                .map(path -> output.relativize(path).toString().replace('\\', '/'))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
         }
     }
 

@@ -38,6 +38,7 @@ import org.jspecify.annotations.Nullable;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
+import java.util.Objects;
 
 /**
  * Abstract implementation of {@link HttpRequest} for Netty.
@@ -49,11 +50,18 @@ import java.nio.charset.Charset;
 @Internal
 public abstract class AbstractNettyHttpRequest<B> extends DefaultAttributeMap implements HttpRequest<B>, NettyHttpRequestBuilder {
 
+    private static final URI AUTHORITY_FORM_URI = URI.create("");
+
     protected final io.netty.handler.codec.http.HttpRequest nettyRequest;
     protected final ConversionService conversionService;
     protected final HttpMethod httpMethod;
     protected final String unvalidatedUrl;
     protected final String httpMethodName;
+    /**
+     * {@code true} if {@link #unvalidatedUrl} is a valid origin-form path that {@link URI} would
+     * parse unchanged, so it can be used directly for query decoding.
+     */
+    private final boolean validPath;
 
     @Nullable
     private volatile URI uri;
@@ -72,16 +80,25 @@ public abstract class AbstractNettyHttpRequest<B> extends DefaultAttributeMap im
     public AbstractNettyHttpRequest(io.netty.handler.codec.http.HttpRequest nettyRequest, ConversionService conversionService, boolean escapeHtmlUrl) {
         this.nettyRequest = nettyRequest;
         this.conversionService = conversionService;
+        this.httpMethodName = nettyRequest.method().name();
+        this.httpMethod = HttpMethod.parse(httpMethodName);
         String uri = nettyRequest.uri();
-        if (!UriUtil.isValidPath(uri)) {
+        this.validPath = UriUtil.isValidPath(uri);
+        if (!validPath) {
             if (escapeHtmlUrl && UriUtil.isRelative(uri)) {
                 uri = UriUtil.toValidPath(uri);
             }
-            this.uri = createURI(uri);
+            if (httpMethod == HttpMethod.CONNECT && isAuthorityForm(uri)) {
+                // authority-form is only valid for CONNECT (RFC 9112 section 3.2.3) and has no path
+                this.uri = AUTHORITY_FORM_URI;
+            } else {
+                URI parsed = createURI(uri);
+                this.uri = parsed;
+                // the path must be the path of the URI so that routing, filters and getUri() agree
+                this.path = parsed.getRawPath();
+            }
         }
         this.unvalidatedUrl = uri;
-        this.httpMethodName = nettyRequest.method().name();
-        this.httpMethod = HttpMethod.parse(httpMethodName);
     }
 
     @Override
@@ -220,7 +237,23 @@ public abstract class AbstractNettyHttpRequest<B> extends DefaultAttributeMap im
     }
 
     private NettyHttpParameters decodeParameters() {
-        QueryStringDecoder queryStringDecoder = createDecoder(getUri());
+        if (validPath && unvalidatedUrl.indexOf('?') == -1) {
+            return new NettyHttpParameters(conversionService);
+        }
+        QueryStringDecoder queryStringDecoder;
+        if (validPath) {
+            // the raw request target is exactly what URI would return from getRawPath/getRawQuery,
+            // so skip building the URI
+            queryStringDecoder = new QueryStringDecoder(
+                unvalidatedUrl,
+                Objects.requireNonNullElse(getCharacterEncoding(), HttpConstants.DEFAULT_CHARSET),
+                true,
+                getMaxParams(),
+                isSemicolonIsNormalChar()
+            );
+        } else {
+            queryStringDecoder = createDecoder(getUri());
+        }
         return new NettyHttpParameters(queryStringDecoder.parameters(), conversionService, null);
     }
 
@@ -229,23 +262,42 @@ public abstract class AbstractNettyHttpRequest<B> extends DefaultAttributeMap im
         return httpMethodName;
     }
 
+    private static boolean isAuthorityForm(String url) {
+        return !url.isEmpty() && url.charAt(0) != '/' && !"*".equals(url) && !url.contains("://");
+    }
+
     private static URI createURI(String url) {
+        if (url.startsWith("//")) {
+            // an origin-form path whose first segment is empty, not a network-path reference:
+            // an empty authority keeps the whole path, so getPath() and getUri() agree
+            return URI.create("//" + url);
+        }
         URI fullUri = URI.create(url);
-        if (fullUri.getAuthority() != null || fullUri.getScheme() != null) {
-            // https://example.com/foo -> /foo
+        if (url.startsWith("/") || "*".equals(url)) {
+            return fullUri;
+        }
+        String scheme = fullUri.getScheme();
+        if (scheme == null || !url.startsWith("://", scheme.length())) {
+            // neither origin-form, absolute-form nor asterisk-form (RFC 9112 section 3.2)
+            throw new IllegalArgumentException(new URISyntaxException(url, "Invalid request target"));
+        }
+        // https://example.com/foo -> /foo, keeping the path as sent
+        String rawPath = fullUri.getRawPath();
+        var relative = new StringBuilder(rawPath == null || rawPath.isEmpty() ? "/" : rawPath);
+        String query = fullUri.getQuery();
+        if (query != null) {
+            // the query of an absolute-form target is decoded and re-quoted, as before
             try {
-                fullUri = new URI(
-                    null, // scheme
-                    null, // authority
-                    fullUri.getPath(),
-                    fullUri.getQuery(),
-                    fullUri.getFragment()
-                );
+                relative.append('?').append(new URI(null, null, "/", query, null).getRawQuery());
             } catch (URISyntaxException e) {
                 throw new IllegalArgumentException(e);
             }
         }
-        return fullUri;
+        String rawFragment = fullUri.getRawFragment();
+        if (rawFragment != null) {
+            relative.append('#').append(rawFragment);
+        }
+        return createURI(relative.toString());
     }
 
     /**

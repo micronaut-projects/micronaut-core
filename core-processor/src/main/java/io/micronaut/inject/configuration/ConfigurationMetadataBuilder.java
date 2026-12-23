@@ -28,11 +28,12 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.writer.OriginatingElements;
 
-import java.io.IOException;
-import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.micronaut.inject.configuration.ConfigurationUtils.buildPropertyPath;
 import static io.micronaut.inject.configuration.ConfigurationUtils.getRequiredTypePath;
@@ -57,8 +58,30 @@ public class ConfigurationMetadataBuilder {
     @Deprecated(forRemoval = true, since = "4.10")
     public static final ConfigurationMetadataBuilder INSTANCE = new ConfigurationMetadataBuilder();
 
+    /**
+     * Orders properties by their path so that the generated metadata does not depend on the order in which
+     * the compiler happens to visit the configuration classes.
+     */
+    private static final Comparator<PropertyMetadata> PROPERTY_ORDER = Comparator
+        .comparing(PropertyMetadata::getPath, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(PropertyMetadata::getDeclaringType, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(PropertyMetadata::getName, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(PropertyMetadata::getType, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(PropertyMetadata::getDescription, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(PropertyMetadata::getDefaultValue, Comparator.nullsFirst(Comparator.naturalOrder()));
+
+    /**
+     * Orders configurations by their name (prefix) so that the generated metadata does not depend on the order in which
+     * the compiler happens to visit the configuration classes.
+     */
+    private static final Comparator<ConfigurationMetadata> CONFIGURATION_ORDER = Comparator
+        .comparing(ConfigurationMetadata::getName, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(ConfigurationMetadata::getType, Comparator.nullsFirst(Comparator.naturalOrder()))
+        .thenComparing(ConfigurationMetadata::getDescription, Comparator.nullsFirst(Comparator.naturalOrder()));
+
     private final OriginatingElements originatingElements = OriginatingElements.of();
     private final List<PropertyMetadata> properties = new ArrayList<>();
+    private final Map<String, PropertyMetadata> propertyIndex = new HashMap<>();
     private final List<ConfigurationMetadata> configurations = new ArrayList<>();
 
     /**
@@ -69,17 +92,44 @@ public class ConfigurationMetadataBuilder {
     }
 
     /**
+     * The visited properties, sorted by path (then declaring type, name, type, description and default value) so that
+     * the output is reproducible regardless of the order in which the classes were visited.
+     *
      * @return The properties
      */
     public List<PropertyMetadata> getProperties() {
-        return Collections.unmodifiableList(properties);
+        List<PropertyMetadata> sorted = new ArrayList<>(properties);
+        sorted.sort(PROPERTY_ORDER);
+        return Collections.unmodifiableList(sorted);
     }
 
     /**
+     * Finds a property already visited for the given declaring type and name.
+     *
+     * @param declaringType The declaring type name as recorded on the metadata
+     * @param name          The property name
+     * @return The property metadata, or {@code null} if none was visited
+     * @since 5.2.0
+     */
+    @Nullable
+    public PropertyMetadata findProperty(String declaringType, String name) {
+        return propertyIndex.get(propertyKey(declaringType, name));
+    }
+
+    private static String propertyKey(String declaringType, String name) {
+        return declaringType + '#' + name;
+    }
+
+    /**
+     * The visited configurations, sorted by name (then type and description) so that the output is reproducible
+     * regardless of the order in which the classes were visited.
+     *
      * @return The configurations
      */
     public List<ConfigurationMetadata> getConfigurations() {
-        return Collections.unmodifiableList(configurations);
+        List<ConfigurationMetadata> sorted = new ArrayList<>(configurations);
+        sorted.sort(CONFIGURATION_ORDER);
+        return Collections.unmodifiableList(sorted);
     }
 
     /**
@@ -202,11 +252,24 @@ public class ConfigurationMetadataBuilder {
         metadata.declaringType = owningType.getName();
         metadata.name = name;
         metadata.path = path;
-        metadata.type = propertyType.getType().getName();
+        metadata.type = typeName(propertyType);
         metadata.description = description;
         metadata.defaultValue = defaultValue;
         properties.add(metadata);
+        propertyIndex.putIfAbsent(propertyKey(metadata.declaringType, name), metadata);
         return metadata;
+    }
+
+    /**
+     * The name of a property type, with a {@code []} for each array dimension: an element names its component
+     * type and keeps the dimensions apart, so {@code Map<String, String>[]} would otherwise read as a plain map.
+     *
+     * @param propertyType The property type
+     * @return The type name
+     */
+    private static String typeName(ClassElement propertyType) {
+        String name = propertyType.getType().getName();
+        return propertyType.isArray() ? name + "[]".repeat(propertyType.getArrayDimensions()) : name;
     }
 
     /**
@@ -230,80 +293,12 @@ public class ConfigurationMetadataBuilder {
     }
 
     /**
-     * Quote a string.
-     *
-     * @param string The string to quote
-     * @return The quoted string
-     */
-    @SuppressWarnings("MagicNumber")
-    static String quote(String string) {
-        if (string == null || string.isEmpty()) {
-            return "\"\"";
-        }
-
-        char c = 0;
-        int i;
-        int len = string.length();
-        StringBuilder sb = new StringBuilder(len + 4);
-        String t;
-
-        sb.append('"');
-        for (i = 0; i < len; i += 1) {
-            c = string.charAt(i);
-            switch (c) {
-                case '\\', '"', '/':
-                    sb.append('\\');
-                    sb.append(c);
-                    break;
-                case '\b':
-                    sb.append("\\b");
-                    break;
-                case '\t':
-                    sb.append("\\t");
-                    break;
-                case '\n':
-                    sb.append("\\n");
-                    break;
-                case '\f':
-                    sb.append("\\f");
-                    break;
-                case '\r':
-                    sb.append("\\r");
-                    break;
-                default:
-                    if (c < ' ') {
-                        t = "000" + Integer.toHexString(c);
-                        sb.append("\\u").append(t.substring(t.length() - 4));
-                    } else {
-                        sb.append(c);
-                    }
-            }
-        }
-        sb.append('"');
-        return sb.toString();
-    }
-
-    /**
-     * Write a quoted attribute with a value to a writer.
-     *
-     * @param out   The out writer
-     * @param name  The name of the attribute
-     * @param value The value
-     * @throws IOException If an error occurred writing output
-     */
-    static void writeAttribute(Writer out, String name, String value) throws IOException {
-        out.write('"');
-        out.write(name);
-        out.write("\":");
-        out.write(quote(value));
-    }
-
-    /**
      * Reset the state.
      */
     @Internal
     public static void reset() {
         INSTANCE.properties.clear();
+        INSTANCE.propertyIndex.clear();
         INSTANCE.configurations.clear();
     }
 }

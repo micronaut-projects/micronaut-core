@@ -1,6 +1,7 @@
 package io.micronaut.aop.lifecycle
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.aop.Intercepted
 import io.micronaut.context.ApplicationContext
 
 class LifecycleInterceptorReuseSpec extends AbstractTypeElementSpec {
@@ -393,6 +394,7 @@ class Holder {
 
     // destroyBean(Object) cannot find a registration for a bean created with createBean, so the registrations
     // owned by that bean are not available to the dispose call and pre destroy still resolves a new interceptor.
+    // This bean has constructor advice but no around proxy, so nothing retains the registrations for it.
     void 'test a prototype created through createBean reuses the interceptor up to post construct'() {
         given:
         ApplicationContext context = buildContext('''
@@ -452,6 +454,90 @@ class Product {
 
         cleanup:
         context.close()
+    }
+
+    // A proxied bean is different: the proxy retains the registrations it was constructed with, so destroyBean(Object)
+    // can hand them to the untracked registration it builds and the prototype interceptor dies with its target.
+    void 'test destroyBean(Object) destroys the prototype interceptor a proxied prototype retained'() {
+        given:
+        ApplicationContext context = buildContext('''
+package reuse.destroyproxied;
+
+import io.micronaut.aop.*;
+import io.micronaut.context.annotation.Prototype;
+import jakarta.annotation.PreDestroy;
+import jakarta.inject.Singleton;
+import java.lang.annotation.*;
+
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.TYPE, ElementType.METHOD})
+@Around
+@InterceptorBinding(kind = InterceptorKind.PRE_DESTROY)
+@interface Tracked {
+}
+
+@Prototype
+@InterceptorBinding(value = Tracked.class, kind = InterceptorKind.AROUND)
+@InterceptorBinding(value = Tracked.class, kind = InterceptorKind.PRE_DESTROY)
+class PrototypeInterceptor implements MethodInterceptor<Object, Object> {
+    static int instances;
+    static int destroyed;
+
+    PrototypeInterceptor() { instances++; }
+
+    @Override
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        return context.proceed();
+    }
+
+    @PreDestroy
+    void destroy() { destroyed++; }
+}
+
+@Singleton
+@InterceptorBinding(value = Tracked.class, kind = InterceptorKind.AROUND)
+@InterceptorBinding(value = Tracked.class, kind = InterceptorKind.PRE_DESTROY)
+class SingletonInterceptor implements MethodInterceptor<Object, Object> {
+    static int destroyed;
+
+    @Override
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        return context.proceed();
+    }
+
+    @PreDestroy
+    void destroy() { destroyed++; }
+}
+
+@Prototype
+@Tracked
+class MyBean {
+    String work() { return "done"; }
+    @PreDestroy void close() {}
+}
+''')
+        Class<?> prototypeInterceptor = context.classLoader.loadClass('reuse.destroyproxied.PrototypeInterceptor')
+        Class<?> singletonInterceptor = context.classLoader.loadClass('reuse.destroyproxied.SingletonInterceptor')
+
+        when:
+        def bean = context.createBean(context.classLoader.loadClass('reuse.destroyproxied.MyBean'))
+        bean.work()
+        context.destroyBean(bean)
+
+        then: 'the prototype interceptor the proxy retained is destroyed with its target, exactly once'
+        bean instanceof Intercepted
+        prototypeInterceptor.instances == 1
+        prototypeInterceptor.destroyed == 1
+
+        and: 'the singleton interceptor bound to the same bean outlives the target'
+        singletonInterceptor.destroyed == 0
+
+        when:
+        context.close()
+
+        then: 'closing the context destroys the singleton once and does not destroy the prototype again'
+        prototypeInterceptor.destroyed == 1
+        singletonInterceptor.destroyed == 1
     }
 
     void 'test an intercepted bean resolved as a nested dependency is not confused with its consumer'() {
@@ -674,14 +760,14 @@ class MyBean {
         context.close()
     }
 
-    void 'test a runtime proxy reuses lifecycle interceptor registrations'() {
+    void 'test a runtime proxy reuses lifecycle interceptor registrations - construction #construction parameterized #parameterized'() {
         given:
-        ApplicationContext context = buildContext('''
+        ApplicationContext context = buildContext('reuse.runtime.MyBean', '''
 package reuse.runtime;
 
 import io.micronaut.aop.*;
 import io.micronaut.aop.runtime.RuntimeProxy;
-import io.micronaut.context.annotation.Prototype;
+import io.micronaut.context.annotation.*;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Singleton;
@@ -691,12 +777,14 @@ import java.util.*;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.TYPE, ElementType.METHOD})
 @Around
+CONSTRUCTION_BINDING
 @InterceptorBinding(kind = InterceptorKind.POST_CONSTRUCT)
 @InterceptorBinding(kind = InterceptorKind.PRE_DESTROY)
 @interface Managed {
 }
 
 @Prototype
+@InterceptorBinding(value = Managed.class, kind = InterceptorKind.AROUND_CONSTRUCT)
 @InterceptorBinding(value = Managed.class, kind = InterceptorKind.AROUND)
 @InterceptorBinding(value = Managed.class, kind = InterceptorKind.POST_CONSTRUCT)
 @InterceptorBinding(value = Managed.class, kind = InterceptorKind.PRE_DESTROY)
@@ -715,15 +803,19 @@ class LifecycleInterceptor implements Interceptor<Object, Object> {
     }
 }
 
-@Singleton
+@Singleton class Seed {}
+BEAN_SCOPE
 @RuntimeProxy(io.micronaut.aop.ByteBuddyRuntimeProxy.class)
 @Managed
 class MyBean {
+    CONSTRUCTOR
     @PostConstruct void init() {}
     String work() { return "done"; }
     @PreDestroy void close() {}
 }
-''')
+'''.replace('CONSTRUCTION_BINDING', construction ? '@AroundConstruct' : '')
+            .replace('BEAN_SCOPE', parameterized ? '@EachBean(Seed.class)' : '@Singleton')
+            .replace('CONSTRUCTOR', parameterized ? 'MyBean(@Parameter Seed seed) {}' : ''), true)
         context.registerSingleton(new io.micronaut.aop.ByteBuddyRuntimeProxy())
         Class<?> interceptorType = context.classLoader.loadClass('reuse.runtime.LifecycleInterceptor')
 
@@ -733,7 +825,7 @@ class MyBean {
 
         then:
         interceptorType.instances == 1
-        interceptorType.events == [
+        interceptorType.events == (construction ? ['1:AROUND_CONSTRUCT'] : []) + [
             '1:POST_CONSTRUCT',
             '1:AROUND',
             '1:PRE_DESTROY'
@@ -741,6 +833,9 @@ class MyBean {
 
         cleanup:
         context.close()
+
+        where:
+        [construction, parameterized] << [[false, true], [false, true]].combinations()
     }
 
     void 'test the registrations a proxy exposes are exactly the ones injected into it'() {
