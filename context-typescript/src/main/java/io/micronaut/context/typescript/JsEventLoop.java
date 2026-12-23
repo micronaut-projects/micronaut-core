@@ -925,7 +925,7 @@ public final class JsEventLoop implements AutoCloseable {
             // whoever subscribes, which may be later, is told what a promise fails with
             followedLater.executeVoid(result);
         }
-        return subscriber -> execute(() -> new JsSubscription<>(this, result, iterator.isNull() ? null : iterator, converter, subscriber).start());
+        return subscriber -> resume(JsReactorContext.of(subscriber), () -> new JsSubscription<>(this, result, iterator.isNull() ? null : iterator, converter, subscriber).start());
     }
 
     /**

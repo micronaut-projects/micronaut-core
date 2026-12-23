@@ -24,6 +24,8 @@ dependencies {
     api(projects.micronautContextPolyglot)
     // a Java publisher is awaited and iterated from JavaScript, and an async generator is a publisher to Java
     api(projects.micronautCoreReactive)
+    // where the application has Reactor, the propagated context goes through that of Reactor
+    compileOnly(libs.managed.reactor)
     api(libs.managed.graal.polyglot)
     // GraalJS: the language, and the Truffle runtime it runs on
     runtimeOnly(libs.managed.graal.js) {

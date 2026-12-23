@@ -184,7 +184,7 @@ final class JsFunctions {
     // What an async iterable of JavaScript is to a Java method that takes a publisher: its items are asked for on
     // its loop, whichever thread subscribes, and leave the loop as what a function returns does
     static Publisher<@Nullable Object> iterated(JsEventLoop loop, Value iterable) {
-        return subscriber -> loop.execute(() -> loop.toPublisher(iterable, JsFunctions::leaving).subscribe(subscriber));
+        return subscriber -> loop.resume(JsReactorContext.of(subscriber), () -> loop.toPublisher(iterable, JsFunctions::leaving).subscribe(subscriber));
     }
 
     // What a caller on another thread may be handed: Java's own values, and copies of data
@@ -272,7 +272,7 @@ final class JsFunctions {
             return switch (returns) {
                 case LATER -> loop.submit(() -> loop.toCompletableFuture(call(given), JsFunctions::leaving)).thenCompose(Function.identity());
                 case PUBLISHER -> (Publisher<@Nullable Object>) subscriber ->
-                    loop.execute(() -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
+                    loop.resume(JsReactorContext.of(subscriber), () -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
                         yield JsEventLoop.waitFor(() -> loop.<@Nullable Object>submit(() -> answer(call(given))));

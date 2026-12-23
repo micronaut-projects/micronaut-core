@@ -90,7 +90,7 @@ final class JsPublisherIterator implements Subscriber<Object> {
             if (!subscribed) {
                 subscribed = true;
                 try {
-                    publisher.subscribe(this);
+                    publisher.subscribe(JsReactorContext.with(this, demand.context()));
                 } catch (RuntimeException e) {
                     // a publisher that throws where it is to signal its failure: nothing else would answer
                     done = true;

@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.micronaut.core.async.propagation.ReactorPropagation;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.ThreadPropagatedContextElement;
 import io.netty.channel.EventLoopGroup;
@@ -119,6 +120,19 @@ class JsPropagatedContextTest {
             }
             return bad.join("; ");
         };
+
+        // what each publisher of Reactor finds in its context, and the generator itself, turn by turn
+        export async function* transacted(probe) {
+            yield "awaits " + await probe.inReactor();
+            await null;
+            yield "runs " + probe.current();
+            await probe.stage(1);
+            yield "awaits later " + await probe.inReactor();
+            for await (const found of probe.inReactor()) {
+                yield "iterates " + found;
+            }
+            yield* probe.inReactor();
+        }
 
         export const rounds = async (probe, expected, seed) => {
             const bad = [];
@@ -341,6 +355,26 @@ class JsPropagatedContextTest {
         assertEquals(List.of("acme", "acme", "acme"), seen);
     }
 
+    // As Java has a reactive transaction: in the context of Reactor, which goes to what an operator subscribes to
+    @Test
+    void theContextOfReactorReachesAGeneratorAndWhatItSubscribesTo() throws Exception {
+        Publisher<String> publisher = loop.submit(() -> loop.toPublisher(function("transacted").execute(probe), STRING)).get(20, TimeUnit.SECONDS);
+
+        List<String> seen = Flux.from(publisher).contextWrite(context -> ReactorPropagation.addContextElement(context, new Carried("transaction")))
+            .collectList().toFuture().get(20, TimeUnit.SECONDS);
+
+        assertEquals(List.of("awaits transaction", "runs transaction", "awaits later transaction", "iterates transaction", "transaction"), seen);
+    }
+
+    @Test
+    void aCallWithoutAContextGivesReactorNone() throws Exception {
+        Publisher<String> publisher = loop.submit(() -> loop.toPublisher(function("transacted").execute(probe), STRING)).get(20, TimeUnit.SECONDS);
+
+        List<String> seen = Flux.from(publisher).collectList().toFuture().get(20, TimeUnit.SECONDS);
+
+        assertEquals(List.of("awaits none", "runs none", "awaits later none", "iterates none", "none"), seen);
+    }
+
     // The limit the guide states: an await is no call of the run time, which so cannot tell the two calls apart. The
     // promise is settled once, by a task that has the context of the call that created it.
     @Test
@@ -387,6 +421,8 @@ class JsPropagatedContextTest {
         members.put("mono", (ProxyExecutable) arguments -> Mono.fromCompletionStage(later(arguments[0].asInt(), completing, false)));
         members.put("publisher", (ProxyExecutable) arguments -> loop.toPromise(Mono.fromCompletionStage(later(arguments[0].asInt(), completing, false))));
         members.put("flux", (ProxyExecutable) arguments -> Flux.range(0, arguments[0].asInt()).delayElements(Duration.ofMillis(1)));
+        members.put("inReactor", (ProxyExecutable) arguments -> Mono.deferContextual(context ->
+            Mono.just(ReactorPropagation.findContextElement(context, Carried.class).map(Carried::name).orElse("none"))));
         members.put("within", (ProxyExecutable) arguments -> PropagatedContext.getOrEmpty().plus(new Carried(arguments[0].asString()))
             .propagate(() -> arguments[1].execute()));
         members.put("blocking", (ProxyExecutable) arguments -> loop.blocking(JsPropagatedContextTest::current));

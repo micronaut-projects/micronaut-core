@@ -68,7 +68,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
         // JavaScript awaits the item until one of the tasks below settles the promise
         loop.began();
         try {
-            publisher.subscribe(this);
+            publisher.subscribe(JsReactorContext.with(this, context));
         } catch (RuntimeException e) {
             // a publisher that throws where it is to signal its failure: nothing else would settle the promise
             onError(e);

@@ -948,7 +948,7 @@ public final class JsBean {
             JsEventLoop current = group(arguments).current();
             JsWorkers.Pool workers = current == null ? workers(method, arguments) : null;
             JsEventLoop loop = current != null && runsOn(current) ? current : workers != null ? workers.next() : assigned(arguments);
-            loop.execute(() -> {
+            loop.resume(JsReactorContext.of(subscriber), () -> {
                 Publisher<T> publisher;
                 try {
                     publisher = loop.toPublisher(invoke(loop, method, arguments), converter);
