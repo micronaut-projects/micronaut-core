@@ -274,10 +274,11 @@ class ListSerializerTest {
                 ((Encoder) proxy).finishStructure();
                 return null;
             }
-            if (calls.size() == failing) {
+            // the call that fails counts too, so that closing the encoder after it does not fail as well
+            calls.add(method.getName() + (arguments == null ? "" : Arrays.toString(arguments)));
+            if (calls.size() == failing + 1) {
                 throw failure;
             }
-            calls.add(method.getName() + (arguments == null ? "" : Arrays.toString(arguments)));
             return method.getReturnType() == Encoder.class ? encoder(calls, failing, failure) : null;
         });
     }

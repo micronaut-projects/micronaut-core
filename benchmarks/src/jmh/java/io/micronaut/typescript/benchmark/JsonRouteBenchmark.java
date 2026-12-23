@@ -144,6 +144,7 @@ public class JsonRouteBenchmark {
 
     @TearDown(Level.Trial)
     public void tearDown() throws Exception {
+        EventLoopProfiler.finish();
         loop.submit(() -> channel.finishAndReleaseAll()).get();
         request.release();
         context.close();

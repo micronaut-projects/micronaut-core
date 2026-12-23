@@ -16,6 +16,7 @@
 package io.micronaut.typescript.benchmark;
 
 import com.sun.management.ThreadMXBean;
+import org.jspecify.annotations.Nullable;
 import org.openjdk.jmh.infra.BenchmarkParams;
 import org.openjdk.jmh.infra.IterationParams;
 import org.openjdk.jmh.profile.InternalProfiler;
@@ -45,13 +46,22 @@ public final class EventLoopProfiler implements InternalProfiler {
 
     // the thread of the event loop, which the benchmark sets
     private static volatile long thread = -1;
+    // what the thread had used as the benchmark ended, which closes the event loop before JMH ends the last iteration
+    private static volatile @Nullable Usage last;
 
-    private boolean measured;
-    private long cpu;
-    private long allocated;
+    private @Nullable Usage first;
 
     static void observe(Thread eventLoop) {
+        last = null;
         thread = eventLoop.threadId();
+    }
+
+    /**
+     * Takes what the event loop has used, for the last iteration. To be called before the event loop is given
+     * anything to do that is no exchange, as closing it is.
+     */
+    static void finish() {
+        last = Usage.of(thread);
     }
 
     @Override
@@ -62,24 +72,39 @@ public final class EventLoopProfiler implements InternalProfiler {
     @Override
     public void beforeIteration(BenchmarkParams benchmarkParams, IterationParams iterationParams) {
         // the first iteration begins before the set-up of the benchmark, which starts the event loop
-        measured = thread != -1;
-        if (!measured) {
-            return;
-        }
-        allocated = THREADS.getThreadAllocatedBytes(thread);
-        cpu = THREADS.getThreadCpuTime(thread);
+        first = Usage.of(thread);
     }
 
     @Override
     public Collection<? extends Result> afterIteration(BenchmarkParams benchmarkParams, IterationParams iterationParams, IterationResult result) {
-        if (!measured) {
+        Usage from = first;
+        Usage ended = last;
+        Usage to = ended == null ? Usage.of(thread) : ended;
+        if (from == null || to == null) {
             return List.of();
         }
         double operations = result.getMetadata().getAllOps();
-        double cpuTime = THREADS.getThreadCpuTime(thread) - cpu;
-        double bytes = THREADS.getThreadAllocatedBytes(thread) - allocated;
         return List.of(
-            new ScalarResult("loop.cpu", cpuTime / operations, "ns/op", AggregationPolicy.AVG),
-            new ScalarResult("loop.alloc", bytes / operations, "B/op", AggregationPolicy.AVG));
+            new ScalarResult("loop.cpu", (to.cpu - from.cpu) / operations, "ns/op", AggregationPolicy.AVG),
+            new ScalarResult("loop.alloc", (to.allocated - from.allocated) / operations, "B/op", AggregationPolicy.AVG));
+    }
+
+    /**
+     * What a thread has used since it started.
+     *
+     * @param cpu The time it was on a processor, in nanoseconds
+     * @param allocated The bytes it allocated
+     */
+    private record Usage(long cpu, long allocated) {
+
+        // null for a thread that does not run, or whose use the virtual machine does not tell
+        static @Nullable Usage of(long thread) {
+            if (thread == -1) {
+                return null;
+            }
+            long allocated = THREADS.getThreadAllocatedBytes(thread);
+            long cpu = THREADS.getThreadCpuTime(thread);
+            return allocated < 0 || cpu < 0 ? null : new Usage(cpu, allocated);
+        }
     }
 }
