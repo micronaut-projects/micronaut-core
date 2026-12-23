@@ -108,7 +108,8 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
 
     /**
      * Converts an argument of a blocking method on the loop's thread, and refuses one that would still be a
-     * JavaScript object afterwards: the method runs on another thread, which may not read it while the loop runs.
+     * JavaScript object afterwards: the method runs on another thread, which may not read it while the loop runs. A
+     * function for a functional interface runs on the loop as the method calls it, while the method waits.
      *
      * @param argument The argument JavaScript gave
      * @param type The type the Java method declares
@@ -126,14 +127,18 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         if (guest.isHostObject() || guest.isString() || guest.isNumber() || guest.isBoolean()) {
             return converted;
         }
-        throw new IllegalArgumentException("A blocking method is given Java objects and values copied out of JavaScript, not a JavaScript object or function: ["
+        if (JsFunctions.isCarried(guest)) {
+            return JsFunctions.awaited(guest, type);
+        }
+        throw new IllegalArgumentException("A blocking method is given Java objects and values copied out of JavaScript, or a function where it declares a functional interface: ["
             + argument + "] cannot be passed as [" + type.getName() + "]");
     }
 
     /**
      * Collects the blocking methods of a Java object. Overloads of a name are tried in the order they were added: the
-     * first that takes as many arguments as were given, and whose types the arguments convert to, is called. One that
-     * takes a function by an interface with another number of parameters is called where no other takes the arguments.
+     * first that takes as many arguments as were given, and whose types the arguments are, or convert to where they are
+     * no Java objects, is called. One that takes a function by an interface with another number of parameters, or a Java
+     * object as an interface it does not implement, is called where no other takes the arguments.
      * The blocking methods of a name are tried before those that do not block.
      */
     public static final class Builder {
@@ -261,7 +266,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                             converted[i] = viewed;
                         } else {
                             converted[i] = leavesLoop ? argument(arguments[i], type) : arguments[i].as(type);
-                            fits &= !arguments[i].canExecute() || !JsFunctions.isMisfit(converted[i]);
+                            fits &= isFitting(arguments[i], viewed, type, converted[i]);
                         }
                     }
                     int number = candidate.number;
@@ -290,6 +295,18 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             }
             throw new IllegalArgumentException("No method [" + name + "] of [" + target.getClass().getName() + "] takes the "
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
+        }
+
+        // Whether an argument is what the parameter declares, and not only something the engine makes that of: it makes any
+        // interface of a Java object that does not implement it, and of a function that takes other parameters
+        private static boolean isFitting(Value argument, @Nullable Object viewed, Class<?> type, @Nullable Object converted) {
+            if (viewed != null) {
+                return false;
+            }
+            if (argument.isHostObject()) {
+                return type.isInstance(argument.asHostObject());
+            }
+            return !argument.canExecute() || !JsFunctions.isMisfit(converted);
         }
 
         // Whether a method declares a class wherever it is given a class of JavaScript, and is given one

@@ -30,6 +30,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -145,6 +146,20 @@ final class JsFunctions {
     }
 
     /**
+     * The function for a method that blocks: where it returns a promise, the thread that calls it waits for the value.
+     * What the method does around the call, as a transaction it ends, comes after all the function does.
+     *
+     * @param carried A function that {@link #isCarried(Value)}
+     * @param type The functional interface
+     * @param <T> The functional interface
+     * @return The object Java calls
+     */
+    static <T> T awaited(Value carried, Class<T> type) {
+        Carried function = carried.asProxyObject();
+        return function.loop().bridge().asValue(new Carried(function.loop(), function.function(), function.returns(), function.fits(), true)).as(type);
+    }
+
+    /**
      * Whether an object that Java was handed for a function is of an interface whose method takes another number of
      * parameters than the function declares: an overload that takes a fitting one goes before it.
      *
@@ -178,7 +193,7 @@ final class JsFunctions {
         }
         // The object Java holds is made in a context of its own, which any thread may enter: one made in the context
         // of the loop would enter that context on the calling thread before the call could be carried anywhere
-        return loop.bridge().asValue(new Carried(loop, function, returns, fits)).as(type);
+        return loop.bridge().asValue(new Carried(loop, function, returns, fits, false)).as(type);
     }
 
     // What an async iterable of JavaScript is to a Java method that takes a publisher: its items are asked for on
@@ -246,8 +261,9 @@ final class JsFunctions {
      * @param function The function
      * @param returns What the interface returns
      * @param fits Whether the method of the interface takes as many parameters as the function declares
+     * @param awaited Whether a thread that calls the function waits for the promise it returns
      */
-    private record Carried(JsEventLoop loop, Value function, Returns returns, boolean fits) implements ProxyExecutable {
+    private record Carried(JsEventLoop loop, Value function, Returns returns, boolean fits, boolean awaited) implements ProxyExecutable {
 
         @Override
         @SuppressWarnings("resource") // the loop of the calling thread is the run time's, which closes it
@@ -275,7 +291,8 @@ final class JsFunctions {
                     loop.resume(JsReactorContext.of(subscriber), () -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
-                        yield JsEventLoop.waitFor(() -> loop.<@Nullable Object>submit(() -> answer(call(given))));
+                        yield awaited ? JsEventLoop.waitFor(() -> loop.submit(() -> settled(call(given))).thenCompose(Function.identity()))
+                            : JsEventLoop.waitFor(() -> loop.<@Nullable Object>submit(() -> answer(call(given))));
                     } catch (CompletionException e) {
                         throw JsBean.rethrow(e);
                     }
@@ -315,6 +332,15 @@ final class JsFunctions {
                 return loop.toCompletableFuture(result, JsFunctions::leaving);
             }
             return leaving(notLater(result));
+        }
+
+        // The answer for a caller that waits on another thread for all the function does
+        private CompletableFuture<@Nullable Object> settled(Value result) {
+            Value later = JsEventLoop.isAwaitable(result) ? loop.awaitableToPromise(result) : result;
+            if (isLater(later)) {
+                return loop.toCompletableFuture(later, value -> returns == Returns.NOTHING ? null : leaving(value));
+            }
+            return CompletableFuture.completedFuture(returns == Returns.NOTHING ? null : leaving(result));
         }
 
         // A promise the function returned where Java takes nothing, as an async handler of events returns one: what

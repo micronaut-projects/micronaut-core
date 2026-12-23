@@ -24,6 +24,7 @@ import io.micronaut.typescript.annotation.processing.test.fixture.Desk
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
+import io.micronaut.typescript.annotation.processing.test.fixture.Till
 import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
 import io.micronaut.typescript.compiler.TypeScriptCompilationException
 
@@ -1155,5 +1156,113 @@ export class Lengths implements Parsing.Required {
 
         cleanup:
         context?.close()
+    }
+
+    void "a function given to a method that blocks runs on the loop, and the method waits for all it does"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import type { Till } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Clerk {
+    constructor(private readonly till: Till) {
+    }
+
+    async plain(): Promise<string> {
+        return await this.till.within(till => till.state());
+    }
+
+    async waiting(): Promise<string> {
+        return await this.till.within(async till => {
+            const first = await this.till.later();
+            await new Promise(resolve => setTimeout(resolve, 5));
+            till.add("work");
+            return `${first} ${till.state()} ${await this.till.later()}`;
+        });
+    }
+
+    async failing(): Promise<string> {
+        try {
+            await this.till.within(async till => {
+                await this.till.later();
+                till.add("work");
+                throw new Error("no change");
+            });
+            return "ended";
+        } catch (e) {
+            return (e as Error).message;
+        }
+    }
+
+    async listed(): Promise<number> {
+        const names = await this.till.within(() => ["a", "b"]);
+        return names.length;
+    }
+
+    async ordered(): Promise<string> {
+        return await this.till.order(this.till.sorted());
+    }
+
+    async each(): Promise<void> {
+        await this.till.each(async name => {
+            await this.till.later();
+            this.till.add(name);
+        });
+    }
+}
+''', [:])
+        Till till = new Till()
+        context.registerSingleton(Till, till)
+        def clerk = getBean(context, "app.Clerk")
+
+        when: "the function returns at once"
+        def plain = clerk.plain().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "it has the propagated context of the method that called it"
+        plain == "open"
+        logged(till) == ["begin", "commit"]
+
+        when: "it returns a promise"
+        def waited = clerk.waiting().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the method goes on once the promise settled, and the context is there after each await"
+        waited == "open open open"
+        logged(till) == ["begin", "work", "commit"]
+
+        when: "the promise is rejected"
+        def failed = clerk.failing().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the method is thrown the error, and TypeScript catches it"
+        failed == "no change"
+        logged(till) == ["begin", "work", "rollback"]
+
+        when:
+        def listed = clerk.listed().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        listed == 2
+        logged(till) == ["begin", "commit"]
+
+        when: "a Java object is given to a name with overloads"
+        def ordered = clerk.ordered().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the one that takes its type is called, although the engine makes any interface of it"
+        ordered == "sorted name"
+
+        when: "the method takes nothing back"
+        clerk.each().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        logged(till) == ["a", "b", "end"]
+
+        cleanup:
+        context?.close()
+    }
+
+    private static List<String> logged(Till till) {
+        List<String> entries = List.copyOf(till.log())
+        till.log().clear()
+        return entries
     }
 }
