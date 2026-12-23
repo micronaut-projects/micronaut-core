@@ -131,6 +131,33 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
         response.body() == "<html><head></head><body>HTML Page created after start</body></html>"
     }
 
+    void "test a directory created after a request missed it is served"() {
+        given:
+        File dir = new File(tempFile.parentFile, tempFile.name + "-created-later")
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.router.static-resources.default.paths': ['file:' + dir.absolutePath]], Environment.TEST)
+        HttpClient client = server.applicationContext.createBean(HttpClient, server.URL)
+
+        when:
+        client.toBlocking().exchange('/late.html', String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.NOT_FOUND
+
+        when:
+        dir.mkdir()
+        new File(dir, "late.html").text = "created later"
+
+        then:
+        client.toBlocking().retrieve('/late.html') == "created later"
+
+        cleanup:
+        client?.close()
+        server?.close()
+        dir?.deleteDir()
+    }
+
     void "test resources with configured mapping"() {
         given:
         EmbeddedServer embeddedServer = ApplicationContext.run(EmbeddedServer, [

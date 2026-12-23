@@ -17,9 +17,16 @@ package io.micronaut.core.io
 
 import io.micronaut.core.io.file.DefaultFileSystemResourceLoader
 import spock.lang.Specification
+import spock.lang.TempDir
 import spock.lang.Unroll
 
+import java.nio.file.Files
+import java.nio.file.Path
+
 class FileSystemResourceLoaderSpec extends Specification {
+
+    @TempDir
+    Path tempDir
 
     @Unroll
     void "test resolving a resource for #base and #resource"() {
@@ -41,5 +48,23 @@ class FileSystemResourceLoaderSpec extends Specification {
         "src/test/resources"      | "foo/bar.txt"               | true               | true
         "file:src/test/resources" | "../resources/foo/bar.txt"  | true               | true
         "file:src/test/resources" | "../../../build.gradle.kts" | false              | true
+    }
+
+    void "test a base directory created after a lookup missed it is used"() {
+        given:
+        Path base = tempDir.resolve("created-later")
+        DefaultFileSystemResourceLoader loader = new DefaultFileSystemResourceLoader(base)
+
+        expect:
+        loader.getResource("foo.txt").isEmpty()
+        loader.getResourceAsStream("foo.txt").isEmpty()
+
+        when:
+        Files.createDirectory(base)
+        Files.writeString(base.resolve("foo.txt"), "foo")
+
+        then:
+        loader.getResource("foo.txt").get() == base.toRealPath().resolve("foo.txt").toUri().toURL()
+        loader.getResourceAsStream("foo.txt").get().withCloseable { it.text } == "foo"
     }
 }
