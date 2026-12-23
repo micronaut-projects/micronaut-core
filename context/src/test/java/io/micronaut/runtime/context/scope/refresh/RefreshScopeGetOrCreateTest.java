@@ -21,8 +21,15 @@ import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * Deterministic unit test for {@link RefreshScope#getOrCreate(BeanCreationContext)}.
@@ -57,6 +64,50 @@ class RefreshScopeGetOrCreateTest {
         String resultA = assertDoesNotThrow(() -> refreshScope.getOrCreate(contextA));
         assertEquals("beanA", resultA);
         assertEquals("beanB", refreshScope.getOrCreate(contextB));
+    }
+
+    @Test
+    void concurrentFirstLookupsCreateOneTarget() throws Exception {
+        // https://github.com/micronaut-projects/micronaut-core/issues/14680
+        var scope = new RefreshScope(null);
+        var id = new StubBeanIdentifier("concurrent", 42);
+        var creations = new AtomicInteger();
+        var secondCreation = new CountDownLatch(1);
+        var context = new StubBeanCreationContext<>(id, new Object()) {
+            @Override
+            public CreatedBean<Object> create() {
+                if (creations.incrementAndGet() == 1) {
+                    // Keep the cache empty while the other lookup has a chance to enter create().
+                    // A serialized scope will only let that lookup proceed once this wait ends.
+                    try {
+                        secondCreation.await(2, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                } else {
+                    secondCreation.countDown();
+                }
+                return new StubCreatedBean<>(id(), new Object());
+            }
+        };
+
+        var callers = new CyclicBarrier(2);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> {
+                callers.await(10, TimeUnit.SECONDS);
+                return scope.getOrCreate(context);
+            });
+            var second = executor.submit(() -> {
+                callers.await(10, TimeUnit.SECONDS);
+                return scope.getOrCreate(context);
+            });
+            assertSame(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+            assertEquals(1, creations.get(), "Concurrent first lookups should create a single target");
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     /**
