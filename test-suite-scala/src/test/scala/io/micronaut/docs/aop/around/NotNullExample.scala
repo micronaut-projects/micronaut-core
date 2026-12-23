@@ -15,11 +15,13 @@
  */
 package io.micronaut.docs.aop.around
 
-// tag::example[]
 import io.micronaut.context.annotation.Requires
+// tag::example[]
 import jakarta.inject.Singleton
 
+// end::example[]
 @Requires(property = "spec.name", value = "AroundSpec")
+// tag::example[]
 @Singleton
 class NotNullExample:
 

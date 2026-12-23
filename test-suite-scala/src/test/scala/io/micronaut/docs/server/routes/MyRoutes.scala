@@ -15,9 +15,9 @@
  */
 package io.micronaut.docs.server.routes
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.context.ExecutionHandleLocator
-import io.micronaut.context.annotation.Requires
 import io.micronaut.web.router.DefaultRouteBuilder
 import io.micronaut.web.router.RouteBuilder
 

@@ -23,8 +23,8 @@ import io.micronaut.retry.annotation.Fallback
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Mono
 
-// tag::class[]
 @Requires(property = "spec.name", value = "PetRetrySpec")
+// tag::class[]
 @Fallback
 class PetFallback extends PetOperations:
   @SingleResult

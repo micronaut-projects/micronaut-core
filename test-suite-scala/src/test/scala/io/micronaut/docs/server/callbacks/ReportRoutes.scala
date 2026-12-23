@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.server.callbacks
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.ServerHttpRequest

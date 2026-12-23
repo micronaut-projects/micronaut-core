@@ -15,9 +15,9 @@
  */
 package io.micronaut.docs.config.immutable
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.context.annotation.ConfigurationProperties
-import io.micronaut.context.annotation.Requires
 import io.micronaut.core.bind.annotation.Bindable
 import org.jspecify.annotations.Nullable
 

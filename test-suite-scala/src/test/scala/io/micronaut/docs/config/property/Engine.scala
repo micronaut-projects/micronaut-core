@@ -15,10 +15,10 @@
  */
 package io.micronaut.docs.config.property
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.context.annotation.Property
 
-import io.micronaut.context.annotation.Requires
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import scala.annotation.meta.field

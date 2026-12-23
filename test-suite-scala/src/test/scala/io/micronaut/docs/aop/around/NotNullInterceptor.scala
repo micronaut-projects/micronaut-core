@@ -15,18 +15,18 @@
  */
 package io.micronaut.docs.aop.around
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.aop.InterceptorBean
 import io.micronaut.aop.MethodInterceptor
 import io.micronaut.aop.MethodInvocationContext
-import io.micronaut.context.annotation.Requires
 
 import jakarta.inject.Singleton
 import scala.jdk.CollectionConverters.*
 // end::imports[]
 
-// tag::interceptor[]
 @Requires(property = "spec.name", value = "AroundSpec")
+// tag::interceptor[]
 @Singleton
 @InterceptorBean(Array(classOf[NotNull])) // <1>
 class NotNullInterceptor extends MethodInterceptor[Object, Object]: // <2>

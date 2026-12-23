@@ -15,9 +15,9 @@
  */
 package io.micronaut.docs.config.itfce
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.context.annotation.ConfigurationProperties
-import io.micronaut.context.annotation.Requires
 import io.micronaut.core.bind.annotation.Bindable
 
 import jakarta.validation.constraints.Min

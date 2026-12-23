@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.server.functional
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.core.`type`.Argument
 import io.micronaut.http.HttpResponse
 import io.micronaut.web.router.builder.HttpRouteBuilder

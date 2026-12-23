@@ -15,9 +15,9 @@
  */
 package io.micronaut.docs.config.mapFormat
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.context.annotation.ConfigurationProperties
-import io.micronaut.context.annotation.Requires
 import io.micronaut.core.convert.format.MapFormat
 import jakarta.validation.constraints.Min
 // end::imports[]

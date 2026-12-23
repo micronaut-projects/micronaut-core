@@ -15,15 +15,15 @@
  */
 package io.micronaut.docs.server.routes
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.PathVariable
 // end::imports[]
 
-// tag::startclass[]
 @Requires(property = "spec.name", value = "IssuesControllerTest")
+// tag::startclass[]
 @Controller("/issues") // <1>
 class IssuesController:
 // end::startclass[]

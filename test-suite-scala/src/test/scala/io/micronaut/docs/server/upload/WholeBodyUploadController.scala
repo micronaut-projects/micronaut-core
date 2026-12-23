@@ -15,9 +15,8 @@
  */
 package io.micronaut.docs.server.upload
 
-// tag::class[]
-
 import io.micronaut.context.annotation.Requires
+// tag::class[]
 import io.micronaut.core.async.annotation.SingleResult
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Body
@@ -33,7 +32,9 @@ import reactor.core.scheduler.Schedulers
 
 import java.io.IOException
 
+// end::class[]
 @Requires(property = "spec.name", value = "UploadControllerSpec")
+// tag::class[]
 @Controller("/upload")
 class WholeBodyUploadController:
 

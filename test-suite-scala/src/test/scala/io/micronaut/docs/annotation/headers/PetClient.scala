@@ -24,8 +24,8 @@ import io.micronaut.http.annotation.Header
 import io.micronaut.http.client.annotation.Client
 import org.reactivestreams.Publisher
 
-// tag::class[]
 @Requires(property = "spec.name", value = "HeaderSpec")
+// tag::class[]
 @Client("/pets")
 @Header(name = "X-Pet-Client", value = "${pet.client.id}")
 trait PetClient extends PetOperations:

@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.server.body
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.http.ServerHttpRequest
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter

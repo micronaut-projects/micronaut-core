@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.annotation
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.core.async.annotation.SingleResult
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.QueryValue
@@ -26,8 +26,8 @@ import jakarta.validation.constraints.NotBlank
 import org.reactivestreams.Publisher
 // end::imports[]
 
-// tag::class[]
 @Requires(property = "spec.name", value = "PetControllerSpec")
+// tag::class[]
 @Client("/pets") // <1>
 trait PetClient extends PetOperations: // <2>
 

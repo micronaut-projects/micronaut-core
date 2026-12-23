@@ -15,9 +15,9 @@
  */
 package io.micronaut.docs.server.functional
 
+import io.micronaut.context.annotation.Requires
 // tag::imports[]
 import io.micronaut.context.annotation.Factory
-import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpMethod
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType

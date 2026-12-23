@@ -23,8 +23,8 @@ import io.micronaut.http.client.annotation.Client
 import io.micronaut.retry.annotation.Retryable
 import org.reactivestreams.Publisher
 
-// tag::class[]
 @Requires(property = "spec.name", value = "PetRetrySpec")
+// tag::class[]
 @Client("/pets")
 @Retryable
 trait PetClient extends PetOperations:

@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.annotation
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.core.async.annotation.SingleResult
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
@@ -25,8 +25,8 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Mono
 // end::imports[]
 
-// tag::class[]
 @Requires(property = "spec.name", value = "PetControllerSpec")
+// tag::class[]
 @Controller("/pets")
 class PetController extends PetOperations:
 
