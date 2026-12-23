@@ -17,21 +17,5 @@ package io.micronaut.docs.server.json
 
 import io.micronaut.core.annotation.Introspected
 
-import scala.beans.BeanProperty
-
 @Introspected
-class Person:
-
-  def this(firstName: String, lastName: String) =
-    this()
-    this.firstName = firstName
-    this.lastName = lastName
-
-  @BeanProperty
-  var firstName: String | Null = null
-
-  @BeanProperty
-  var lastName: String | Null = null
-
-  @BeanProperty
-  var age: Int = 0
+case class Person(firstName: String, lastName: String, age: Int = 0)

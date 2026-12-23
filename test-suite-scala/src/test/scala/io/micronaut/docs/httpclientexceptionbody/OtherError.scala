@@ -15,11 +15,4 @@
  */
 package io.micronaut.docs.httpclientexceptionbody
 
-import scala.beans.BeanProperty
-
-case class OtherError(
-    @BeanProperty status: Integer,
-    @BeanProperty error: String,
-    @BeanProperty message: String,
-    @BeanProperty path: String
-)
+case class OtherError(status: Int, error: String, message: String, path: String)

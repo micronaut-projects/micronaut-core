@@ -17,9 +17,7 @@ package io.micronaut.docs.annotation
 
 import io.micronaut.core.annotation.Introspected
 
-import scala.beans.BeanProperty
-
 // tag::class[]
 @Introspected
-case class Pet(@BeanProperty name: String, @BeanProperty age: Int)
+case class Pet(name: String, age: Int)
 // end::class[]

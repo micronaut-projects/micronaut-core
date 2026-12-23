@@ -34,6 +34,8 @@ dependencies {
     testImplementation(projects.micronautInject)
     testImplementation(projects.micronautManagement)
     testImplementation(projects.micronautJacksonDatabind)
+    // writes and reads case classes, Option and Scala collections as JSON
+    testRuntimeOnly(libs.jackson.module.scala)
     testImplementation(libs.managed.reactor)
     testImplementation(libs.managed.groovy.templates)
     testImplementation(libs.logbook.netty)
@@ -47,13 +49,11 @@ dependencies {
 }
 
 // The compiler plugin 1.0.0-M3 overflows the stack on an annotation whose meta-annotation names the annotation
-// itself, as @Endpoint and @ServerWebSocket do with @Indexed, and it bundles Micronaut Core 5.2, which cannot run
-// the visitor of @TypeHierarchyImport (micronaut-scala#61).
+// itself, as @Endpoint and @ServerWebSocket do with @Indexed (micronaut-scala#61).
 sourceSets.test {
     scala.exclude(
         "io/micronaut/docs/server/endpoint/**",
-        "io/micronaut/docs/http/server/netty/websocket/**",
-        "io/micronaut/docs/ioc/hierarchy/**"
+        "io/micronaut/docs/http/server/netty/websocket/**"
     )
 }
 
@@ -62,14 +62,9 @@ val javaTarget = 25
 tasks.withType<ScalaCompile>().configureEach {
     sourceCompatibility = javaTarget.toString()
     targetCompatibility = javaTarget.toString()
-    scalaCompileOptions.additionalParameters.addAll(
-        listOf(
-            "-release:$javaTarget",
-            // the compiler plugin uses javax.lang.model
-            "-J--add-modules=java.compiler"
-        )
-    )
+    scalaCompileOptions.additionalParameters.add("-release:$javaTarget")
     scalaCompileOptions.forkOptions.memoryMaximumSize = "2g"
+    // the compiler plugin uses javax.lang.model
     scalaCompileOptions.forkOptions.jvmArgs =
         (scalaCompileOptions.forkOptions.jvmArgs ?: emptyList()) + "--add-modules=java.compiler"
 }

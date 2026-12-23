@@ -25,12 +25,6 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 // end::imports[]
 
-import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.annotation.JsonProperty
-import scala.annotation.meta.field
-import scala.annotation.meta.getter
-import scala.annotation.meta.param
-
 @Requires(property = "spec.name", value = "BodyLogFilterSpec")
 // tag::clazz[]
 @Controller("/person")
@@ -42,8 +36,5 @@ class BodyLogController:
     LOG.info("Creating person {}", person)
 
 @Introspected
-case class Person @JsonCreator() (
-    @(JsonProperty @param @field @getter)("firstName") firstName: String,
-    @(JsonProperty @param @field @getter)("lastName") lastName: String
-)
+case class Person(firstName: String, lastName: String)
 // end::clazz[]

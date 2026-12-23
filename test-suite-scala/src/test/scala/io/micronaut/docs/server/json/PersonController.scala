@@ -69,8 +69,7 @@ class PersonController:
   // tag::args[]
   @Post("/saveWithArgs")
   def save(firstName: String, lastName: String, age: Optional[Integer]): HttpResponse[Person] =
-    val p = new Person(firstName, lastName)
-    age.ifPresent((value: Integer) => p.age = value.intValue())
+    val p = Person(firstName, lastName, age.orElse(0))
     inMemoryDatastore.put(p.firstName, p)
     HttpResponse.created(p)
   // end::args[]

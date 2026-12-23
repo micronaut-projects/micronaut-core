@@ -15,6 +15,4 @@
  */
 package io.micronaut.docs.requires
 
-import scala.beans.BeanProperty
-
-case class Book(@BeanProperty title: String)
+case class Book(title: String)

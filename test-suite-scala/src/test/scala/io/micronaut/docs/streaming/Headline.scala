@@ -15,9 +15,4 @@
  */
 package io.micronaut.docs.streaming
 
-import scala.beans.BeanProperty
-import scala.compiletime.uninitialized
-
-class Headline:
-  @BeanProperty
-  var text: String = uninitialized
+case class Headline(text: String)

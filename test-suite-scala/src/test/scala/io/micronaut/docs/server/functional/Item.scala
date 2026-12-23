@@ -17,8 +17,6 @@ package io.micronaut.docs.server.functional
 
 import io.micronaut.core.annotation.Introspected
 
-import scala.beans.BeanProperty
-
 /** An item of the documentation examples. */
 @Introspected
-case class Item(@BeanProperty id: Long, @BeanProperty name: String)
+case class Item(id: Long, name: String)

@@ -15,14 +15,7 @@
  */
 package io.micronaut.docs.basics
 
-import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.annotation.JsonProperty
 import io.micronaut.core.annotation.Introspected
-import scala.annotation.meta.field
-import scala.annotation.meta.getter
-import scala.annotation.meta.param
 
 @Introspected
-case class Book @JsonCreator() (
-    @(JsonProperty @param @field @getter)("title") title: String
-)
+case class Book(title: String)

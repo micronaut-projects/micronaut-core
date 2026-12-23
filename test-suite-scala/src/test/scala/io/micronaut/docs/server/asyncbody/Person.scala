@@ -17,7 +17,5 @@ package io.micronaut.docs.server.asyncbody
 
 import io.micronaut.core.annotation.Introspected
 
-import scala.beans.BeanProperty
-
 @Introspected
-case class Person(@BeanProperty name: String, @BeanProperty age: Int)
+case class Person(name: String, age: Int)

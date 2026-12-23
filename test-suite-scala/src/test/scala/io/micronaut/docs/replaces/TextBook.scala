@@ -15,6 +15,4 @@
  */
 package io.micronaut.docs.replaces
 
-import scala.beans.BeanProperty
-
-case class TextBook(@BeanProperty title: String)
+case class TextBook(title: String)

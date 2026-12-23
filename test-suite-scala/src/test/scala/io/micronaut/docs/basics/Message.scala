@@ -16,15 +16,10 @@
 package io.micronaut.docs.basics
 
 // tag::imports[]
-import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.annotation.JsonProperty
-import scala.annotation.meta.field
-import scala.annotation.meta.getter
-import scala.annotation.meta.param
+import io.micronaut.core.annotation.Introspected
 // end::imports[]
 
 // tag::class[]
-case class Message @JsonCreator() (
-    @(JsonProperty @param @field @getter)("text") text: String
-)
+@Introspected
+case class Message(text: String)
 // end::class[]

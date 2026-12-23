@@ -17,20 +17,7 @@ package io.micronaut.docs.server.sse
 
 import io.micronaut.core.annotation.Introspected
 
-import scala.beans.BeanProperty
-
 // tag::class[]
 @Introspected
-class Headline:
-
-  def this(title: String, description: String) =
-    this()
-    this.title = title
-    this.description = description
-
-  @BeanProperty
-  var title: String | Null = null
-
-  @BeanProperty
-  var description: String | Null = null
+case class Headline(title: String, description: String)
 // end::class[]

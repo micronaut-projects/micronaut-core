@@ -280,6 +280,7 @@ junit4 = { module = "junit:junit", version.ref = "junit4" }
 jazzer-junit = { module = "com.code-intelligence:jazzer-junit", version.ref = "jazzer" }
 jazzer-api = { module = "com.code-intelligence:jazzer-api", version.ref = "jazzer" }
 
+jackson-module-scala = { module = "tools.jackson.module:jackson-module-scala_3", version.ref = "managed-jackson" }
 jackson2-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson2" }
 
 jetbrains-annotations = { module = "org.jetbrains:annotations", version.ref = "jetbrains-annotations" }

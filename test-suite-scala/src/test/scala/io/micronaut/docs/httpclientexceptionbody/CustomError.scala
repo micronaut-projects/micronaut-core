@@ -15,18 +15,4 @@
  */
 package io.micronaut.docs.httpclientexceptionbody
 
-import scala.beans.BeanProperty
-import scala.compiletime.uninitialized
-
-class CustomError:
-  @BeanProperty
-  var status: Integer = uninitialized
-
-  @BeanProperty
-  var error: String = uninitialized
-
-  @BeanProperty
-  var message: String = uninitialized
-
-  @BeanProperty
-  var path: String = uninitialized
+case class CustomError(status: Int, error: String, message: String, path: String)

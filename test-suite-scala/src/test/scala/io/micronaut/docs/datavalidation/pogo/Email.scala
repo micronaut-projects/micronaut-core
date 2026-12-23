@@ -16,22 +16,12 @@
 package io.micronaut.docs.datavalidation.pogo
 
 // tag::clazz[]
-import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.annotation.JsonProperty
 import io.micronaut.core.annotation.Introspected
-
 import jakarta.validation.constraints.NotBlank
-import scala.annotation.meta.field
-import scala.annotation.meta.getter
-import scala.annotation.meta.param
 
 @Introspected
-case class Email @JsonCreator() (
-    @(JsonProperty @param @getter)("subject")
-    @(NotBlank @field)
-    subject: String | Null, // <1>
-    @(JsonProperty @param @getter)("recipient")
-    @(NotBlank @field)
-    recipient: String | Null // <1>
+case class Email(
+    @NotBlank subject: String, // <1>
+    @NotBlank recipient: String // <1>
 )
 // end::clazz[]

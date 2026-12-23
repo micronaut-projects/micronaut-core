@@ -24,8 +24,6 @@ import jakarta.inject.Singleton
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
 
-import scala.beans.BeanProperty
-
 @Requires(property = "spec.name", value = "ValidatedRoutesTest")
 @Singleton
 class ValidatedRoutes(products: ProductService) extends HttpRoutes:
@@ -37,7 +35,7 @@ class ValidatedRoutes(products: ProductService) extends HttpRoutes:
     // end::route[]
 
 @Introspected
-case class Product(@NotBlank @BeanProperty name: String)
+case class Product(@NotBlank name: String)
 
 @Requires(property = "spec.name", value = "ValidatedRoutesTest")
 // tag::service[]

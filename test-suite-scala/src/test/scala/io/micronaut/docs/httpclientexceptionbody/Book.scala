@@ -15,6 +15,4 @@
  */
 package io.micronaut.docs.httpclientexceptionbody
 
-import scala.beans.BeanProperty
-
-case class Book(@BeanProperty isbn: String, @BeanProperty title: String)
+case class Book(isbn: String, title: String)

@@ -15,14 +15,4 @@
  */
 package io.micronaut.docs.http.server.reactive
 
-import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.annotation.JsonProperty
-
-import scala.annotation.meta.field
-import scala.annotation.meta.getter
-import scala.annotation.meta.param
-
-case class Person @JsonCreator() (
-    @(JsonProperty @param @field @getter)("name") name: String,
-    @(JsonProperty @param @field @getter)("age") age: Int = 18
-)
+case class Person(name: String, age: Int = 18)

@@ -16,22 +16,12 @@
 package io.micronaut.docs.datavalidation.groups
 
 // tag::clazz[]
-import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.annotation.JsonProperty
 import io.micronaut.core.annotation.Introspected
-
 import jakarta.validation.constraints.NotBlank
-import scala.annotation.meta.field
-import scala.annotation.meta.getter
-import scala.annotation.meta.param
 
 @Introspected
-case class Email @JsonCreator() (
-    @(JsonProperty @param @getter)("subject")
-    @(NotBlank @field)
-    subject: String | Null, // <1>
-    @(JsonProperty @param @getter)("recipient")
-    @(NotBlank @field)(groups = Array(classOf[FinalValidation]))
-    recipient: String | Null // <2>
+case class Email(
+    @NotBlank subject: String, // <1>
+    @NotBlank(groups = Array(classOf[FinalValidation])) recipient: String // <2>
 )
 // end::clazz[]

@@ -28,7 +28,6 @@ import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
-import scala.beans.BeanProperty
 import scala.jdk.CollectionConverters.*
 
 class ConsumesControllerSpec:
@@ -42,9 +41,7 @@ class ConsumesControllerSpec:
     try
       val client = server.getApplicationContext.createBean(classOf[HttpClient], server.getURL)
       try
-        val book = Book()
-        book.title = "The Stand"
-        book.pages = Integer.valueOf(1000)
+        val book = Book("The Stand", 1000)
 
         assertThrows(
           classOf[HttpClientResponseException],
@@ -89,9 +86,4 @@ class ConsumesControllerSpec:
 
 @ReflectiveAccess
 @Introspected
-class Book:
-  @BeanProperty
-  var title: String | Null = null
-
-  @BeanProperty
-  var pages: Integer | Null = null
+case class Book(title: String, pages: Int)

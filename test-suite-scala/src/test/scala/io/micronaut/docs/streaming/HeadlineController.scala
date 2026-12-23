@@ -33,9 +33,7 @@ class HeadlineController:
   @Get(value = "/headlines", processes = Array(MediaType.APPLICATION_JSON_STREAM)) // <1>
   def streamHeadlines(): Publisher[Headline] =
     Mono.fromCallable(() => { // <2>
-      val headline = Headline()
-      headline.text = s"Latest Headline at ${ZonedDateTime.now()}"
-      headline
+      Headline(s"Latest Headline at ${ZonedDateTime.now()}")
     }).repeat(100) // <3>
       .delayElements(Duration.of(1, ChronoUnit.SECONDS)) // <4>
   // end::streaming[]
