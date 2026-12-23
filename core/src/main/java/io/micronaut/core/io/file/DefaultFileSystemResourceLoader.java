@@ -67,7 +67,8 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
      * @param path The path
      */
     public DefaultFileSystemResourceLoader(Path path) {
-        this.baseDir = SupplierUtil.memoized(() -> {
+        // a directory that does not exist yet is looked up again, it may be created later
+        this.baseDir = SupplierUtil.memoizedNonEmpty(() -> {
             Path baseDirPath;
             try {
                 baseDirPath = path.normalize().toRealPath();
@@ -182,7 +183,7 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
             if (dir != null) {
                 Path relativePath;
                 try {
-                    relativePath = dir.resolve(path).toRealPath();
+                    relativePath = path.toRealPath();
                     return relativePath.startsWith(dir);
                 } catch (IOException e) {
                     return false;
