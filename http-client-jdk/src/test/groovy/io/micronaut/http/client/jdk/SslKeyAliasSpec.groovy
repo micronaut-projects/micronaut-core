@@ -17,6 +17,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 import spock.lang.TempDir
 
+import javax.crypto.spec.SecretKeySpec
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyPair
@@ -52,6 +53,7 @@ class SslKeyAliasSpec extends Specification {
             trusted.setCertificateEntry(name, certificate)
         }
         keys.setCertificateEntry('no-key', trusted.getCertificate('tenant-a'))
+        keys.setEntry('secret-key', new KeyStore.SecretKeyEntry(new SecretKeySpec(new byte[16], 'AES')), new KeyStore.PasswordProtection(PASSWORD.toCharArray()))
         store(keys, 'keys.p12')
         store(trusted, 'trusted.p12')
 
@@ -96,7 +98,7 @@ class SslKeyAliasSpec extends Specification {
         ctx.close()
     }
 
-    void "the alias #alias without a key is refused"() {
+    void "the alias #alias without a private key is refused"() {
         given:
         def ctx = clientContext(alias)
 
@@ -115,9 +117,10 @@ class SslKeyAliasSpec extends Specification {
         ctx.close()
 
         where:
-        alias      | message
-        'tenant-c' | 'Alias tenant-c not found in key store'
-        'no-key'   | 'There is no key associated with the alias no-key'
+        alias        | message
+        'tenant-c'   | 'Alias tenant-c not found in key store'
+        'no-key'     | 'There is no private key associated with the alias no-key'
+        'secret-key' | 'There is no private key associated with the alias secret-key'
     }
 
     private ApplicationContext clientContext(String alias) {

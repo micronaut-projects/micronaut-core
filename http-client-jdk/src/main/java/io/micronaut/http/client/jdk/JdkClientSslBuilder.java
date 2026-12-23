@@ -37,10 +37,10 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
-import java.security.Key;
 import java.security.KeyManagementException;
 import java.security.KeyStore;
 import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Objects;
@@ -126,9 +126,8 @@ public final class JdkClientSslBuilder extends SslBuilder<SSLContext> {
         if (!keyStore.containsAlias(alias)) {
             throw new SslConfigurationException("Alias " + alias + " not found in key store");
         }
-        Key key = keyStore.getKey(alias, password);
-        if (key == null) {
-            throw new SslConfigurationException("There is no key associated with the alias " + alias);
+        if (!(keyStore.getKey(alias, password) instanceof PrivateKey key)) {
+            throw new SslConfigurationException("There is no private key associated with the alias " + alias);
         }
         KeyStore selected = KeyStore.getInstance(keyStore.getType(), keyStore.getProvider());
         selected.load(null, null);
