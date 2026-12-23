@@ -42,6 +42,10 @@ Mono<Pet> save(
 <1> The name parameter, included as part of the URI, and declared `@NotBlank`
 <2> The `pet` parameter, used to encode the body and declared `@Valid`
 
+If no parameter declares a URI variable, its value is taken from the body property or map entry with the same name. The other properties of the body are only sent in the body. If a parameter declares the variable but is `null`, the variable stays unset.
+
+NOTE: Before 5.3.4, a URI variable without a value could cause all properties of the body to be added to the query as well. For methods without a body, such as `GET`, parameters without an annotation were then only sent in the query. To send a parameter in the query, annotate it with ann:http.annotation.QueryValue[], or list it in the URI template, for example `/pets{?name,age}`.
+
 The following table summarizes the parameter annotations and their purpose, and provides an example:
 
 .Parameter Binding Annotations

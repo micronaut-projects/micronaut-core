@@ -11,6 +11,8 @@ import io.micronaut.http.annotation.PathVariable
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.Put
 import io.micronaut.http.annotation.QueryValue
+import io.micronaut.http.annotation.RequestAttribute
+import io.micronaut.http.annotation.RequestBean
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.runtime.server.EmbeddedServer
 import spock.lang.AutoCleanup
@@ -123,6 +125,43 @@ class BodyUriVariableSpec extends Specification {
         result.body.contains('other')
     }
 
+    void "a null request attribute of a URI variable is not replaced by a body entry"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.attribute(null, [verbose: true]).query == null
+        client.attribute('yes', [verbose: true]).query == 'verbose=yes'
+    }
+
+    void "a null request bean property of a URI variable is not replaced by a body entry"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.requestBean(new Options(), [verbose: true]).query == null
+        client.requestBean(new Options(flag: false), [verbose: true]).query == 'verbose=false'
+    }
+
+    void "an argument that does not set the URI variable of its name leaves it to the body"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        when:
+        def result = client.locale(Locale.GERMANY, [locale: 'fr'])
+
+        then:
+        result.query == 'locale=fr'
+        result.language == 'de-DE'
+    }
+
+    @Introspected
+    static class Options {
+        @Nullable
+        @QueryValue('verbose')
+        Boolean flag
+    }
+
     @Introspected
     static class Cred {
         String user
@@ -134,6 +173,8 @@ class BodyUriVariableSpec extends Specification {
         String path
         @Nullable
         String query
+        @Nullable
+        String language
         String body
     }
 
@@ -151,6 +192,15 @@ class BodyUriVariableSpec extends Specification {
 
         @Post('/things{?verbose}')
         Echo renamed(@Nullable @QueryValue('verbose') Boolean flag, @Body Map<String, Object> body)
+
+        @Post('/things{?verbose}')
+        Echo attribute(@Nullable @RequestAttribute String verbose, @Body Map<String, Object> body)
+
+        @Post('/things{?verbose}')
+        Echo requestBean(@RequestBean Options options, @Body Map<String, Object> body)
+
+        @Post('/things{?locale}')
+        Echo locale(Locale locale, @Body Map<String, Object> body)
 
         @Put('/users/{user}')
         Echo updateArgument(String user, @Body Cred cred)
@@ -181,7 +231,7 @@ class BodyUriVariableSpec extends Specification {
         }
 
         private static Echo echo(HttpRequest<?> request, String body) {
-            new Echo(path: request.uri.rawPath, query: request.uri.rawQuery, body: body)
+            new Echo(path: request.uri.rawPath, query: request.uri.rawQuery, language: request.headers.get('Accept-Language'), body: body)
         }
     }
 }

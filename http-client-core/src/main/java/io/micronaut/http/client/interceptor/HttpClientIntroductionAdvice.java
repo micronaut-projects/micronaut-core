@@ -27,7 +27,9 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanMap;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.bind.annotation.Bindable;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
@@ -57,6 +59,8 @@ import io.micronaut.http.annotation.HttpMethodMapping;
 import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.annotation.QueryValue;
+import io.micronaut.http.annotation.RequestAttribute;
+import io.micronaut.http.annotation.RequestBean;
 import io.micronaut.http.body.BodyElements;
 import io.micronaut.http.client.AsyncHttpClient;
 import io.micronaut.http.client.BlockingHttpClient;
@@ -470,9 +474,11 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
         Set<String> unboundVariables = new HashSet<>(uriVariables);
         for (Argument<?> argument : arguments) {
             // A variable that has its own argument stays unset when that argument is null or empty
-            String variable = findUriVariable(argument);
-            if (variable != null) {
-                unboundVariables.remove(variable);
+            if (binderRegistry.findArgumentBinder(argument).isEmpty()) {
+                // see buildDefaultBinder
+                unboundVariables.remove(argument.getAnnotationMetadata().stringValue(Bindable.class).orElse(argument.getName()));
+            } else {
+                removeDeclaredVariables(argument, unboundVariables, new HashSet<>());
             }
         }
         if (unboundVariables.isEmpty()) {
@@ -496,17 +502,26 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
     }
 
     /**
-     * @param argument A client method argument
-     * @return The name of the URI variable that the argument sets if there is one with that name,
-     * or {@code null} if the argument is sent in another way
+     * Remove the URI variables that the annotations of an argument, or of the properties of a
+     * {@link RequestBean}, declare.
+     *
+     * @param argument  The argument or bean property
+     * @param variables The URI variables to remove from
+     * @param beanTypes The types of the request beans that were already visited
      */
-    @Nullable
-    private static String findUriVariable(Argument<?> argument) {
+    private static void removeDeclaredVariables(Argument<?> argument, Set<String> variables, Set<Class<?>> beanTypes) {
         AnnotationMetadata metadata = argument.getAnnotationMetadata();
         if (metadata.hasAnnotation(PathVariable.class) || metadata.hasAnnotation(QueryValue.class)) {
-            return metadata.stringValue(Bindable.class).filter(StringUtils::isNotEmpty).orElse(argument.getName());
+            variables.remove(metadata.stringValue(Bindable.class).filter(StringUtils::isNotEmpty).orElse(argument.getName()));
+        } else if (metadata.hasAnnotation(RequestAttribute.class)) {
+            variables.remove(argument.getName());
+        } else if (metadata.hasAnnotation(RequestBean.class) && beanTypes.add(argument.getType())) {
+            BeanIntrospector.SHARED.findIntrospection(argument.getType()).ifPresent(introspection -> {
+                for (BeanProperty<?, ?> property : introspection.getBeanProperties()) {
+                    removeDeclaredVariables(property.asArgument(), variables, beanTypes);
+                }
+            });
         }
-        return metadata.hasStereotype(Bindable.class) ? null : argument.getName();
     }
 
     @Nullable
