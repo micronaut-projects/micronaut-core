@@ -27,9 +27,11 @@ import io.micronaut.inject.qualifiers.EachBeanQualifier;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -384,7 +386,7 @@ final class SingletonScope {
             beanRegistrations.add(beanRegistration);
             definitions.add((BeanDefinition<Object>) beanRegistration.beanDefinition);
         }
-        Collection<BeanDefinition<Object>> selected = EachBeanQualifier.filterByOwnType(qualifier, definitions);
+        Set<BeanDefinition<Object>> selected = new HashSet<>(EachBeanQualifier.filterByOwnType(qualifier, definitions));
         beanRegistrations.removeIf(beanRegistration -> !selected.contains(beanRegistration.beanDefinition));
         return beanRegistrations;
     }

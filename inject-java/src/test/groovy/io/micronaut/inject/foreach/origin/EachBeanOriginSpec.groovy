@@ -129,6 +129,25 @@ class EachBeanOriginSpec extends Specification {
         context.close()
     }
 
+    void "a composite qualifier compares the active beans of an origin to find the closest type argument"() {
+        given:
+        ApplicationContext context = run('unqualified', null)
+        def origin = new EachBeanQualifier(context.getBeanDefinition(Db))
+        [Integer, Number].each { Class<?> type ->
+            def list = RuntimeBeanDefinition.builder(Argument.of(List, type), { [type.simpleName] } as Supplier)
+                    .qualifier(origin).singleton(true).build()
+            context.registerBeanDefinition(list)
+            context.getBean(list)
+        }
+
+        expect:
+        context.getActiveBeanRegistrations(Qualifiers.byQualifiers(Qualifiers.byType(List), origin))*.bean as Set == [['Integer'], ['Number']] as Set
+        context.getActiveBeanRegistrations(Qualifiers.byQualifiers(Qualifiers.byType(List), origin, Qualifiers.byTypeArgumentsClosest(Integer)))*.bean == [['Integer']]
+
+        cleanup:
+        context.close()
+    }
+
     void "the each bean of the only unnamed primary bean is the primary one"() {
         given:
         ApplicationContext context = run('primary', 'other')

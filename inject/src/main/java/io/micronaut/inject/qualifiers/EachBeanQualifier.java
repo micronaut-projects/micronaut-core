@@ -23,7 +23,9 @@ import io.micronaut.inject.QualifiedBeanType;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -95,7 +97,7 @@ public final class EachBeanQualifier<T> implements Qualifier<T> {
 
     /**
      * Filters candidates of different types. The parts of a composite apply in their order: one that chooses an origin
-     * to all the candidates left, and any other to each candidate, as a bean of its own type.
+     * to all the candidates left, and any other to those of each type, as beans of that type.
      *
      * @param qualifier  The qualifier
      * @param candidates The candidates
@@ -105,12 +107,13 @@ public final class EachBeanQualifier<T> implements Qualifier<T> {
      */
     public static <BT extends QualifiedBeanType<Object>> Collection<BT> filterByOwnType(Qualifier<Object> qualifier, Collection<BT> candidates) {
         if (!choosesOrigin(qualifier)) {
-            List<BT> filtered = new ArrayList<>(candidates.size());
+            // together for each type, as a qualifier can compare the candidates to find the closest one
+            Map<Class<Object>, List<BT>> candidatesByType = new LinkedHashMap<>();
             for (BT candidate : candidates) {
-                if (qualifier.doesQualify(candidate.getBeanType(), candidate)) {
-                    filtered.add(candidate);
-                }
+                candidatesByType.computeIfAbsent(candidate.getBeanType(), type -> new ArrayList<>()).add(candidate);
             }
+            List<BT> filtered = new ArrayList<>(candidates.size());
+            candidatesByType.forEach((type, ofType) -> filtered.addAll(qualifier.filterQualified(type, ofType)));
             return filtered;
         }
         if (qualifier instanceof CompositeQualifier<Object> composite) {
