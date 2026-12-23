@@ -75,12 +75,12 @@ public final class EachBeanQualifier<T> implements Qualifier<T> {
     }
 
     /**
-     * Whether the qualifier chooses an origin among all the candidates, as this qualifier and
-     * {@link EachBeanPrimaryQualifier} do, also as a part of a composite. Any other qualifier decides on each candidate
-     * alone.
+     * Whether the qualifier chooses an origin among candidates of different bean types, as this qualifier and
+     * {@link EachBeanPrimaryQualifier} do, also as a part of a composite. Any other qualifier looks at the candidates of
+     * one bean type at most, as the one for the closest type arguments does to compare them.
      *
      * @param qualifier The qualifier
-     * @return Whether it has to be given all the candidates at once
+     * @return Whether it selects an origin across bean types, so it has to be given the candidates of all of them
      * @since 5.3.4
      */
     public static boolean choosesOrigin(Qualifier<?> qualifier) {
