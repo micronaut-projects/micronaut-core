@@ -32,7 +32,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @since 5.3.0
  */
-@EachProperty(ServiceHttpClientConfiguration.PREFIX)
+@EachProperty(value = ServiceHttpClientConfiguration.PREFIX, excludes = "addressPolicy")
 @Replaces(ServiceHttpClientConfiguration.class)
 @Experimental
 public class ServiceJdkHttpClientConfiguration extends ServiceHttpClientConfiguration implements JdkHttpClientConfiguration {

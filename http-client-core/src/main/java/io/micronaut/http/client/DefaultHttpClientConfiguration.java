@@ -34,7 +34,7 @@ import jakarta.inject.Inject;
  * @author graemerocher
  * @since 1.0
  */
-@ConfigurationProperties(DefaultHttpClientConfiguration.PREFIX)
+@ConfigurationProperties(value = DefaultHttpClientConfiguration.PREFIX, excludes = "addressPolicy")
 @BootstrapContextCompatible
 @Primary
 public class DefaultHttpClientConfiguration extends HttpClientConfiguration {

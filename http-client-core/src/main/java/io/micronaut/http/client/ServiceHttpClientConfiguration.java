@@ -47,7 +47,7 @@ import static io.micronaut.http.client.ServiceHttpClientConfiguration.PREFIX;
  * @author graemerocher
  * @since 1.0
  */
-@EachProperty(PREFIX)
+@EachProperty(value = PREFIX, excludes = "addressPolicy")
 public class ServiceHttpClientConfiguration extends HttpClientConfiguration implements ClientContextPathProvider {
 
     /**
