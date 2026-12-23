@@ -2689,7 +2689,8 @@ public class ConnectionManager {
 
         final class Http1ConnectionHolder extends ConnectionHolder {
             private final Pool.Http1PoolEntry poolEntry;
-            private final Http1ResponseHandler responseHandler = new Http1ResponseHandler();
+            private final Http1ResponseHandler responseHandler = new Http1ResponseHandler(
+                configuration.getSslConfiguration() instanceof AbstractClientSslConfiguration ssl && ssl.isAllowMissingCloseNotify());
             private volatile boolean hasLiveRequest = false;
             /**
              * The identity of the settings this connection was made with, or under which it was taken back, or
