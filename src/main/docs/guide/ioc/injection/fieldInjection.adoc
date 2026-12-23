@@ -3,6 +3,11 @@
 You can inject non-final fields by annotating the field with `jakarta.inject.Inject`, for example:
 --
 
+[.lang-scala]
+--
+You can inject a `var` by annotating it with `jakarta.inject.Inject`, for example:
+--
+
 [.lang-python]
 --
 You can inject Python attributes by using `typing.Annotated[]` and passing `jakarta.inject.Inject`, for example:
@@ -16,6 +21,11 @@ snippet::io.micronaut.docs.ioc.injection.field.Vehicle[indent="0"]
 [.lang-kotlin]
 --
 NOTE: For Kotlin instead of an optional type (a type ending with `?`) you can use `lateinit var`
+--
+
+[.lang-scala]
+--
+Field injection should be seen as inferior to constructor injection as explained in the previous sections, since the `var` is `null` until it is injected and can be reassigned afterwards.
 --
 
 [.lang-kotlin.lang-java.lang-groovy]

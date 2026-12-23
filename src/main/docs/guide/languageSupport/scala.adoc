@@ -12,9 +12,9 @@ The adapter should favor compiler symbols and typed trees over reflection or cla
 
 == Build Setup
 
-Scala support requires the Scala 3 library, the Micronaut Scala compiler plugin on the Scala compiler plugin path, and `micronaut-inject-scala` at runtime when Scala-specific converters such as Scala collection converters are needed.
+Scala support requires the Scala 3 library, the Micronaut Scala compiler plugin `micronaut-inject-scala` on the Scala compiler plugin path, and `micronaut-runtime-scala` at runtime, which converts between Java and Scala types such as collections and `Option`.
 
-The following examples show the relevant build-tool configuration. The Scala compiler version and Micronaut Scala integration version are independent of the Micronaut Core version. Each integration artifact is fully cross-versioned with the Scala compiler release.
+The following examples show the relevant build-tool configuration. The Scala compiler version and Micronaut Scala integration version are independent of the Micronaut Core version. The compiler plugin is cross-versioned with the full Scala compiler version, so the suffix of its artifact name must match the compiler, here `3.9.0`. The `java.compiler` module provides the `javax.lang.model` API the plugin uses.
 
 .Gradle
 [source,kotlin]
@@ -40,7 +40,7 @@ include::{testsuitescala}/language/scalasupport/build.sbt[tag=sbt,indent=0]
 include::{testsuitescala}/language/scalasupport/build.mill[tag=mill,indent=0]
 ----
 
-`-Yexplicit-nulls` is optional, but recommended when you want the Scala compiler and Micronaut metadata to agree on explicit `Null` unions.
+The `-Yexplicit-nulls` compiler option is optional. Add it to have the compiler check `T | Null` types, which Micronaut reads as nullable either way.
 
 == Scala Collections and Option
 
@@ -62,7 +62,7 @@ include::{testsuitescala}/language/scalasupport/ScalaFeatures.scala[tags="config
 
 == Explicit Nulls and Union Types
 
-When Scala 3 explicit nulls are enabled, Micronaut maps `T | Null` to nullable Element API metadata. This works for method return types, parameters, constructor properties, bean properties, and nested generic type arguments where the compiler exposes the union type.
+Micronaut maps `T | Null` to nullable Element API metadata. This works for method return types, parameters, constructor properties, bean properties, and nested generic type arguments where the compiler exposes the union type.
 
 [source,scala]
 ----
@@ -100,5 +100,4 @@ Scala `val` constructor parameters model read-only bean properties. Scala `var` 
 
 Scala companion objects and synthetic compiler artifacts are filtered from the source model unless they represent a usable element such as a companion-defined nested bean.
 
-Importing already compiled Scala library beans with bean import remains unsupported in the initial Scala adapter. Define Scala beans in source compiled with the Micronaut Scala compiler plugin. Scala 3.3.8 is the initial compiler target for this adapter and its compiler plugin artifact.
-The full Scala compiler version remains part of the compiler-plugin artifact name.
+Importing already compiled Scala library beans with bean import remains unsupported in the initial Scala adapter. Define Scala beans in source compiled with the Micronaut Scala compiler plugin.

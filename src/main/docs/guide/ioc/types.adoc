@@ -21,6 +21,28 @@ For Python these include:
 
 --
 
+[.lang-scala]
+--
+For Scala these include the following types, in addition to the Java types such as `java.util.Optional` and `jakarta.inject.Provider`. The conversion of the Scala types requires `micronaut-runtime-scala` on the runtime classpath:
+
+.Injectable Container Types
+|===
+|Type |Description |Example
+
+|`scala.Option`
+|An `Option` of a bean. `None` is injected if the bean doesn't exist
+|`Option[Engine]`
+
+|`scala.collection.Iterable`
+|A Scala collection such as `List`, `Seq`, `Set` or `Vector`
+|`List[Engine]`
+
+|`scala.collection.Map`
+|A Scala `Map` where the key is the qualifier
+|`Map[String, Engine]`
+|===
+--
+
 [.lang-kotlin.lang-java.lang-groovy]
 --
 For Java, Groovy and Kotlin these include:
