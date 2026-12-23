@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.http.server.netty.websocket
 
-// tag::imports[]
 import io.micronaut.context.annotation.Requires
+// tag::imports[]
 import io.micronaut.core.async.annotation.SingleResult
 import io.micronaut.http.HttpRequest
 import io.micronaut.websocket.WebSocketSession
@@ -30,8 +30,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Future
 // end::imports[]
 
+@Requires(property = "spec.name", value = "ChatClientWebSocketTest")
 // tag::class[]
-@Requires(property = "spec.name", value = "WebSocketSpec")
 @ClientWebSocket("/chat/{topic}/{username}") // <1>
 abstract class ChatClientWebSocket extends AutoCloseable: // <2>
 

@@ -48,15 +48,6 @@ dependencies {
     }
 }
 
-// The compiler plugin 1.0.0-M3 overflows the stack on an annotation whose meta-annotation names the annotation
-// itself, as @Endpoint and @ServerWebSocket do with @Indexed (micronaut-scala#61).
-sourceSets.test {
-    scala.exclude(
-        "io/micronaut/docs/server/endpoint/**",
-        "io/micronaut/docs/http/server/netty/websocket/**"
-    )
-}
-
 val javaTarget = 25
 
 tasks.withType<ScalaCompile>().configureEach {
