@@ -292,7 +292,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         List<ClassElement> imported = new ArrayList<>();
         current.hideAddedMembers(true);
         try {
-            GuestTypeElementVisitors visitors = GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors());
+            GuestTypeElementVisitors visitors = GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext)
+                .with(List.of(new TypeScriptListSerializerVisitor())).with(extensions.visitors());
             // What a visitor writes from every class it sees is whole only where it sees the classes of every source.
             // Where some of the sources are compiled and a visitor aggregates, the visitors see the classes of the
             // others too, as the Java types on the class path and the model that was kept give them.
@@ -454,10 +455,14 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 Set<String> from = new HashSet<>();
                 classes.forEach(name -> from.add(paths.getOrDefault(name, owners.getOrDefault(name, ""))));
                 String path = from.size() == 1 ? from.iterator().next() : "";
-                if (path.isEmpty()) {
-                    visitedTypes.add(javaType);
-                } else {
+                String library = classes.size() == 1 ? libraryStubs.get(classes.iterator().next()) : null;
+                if (!path.isEmpty()) {
                     owners.put(javaType, path);
+                } else if (library != null) {
+                    // what is written for a type of the sources compiled before stays as long as the Java type of it
+                    libraryStubs.put(javaType, library);
+                } else {
+                    visitedTypes.add(javaType);
                 }
             });
         }

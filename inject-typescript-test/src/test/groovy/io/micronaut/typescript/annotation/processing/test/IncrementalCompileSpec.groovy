@@ -119,6 +119,34 @@ export class Till {
 }
 '''
 
+    private static final String RATING = '''\
+import { JsonProperty } from "java:com.fasterxml.jackson.annotation";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+
+@Serdeable
+export class Points {
+    constructor(@JsonProperty("points") readonly value: number) {
+    }
+}
+
+@Serdeable
+export class Rating {
+    constructor(readonly score: number) {
+    }
+}
+'''
+
+    private static final String LISTED = '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Rating } from "./rating";
+
+@Serdeable
+export class Item {
+    constructor(readonly rating: Rating) {
+    }
+}
+'''
+
     @TempDir
     Path directory
 
@@ -329,6 +357,34 @@ export interface Money {
         compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
         sameAsACompilationOfEverySource()
         price("hat") == 5d
+    }
+
+    void "the serializer of a list is written again when an object that its elements hold through another is of another shape"() {
+        given:
+        write("lists/rating.ts", RATING)
+        write("lists/item.ts", LISTED)
+        write("lists/order.ts", LISTED.replace("Item", "Order").replace("Rating", "Item").replace("rating", "item"))
+        compile()
+
+        expect:
+        Files.exists(output.resolve("lists/OrderSerdeListSerializer.class"))
+
+        when: "the object has another property"
+        write("lists/rating.ts", RATING.replace("readonly score: number", "readonly score: number, readonly by: string"))
+
+        then:
+        compile() == ["lists/item.ts", "lists/order.ts", "lists/rating.ts"]
+        last.outputChanges.written().containsAll(["lists/OrderSerdeListSerializer.class", "lists/ItemSerdeListSerializer.class"])
+        sameAsACompilationOfEverySource()
+
+        when: "an annotation says how it is serialized, which its declarations do not say"
+        write("lists/rating.ts", RATING.replace("readonly score", '@JsonProperty("points") readonly score'))
+
+        then: "no list that holds one is written by a serializer that knows nothing of it"
+        compile() == ["lists/item.ts", "lists/order.ts", "lists/rating.ts"]
+        !Files.exists(output.resolve("lists/OrderSerdeListSerializer.class"))
+        !Files.exists(output.resolve("lists/ItemSerdeListSerializer.class"))
+        sameAsACompilationOfEverySource()
     }
 
     void "a new source is compiled alone, and a deleted one takes what was written for it"() {
