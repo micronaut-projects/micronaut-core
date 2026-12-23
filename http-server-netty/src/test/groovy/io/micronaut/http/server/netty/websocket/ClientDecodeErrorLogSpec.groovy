@@ -26,7 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Messages from the server that the client cannot decode go to the client's @OnError handler,
- * without an error-level log entry for each of them.
+ * and are only logged at debug level.
  */
 class ClientDecodeErrorLogSpec extends Specification {
 
@@ -44,6 +44,8 @@ class ClientDecodeErrorLogSpec extends Specification {
         }
         appender.start()
         logger.addAppender(appender)
+        Level previousLevel = logger.level
+        logger.level = Level.DEBUG
 
         DecodeClient client = Flux.from(wsClient.connect(DecodeClient, '/ws/client-decode-error')).blockFirst()
 
@@ -56,10 +58,12 @@ class ClientDecodeErrorLogSpec extends Specification {
             client.received == [[value: 'ok']]
         }
 
-        and: 'no failure is logged at error level'
+        and: 'each failure is logged at debug level only'
         events.findAll { it.level.isGreaterOrEqual(Level.ERROR) }.isEmpty()
+        events.count { it.level == Level.DEBUG && it.formattedMessage.startsWith('Error Processing WebSocket Message') } == BadMessageServer.BAD_COUNT
 
         cleanup:
+        logger.level = previousLevel
         logger.detachAppender(appender)
         client?.close()
         wsClient?.close()

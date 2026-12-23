@@ -33,7 +33,7 @@ The ann:websocket.annotation.OnMessage[] method can define a parameter for the m
 
 A method annotated with ann:websocket.annotation.OnError[] can be added to implement custom error handling. The `@OnError` method can define a parameter that receives the exception type to be handled. If no `@OnError` handling is present and an unrecoverable exception occurs, the WebSocket is automatically closed.
 
-If an `@OnError` method handles an exception from message handling, the framework logs that exception only at `DEBUG` level, so log it in the method if you want it in your logs. Without an `@OnError` method, the exception is logged at `ERROR` level.
+The framework does not log exceptions that an `@OnError` method handles, apart from some at `DEBUG` level. If you want them in your logs, log them in the `@OnError` method. Without an `@OnError` method, the framework logs exceptions at `ERROR` level, except for connection resets.
 
 === Using @ExecuteOn For Blocking Methods
 
