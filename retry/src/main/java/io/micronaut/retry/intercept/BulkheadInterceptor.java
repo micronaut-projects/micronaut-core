@@ -60,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 /**
@@ -84,12 +85,12 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private final @Nullable BeanWatch watch;
     private final NamedBulkheads named;
     /**
-     * The bulkheads of the methods without a name, by the class of the bean, the method and the number of calls:
-     * methods of different beans can share an {@link ExecutableMethod} that is equal, e.g. an inherited one, the
-     * beans a factory makes of one class can declare different numbers, and a number read from the configuration can
-     * change with it.
+     * The bulkhead each method without a name has now, by the class of the bean and the very method: methods of
+     * different beans can be equal, e.g. an inherited one, and the beans a factory makes of one class can declare
+     * different numbers. Changed under {@link #lock} only.
      */
     private final Map<Key, BulkheadPermits> unnamed = new ConcurrentHashMap<>();
+    private final ReentrantLock lock = new ReentrantLock();
     private final Function<ExecutableMethod<?, ?>, BulkheadPlan> planOf;
 
     /**
@@ -124,9 +125,14 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         List<BeanExecutableMethod<Bulkhead>> left = new ArrayList<>(change.current());
         left.removeAll(change.added());
         left.removeAll(change.removed());
-        unnamed.keySet().removeIf(key -> key.isOf(change.removed()) && !key.isOf(left)
-            // the class of what a factory made is known from the bean only, and can be any the type of the factory has
-            || key.fits(change.removed()) && !key.fits(left));
+        lock.lock();
+        try {
+            unnamed.keySet().removeIf(key -> key.isOf(change.removed()) && !key.isOf(left)
+                // the class of what a factory made is known from the bean only, and can be any the type of the factory has
+                || key.fits(change.removed()) && !key.fits(left));
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
@@ -181,12 +187,65 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
 
     private BulkheadPermits permits(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         if (plan.name().isEmpty()) {
-            return unnamed.computeIfAbsent(
-                new Key(context.getTarget().getClass(), context.getExecutableMethod(), plan.maxConcurrent()),
-                key -> new BulkheadPermits(user(context), plan.maxConcurrent(), user(context))
-            );
+            Key key = new Key(context.getTarget().getClass(), context.getExecutableMethod());
+            BulkheadPermits permits = unnamed.get(key);
+            return permits != null && permits.maxConcurrent() == plan.maxConcurrent() ? permits : declare(key, user(context));
         }
-        return named.join(plan.name(), plan.maxConcurrent(), "@Bulkhead of " + user(context));
+        String user = "@Bulkhead of " + user(context);
+        try {
+            return named.join(plan.name(), plan.maxConcurrent(), user);
+        } catch (IllegalStateException e) {
+            BulkheadPlan now = Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
+            if (now.equals(plan)) {
+                throw e;
+            }
+            // the configuration changed since the call read its number: the methods agree, on another one
+            return named.join(now.name(), now.maxConcurrent(), user);
+        }
+    }
+
+    /**
+     * Gives a method the bulkhead of the number it declares now: the one that an equal method of the same class has,
+     * and a new one otherwise, also where the number is one it had before. The calls that hold a place of the one that
+     * goes leave that one.
+     *
+     * @throws IllegalStateException where the number cannot be read any more
+     */
+    private BulkheadPermits declare(Key key, String user) {
+        lock.lock();
+        try {
+            // read again: a call that read the number before the configuration changed does not bring the old one back
+            int maxConcurrent = maxConcurrent(key);
+            BulkheadPermits permits = unnamed.get(key);
+            if (permits != null && permits.maxConcurrent() == maxConcurrent) {
+                return permits;
+            }
+            // nor does an equal method that was not called since
+            unnamed.entrySet().removeIf(entry -> entry.getKey().equals(key)
+                || entry.getKey().isLike(key) && !isCurrent(entry.getKey(), entry.getValue()));
+            permits = unnamed.entrySet().stream()
+                .filter(entry -> entry.getKey().isLike(key) && entry.getValue().maxConcurrent() == maxConcurrent)
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElseGet(() -> new BulkheadPermits(user, maxConcurrent, user));
+            unnamed.put(key, permits);
+            return permits;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private int maxConcurrent(Key key) {
+        return Objects.requireNonNull(key.method().getCachedValue(BulkheadPlan.class, planOf), "plan").maxConcurrent();
+    }
+
+    private boolean isCurrent(Key key, BulkheadPermits permits) {
+        try {
+            return maxConcurrent(key) == permits.maxConcurrent();
+        } catch (IllegalStateException e) {
+            // a number that cannot be read any more, which each call of the method says
+            return false;
+        }
     }
 
     private static String user(MethodInvocationContext<Object, Object> context) {
@@ -285,20 +344,25 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         // holds its place until it ends
         boolean cancellable = !context.isSuspend();
         CompletableFuture<Boolean> place = place(permits, plan);
-        CompletableFuture<Object> result = new CompletableFuture<>();
+        CancellableResult result = new CancellableResult();
         AtomicReference<@Nullable CompletionStage<?>> returned = new AtomicReference<>();
         // a place that was handed to the call is used by its method or given back, by whichever of the two is first
         AtomicBoolean taken = new AtomicBoolean();
         // a caller that no longer waits for the result, e.g. one whose time limit ended, no longer waits for a place,
         // gives back one its method has not been called with yet, and what it cancels is cancelled for the method too
-        result.whenComplete((value, failure) -> {
+        Runnable withdraw = () -> {
             if (!permits.giveUp(place) && taken.compareAndSet(false, true)) {
                 permits.leave();
             }
-            if (cancellable && result.isCancelled()) {
-                cancel(returned.get());
+        };
+        result.endWith(() -> {
+            withdraw.run();
+            if (cancellable) {
+                CancellableResult.cancel(returned.get());
             }
         });
+        // a caller can also complete the result itself
+        result.whenComplete((value, failure) -> withdraw.run());
         if (place.isDone()) {
             // there was a place, or none and no time to wait for one: the method is called on the thread of the call
             if (place.join()) {
@@ -314,7 +378,9 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         InterceptedMethod detached = detached(context, conversionService);
         place.whenComplete((admitted, error) -> {
             if (!Boolean.TRUE.equals(admitted)) {
-                result.completeExceptionally(full(permits));
+                if (!result.isCancelling()) {
+                    result.completeExceptionally(full(permits));
+                }
                 return;
             }
             try {
@@ -335,7 +401,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      */
     private void call(BulkheadPermits permits,
                       InterceptedMethod interceptedMethod,
-                      CompletableFuture<Object> result,
+                      CancellableResult result,
                       AtomicReference<@Nullable CompletionStage<?>> returned,
                       AtomicBoolean taken,
                       boolean cancellable) {
@@ -343,7 +409,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             // the caller gave the place back while the call was queued
             return;
         }
-        if (result.isDone()) {
+        if (result.isDone() || result.isCancelling()) {
             permits.leave();
             return;
         }
@@ -356,28 +422,21 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             return;
         }
         returned.set(stage);
-        if (cancellable && result.isCancelled()) {
+        if (cancellable && result.isCancelling()) {
             // the caller cancelled while the method was being called
-            cancel(stage);
+            CancellableResult.cancel(stage);
         }
         stage.whenComplete((value, failure) -> {
             permits.leave();
+            if (result.isCancelling()) {
+                return;
+            }
             if (failure == null) {
                 result.complete(value);
             } else {
                 result.completeExceptionally(failure);
             }
         });
-    }
-
-    /**
-     * Cancels what a method returned, where that can be cancelled. A stage that cannot goes on, and holds its
-     * place until it is complete.
-     */
-    private static void cancel(@Nullable CompletionStage<?> stage) {
-        if (stage instanceof CompletableFuture<?> future) {
-            future.cancel(false);
-        }
     }
 
     private Publisher<Object> publisher(BulkheadPermits permits, BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
@@ -442,11 +501,30 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     /**
+     * A method of the beans of a class, which is the very method: an equal one can be declared otherwise.
+     *
      * @param targetType The class of the intercepted bean
      * @param method The method
-     * @param maxConcurrent How many calls of it run at the same time
      */
-    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method, int maxConcurrent) {
+    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method) {
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Key key && key.targetType == targetType && key.method == method;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * targetType.hashCode() + System.identityHashCode(method);
+        }
+
+        /**
+         * @param other Another method
+         * @return Whether it is an equal one of the same class, which shares a bulkhead where it declares the same number
+         */
+        boolean isLike(Key other) {
+            return other.targetType == targetType && other.method.equals(method);
+        }
 
         /**
          * @param methods Methods of beans

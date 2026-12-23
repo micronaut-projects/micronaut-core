@@ -33,6 +33,7 @@ import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -249,6 +250,45 @@ class TimeLimitSpec extends Specification {
         calls.withdrawnCalls.get() == 0
     }
 
+    void "a stage that cannot be cancelled does not keep its caller from being told of the limit"() {
+        given:
+        Calls calls = context.getBean(Calls)
+
+        expect:
+        failure(calls.uncancellable().toCompletableFuture()) instanceof TimeLimitExceededException
+    }
+
+    void "a call that waited is withdrawn before the future its caller cancels says so, #description"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        calls.withdrawnCalls.set(0)
+        calls.holdsWithdrawn.clear()
+        CompletableFuture<String> first = calls.holdsWithdrawn()
+
+        when: "the caller of a call that waits ends the call it waits for, as soon as its own is cancelled"
+        CompletableFuture<String> second = call(calls)
+        CompletableFuture<Boolean> told = second.handle { value, error ->
+            boolean ended = calls.holdsWithdrawn[0].complete("left")
+            // the place is free while the caller is being told
+            Thread.sleep(200)
+            ended
+        }
+
+        then:
+        second.cancel(false)
+        second.cancelled
+        told.get(5, TimeUnit.SECONDS)
+        first.get(5, TimeUnit.SECONDS) == "left"
+
+        and: "the place it freed is not used for the call that was cancelled"
+        calls.withdrawnCalls.get() == 0
+
+        where:
+        description            | call
+        "with a limit"         | { Calls bean -> bean.withdrawnByCaller() }
+        "with a bulkhead only" | { Calls bean -> bean.withdrawnWithoutLimit() }
+    }
+
     @Singleton
     static class Calls {
         final List<CompletableFuture<String>> never = new CopyOnWriteArrayList<>()
@@ -345,6 +385,24 @@ class TimeLimitSpec extends Specification {
         CompletableFuture<String> withdrawn() {
             withdrawnCalls.incrementAndGet()
             CompletableFuture.completedFuture("called")
+        }
+
+        @TimeLimit("30s")
+        @Bulkhead(name = "withdrawn", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> withdrawnByCaller() {
+            withdrawnCalls.incrementAndGet()
+            CompletableFuture.completedFuture("called")
+        }
+
+        @Bulkhead(name = "withdrawn", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> withdrawnWithoutLimit() {
+            withdrawnCalls.incrementAndGet()
+            CompletableFuture.completedFuture("called")
+        }
+
+        @TimeLimit("100ms")
+        CompletionStage<String> uncancellable() {
+            new CompletableFuture<String>().minimalCompletionStage()
         }
 
         @Bulkhead(name = "limited-place", maxConcurrent = "1", maxWait = "10s")

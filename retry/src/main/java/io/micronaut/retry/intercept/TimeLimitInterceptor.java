@@ -139,10 +139,10 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
     private CompletionStage<Object> limited(CompletionStage<?> stage, Plan plan, long left) {
         if (left <= 0) {
             // the method took the whole time to return: its result is late, whether it is there by now or not
-            cancel(stage);
+            CancellableResult.cancel(stage);
             return CompletableFuture.failedFuture(exceeded(plan));
         }
-        CompletableFuture<Object> result = new CompletableFuture<>();
+        CancellableResult result = new CancellableResult();
         // the call ends with its result, at its limit or with its caller, by whichever of the three is first
         AtomicBoolean ended = new AtomicBoolean();
         ScheduledFuture<?> end;
@@ -151,20 +151,20 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
                 if (ended.compareAndSet(false, true)) {
                     // before the caller is told: what the caller does then, e.g. to leave a bulkhead this call waits
                     // for, does not start a call that ran out of time
-                    cancel(stage);
+                    CancellableResult.cancel(stage);
                     result.completeExceptionally(exceeded(plan));
                 }
             }, left, TimeUnit.NANOSECONDS);
         } catch (Throwable e) {
             // a call that cannot be limited fails, and its work is not left behind
-            cancel(stage);
+            CancellableResult.cancel(stage);
             throw e;
         }
-        result.whenComplete((value, failure) -> {
-            if (result.isCancelled() && ended.compareAndSet(false, true)) {
-                end.cancel(false);
-                cancel(stage);
-            }
+        result.endWith(() -> {
+            // also where the limit is ending the call: the stage is cancelled before either tells the caller
+            ended.set(true);
+            end.cancel(false);
+            CancellableResult.cancel(stage);
         });
         stage.whenComplete((value, failure) -> {
             if (ended.compareAndSet(false, true)) {
@@ -177,15 +177,6 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
             }
         });
         return result;
-    }
-
-    /**
-     * Cancels what a method returned, where that can be cancelled.
-     */
-    private static void cancel(CompletionStage<?> stage) {
-        if (stage instanceof CompletableFuture<?> future) {
-            future.cancel(false);
-        }
     }
 
     private static TimeLimitExceededException exceeded(Plan plan) {

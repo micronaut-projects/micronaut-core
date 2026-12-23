@@ -134,7 +134,9 @@ public final class MethodInterceptorChain<T, R> extends InterceptorChain<T, R> i
      * @since 5.4.0
      */
     public MethodInterceptorChain<T, R> fork() {
-        MethodInterceptorChain<T, R> fork = new MethodInterceptorChain<>(interceptors, target, executionHandle, kind, originalParameters.clone());
+        // a proxy of the JDK gives no array for a method without arguments
+        @Nullable Object[] arguments = originalParameters == null ? EMPTY_OBJECT_ARRAY : originalParameters.clone();
+        MethodInterceptorChain<T, R> fork = new MethodInterceptorChain<>(interceptors, target, executionHandle, kind, arguments);
         fork.attributes = getAttributes();
         return fork;
     }

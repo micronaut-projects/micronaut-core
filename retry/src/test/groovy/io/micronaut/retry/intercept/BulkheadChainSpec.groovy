@@ -18,6 +18,7 @@ package io.micronaut.retry.intercept
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import io.micronaut.aop.MethodInvocationContext
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.DefaultBeanContext
 import io.micronaut.context.annotation.Bean
@@ -27,6 +28,7 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.PropertySource
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.inject.ExecutableMethod
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.retry.BulkheadRegistry
 import io.micronaut.retry.annotation.Bulkhead
@@ -45,7 +47,9 @@ import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
@@ -336,6 +340,112 @@ class BulkheadChainSpec extends Specification {
         context.close()
     }
 
+    void "a limit that comes back with the configuration does not bring back the bulkhead it had"() {
+        given:
+        ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 1)
+        Refreshed refreshed = context.getBean(Refreshed)
+        Client first = context.getBean(Client, Qualifiers.byName("first"))
+        Client second = context.getBean(Client, Qualifiers.byName("second"))
+
+        expect: "two beans of a class that declare the same share a bulkhead"
+        !refreshed.unnamed().done
+        failure(refreshed.unnamed()) instanceof BulkheadFullException
+        !first.send().done
+        failure(second.send()) instanceof BulkheadFullException
+
+        when: "the number changes, which one of the beans is called with"
+        limit(context, 2)
+
+        then:
+        !refreshed.unnamed().done
+        !first.send().done
+
+        when: "it changes back while the calls run on"
+        limit(context, 1)
+
+        then:
+        !refreshed.unnamed().done
+        failure(refreshed.unnamed()) instanceof BulkheadFullException
+        !first.send().done
+        failure(second.send()) instanceof BulkheadFullException
+
+        when: "a refresh leaves the number as it is"
+        limit(context, 1)
+
+        then: "the bulkhead stays"
+        failure(refreshed.unnamed()) instanceof BulkheadFullException
+        failure(first.send()) instanceof BulkheadFullException
+        failure(second.send()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
+    void "a call that read the number before the configuration changed takes a place of the bulkhead there is now, of #method"() {
+        given:
+        ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 2)
+        Refreshed refreshed = context.getBean(Refreshed)
+        ExecutableMethod<?, ?> executable = context.getBeanDefinition(Refreshed).getRequiredMethod(method)
+        BulkheadPlan now = BulkheadPlan.of(executable, context.conversionService)
+        MethodInvocationContext<Object, Object> late = Stub(MethodInvocationContext) {
+            getTarget() >> refreshed
+            getExecutableMethod() >> executable
+            getDeclaringType() >> executable.declaringType
+            getMethodName() >> executable.methodName
+            getReturnType() >> executable.returnType
+            getCachedValue(_, _) >>> [new BulkheadPlan(now.name(), 1, now.maxWaitNanos()), now]
+            proceed(_) >> new CompletableFuture<String>()
+        }
+
+        expect:
+        !refreshed."$method"().done
+        !context.getBean(BulkheadInterceptor).intercept(late).done
+        failure(refreshed."$method"()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+
+        where:
+        method << ["unnamed", "one"]
+    }
+
+    private static void limit(ApplicationContext context, int limit) {
+        context.environment.addPropertySource(PropertySource.of("refreshed", ['chain.refreshed': limit], Integer.MAX_VALUE))
+        context.environment.refresh()
+    }
+
+    void "a call that was cancelled while its method ran leaves its place, where what the method returns cannot be cancelled"() {
+        given:
+        ApplicationContext context = start()
+        ChainCalls calls = context.getBean(ChainCalls)
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        when: "a call that waited is cancelled while its method is being called"
+        calls.uncancellable()
+        CompletableFuture<String> second = calls.uncancellable().toCompletableFuture()
+        calls.uncancellable[0].complete("first")
+
+        then:
+        calls.returning.await(5, TimeUnit.SECONDS)
+
+        when:
+        second.cancel(false)
+        calls.returns.countDown()
+
+        then: "it holds its place until the work ends"
+        registry.findSnapshot("chain-uncancellable").get().active() == 1
+
+        when:
+        conditions.eventually { assert calls.uncancellable.size() == 2 }
+        calls.uncancellable[1].complete("second")
+
+        then:
+        conditions.eventually { assert registry.findSnapshot("chain-uncancellable").get().active() == 0 }
+
+        cleanup:
+        context.close()
+    }
+
     void "beans of one class whose bulkheads declare different numbers do not share one"() {
         given:
         ApplicationContext context = start()
@@ -469,6 +579,24 @@ class BulkheadChainSpec extends Specification {
         }
     }
 
+    @Factory
+    @Requires(property = "spec.refreshed")
+    static class RefreshedClientFactory {
+        @Singleton
+        @Named("first")
+        @Bulkhead(maxConcurrent = '${chain.refreshed}')
+        Client first() {
+            new Client()
+        }
+
+        @Singleton
+        @Named("second")
+        @Bulkhead(maxConcurrent = '${chain.refreshed}')
+        Client second() {
+            new Client()
+        }
+    }
+
     static class MadeByFactory extends Made {
     }
 
@@ -533,6 +661,20 @@ class BulkheadChainSpec extends Specification {
         final List<CompletableFuture<String>> limited = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> holdsContext = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> holdsAttempts = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> uncancellable = new CopyOnWriteArrayList<>()
+        final CountDownLatch returning = new CountDownLatch(1)
+        final CountDownLatch returns = new CountDownLatch(1)
+
+        @Bulkhead(name = "chain-uncancellable", maxConcurrent = "1", maxWait = "10s")
+        CompletionStage<String> uncancellable() {
+            if (!uncancellable.empty) {
+                returning.countDown()
+                returns.await(5, TimeUnit.SECONDS)
+            }
+            CompletableFuture<String> work = new CompletableFuture<>()
+            uncancellable.add(work)
+            work.minimalCompletionStage()
+        }
 
         @Bulkhead(name = "chain-queued", maxConcurrent = "1", maxWait = "10s")
         CompletableFuture<String> queued() {
