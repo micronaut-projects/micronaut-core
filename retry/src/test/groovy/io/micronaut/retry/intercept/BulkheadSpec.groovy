@@ -471,19 +471,19 @@ class BulkheadSpec extends Specification {
         BeanExecutableMethod<Bulkhead> two = new BeanExecutableMethod<>(definition, definition.getRequiredMethod("disagreeTwo"))
 
         when: "the first batch has both methods"
-        named.declare(new ExecutableMethodChange<Bulkhead>([one, two], [], [one, two], true))
+        named.onChange(new ExecutableMethodChange<Bulkhead>([one, two], [], [one, two], true))
 
         then: "the bulkhead is the one of the first"
         named.findSnapshot("disagree").get().maxConcurrent() == 1
 
         when: "a reload removes the first"
-        named.declare(new ExecutableMethodChange<Bulkhead>([], [one], [two], false))
+        named.onChange(new ExecutableMethodChange<Bulkhead>([], [one], [two], false))
 
         then: "the bulkhead is the one of the second"
         named.findSnapshot("disagree").get().maxConcurrent() == 2
 
         when: "a reload removes the second"
-        named.declare(new ExecutableMethodChange<Bulkhead>([], [two], [], false))
+        named.onChange(new ExecutableMethodChange<Bulkhead>([], [two], [], false))
 
         then:
         !named.names.contains("disagree")

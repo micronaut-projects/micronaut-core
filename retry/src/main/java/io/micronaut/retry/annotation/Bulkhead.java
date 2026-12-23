@@ -16,6 +16,7 @@
 package io.micronaut.retry.annotation;
 
 import io.micronaut.aop.Around;
+import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Type;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.retry.intercept.BulkheadInterceptor;
@@ -45,7 +46,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * and the method is not called.</p>
  *
  * <p>A caller that cancels the {@link java.util.concurrent.CompletableFuture} it was given cancels the
- * one the method returned, or gives up the place the call waits for.</p>
+ * one the method returned, or gives up the place the call waits for. A function that suspends is not told:
+ * once it runs it holds its place until it ends.</p>
  *
  * <p>The advice runs inside {@link Retryable} and {@link TimeLimit}: each attempt of a retry takes a
  * place of its own, and a time limit counts the wait for a place. A {@link Retryable} without
@@ -59,6 +61,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 @Retention(RUNTIME)
 @Target({ElementType.METHOD, ElementType.TYPE, ElementType.ANNOTATION_TYPE})
 @Around
+@Executable(processOnStartup = true)
 @Type(BulkheadInterceptor.class)
 @Experimental
 public @interface Bulkhead {

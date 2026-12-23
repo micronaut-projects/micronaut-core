@@ -46,6 +46,10 @@ final class KotlinInterceptedMethodImpl implements io.micronaut.aop.kotlin.Kotli
 
     private final MethodInvocationContext<?, ?> context;
     private Continuation<?> continuation;
+    /**
+     * What an interceptor outside this one waits on for the result of this one, or null for the caller itself.
+     */
+    private final @Nullable CompletableFutureContinuation awaiting;
     private final Consumer<Object> replaceContinuation;
     private final Argument<?> returnTypeValue;
     private final boolean isUnitValueType;
@@ -57,6 +61,7 @@ final class KotlinInterceptedMethodImpl implements io.micronaut.aop.kotlin.Kotli
                                         boolean isUnitValueType) {
         this.context = context;
         this.continuation = continuation;
+        this.awaiting = continuation instanceof CompletableFutureContinuation future ? future : null;
         this.returnTypeValue = returnTypeValue;
         this.isUnitValueType = isUnitValueType;
         this.replaceContinuation = replaceContinuation;
@@ -168,6 +173,15 @@ final class KotlinInterceptedMethodImpl implements io.micronaut.aop.kotlin.Kotli
             completionStageResult = stage;
         } else {
             throw new IllegalStateException("Cannot convert " + result + "  to 'java.util.concurrent.CompletionStage'");
+        }
+        if (awaiting != null && result instanceof CompletableFuture<?> future) {
+            // an interceptor that cancels the stage it was given cancels the one this interceptor answered with
+            CompletableFuture<?> awaited = awaiting.getCompletableFuture();
+            awaited.whenComplete((value, failure) -> {
+                if (awaited.isCancelled()) {
+                    future.cancel(false);
+                }
+            });
         }
         if (PropagatedContext.exists()) {
             updateCoroutineContext(

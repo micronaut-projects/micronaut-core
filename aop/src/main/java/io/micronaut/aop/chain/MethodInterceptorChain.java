@@ -125,6 +125,20 @@ public final class MethodInterceptorChain<T, R> extends InterceptorChain<T, R> i
         return new MethodInterceptorChain<>(interceptors, instance, executionHandle, originalParameters).proceed();
     }
 
+    /**
+     * An invocation of the same method with the arguments as they are now, which shares the attributes of this one and
+     * keeps its own place among the interceptors. For an interceptor that proceeds after it returned, or more than once,
+     * where another call of {@link #proceed(Interceptor)} on this invocation would move it.
+     *
+     * @return The invocation, which starts at the interceptor it is told to proceed from
+     * @since 5.4.0
+     */
+    public MethodInterceptorChain<T, R> fork() {
+        MethodInterceptorChain<T, R> fork = new MethodInterceptorChain<>(interceptors, target, executionHandle, kind, originalParameters.clone());
+        fork.attributes = getAttributes();
+        return fork;
+    }
+
     @Override
     public boolean isSuspend() {
         return executionHandle.isSuspend();

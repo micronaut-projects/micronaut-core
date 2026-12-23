@@ -135,29 +135,55 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
     }
 
     private CompletionStage<Object> limited(CompletionStage<?> stage, Plan plan, long left) {
-        CompletableFuture<Object> result = new CompletableFuture<>();
         if (left <= 0) {
             // the method took the whole time to return: its result is late, whether it is there by now or not
-            if (stage instanceof CompletableFuture<?> future) {
-                future.cancel(false);
-            }
-            result.completeExceptionally(exceeded(plan));
-            return result;
+            cancel(stage);
+            return CompletableFuture.failedFuture(exceeded(plan));
         }
-        ScheduledFuture<?> end = scheduler.schedule(() -> {
-            if (result.completeExceptionally(exceeded(plan)) && stage instanceof CompletableFuture<?> future) {
-                future.cancel(false);
+        CompletableFuture<Object> result = new CompletableFuture<>();
+        // the call ends with its result, at its limit or with its caller, by whichever of the three is first
+        AtomicBoolean ended = new AtomicBoolean();
+        ScheduledFuture<?> end;
+        try {
+            end = scheduler.schedule(() -> {
+                if (ended.compareAndSet(false, true)) {
+                    // before the caller is told: what the caller does then, e.g. to leave a bulkhead this call waits
+                    // for, does not start a call that ran out of time
+                    cancel(stage);
+                    result.completeExceptionally(exceeded(plan));
+                }
+            }, left, TimeUnit.NANOSECONDS);
+        } catch (Throwable e) {
+            // a call that cannot be limited fails, and its work is not left behind
+            cancel(stage);
+            throw e;
+        }
+        result.whenComplete((value, failure) -> {
+            if (result.isCancelled() && ended.compareAndSet(false, true)) {
+                end.cancel(false);
+                cancel(stage);
             }
-        }, left, TimeUnit.NANOSECONDS);
+        });
         stage.whenComplete((value, failure) -> {
-            end.cancel(false);
-            if (failure == null) {
-                result.complete(value);
-            } else {
-                result.completeExceptionally(failure);
+            if (ended.compareAndSet(false, true)) {
+                end.cancel(false);
+                if (failure == null) {
+                    result.complete(value);
+                } else {
+                    result.completeExceptionally(failure);
+                }
             }
         });
         return result;
+    }
+
+    /**
+     * Cancels what a method returned, where that can be cancelled.
+     */
+    private static void cancel(CompletionStage<?> stage) {
+        if (stage instanceof CompletableFuture<?> future) {
+            future.cancel(false);
+        }
     }
 
     private static TimeLimitExceededException exceeded(Plan plan) {

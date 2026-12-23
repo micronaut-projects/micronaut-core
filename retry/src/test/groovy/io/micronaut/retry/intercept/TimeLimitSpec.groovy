@@ -16,6 +16,7 @@
 package io.micronaut.retry.intercept
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.retry.BulkheadRegistry
 import io.micronaut.retry.annotation.Bulkhead
 import io.micronaut.retry.annotation.Fallback
 import io.micronaut.retry.annotation.Recoverable
@@ -197,12 +198,66 @@ class TimeLimitSpec extends Specification {
         failure(second) instanceof TimeLimitExceededException
     }
 
+    void "a caller that cancels ends the call and its limit, also while the call waits for a place"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        when: "a call is running and another waits for its place"
+        CompletableFuture<String> first = calls.cancelled()
+        CompletableFuture<String> second = calls.cancelled()
+
+        then:
+        calls.cancelledCalls.size() == 1
+        registry.findSnapshot("cancelled").get().waiting() == 1
+
+        when:
+        second.cancel(false)
+
+        then: "the second no longer waits"
+        registry.findSnapshot("cancelled").get().waiting() == 0
+
+        when:
+        first.cancel(false)
+
+        then: "the future of the first is cancelled, and its place is free"
+        calls.cancelledCalls[0].cancelled
+        registry.findSnapshot("cancelled").get().active() == 0
+        calls.cancelledCalls.size() == 1
+    }
+
+    void "a call that ran out of time is withdrawn before the caller is told"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        CompletableFuture<String> first = calls.holdsWithdrawn()
+
+        when: "the caller of a call that waits ends the call it waits for, once it is told of the limit"
+        CompletableFuture<String> second = calls.withdrawn()
+        CompletableFuture<Boolean> told = second.handle { value, error ->
+            boolean ended = calls.holdsWithdrawn[0].complete("left")
+            // the place is free while the caller is being told
+            Thread.sleep(200)
+            ended
+        }
+
+        then:
+        told.get(5, TimeUnit.SECONDS)
+        failure(second) instanceof TimeLimitExceededException
+        first.get(5, TimeUnit.SECONDS) == "left"
+
+        and: "the place it freed is not used for the call that ran out of time"
+        calls.withdrawnCalls.get() == 0
+    }
+
     @Singleton
     static class Calls {
         final List<CompletableFuture<String>> never = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> limitedPlace = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> holdsPlace = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> limitedInBulkhead = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> cancelledCalls = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> holdsWithdrawn = new CopyOnWriteArrayList<>()
+        final AtomicInteger withdrawnCalls = new AtomicInteger()
         final AtomicBoolean cancelled = new AtomicBoolean()
         final AtomicInteger attempts = new AtomicInteger()
 
@@ -256,7 +311,7 @@ class TimeLimitSpec extends Specification {
         }
 
         @Retryable(attempts = "3", delay = "10ms")
-        @TimeLimit("100ms")
+        @TimeLimit("300ms")
         CompletableFuture<String> retried() {
             int attempt = attempts.incrementAndGet()
             attempt < 3 ? new CompletableFuture<String>() : CompletableFuture.completedFuture("attempt " + attempt)
@@ -268,6 +323,28 @@ class TimeLimitSpec extends Specification {
             CompletableFuture<String> work = new CompletableFuture<>()
             limitedInBulkhead.add(work)
             work
+        }
+
+        @TimeLimit("30s")
+        @Bulkhead(name = "cancelled", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> cancelled() {
+            CompletableFuture<String> work = new CompletableFuture<>()
+            cancelledCalls.add(work)
+            work
+        }
+
+        @Bulkhead(name = "withdrawn", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> holdsWithdrawn() {
+            CompletableFuture<String> work = new CompletableFuture<>()
+            holdsWithdrawn.add(work)
+            work
+        }
+
+        @TimeLimit("150ms")
+        @Bulkhead(name = "withdrawn", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> withdrawn() {
+            withdrawnCalls.incrementAndGet()
+            CompletableFuture.completedFuture("called")
         }
 
         @Bulkhead(name = "limited-place", maxConcurrent = "1", maxWait = "10s")
