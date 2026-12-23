@@ -24,6 +24,7 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.HttpClientConfiguration;
@@ -112,6 +113,11 @@ public final class HttpRequestFactory {
                 // send, so the empty bytes are released now
                 raw.close();
                 return HttpRequest.BodyPublishers.noBody();
+            }
+            if (raw.byteBody() instanceof AvailableByteBody available) {
+                // copied and released before the request is sent, so that the JDK client sending
+                // the body and the end of the exchange do not compete for the buffer
+                return HttpRequest.BodyPublishers.ofByteArray(available.toByteArray());
             }
             // the bytes are only claimed when the JDK client sends the body: if it never does,
             // e.g. when the connection is refused, the exchange releases them
