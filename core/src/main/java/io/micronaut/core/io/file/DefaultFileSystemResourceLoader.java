@@ -69,10 +69,8 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     public DefaultFileSystemResourceLoader(Path path) {
         // a directory that does not exist yet is looked up again, it may be created later
         this.baseDir = SupplierUtil.memoizedNonEmpty(() -> {
-            Path baseDirPath;
             try {
-                baseDirPath = path.normalize().toRealPath();
-                return new BaseDir(baseDirPath);
+                return new BaseDir(path.normalize().toRealPath());
             } catch (IOException e) {
                 return null;
             }
@@ -152,23 +150,17 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     }
 
     private static final class BaseDir {
-        final boolean exists;
         final @Nullable Path dir;
 
         BaseDir() {
-            exists = true;
             dir = null;
         }
 
-        BaseDir(Path path) {
-            Path baseDirPath;
-            try {
-                baseDirPath = path.normalize().toRealPath();
-            } catch (IOException e) {
-                baseDirPath = null;
-            }
-            this.exists = baseDirPath != null;
-            this.dir = baseDirPath;
+        /**
+         * @param realPath The real path of the directory
+         */
+        BaseDir(Path realPath) {
+            this.dir = realPath;
         }
 
         Path resolve(String path) {
@@ -189,7 +181,7 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
                     return false;
                 }
             }
-            return exists;
+            return true;
         }
     }
 }
