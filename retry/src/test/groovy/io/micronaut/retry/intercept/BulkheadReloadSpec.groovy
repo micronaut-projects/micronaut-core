@@ -24,8 +24,10 @@ import io.micronaut.context.watch.BeanExecutableMethod
 import io.micronaut.context.watch.ExecutableMethodChange
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.inject.ExecutableMethod
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.retry.annotation.Bulkhead
+import io.micronaut.retry.exception.BulkheadFullException
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
@@ -97,8 +99,7 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
 
     void "the edited method of a factory takes the place of the one that a call told of"() {
         given: "three generations of one bean, whose methods are equal"
-        ApplicationContext context = ApplicationContext.run('spec.name': 'BulkheadReloadSpec')
-        List<BeanExecutableMethod<Bulkhead>> made = ["one", "two", "three"].collect { madeBy(context, it) }
+        List<BeanExecutableMethod<Bulkhead>> made = (1..3).collect { factoryOf([edited: "name = \"made\", maxConcurrent = \"$it\""], Made.canonicalName)[0] }
 
         expect:
         !send(made[0]).done
@@ -110,22 +111,23 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
         named.findSnapshot("made").get().maxConcurrent() == 2
         !send(made[1]).done
 
-        when: "a bean from before is called, and the method is edited again"
-        failure(send(made[0])) instanceof IllegalStateException
+        and: "a bean from before is given the place that is left"
+        !send(made[0]).done
+        failure(send(made[0])).message.contains("[made]")
+
+        when: "the method is edited again"
         named.onChange(new ExecutableMethodChange<Bulkhead>([made[2]], [made[1]], [made[2]], false))
 
         then:
         named.findSnapshot("made").get().maxConcurrent() == 3
         !send(made[2]).done
-
-        cleanup:
-        context.close()
+        !send(made[0]).done
     }
 
     void "a bean from before a reload goes by the one of the methods of a factory that is declared as its own is"() {
         given: "the beans of a factory whose class a reload replaced"
-        List<BeanExecutableMethod<Bulkhead>> before = generations()
-        List<BeanExecutableMethod<Bulkhead>> after = generations()
+        List<BeanExecutableMethod<Bulkhead>> before = factoryOf(narrow: 'maxConcurrent = "1"', wide: 'maxConcurrent = "2"')
+        List<BeanExecutableMethod<Bulkhead>> after = factoryOf(narrow: 'maxConcurrent = "1"', wide: 'maxConcurrent = "2"')
         named.onChange(new ExecutableMethodChange<Bulkhead>(before, [], before, true))
         named.onChange(new ExecutableMethodChange<Bulkhead>(after, before, after, false))
 
@@ -134,6 +136,77 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
 
         where:
         i << [0, 1]
+    }
+
+    void "a bean from before a reload goes by the method of the factory that made it where the methods swap what they declare, #description"() {
+        given:
+        List<BeanExecutableMethod<Bulkhead>> before = factoryOf(narrow: 'maxConcurrent = "1"', wide: 'maxConcurrent = "2"', type)
+        List<BeanExecutableMethod<Bulkhead>> after = factoryOf(narrow: 'maxConcurrent = "2"', wide: 'maxConcurrent = "1"', type)
+        named.onChange(new ExecutableMethodChange<Bulkhead>(before, [], before, true))
+        named.onChange(new ExecutableMethodChange<Bulkhead>(after, before, after, false))
+
+        expect:
+        !send(before[0]).done
+        !send(before[0]).done
+        failure(send(before[0])) instanceof BulkheadFullException
+
+        and:
+        !send(before[1]).done
+        failure(send(before[1])) instanceof BulkheadFullException
+        named.@declared.size() == 2
+
+        where:
+        description                              | type
+        "of a class that was replaced too"       | null
+        "of a class that is the same as before"  | Made.canonicalName
+    }
+
+    void "a method that a call told of stays when a bean of its class comes and goes"() {
+        given:
+        ApplicationContext context = ApplicationContext.run('spec.name': 'BulkheadReloadSpec')
+        List<BeanExecutableMethod<Bulkhead>> made = ["one", "patient"].collect { madeBy(context, it) }
+
+        expect:
+        !send(made[1]).done
+
+        when: "another bean with a method of the same name is added"
+        named.onChange(new ExecutableMethodChange<Bulkhead>([made[0]], [], [made[0]], false))
+
+        then:
+        named.findSnapshot("made").get().active() == 1
+
+        when:
+        named.onChange(new ExecutableMethodChange<Bulkhead>([], [made[0]], [], false))
+
+        then:
+        named.findSnapshot("made").get().active() == 1
+
+        cleanup:
+        context.close()
+    }
+
+    void "a method that keeps no values and has another name each time does not hold up the start or a call"() {
+        given:
+        BeanExecutableMethod<Bulkhead> method = generation('name = "drawn", maxConcurrent = "1"')
+        ExecutableMethod<Object, Object> drawn = Stub(ExecutableMethod) {
+            getMethodName() >> method.method().methodName
+            getDeclaringType() >> method.method().declaringType
+            getArgumentTypes() >> method.method().argumentTypes
+            getReturnType() >> method.method().returnType
+            getAnnotationNamesByStereotype(_) >> []
+            getAnnotation(_) >> { Object type -> method.method().getAnnotation(Bulkhead) }
+            getCachedUnevaluatedValue(_, _) >> { new BulkheadPlan("drawn-" + UUID.randomUUID(), 1, 0) }
+        }
+
+        when:
+        CompletableFuture<String> call = CompletableFuture.supplyAsync {
+            named.onChange(new ExecutableMethodChange<Bulkhead>([new BeanExecutableMethod<>(method.definition(), drawn)], [], [], true))
+            send(new BeanExecutableMethod<>(method.definition(), drawn))
+        }.get(10, TimeUnit.SECONDS)
+
+        then:
+        !call.done
+        CompletableFuture.supplyAsync { named.names }.get(10, TimeUnit.SECONDS).size() == 1
     }
 
     void "a method that a call told of stays when another one of its name goes"() {
@@ -156,9 +229,11 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
     }
 
     /**
-     * What a factory makes, two of one class whose methods are declared otherwise.
+     * What the methods of a factory make, each of which has its name and what its bulkhead declares: of a class that is
+     * replaced with the factory, or of another that stays.
      */
-    private List<BeanExecutableMethod<Bulkhead>> generations() {
+    private List<BeanExecutableMethod<Bulkhead>> factoryOf(Map<String, String> methods, String type = null) {
+        String made = type ?: "Client"
         ApplicationContext context = buildContext("""
 package test;
 
@@ -176,25 +251,20 @@ class Client {
 
 @Factory
 class Clients {
+${methods.collect { name, members -> """
     @Singleton
-    @Named("narrow")
-    @Bulkhead(maxConcurrent = "1")
-    Client narrow() {
-        return new Client();
+    @Named("$name")
+    @Bulkhead($members)
+    $made $name() {
+        return new $made();
     }
-
-    @Singleton
-    @Named("wide")
-    @Bulkhead(maxConcurrent = "2")
-    Client wide() {
-        return new Client();
-    }
+""" }.join("")}
 }
 """)
         contexts << context
-        Class<?> type = context.classLoader.loadClass("test.Client")
-        ["narrow", "wide"].collect { name ->
-            BeanDefinition<?> definition = context.getBeanDefinition(type, Qualifiers.byName(name))
+        Class<?> madeType = type ? Made : context.classLoader.loadClass("test.Client")
+        methods.keySet().collect { name ->
+            BeanDefinition<?> definition = context.getBeanDefinition(madeType, Qualifiers.byName(name))
             new BeanExecutableMethod<>(definition, definition.executableMethods.find { it.methodName == "work" })
         }
     }
@@ -270,20 +340,6 @@ class Argument {
         @Named("patient")
         @Bulkhead(name = "made", maxConcurrent = "1", maxWait = "30s")
         Made patient() {
-            new Made()
-        }
-
-        @Singleton
-        @Named("two")
-        @Bulkhead(name = "made", maxConcurrent = "2")
-        Made two() {
-            new Made()
-        }
-
-        @Singleton
-        @Named("three")
-        @Bulkhead(name = "made", maxConcurrent = "3")
-        Made three() {
             new Made()
         }
     }
