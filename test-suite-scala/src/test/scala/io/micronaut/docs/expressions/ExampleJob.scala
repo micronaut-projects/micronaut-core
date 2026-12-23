@@ -25,8 +25,8 @@ import jakarta.inject.Singleton
 // tag::clazz[]
 @Singleton
 class ExampleJob:
-  private var jobRan = false
-  private var paused = true
+  @volatile private var jobRan = false
+  @volatile private var paused = true
 
   @Scheduled(
     fixedRate = "1s",

@@ -16,6 +16,8 @@
 package io.micronaut.docs.annotation
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.validation.ConstraintViolationException
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -49,7 +51,18 @@ class PetControllerSpec:
       // end::post[]
     }
 
-  @Disabled("Micronaut Scala 1.0.0-M3 drops the validation advice of a @Client trait that inherits @Validated (micronaut-scala#61)")
+  @Test
+  def testTheServerRejectsAnInvalidPet(): Unit =
+    withClient { client =>
+      val e = assertThrows(
+        classOf[HttpClientResponseException],
+        () => Mono.from(client.save("Fred", -1)).block()
+      )
+      assertEquals(HttpStatus.BAD_REQUEST, e.getStatus)
+    }
+
+  // replaces the test above once the client validates its arguments before it sends the request
+  @Disabled("Micronaut Scala 1.0.0-M3 does not validate the arguments of methods a @Client trait inherits (micronaut-scala#61)")
   @Test
   def testPostPetValidation(): Unit =
     withClient { client =>

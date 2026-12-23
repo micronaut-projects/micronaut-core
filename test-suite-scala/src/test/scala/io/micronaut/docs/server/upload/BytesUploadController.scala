@@ -15,26 +15,31 @@
  */
 package io.micronaut.docs.server.upload
 
-// tag::class[]
 import io.micronaut.context.annotation.Requires
+// tag::class[]
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
+import io.micronaut.scheduling.TaskExecutors
+import io.micronaut.scheduling.annotation.ExecuteOn
 
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Paths
 
+// end::class[]
 @Requires(property = "spec.name", value = "UploadControllerSpec")
+// tag::class[]
 @Controller("/upload")
 class BytesUploadController:
 
   @Post(value = "/bytes", consumes = Array(MediaType.MULTIPART_FORM_DATA), produces = Array(MediaType.TEXT_PLAIN)) // <1>
+  @ExecuteOn(TaskExecutors.BLOCKING)
   def uploadBytes(file: Array[Byte], fileName: String): HttpResponse[String] = // <2>
     try
-      val tempFile = File.createTempFile(fileName, "temp")
+      val tempFile = File.createTempFile("upload", "temp")
       val path = Paths.get(tempFile.getAbsolutePath)
       Files.write(path, file) // <3>
       HttpResponse.ok("Uploaded")

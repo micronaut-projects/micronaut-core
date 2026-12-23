@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.server.upload
 
-// tag::class[]
 import io.micronaut.context.annotation.Requires
+// tag::class[]
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
@@ -30,7 +30,9 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Paths
 
+// end::class[]
 @Requires(property = "spec.name", value = "UploadControllerSpec")
+// tag::class[]
 @Controller("/upload")
 class CompletedUploadController:
 
@@ -38,7 +40,7 @@ class CompletedUploadController:
   @ExecuteOn(TaskExecutors.BLOCKING)
   def uploadCompleted(file: CompletedFileUpload): HttpResponse[String] = // <2>
     try
-      val tempFile = File.createTempFile(file.getFilename, "temp") // <3>
+      val tempFile = File.createTempFile("upload", "temp") // <3>
       val path = Paths.get(tempFile.getAbsolutePath)
       Files.write(path, file.getBytes) // <3>
       HttpResponse.ok("Uploaded")

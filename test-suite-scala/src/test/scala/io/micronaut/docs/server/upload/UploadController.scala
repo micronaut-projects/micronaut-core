@@ -15,8 +15,8 @@
  */
 package io.micronaut.docs.server.upload
 
-// tag::class[]
 import io.micronaut.context.annotation.Requires
+// tag::class[]
 import io.micronaut.core.async.annotation.SingleResult
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
@@ -32,7 +32,9 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 
+// end::class[]
 @Requires(property = "spec.name", value = "UploadControllerSpec")
+// tag::class[]
 @Controller("/upload")
 class UploadController:
 // end::class[]
@@ -43,7 +45,7 @@ class UploadController:
   def upload(file: StreamingFileUpload): Publisher[HttpResponse[String]] = // <2>
 
     val tempFile =
-      try File.createTempFile(file.getFilename, "temp")
+      try File.createTempFile("upload", "temp")
       catch
         case e: IOException => return Mono.error(e)
 
