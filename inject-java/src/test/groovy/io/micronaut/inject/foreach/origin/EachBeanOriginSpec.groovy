@@ -87,8 +87,14 @@ class EachBeanOriginSpec extends Specification {
 
         expect:
         context.getBeanDefinitions(DbOperations).every { BeanDefinition<DbOperations> definition ->
-            List<String> active = context.getActiveBeanRegistrations(definition.declaredQualifier)*.bean.findAll { it instanceof Db }*.name()
-            active == [context.getBean(definition).name()]
+            def qualifier = definition.declaredQualifier
+            [
+                    qualifier,
+                    Qualifiers.byQualifiers(qualifier, PrimaryQualifier.instance()),
+                    Qualifiers.byQualifiers(PrimaryQualifier.instance(), Qualifiers.byQualifiers(qualifier, PrimaryQualifier.instance()))
+            ].every {
+                context.getActiveBeanRegistrations(it)*.bean.findAll { it instanceof Db }*.name() == [context.getBean(definition).name()]
+            }
         }
 
         cleanup:
