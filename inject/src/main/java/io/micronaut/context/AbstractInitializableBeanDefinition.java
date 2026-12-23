@@ -3099,7 +3099,6 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         return null;
     }
 
-
     @SuppressWarnings("unchecked")
     private <I> Object coerceCollectionToCorrectType(Class<?> collectionType, Collection<I> beansOfType, BeanResolutionContext resolutionContext, Argument<?> argument) {
         if (argument.isArray() || collectionType.isInstance(beansOfType)) {
