@@ -475,8 +475,10 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
         for (Argument<?> argument : arguments) {
             // A variable that has its own argument stays unset when that argument is null or empty
             if (binderRegistry.findArgumentBinder(argument).isEmpty()) {
-                // see buildDefaultBinder
-                unboundVariables.remove(argument.getAnnotationMetadata().stringValue(Bindable.class).orElse(argument.getName()));
+                // same rule as in buildDefaultBinder
+                if (uriVariables.contains(argument.getName())) {
+                    unboundVariables.remove(argument.getAnnotationMetadata().stringValue(Bindable.class).orElse(argument.getName()));
+                }
             } else {
                 removeDeclaredVariables(argument, unboundVariables, new HashSet<>());
             }

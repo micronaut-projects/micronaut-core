@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.Nullable
+import io.micronaut.core.bind.annotation.Bindable
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
@@ -153,6 +154,12 @@ class BodyUriVariableSpec extends Specification {
         then:
         result.query == 'locale=fr'
         result.language == 'de-DE'
+
+        when:
+        result = client.alias('hint', [locale: 'fr'])
+
+        then:
+        result.query == 'locale=fr'
     }
 
     @Introspected
@@ -198,6 +205,9 @@ class BodyUriVariableSpec extends Specification {
 
         @Post('/things{?verbose}')
         Echo requestBean(@RequestBean Options options, @Body Map<String, Object> body)
+
+        @Post('/things{?locale}')
+        Echo alias(@Bindable('locale') String hint, @Body Map<String, Object> body)
 
         @Post('/things{?locale}')
         Echo locale(Locale locale, @Body Map<String, Object> body)
