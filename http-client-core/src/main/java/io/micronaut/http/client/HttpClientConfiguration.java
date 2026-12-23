@@ -245,6 +245,8 @@ public abstract class HttpClientConfiguration {
     @Nullable
     private SslConfiguration proxySslConfiguration;
 
+    private HttpProxyMode proxyMode = HttpProxyMode.TUNNEL;
+
     private Charset defaultCharset = StandardCharsets.UTF_8;
 
     private boolean followRedirects = DEFAULT_FOLLOW_REDIRECTS;
@@ -357,6 +359,7 @@ public abstract class HttpClientConfiguration {
             this.proxyType = copy.proxyType;
             this.proxyUsername = copy.proxyUsername;
             this.proxySslConfiguration = copy.proxySslConfiguration;
+            this.proxyMode = copy.proxyMode;
             this.requestTimeout = copy.requestTimeout;
             this.readIdleTimeout = copy.readIdleTimeout;
             this.connectionPoolIdleTimeout = copy.connectionPoolIdleTimeout;
@@ -1162,6 +1165,27 @@ public abstract class HttpClientConfiguration {
      */
     public void setProxySslConfiguration(@Nullable SslConfiguration proxySslConfiguration) {
         this.proxySslConfiguration = proxySslConfiguration;
+    }
+
+    /**
+     * How the client sends requests through an HTTP proxy, see {@link HttpProxyMode}. Default:
+     * {@link HttpProxyMode#TUNNEL}. [available in the Netty HTTP client].
+     *
+     * @return The proxy mode
+     * @since 5.3.4
+     */
+    public HttpProxyMode getProxyMode() {
+        return proxyMode;
+    }
+
+    /**
+     * Sets how the client sends requests through an HTTP proxy. See {@link #getProxyMode()}.
+     *
+     * @param proxyMode The proxy mode
+     * @since 5.3.4
+     */
+    public void setProxyMode(HttpProxyMode proxyMode) {
+        this.proxyMode = Objects.requireNonNull(proxyMode, "proxyMode");
     }
 
     /**
