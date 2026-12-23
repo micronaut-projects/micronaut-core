@@ -362,6 +362,7 @@ final class SingletonScope {
      * @param qualifier The qualifier
      * @return Active singleton registrations by qualifier
      */
+    @SuppressWarnings("unchecked")
     Collection<BeanRegistration<?>> getBeanRegistrations(Qualifier<?> qualifier) {
         List<BeanRegistration<?>> beanRegistrations = new ArrayList<>();
         for (BeanRegistration<?> beanRegistration : singletonByBeanDefinition.values()) {
