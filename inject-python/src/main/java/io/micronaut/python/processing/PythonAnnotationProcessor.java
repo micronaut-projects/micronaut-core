@@ -131,6 +131,15 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
      * @since 5.3.0
      */
     public static final String BYTECODE_OPTION = "micronaut.python.bytecode";
+    /**
+     * The compiler option naming the directories pytest is installed in (path separated), set when processing test
+     * sources: the asserts of {@code test_*.py}, {@code *_test.py} and {@code conftest.py} are then rewritten as pytest
+     * rewrites them, in their runtime bytecode, which keeps the runtime transformations. Pytest runs with
+     * {@code --assert=plain}. Unset, or when pytest does not import from the directories, asserts are left alone, as
+     * are those of modules matched only by a custom {@code python_files} setting.
+     * @since 5.3.0
+     */
+    public static final String PYTEST_PATH_OPTION = PytestAssertionRewriting.OPTION;
     public static final String APPLICATION_LAUNCHER_PATH = APPLICATION_SRC_PATH + "__main__.py";
     /**
      * The prefix of the modules through which a compilation contributes members to a package (or, at
@@ -368,6 +377,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         Set<String> options = new HashSet<>(super.getSupportedOptions());
         options.add(SOURCE_ROOT_OPTION);
         options.add(BYTECODE_OPTION);
+        options.add(PYTEST_PATH_OPTION);
         options.add(TypeCheckMode.OPTION);
         options.add(TypeCheckMode.ANNOTATIONS_OPTION);
         options.add(StaticCompilationMode.OPTION);
@@ -582,6 +592,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                     : processingSession.parser(classLoader, incrementalSources != null);
             }
         }
+        parser.pytestRoots(PytestAssertionRewriting.roots(processingEnv.getOptions().get(PYTEST_PATH_OPTION)));
     }
 
     private void processAnnotation(TypeElement element, PythonApplicationValues values) {
@@ -598,10 +609,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         pendingBytecode.clear();
         markedPackages.clear();
         try {
-            ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(
-                element.getQualifiedName().toString(),
-                javaVisitorContext.getElementAnnotationMetadataFactory()
-            );
+            ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(element.getQualifiedName().toString(),
+                javaVisitorContext.getElementAnnotationMetadataFactory());
             PythonEnvironment environment = null;
             // Transform the code for processing (to detect Micronaut annotations)
             List<PythonAstParser.TransformResult> transformedList;
@@ -661,44 +670,38 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                         Map<PathEntry, List<String>> allModules = new LinkedHashMap<>();
                         for (PythonAstParser.TransformResult transformResult : transformedList) {
                             Source source = transformResult.originalSource();
-                            // a source outside every source directory was already rejected by the parser
-                            for (String configuredSrcDir : srcDirs) {
-                                String srcDir = normalizeResourcePath(configuredSrcDir);
-                                String path = normalizeResourcePath(source.getPath());
-                                int i = path.indexOf(srcDir);
-                                if (i == -1) {
-                                    continue;
-                                }
-                                if (i > 0) {
-                                    path = path.substring(i + srcDir.length() + 1);
-                                }
-
-                                if (!srcDir.isEmpty() && path.startsWith(srcDir)) {
-                                    path = path.substring(srcDir.length() + 1);
-                                }
-                                String targetSource = APPLICATION_SRC_PATH + path;
-                                List<String> classNames = importedClassNames(transformResult, environment);
-                                if (processSharedOutputs && !classNames.isEmpty()) {
-                                    // has classes
-                                    int parentIndex = path.lastIndexOf('/');
-                                    if (parentIndex > -1) {
-                                        String parentPath = path.substring(0, parentIndex + 1);
-                                        allModules.computeIfAbsent(new PathEntry(parentPath, path.substring(parentIndex)), k -> new ArrayList<>())
-                                            .addAll(classNames);
-                                    } else {
-                                        allModules.computeIfAbsent(new PathEntry("", path), k -> new ArrayList<>())
-                                            .addAll(classNames);
-                                    }
-                                }
-                                if (isAffectedSource(source)) {
-                                    writeApplicationPythonToVfs(
-                                        filesList,
-                                        targetSource,
-                                        source.getCharacters().toString(),
-                                        transformResult,
-                                        originatingElement
-                                    );
-                                }
+                            // a source outside every source directory was already rejected by the parser; one
+                            // inside two (a root nested in another) is copied once, for the innermost
+                            String owningSrcDir = PythonAstParser.sourceDirOf(Arrays.asList(srcDirs), source.getPath());
+                            String srcDir = owningSrcDir == null ? null : normalizeResourcePath(owningSrcDir);
+                            String path = normalizeResourcePath(source.getPath());
+                            int i = srcDir == null ? -1 : path.indexOf(srcDir);
+                            if (i == -1) {
+                                continue;
+                            }
+                            if (i > 0) {
+                                path = path.substring(i + srcDir.length() + 1);
+                            }
+                            if (!srcDir.isEmpty() && path.startsWith(srcDir)) {
+                                path = path.substring(srcDir.length() + 1);
+                            }
+                            String targetSource = APPLICATION_SRC_PATH + path;
+                            List<String> classNames = importedClassNames(transformResult, environment);
+                            if (processSharedOutputs && !classNames.isEmpty()) {
+                                int parentIndex = path.lastIndexOf('/');
+                                PathEntry module = parentIndex > -1
+                                    ? new PathEntry(path.substring(0, parentIndex + 1), path.substring(parentIndex))
+                                    : new PathEntry("", path);
+                                allModules.computeIfAbsent(module, k -> new ArrayList<>()).addAll(classNames);
+                            }
+                            if (isAffectedSource(source)) {
+                                writeApplicationPythonToVfs(
+                                    filesList,
+                                    targetSource,
+                                    source.getCharacters().toString(),
+                                    transformResult,
+                                    originatingElement
+                                );
                             }
                         }
 
@@ -788,29 +791,21 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             ClassLoader effectiveClassLoader = this.classLoader != null
                 ? this.classLoader : PythonAnnotationProcessor.class.getClassLoader();
             Predicate<ClassElement> affectedElements = affectedElements(transformedList, srcDirs);
+            var preloadedVisitors = processAggregatingVisitors
+                ? PythonTypeElementVisitorProcessor.loadVisitors(effectiveClassLoader) : null;
             if (processAggregatingVisitors) {
                 try (var _ = CompilationProfiler.span(profiler, "python.visitors.aggregating")) {
                     PythonTypeElementVisitorProcessor aggregatingVisitors =
-                        new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.AGGREGATING);
+                        new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.AGGREGATING, preloadedVisitors);
                     aggregatingVisitors.init(processingEnvironment);
-                    aggregatingVisitors.process(
-                        processingEnvironment,
-                        element1 -> true,
-                        incrementalSources == null,
-                        false
-                    );
+                    aggregatingVisitors.process(processingEnvironment, element1 -> true, incrementalSources == null, false);
                 }
             }
             try (var _ = CompilationProfiler.span(profiler, "python.visitors.isolating")) {
                 PythonTypeElementVisitorProcessor isolatingVisitors =
-                    new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.ISOLATING);
+                    new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.ISOLATING, preloadedVisitors);
                 isolatingVisitors.init(processingEnvironment);
-                isolatingVisitors.process(
-                    processingEnvironment,
-                    affectedElements,
-                    incrementalSources != null,
-                    true
-                );
+                isolatingVisitors.process(processingEnvironment, affectedElements, incrementalSources != null, true);
             }
 
             // Process bean definitions for Python classes
@@ -891,11 +886,9 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 continue;
             }
             String packageName = PYTHON_LANGUAGE;
-            for (String srcDir : srcDirs) {
-                if (source.getPath() != null && PythonAstParser.isWithinSourceDir(srcDir, source.getPath())) {
-                    packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
-                    break;
-                }
+            String srcDir = source.getPath() == null ? null : PythonAstParser.sourceDirOf(Arrays.asList(srcDirs), source.getPath());
+            if (srcDir != null) {
+                packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
             }
             for (String className : transformed.allClassNames()) {
                 names.add(packageName + '.' + className);
@@ -927,10 +920,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 staticCompilationConfiguration()
             );
             PythonEnvironment environment = model.environment();
-            Map<String, ClassDef> retained = PythonClassExclusions.retain(
-                environment.classes(),
-                processingEnv.getOptions().get(PythonClassExclusions.OPTION)
-            );
+            Map<String, ClassDef> retained = PythonClassExclusions.retain(environment.classes(), processingEnv.getOptions().get(PythonClassExclusions.OPTION));
             Set<String> excludedTypes = new HashSet<>(environment.classes().keySet());
             excludedTypes.removeAll(retained.keySet());
             generatedTypeSources.putAll(generatedTypeSources(transformedList, model.typeSources(), excludedTypes));
@@ -1112,11 +1102,12 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         for (PythonAstParser.TransformResult transformed : transformedList) {
             Source source = transformed.originalSource();
             String packageName = "";
-            for (String srcDir : values.src()) {
-                if (source.getPath() == null || PythonAstParser.isWithinSourceDir(srcDir, source.getPath())) {
-                    packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
-                    break;
-                }
+            List<String> sourceDirs = Arrays.asList(values.src());
+            String srcDir = source.getPath() == null
+                ? sourceDirs.stream().findFirst().orElse(null)
+                : PythonAstParser.sourceDirOf(sourceDirs, source.getPath());
+            if (srcDir != null) {
+                packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
             }
             PythonSource pythonSource = new PythonSource(source.getName(), packageName, parser.extractCalls(source));
             for (PythonSourceVisitor visitor : pythonSourceVisitors) {
@@ -1157,7 +1148,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                 public @NotNull FileVisitResult preVisitDirectory(@NotNull Path dir,
                                                                                   @NotNull BasicFileAttributes attrs)
                                     throws IOException {
-                                    if (Files.isHidden(dir) || dir.toFile().getName().startsWith(".")) {
+                                    if (Files.isHidden(dir) || dir.toFile().getName().startsWith(".") || PythonAstParser.isNestedSourceDir(srcDirs, directory, dir)) {
                                         return FileVisitResult.SKIP_SUBTREE;
                                     }
                                     return super.preVisitDirectory(dir, attrs);
@@ -1205,11 +1196,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             } else {
                 throw new ProcessingException(originatingElement, "Source directories are not set.");
             }
-            return parser.transform(
-                javaVisitorContext,
-                Arrays.asList(srcDirs),
-                selectTransformSources(sources).toArray(new Source[0])
-            );
+            return parser.transform(javaVisitorContext, Arrays.asList(srcDirs), selectTransformSources(sources).toArray(new Source[0]));
         }
     }
 
@@ -1371,10 +1358,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 continue;
             }
             try (var _ = CompilationProfiler.span(profiler, "python.bytecode")) {
-                PythonBytecodeCompiler.Result result = parser.compileRuntimeBytecode(
-                    pending.transformResult(),
-                    runtimeFilename(pending.filePath())
-                );
+                PythonBytecodeCompiler.Result result = parser.compileRuntimeBytecode(pending.transformResult(), runtimeFilename(pending.filePath()));
                 writePythonBytecodeToVfs(pending.filesList(), pending.filePath(), result, originatingElement);
             } catch (ProcessingException e) {
                 throw e;

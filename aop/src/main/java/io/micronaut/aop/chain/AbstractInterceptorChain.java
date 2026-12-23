@@ -91,14 +91,19 @@ abstract class AbstractInterceptorChain<B, R> implements InvocationContext<B, R>
     public Map<String, MutableArgumentValue<?>> getParameters() {
         Map<String, MutableArgumentValue<?>> localParameters = this.parameters;
         if (localParameters == null) {
+            Argument<?>[] arguments = getArguments();
+            if (arguments.length == 0) {
+                localParameters = Collections.emptyMap();
+                this.parameters = localParameters;
+                return localParameters;
+            }
             synchronized (this) { // double check
                 localParameters = this.parameters;
                 if (localParameters == null) {
-                    Argument<?>[] arguments = getArguments();
                     localParameters = CollectionUtils.newLinkedHashMap(arguments.length);
                     for (int i = 0; i < arguments.length; i++) {
                         Argument<?> argument = arguments[i];
-                        localParameters.put(argument.getName(), create(argument, i));
+                        localParameters.put(argument.getName(), new ParameterArgumentValue<>(argument, i));
                     }
                     localParameters = Collections.unmodifiableMap(localParameters);
                     this.parameters = localParameters;
@@ -106,61 +111,6 @@ abstract class AbstractInterceptorChain<B, R> implements InvocationContext<B, R>
             }
         }
         return localParameters;
-    }
-
-    private <T> MutableArgumentValue<T> create(Argument<T> argument, int finalIndex) {
-        return new MutableArgumentValue<>() {
-            @Override
-            public AnnotationMetadata getAnnotationMetadata() {
-                return argument.getAnnotationMetadata();
-            }
-
-            @Override
-            public Optional<Argument<?>> getFirstTypeVariable() {
-                return argument.getFirstTypeVariable();
-            }
-
-            @Override
-            public Argument<?>[] getTypeParameters() {
-                return argument.getTypeParameters();
-            }
-
-            @Override
-            public Map<String, Argument<?>> getTypeVariables() {
-                return argument.getTypeVariables();
-            }
-
-            @Override
-            public String getName() {
-                return argument.getName();
-            }
-
-            @Override
-            public Class<T> getType() {
-                return argument.getType();
-            }
-
-            @Override
-            public boolean equalsType(@Nullable Argument<?> other) {
-                return argument.equalsType(other);
-            }
-
-            @Override
-            public int typeHashCode() {
-                return argument.typeHashCode();
-            }
-
-            @Override
-            @Nullable
-            public T getValue() {
-                return (T) originalParameters[finalIndex];
-            }
-
-            @Override
-            public void setValue(@Nullable Object value) {
-                originalParameters[finalIndex] = value;
-            }
-        };
     }
 
     @Override
@@ -187,5 +137,67 @@ abstract class AbstractInterceptorChain<B, R> implements InvocationContext<B, R>
      */
     static Collection<AnnotationValue<?>> resolveInterceptorValues(AnnotationMetadata annotationMetadata, InterceptorKind kind) {
         return InterceptorBindings.resolveInterceptorValues(annotationMetadata, kind);
+    }
+
+    private final class ParameterArgumentValue<T> implements MutableArgumentValue<T> {
+        private final Argument<T> argument;
+        private final int finalIndex;
+
+        private ParameterArgumentValue(Argument<T> argument, int finalIndex) {
+            this.argument = argument;
+            this.finalIndex = finalIndex;
+        }
+
+        @Override
+        public AnnotationMetadata getAnnotationMetadata() {
+            return argument.getAnnotationMetadata();
+        }
+
+        @Override
+        public Optional<Argument<?>> getFirstTypeVariable() {
+            return argument.getFirstTypeVariable();
+        }
+
+        @Override
+        public Argument<?>[] getTypeParameters() {
+            return argument.getTypeParameters();
+        }
+
+        @Override
+        public Map<String, Argument<?>> getTypeVariables() {
+            return argument.getTypeVariables();
+        }
+
+        @Override
+        public String getName() {
+            return argument.getName();
+        }
+
+        @Override
+        public Class<T> getType() {
+            return argument.getType();
+        }
+
+        @Override
+        public boolean equalsType(@Nullable Argument<?> other) {
+            return argument.equalsType(other);
+        }
+
+        @Override
+        public int typeHashCode() {
+            return argument.typeHashCode();
+        }
+
+        @Override
+        @Nullable
+        @SuppressWarnings("unchecked")
+        public T getValue() {
+            return (T) originalParameters[finalIndex];
+        }
+
+        @Override
+        public void setValue(@Nullable Object value) {
+            originalParameters[finalIndex] = value;
+        }
     }
 }

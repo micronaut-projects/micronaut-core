@@ -309,6 +309,9 @@ public final class RoutingInBoundHandler implements RequestHandler {
 
     @Override
     public void accept(ChannelHandlerContext ctx, io.netty.handler.codec.http.HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+        if (NettyLoopbackHostCheck.refuse(ctx, request, body, outboundAccess, serverConfiguration)) {
+            return;
+        }
         HttpVersion version = request.protocolVersion();
         // e.g. HTTP/9.9: the decoder takes any version, this server speaks HTTP/1.x only on this
         // path. A later minor version of HTTP/1, e.g. HTTP/1.2, is served as HTTP/1.1 (RFC 9112

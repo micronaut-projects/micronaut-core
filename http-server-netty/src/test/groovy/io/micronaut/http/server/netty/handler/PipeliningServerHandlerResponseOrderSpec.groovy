@@ -69,6 +69,40 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
         !written.contains('/second')
     }
 
+    def 'an action does not run on the call stack of the write of an earlier response'() {
+        given:
+        List<OutboundAccess> accesses = []
+        List<String> events = []
+        String current = 'none'
+        def ch = new EmbeddedChannel(new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                accesses << outboundAccess
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+        }))
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/first"))
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/second"))
+        accesses[1].runInResponseOrder({ events << 'action in ' + current }, { events << 'discard' })
+
+        when:
+        current = 'first'
+        accesses[0].write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK), NettyByteBodyFactory.empty())
+        current = 'none'
+        ch.runPendingTasks()
+
+        then:
+        events == ['action in none']
+
+        cleanup:
+        ch.finishAndReleaseAll()
+    }
+
     def 'an action that never gets its turn is discarded'() {
         given:
         List<OutboundAccess> accesses = []

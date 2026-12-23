@@ -779,7 +779,8 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         Collection<PropertySourceLoader> allLoaders = CollectionUtils.concat(builtInLoaders, propertySourceLoaders);
         for (Iterator<PropertySourceLoader> iterator = allLoaders.iterator(); iterator.hasNext(); ) {
             PropertySourceLoader propertySourceLoader = iterator.next();
-            if (!propertySourceLoader.isEnabled()) {
+            if ((!builtInLoaders.contains(propertySourceLoader) && !configuration.isPropertySourceLoaderAllowed(propertySourceLoader)) ||
+                !propertySourceLoader.isEnabled()) {
                 iterator.remove();
                 continue;
             }

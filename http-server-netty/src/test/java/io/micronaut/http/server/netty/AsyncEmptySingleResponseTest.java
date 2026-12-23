@@ -25,10 +25,13 @@ import io.micronaut.http.annotation.Get;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.runtime.server.EmbeddedServer;
+import jakarta.annotation.PreDestroy;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.Map;
@@ -85,9 +88,21 @@ class AsyncEmptySingleResponseTest {
     @Controller("/async-empty")
     static class TestController {
 
-        private static <T> Mono<T> emptyLater() {
-            // completes on a Reactor timer thread, after the route returned
-            return Mono.delay(Duration.ofMillis(20)).then(Mono.empty());
+        /**
+         * Delays on a thread of this test, not of the global schedulers of Reactor: a thread
+         * created during another test belongs to the resource scope of that test, which the leak
+         * detector closed, so the response could not be allocated on it.
+         */
+        private final Scheduler delays = Schedulers.newSingle("async-empty-delays");
+
+        @PreDestroy
+        void close() {
+            delays.dispose();
+        }
+
+        private <T> Mono<T> emptyLater() {
+            // completes on a timer thread, after the route returned
+            return Mono.delay(Duration.ofMillis(20), delays).then(Mono.empty());
         }
 
         @Get("/string")

@@ -107,6 +107,7 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -1931,8 +1932,32 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             } catch (Throwable t) {
                 // the event loop shut down: the command never runs, release what it holds
                 discard(command);
+                if (endsOnTerminatedLoop(eventLoop, t)) {
+                    return;
+                }
                 throw t;
             }
+        }
+
+        /**
+         * A response handed over to an event loop that has terminated is never written, and the
+         * connection it belongs to is gone without removing this handler, which would report the
+         * request done otherwise. Report it done here instead.
+         *
+         * @param eventLoop The event loop that refused the response
+         * @param t         The failure of the hand-over
+         * @return Whether the event loop terminated, and the request was reported done
+         */
+        private boolean endsOnTerminatedLoop(EventLoop eventLoop, Throwable t) {
+            if (!(t instanceof RejectedExecutionException) || !eventLoop.isTerminated()) {
+                return false;
+            }
+            try {
+                requestHandler.responseWritten(attachment);
+            } catch (RuntimeException e) {
+                LOG.warn("Failed to clean up a request whose event loop terminated before its response was written", e);
+            }
+            return true;
         }
 
         /**
@@ -1943,11 +1968,15 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
          * @param claimed  The body, claimed on the calling thread
          */
         private void submitClaimed(HttpResponse response, CloseableByteBody claimed) {
+            EventLoop eventLoop = connection.eventLoop();
             try {
-                connection.eventLoop().execute(() -> runMoved(new ResponseCommand.Streamed(response, claimed)));
+                eventLoop.execute(() -> runMoved(new ResponseCommand.Streamed(response, claimed)));
             } catch (Throwable t) {
                 // the event loop shut down: the caller no longer closes the body
                 claimed.close();
+                if (endsOnTerminatedLoop(eventLoop, t)) {
+                    return;
+                }
                 throw t;
             }
         }
@@ -2071,7 +2100,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 case Unanswered _ -> {
                     state = new Queued(handler, null);
                     if (outboundQueue.peek() == this) {
-                        writeSome();
+                        if (handler instanceof ActionOutboundHandler action) {
+                            action.writeSomeOnOwnStack();
+                        } else {
+                            writeSome();
+                        }
                     }
                 }
                 case Queued _, Writing _, Finishing _, Written _ -> throw new IllegalStateException("Only one response per request");
@@ -2599,6 +2632,12 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         private final Runnable action;
         private final Runnable discard;
         private boolean done = false;
+        /**
+         * {@code true} while the action may run: not on the call stack of the write of another
+         * request, whose context would be visible to the action.
+         */
+        private boolean onOwnStack = false;
+        private boolean scheduled = false;
 
         ActionOutboundHandler(OutboundAccessImpl outboundAccess, Runnable action, Runnable discard) {
             super(outboundAccess);
@@ -2608,9 +2647,45 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         void writeSome() {
-            if (!done) {
-                done = true;
-                action.run();
+            if (done) {
+                return;
+            }
+            if (shuttingDown) {
+                // the connection closes instead of being handed over: tell the client. Closing
+                // runs the discard callback
+                DefaultFullHttpResponse response = new DefaultFullHttpResponse(
+                    HttpVersion.HTTP_1_1, HttpResponseStatus.SERVICE_UNAVAILABLE, Unpooled.EMPTY_BUFFER);
+                response.headers().set(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO);
+                outboundAccess.closeAfterWrite = true;
+                outboundAccess.preprocess(response);
+                writePotentialEnd(response, true, false);
+                flushAndClose();
+                return;
+            }
+            if (!onOwnStack) {
+                if (!scheduled) {
+                    scheduled = true;
+                    connection.eventLoop().execute(() -> {
+                        scheduled = false;
+                        writeSomeOnOwnStack();
+                    });
+                }
+                return;
+            }
+            done = true;
+            action.run();
+        }
+
+        /**
+         * Write what is possible, including this action if it is its turn. Called from the request
+         * of the action or from a new event loop task, not from the write of another request.
+         */
+        void writeSomeOnOwnStack() {
+            onOwnStack = true;
+            try {
+                PipeliningServerHandler.this.writeSome();
+            } finally {
+                onOwnStack = false;
             }
         }
 
@@ -2622,6 +2697,10 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         @Override
         void discardOutbound() {
             super.discardOutbound();
+            if (outboundHandler == this) {
+                // nothing is in flight anymore, e.g. for a graceful shutdown
+                outboundHandler = null;
+            }
             if (!done) {
                 done = true;
                 discard.run();

@@ -70,7 +70,10 @@ final class ConnectionSettingsDigest {
         if (ssl instanceof AbstractClientSslConfiguration client) {
             d.add(client.isInsecureTrustAllCertificates());
             d.add(client.isEndpointIdentification());
+            // a connection keeps this setting
+            d.add(client.isAllowMissingCloseNotify());
         } else {
+            d.add(null);
             d.add(null);
             d.add(null);
         }

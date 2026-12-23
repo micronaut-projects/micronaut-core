@@ -20,6 +20,7 @@ dependencies {
     testImplementation(libs.jazzer.junit)
     testImplementation(libs.jazzer.api)
     testImplementation(libs.icu4j)
+    testImplementation(libs.logback.classic)
 }
 
 tasks.withType<Test>().configureEach {

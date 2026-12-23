@@ -93,7 +93,7 @@ public final class PythonInvocation {
     static Value executePooledFunction(Value script, String name, Object[] arguments) {
         Value function = script.getMember(name);
         PythonObjectArguments pythonArguments = PythonObjectArguments.of(script.getContext(), arguments, true);
-        return pythonArguments.call(() -> function.execute(pythonArguments.arguments()));
+        return pythonArguments.passedBack(pythonArguments.call(() -> function.execute(pythonArguments.arguments())), arguments);
     }
 
     private static Value invokePythonMethod(Value receiver, String name, Object[] args, boolean coerceArguments) {
@@ -104,7 +104,7 @@ public final class PythonInvocation {
                 throw new IllegalArgumentException("No Python member [" + name + "] found");
             }
             PythonObjectArguments pythonArguments = PythonObjectArguments.of(context, args, coerceArguments);
-            return pythonArguments.call(() -> {
+            return pythonArguments.passedBack(pythonArguments.call(() -> {
                 if (member.canExecute()) {
                     // Fast path: a bound method or any other callable attribute is invoked directly. The
                     // Python helper is only needed to bind raw descriptors that getattr does not resolve
@@ -112,7 +112,7 @@ public final class PythonInvocation {
                     return member.execute(pythonArguments.arguments());
                 }
                 return PythonContextRuntime.helper(context, INVOKE_METHOD).execute(receiver, name, pythonArguments.arguments());
-            });
+            }), args);
         });
     }
 

@@ -390,14 +390,7 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
             this.tracer = context.customTracer;
         }
         this.tracedResolution = tracer == null ? null : new TracedResolution(this);
-        this.propertyResolver = context instanceof DefaultApplicationContext applicationContext ?  unwrap(applicationContext) : null;
-    }
-
-    private static PropertyResolver unwrap(PropertyResolver propertyResolver) {
-        if (propertyResolver instanceof PropertyResolverDelegate delegate) {
-            return unwrap(delegate.delegate());
-        }
-        return propertyResolver;
+        this.propertyResolver = context instanceof DefaultApplicationContext applicationContext ? applicationContext.unwrappedPropertyResolver() : null;
     }
 
     @Override
@@ -1269,7 +1262,7 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
      * Class that represents a default path.
      */
     @SuppressWarnings("java:S2160") // a path equals another path with the same segments, whatever is traced
-    class DefaultPath extends LinkedList<Segment<?, ?>> implements Path {
+    class DefaultPath extends ArrayDeque<Segment<?, ?>> implements Path {
 
         public static final String RIGHT_ARROW = "\\---> ";
         public static final String RIGHT_ARROW_EMOJI = " ↪️  ";
@@ -1287,6 +1280,34 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
         private int lookupPointSize;
 
         DefaultPath() {
+            super(4);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof Path other) || size() != other.size()) {
+                return false;
+            }
+            Iterator<Segment<?, ?>> it1 = iterator();
+            Iterator<?> it2 = other.iterator();
+            while (it1.hasNext()) {
+                if (!Objects.equals(it1.next(), it2.next())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = 1;
+            for (Segment<?, ?> segment : this) {
+                hash = 31 * hash + segment.hashCode();
+            }
+            return hash;
         }
 
         /**

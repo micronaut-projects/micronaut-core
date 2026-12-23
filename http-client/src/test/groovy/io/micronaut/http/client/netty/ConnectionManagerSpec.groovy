@@ -782,6 +782,85 @@ class ConnectionManagerSpec extends Specification {
         ctx.close()
     }
 
+    def 'http1 connection not reused after a successful CONNECT'() {
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1()
+        def conn2 = new EmbeddedTestConnectionHttp1()
+        conn2.setupHttp1()
+        patch(client, conn1, conn2)
+
+        when:
+        def connectFuture = Mono.from(client.exchange(HttpRequest.create(io.micronaut.http.HttpMethod.CONNECT, conn1.scheme + '://example.com/foo'))).toFuture()
+        conn1.advance()
+        io.netty.handler.codec.http.HttpRequest connectRequest = conn1.serverChannel.readInbound()
+        def connectTail = conn1.serverChannel.readInbound()
+        // a 200 to CONNECT with no body bytes: the client codec now passes all bytes through raw
+        conn1.respondOk()
+        conn1.advance()
+
+        then:
+        connectRequest.method() == HttpMethod.CONNECT
+        connectTail == null || connectTail instanceof LastHttpContent
+        connectFuture.get().status() == HttpStatus.OK
+        // the connection is closed instead of returned to the pool
+        !conn1.clientChannel.isOpen()
+
+        when:
+        // the next exchange uses a new connection
+        conn2.testExchangeResponse(conn2.testExchangeRequest(client))
+
+        then:
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http1 connection not reused after a protocol switch'() {
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1()
+        def conn2 = new EmbeddedTestConnectionHttp1()
+        conn2.setupHttp1()
+        patch(client, conn1, conn2)
+
+        when:
+        def upgradeFuture = Mono.from(client.exchange(conn1.scheme + '://example.com/foo')).toFuture()
+        conn1.advance()
+        io.netty.handler.codec.http.HttpRequest upgradeRequest = conn1.serverChannel.readInbound()
+        def upgradeTail = conn1.serverChannel.readInbound()
+        // a 101 with an Upgrade header: the client codec now passes all bytes through raw
+        def response = new DefaultFullHttpResponse(io.netty.handler.codec.http.HttpVersion.HTTP_1_1, HttpResponseStatus.SWITCHING_PROTOCOLS)
+        response.headers().add('upgrade', 'foo')
+        response.headers().add('connection', 'upgrade')
+        conn1.serverChannel.writeOutbound(response)
+        conn1.advance()
+
+        then:
+        upgradeRequest.method() == HttpMethod.GET
+        upgradeTail == null || upgradeTail instanceof LastHttpContent
+        upgradeFuture.get().status() == HttpStatus.SWITCHING_PROTOCOLS
+        // the connection is closed instead of returned to the pool
+        !conn1.clientChannel.isOpen()
+
+        when:
+        // the next exchange uses a new connection
+        conn2.testExchangeResponse(conn2.testExchangeRequest(client))
+
+        then:
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
     def 'http1 tls works after client refresh'() {
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
@@ -2565,6 +2644,7 @@ class ConnectionManagerSpec extends Specification {
     static class EmbeddedTestConnectionHttp2 extends EmbeddedTestConnectionBase {
         private String scheme
         Http2FrameStream h2cResponseStream
+        Http2FrameCodec serverFrameCodec
 
         void setupHttp2Tls(Http2Settings serverSettings = Http2Settings.defaultSettings()) {
             scheme = 'https'
@@ -2579,8 +2659,9 @@ class ConnectionManagerSpec extends Specification {
                     .addLast(new ApplicationProtocolNegotiationHandler("h2") {
                         @Override
                         protected void configurePipeline(ChannelHandlerContext chtx, String protocol) throws Exception {
+                            serverFrameCodec = Http2FrameCodecBuilder.forServer().initialSettings(serverSettings).build()
                             chtx.pipeline()
-                                    .addLast(Http2FrameCodecBuilder.forServer().initialSettings(serverSettings).build())
+                                    .addLast(serverFrameCodec)
                         }
                     })
         }
@@ -2598,11 +2679,11 @@ class ConnectionManagerSpec extends Specification {
                     super.userEventTriggered(ctx, evt)
                 }
             }
-            Http2FrameCodec frameCodec = Http2FrameCodecBuilder.forServer()
+            serverFrameCodec = Http2FrameCodecBuilder.forServer()
                     .build()
             HttpServerUpgradeHandler.UpgradeCodecFactory upgradeCodecFactory = protocol -> {
                 if (AsciiString.contentEquals("h2c", protocol)) {
-                    return new Http2ServerUpgradeCodec(frameCodec, responseStreamHandler)
+                    return new Http2ServerUpgradeCodec(serverFrameCodec, responseStreamHandler)
                 } else {
                     return null
                 }

@@ -68,8 +68,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
     private final String basePath;
     @Nullable
     private final URL baseURL;
-    private final Map<String, Boolean> isDirectoryCache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
-        .maximumWeightedCapacity(50).build();
+    @Nullable
+    @SuppressWarnings("java:S3077") // a concurrent map, created once: volatile only publishes it
+    private volatile Map<String, Boolean> isDirectoryCache;
     private final boolean missingPath;
     private final boolean checkBase;
 
@@ -212,7 +213,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
             }
         }
         // fallback to less sophisticated approach
-        if (path.indexOf('.') == -1) {
+        if (path.indexOf('.') == -1 && !isNativeImageResource(url)) {
             return Optional.empty();
         }
         final URL u = getResource(path).orElse(null);
@@ -276,6 +277,16 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         } finally {
             jarFile.close();
         }
+    }
+
+    /**
+     * Whether the URL names a resource that is embedded in a native image. The stream of a directory lists its files.
+     *
+     * @param url The URL the class loader resolved
+     * @return True if the resource is embedded in a native image
+     */
+    private static boolean isNativeImageResource(URL url) {
+        return "resource".equals(url.getProtocol());
     }
 
     /**
@@ -369,6 +380,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         } catch (IOException e) {
             return Stream.empty();
         }
+        if (!all.hasMoreElements()) {
+            return Stream.empty();
+        }
         Stream.Builder<URL> builder = Stream.builder();
         while (all.hasMoreElements()) {
             URL url = all.nextElement();
@@ -422,11 +436,26 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         return path;
     }
 
+    private Map<String, Boolean> getIsDirectoryCache() {
+        Map<String, Boolean> cache = isDirectoryCache;
+        if (cache == null) {
+            cache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
+                .maximumWeightedCapacity(50).build();
+            isDirectoryCache = cache;
+        }
+        return cache;
+    }
+
     @SuppressWarnings("ConstantConditions")
     private boolean isDirectory(String path) {
-        return isDirectoryCache.computeIfAbsent(path, s -> {
-            URL url = classLoader.getResource(prefixPath(path));
+        return getIsDirectoryCache().computeIfAbsent(path, s -> {
+            String name = prefixPath(path);
+            URL url = classLoader.getResource(name);
             if (url != null) {
+                if (isNativeImageResource(url)) {
+                    // a native image finds a name with a trailing slash only if it is a directory
+                    return name.isEmpty() || name.endsWith("/") || classLoader.getResource(name + "/") != null;
+                }
                 try {
                     URI uri = url.toURI();
                     Path pathObject;

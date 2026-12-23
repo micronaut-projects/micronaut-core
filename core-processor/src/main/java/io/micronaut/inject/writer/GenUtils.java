@@ -26,12 +26,10 @@ import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * The expressions utils.
@@ -87,17 +85,25 @@ public final class GenUtils {
                                                 @Nullable
                                                 Predicate<T> valuePredicate,
                                                 Function<T, ExpressionDef> objAsExpression) {
-        Set<? extends Map.Entry<String, T>> entrySet = map != null ? map.entrySet()
-            .stream()
-            .filter(e -> !skipEmpty || (e.getKey() != null) && (valuePredicate == null || valuePredicate.test(e.getValue())))
-            .map(e -> e.getValue() == null && empty != null ? new AbstractMap.SimpleEntry<>(e.getKey().toString(), empty) : new AbstractMap.SimpleEntry<>(e.getKey().toString(), e.getValue()))
-            .collect(Collectors.toCollection(() -> new TreeSet<>(Map.Entry.comparingByKey()))) : null;
-        if (entrySet == null || entrySet.isEmpty()) {
+        if (map == null || map.isEmpty()) {
             return MAP_TYPE.invokeStatic("of", MAP_TYPE);
         }
-        if (entrySet.size() < 11) {
-            List<TypeDef> parameterTypes = new ArrayList<>(entrySet.size());
-            List<ExpressionDef> values = new ArrayList<>(entrySet.size());
+        Set<Map.Entry<String, T>> entrySet = new TreeSet<>(Map.Entry.comparingByKey());
+        for (Map.Entry<? extends CharSequence, T> e : map.entrySet()) {
+            CharSequence k = e.getKey();
+            T v = e.getValue();
+            if (skipEmpty && (k == null || (valuePredicate != null && !valuePredicate.test(v)))) {
+                continue;
+            }
+            entrySet.add(new AbstractMap.SimpleEntry<>(k.toString(), v == null && empty != null ? empty : v));
+        }
+        if (entrySet.isEmpty()) {
+            return MAP_TYPE.invokeStatic("of", MAP_TYPE);
+        }
+        int size = entrySet.size();
+        if (size < 11) {
+            List<TypeDef> parameterTypes = new ArrayList<>(size * 2);
+            List<ExpressionDef> values = new ArrayList<>(size * 2);
             for (Map.Entry<String, T> entry : entrySet) {
                 parameterTypes.add(TypeDef.OBJECT);
                 parameterTypes.add(TypeDef.OBJECT);
@@ -106,19 +112,19 @@ public final class GenUtils {
             }
             return MAP_TYPE.invokeStatic("of", parameterTypes, MAP_TYPE, values);
         }
+        List<ExpressionDef> entries = new ArrayList<>(size);
+        for (Map.Entry<String, T> e : entrySet) {
+            entries.add(mapEntry(
+                ExpressionDef.constant(e.getKey()),
+                objAsExpression.apply(e.getValue())
+            ));
+        }
         return MAP_TYPE.invokeStatic("ofEntries",
             List.of(MAP_ENTRY_TYPE.array()),
             MAP_TYPE,
             MAP_ENTRY_TYPE
                 .array()
-                .instantiate(
-                    entrySet.stream().map(e ->
-                        mapEntry(
-                            ExpressionDef.constant(e.getKey()),
-                            objAsExpression.apply(e.getValue())
-                        )
-                    ).toList()
-                )
+                .instantiate(entries)
         );
     }
 
@@ -145,7 +151,16 @@ public final class GenUtils {
      * @return the expression
      */
     public static ExpressionDef listOfString(List<String> strings) {
-        return listOf(strings.stream().<ExpressionDef>map(ExpressionDef::constant).toList());
+        if (strings.isEmpty()) {
+            return LIST_TYPE.invokeStatic("of", LIST_TYPE);
+        }
+        List<ExpressionDef> expressions = new ArrayList<>(strings.size());
+        for (String s : strings) {
+            if (s != null) {
+                expressions.add(ExpressionDef.constant(s));
+            }
+        }
+        return listOf(expressions);
     }
 
     /**
@@ -154,15 +169,13 @@ public final class GenUtils {
      * @return the expression
      */
     public static ExpressionDef listOf(List<ExpressionDef> values) {
-        if (values != null) {
-            values = values.stream().filter(Objects::nonNull).toList();
-        }
+        values = filterNonNull(values);
         if (values == null || values.isEmpty()) {
             return LIST_TYPE.invokeStatic("of", LIST_TYPE);
         }
         if (values.size() < 11) {
             List<TypeDef> parameterTypes = new ArrayList<>(values.size());
-            for (ExpressionDef _ : values) {
+            for (int i = 0, len = values.size(); i < len; i++) {
                 parameterTypes.add(TypeDef.OBJECT);
             }
             return LIST_TYPE.invokeStatic("of", parameterTypes, LIST_TYPE, values);
@@ -179,21 +192,44 @@ public final class GenUtils {
      * @return the expression
      */
     public static ExpressionDef setOf(List<ExpressionDef> values) {
-        if (values != null) {
-            values = values.stream().filter(Objects::nonNull).toList();
-        }
+        values = filterNonNull(values);
         if (values == null || values.isEmpty()) {
             return SET_TYPE.invokeStatic("of", SET_TYPE);
         }
         if (values.size() < 11) {
             List<TypeDef> parameterTypes = new ArrayList<>(values.size());
-            for (ExpressionDef _ : values) {
+            for (int i = 0, len = values.size(); i < len; i++) {
                 parameterTypes.add(TypeDef.OBJECT);
             }
             return SET_TYPE.invokeStatic("of", parameterTypes, SET_TYPE, values);
         } else {
             return setOfArray(TypeDef.OBJECT.array().instantiate(values));
         }
+    }
+
+    @Nullable
+    private static List<ExpressionDef> filterNonNull(@Nullable List<ExpressionDef> values) {
+        if (values == null || values.isEmpty()) {
+            return values;
+        }
+        boolean hasNull = false;
+        for (int i = 0, len = values.size(); i < len; i++) {
+            if (values.get(i) == null) {
+                hasNull = true;
+                break;
+            }
+        }
+        if (!hasNull) {
+            return values;
+        }
+        List<ExpressionDef> filtered = new ArrayList<>(values.size());
+        for (int i = 0, len = values.size(); i < len; i++) {
+            ExpressionDef v = values.get(i);
+            if (v != null) {
+                filtered.add(v);
+            }
+        }
+        return filtered;
     }
 
     /**

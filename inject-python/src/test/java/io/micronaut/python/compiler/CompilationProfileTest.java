@@ -258,6 +258,12 @@ final class CompilationProfileTest {
         assertEquals("memory", profile.attributes().get("target"));
         assertNotNull(profile.phase("compiler.build-class-loader"));
         assertNotNull(profile.phase("javac.task"));
+        // javac's rounds, units and phases are counted for an in-memory compilation as for one to a directory
+        assertTrue(profile.counters().get("javac.rounds") >= 2);
+        assertTrue(profile.counters().get("javac.analyzed-units") >= 2);
+        assertTrue(profile.counters().get("javac.generated-types") >= 2);
+        assertNotNull(profile.phase("javac.analyze"));
+        assertNotNull(profile.phase("javac.generate"));
         assertTrue(profile.artifacts().isEmpty());
     }
 }

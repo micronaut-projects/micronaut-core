@@ -22,7 +22,7 @@ A plain JDK collection (an `ArrayList`, a `HashMap`, a `List.of(...)`, ...) is c
 
 The `list` and `dict` attributes of a Python object are Python collections and stay Python collections. The Java class generated for an `@Introspected` Python class does not copy such an attribute into its property: the property is a live view of the Python list or dict, so `cart.items.append(name)` in Python and `cart.getItems().add(name)` in Java reach the same collection, whether the object was created in Python or read back from a Java store such as an HTTP session, and `dataclasses.asdict`, `copy.deepcopy` and `json.dumps` keep working on the Python side. A collection that Java assigns to the property (`cart.setItems(list)`) is copied into a Python list the next time the object is used from Python, and the property views that list from then on. This applies to lists and dicts of strings, numbers, booleans and nested lists and dicts of those; a collection of Python objects or of `java.time` values is converted on each crossing.
 
-=== Serialization
+== Serialization
 
 The Java class generated for an `@Introspected` Python class (`@Serdeable` includes it) implements `java.io.Serializable`, so Python objects can be stored wherever Java serialization is used: a distributed cache, a topic or an HTTP session store. The serialized form consists of the introspected property values, written from the generated Java fields; the GraalPy object is transient. After deserialization the Python object is recreated from those values by the Python runtime the first time it is used, in the same way an object is rebuilt for a pooled context.
 
@@ -34,7 +34,7 @@ The contract has the following limits:
 * A deserialized object is a new Python instance: it does not share identity with the original.
 * The generated class declares a fixed `serialVersionUID`: the serialized form depends on the property values only, not on the shape of the generated class.
 
-=== Objects created from Java and persistence
+== Objects created from Java and persistence
 
 An object of an introspected Python class that Java creates (through a constructor of the generated class, `BeanIntrospection.instantiate(...)`, a deserializer) or that a persistence library loads from storage has no Python object until Python first uses it. From then on the generated Java fields own its state: the Python object is a view built from the fields, and its collection attributes and its nested introspected objects are handed to Python by reference. A `dict[str, Customer]` attribute is the Java `Map` of the field, an entry Python adds is added to that map (as the generated `Customer` class), a nested object is the Java object, and an attribute Python assigns on it is written to the Java field. The generated class of such an object that returns to Java from Python keeps its identity, it is not wrapped again.
 

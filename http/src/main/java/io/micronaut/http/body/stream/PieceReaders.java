@@ -99,6 +99,27 @@ public final class PieceReaders {
     }
 
     /**
+     * Map the failures of the reader of elements, e.g. a failure to decode an element, before
+     * they are signalled. The elements of a piece reader, see {@link #publisher} and
+     * {@link #publisherOfBuffers}, are mapped as the reader fails, without an operator on the
+     * path of the elements, and the failures of their input are signalled as they are. Another
+     * publisher does not tell the failures of its reader from those of its input: its failures
+     * are signalled as they are.
+     *
+     * @param elements The elements, not subscribed to yet
+     * @param mapper   The mapper of a failure of the reader
+     * @param <T>      The type of an element
+     * @return The elements with the failures of their reader mapped
+     * @since 5.3.1
+     */
+    public static <T> Publisher<T> mapReaderFailures(Publisher<T> elements, Function<Throwable, Throwable> mapper) {
+        if (elements instanceof PieceReaderPublisher<?, T> pieces) {
+            pieces.mapReaderFailures(mapper);
+        }
+        return elements;
+    }
+
+    /**
      * The read buffer of a buffer of the JDK factory: the bytes are copied unless the buffer is
      * backed by a NIO buffer.
      *

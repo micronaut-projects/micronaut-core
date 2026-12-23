@@ -342,4 +342,263 @@ class Service:
         return cls()
 ''').isEmpty()
     }
+
+    void "a lambda captures a local the function rebinds as unknown, and one it never rebinds with its type"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self) -> int:
+        x = ArrayList()
+        entries = lambda: x.entrySet()
+        x = HashMap()
+        fixed = ArrayList()
+        sizes = lambda: fixed.sizes()
+        return len(entries()) + sizes()
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizes]')
+        diagnostics[0].span().line() == 12
+    }
+
+    void "a later generator of a comprehension binds its element type"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList
+
+@Singleton
+class Service:
+    def run(self, outer: list[str]) -> list:
+        lists: list[ArrayList] = [ArrayList()]
+        return [item.sizee() for name in outer for item in lists]
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+    }
+
+    void "a lambda called from a match arm sees the capture the pattern rebinds as unknown"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, value: HashMap) -> int:
+        x = ArrayList()
+        read = lambda: x.entrySet()
+        fixed = ArrayList()
+        sizes = lambda: fixed.sizes()
+        match value:
+            case x:
+                return len(read()) + sizes()
+        return 0
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizes]')
+        diagnostics[0].span().line() == 11
+    }
+
+    void "a generator expression checks its later clauses without the types of the captures at creation"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], maps: set[HashMap]) -> int:
+        items = lists
+        entries = (x.entrySet() for _ in [1] for x in items)
+        first = (x.sizee() for x in items)
+        items = maps
+        return len(next(entries)) + next(first)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 10
+    }
+
+    void "an assignment expression in a lambda binds a name of the lambda"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self) -> int:
+        x = ArrayList()
+        read = lambda: ((x := HashMap()), x.entrySet())[1]
+        x.sizee()
+        return len(read())
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 10
+    }
+
+    void "a nonlocal declaration rebinds the name of the nearest enclosing function that binds it"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self) -> int:
+        x = ArrayList()
+        read = lambda: x.sizee()
+        def f(x):
+            def g():
+                nonlocal x
+                x = HashMap()
+            return g
+        return read()
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 9
+    }
+
+    void "an assignment expression in a comprehension of the type the name holds keeps it"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList
+
+@Singleton
+class Service:
+    def run(self, items: list[str]) -> int:
+        x = ArrayList()
+        made = [(x := ArrayList()) for _ in items]
+        x.sizee()
+        return len(made)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 10
+    }
+
+    void "an assignment expression in a comprehension of another type leaves the name unknown"() {
+        expect:
+        check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, items: list[str]) -> int:
+        x = ArrayList()
+        made = [(x := HashMap()) for _ in items]
+        x.sizee()
+        return len(made)
+''').isEmpty()
+    }
+
+    void "a list of other elements a name may be assigned leaves its elements unknown, one it is assigned replaces them"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], maps: list[HashMap], cond: bool) -> int:
+        xs = lists
+        made = [(xs := maps) for _ in []]
+        grown = [item.ensureCapacity(1) for item in xs]
+        ys = lists
+        ys = maps
+        regrown = [other.ensureCapacity(1) for other in ys]
+        zs = lists
+        if cond:
+            zs = maps
+        branched = [entry.ensureCapacity(1) for entry in zs]
+        ws = lists
+        for _ in made:
+            looped = [value.ensureCapacity(1) for value in ws]
+            ws = maps
+        return len(made) + len(grown) + len(regrown) + len(branched)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[ensureCapacity]')
+        diagnostics[0].span().line() == 13
+    }
+
+    void "an assignment expression a comparison chain or an earlier with item may skip leaves the elements unknown"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+def context(*values):
+    return None
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], maps: list[HashMap]) -> int:
+        xs = lists
+        skipped = 1 < 0 < len(xs := maps)
+        grown = [item.ensureCapacity(1) for item in xs]
+        ys = lists
+        with context(ValueError), context(), context(ys := maps):
+            pass
+        regrown = [other.ensureCapacity(1) for other in ys]
+        zs = lists
+        first = len(zs := maps) < 0 < 1
+        ws = lists
+        with context(ws := maps):
+            pass
+        mapped = [entry.ensureCapacity(1) for entry in zs] + [value.ensureCapacity(1) for value in ws]
+        return len(grown) + len(regrown) + len(mapped)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method', 'unknown-method']
+        diagnostics*.span()*.line() == [23, 23]
+    }
+
+    void "a name assigned lists of the same elements keeps their type"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], more: list[ArrayList]) -> int:
+        xs = lists
+        made = [(xs := more) for _ in []]
+        sized = [item.sizee() for item in xs]
+        ys = lists
+        ys = more
+        resized = [other.sizes() for other in ys]
+        return len(made) + len(sized) + len(resized)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method', 'unknown-method']
+        diagnostics*.span()*.line() == [10, 13]
+    }
 }

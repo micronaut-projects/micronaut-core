@@ -1,6 +1,6 @@
 Python code calls Java APIs directly through GraalPy host interop. This section describes how Python classes, the objects of those classes and `java.time` values cross that boundary at run time.
 
-=== Python Classes as Java Class Arguments
+== Python Classes as Java Class Arguments
 
 The Python compiler generates a Java class for every Python class it compiles: a class for a bean or a dataclass, an interface for a `Protocol`, an abstract base class or an introduction type such as a client or a repository. Wherever a Java API expects a `java.lang.Class`, pass the Python class itself; the runtime substitutes the generated class:
 
@@ -23,9 +23,9 @@ def lookups(context: ApplicationContext, client, ws_client: WebSocketClient):
 
 This applies to every `Class` parameter, including the type arguments of `Argument.of`, `Argument.listOf` and `Argument.mapOf`, `Class...` varargs and the `Class` overloads of methods that also accept an `Argument` (the `Class` overload is selected). A `java.type("...")` alias of the generated class is not needed.
 
-=== Generated Wrappers Returned by Java Calls
+== Generated Wrappers Returned by Java Calls
 
-A Java API that returns an instance of a compiled Python class returns the generated Java wrapper of the Python object: an `HttpClient.retrieve(request, Book)` call, `ObjectMapper.readValue(json, Book)` or `ApplicationContext.getBean(BookService)`. Python is often handed the Python object instead (see <<runtimeTypes, Python objects handed over>> below); where it gets the wrapper, the wrapper behaves as the Python object it wraps:
+A Java API that returns an instance of a compiled Python class returns the generated Java wrapper of the Python object: an `HttpClient.retrieve(request, Book)` call, `ObjectMapper.readValue(json, Book)` or `ApplicationContext.getBean(BookService)`. Python is often handed the Python object instead (see <<handedOver, Python objects handed over>> below); where it gets the wrapper, the wrapper behaves as the Python object it wraps:
 
 * `==`, `!=` and `hash()` are those of the Python object (a dataclass compares by value), so a deserialized `Book` compares equal to a `Book` constructed in Python. It can be looked up in a set or a dictionary when the Python class is hashable: a frozen dataclass, or one declared with `unsafe_hash=True` or a `__hash__` method. A non-frozen dataclass sets `__hash__` to `None`, so its wrapper is unhashable too (`TypeError: unhashable type`), as the Python object is.
 * `isinstance(book, Book)` is `True` and `book.__class__` is the Python class; `type(book)` is the interop view of the wrapper.
@@ -34,7 +34,7 @@ A Java API that returns an instance of a compiled Python class returns the gener
 
 `book.asPolyglotValue()` returns the wrapped Python object itself.
 
-=== Dataclass Request Bodies and Missing Fields
+== Dataclass Request Bodies and Missing Fields
 
 A deserializer, such as the one that reads a request body, creates a dataclass through the constructor its fields define, so the dataclass decides which properties a document must contain:
 
@@ -82,7 +82,8 @@ class OrderController:
 * A field declared `field(init=False)` (`summary`) is not a constructor argument and is read-only for deserialization: a value the document supplies for it is ignored, and Python initializes it from its default or in `__post_init__`. It is still written when the object is serialized, and code can still assign it. This holds for a dataclass with a handwritten `__init__` that does not take the field, and for a field renamed with `JsonProperty("...")`; a field that declares its own `JsonProperty(access=...)` keeps it.
 * A dataclass that defines `__post_init__` is always created through its `__init__`, so the hook runs for every deserialized object, even when all of its defaults are literals.
 
-=== Python Objects Handed Over
+[[handedOver]]
+== Python Objects Handed Over
 
 In the most common cases Python is given the Python object itself rather than the wrapper, so that `type(book) is Book`, attribute reads are plain Python attribute reads, and `dataclasses.asdict` and `dataclasses.replace` apply:
 
@@ -94,13 +95,13 @@ An attribute Python assigns on such an object reaches the Java wrapper it was ha
 
 The wrapper is still returned in the other cases: by a Java method of a bean that is not an introduction bean (including other AOP beans, such as a `@Transactional` service), as the value of an awaited Java future or publisher, as an entry of a Java map, as a nested attribute of another object, and for an AOP proxy, an enum constant, or an object without an instance `__dict__` or weak-reference support (a dataclass with `slots=True`, or a class whose `__slots__` lists `__dict__` but not `__weakref__`).
 
-=== `java.time` Values
+== `java.time` Values
 
 Two paths bring a `java.time` value into Python:
 
 * A value the generated code passes to Python, such as an argument of a Python bean method or an attribute of a dataclass, is converted to the Python standard type of the <<standardTypes, standard type conversions>>: a `LocalDateTime` arrives as `datetime.datetime`.
 * A value returned by a Java method that Python calls directly stays the Java object. GraalPy presents it as an instance of the matching `datetime` type (`isinstance(value, datetime)` holds, `value.year`, `value.isoformat()` and `value + timedelta(days=1)` work) and its Java methods remain available (`value.plusDays(1)`, `value.toInstant(ZoneOffset.UTC)`). Passing the value back to a Java parameter of its type passes the same object; a Python `datetime` passed to a `java.time` parameter is converted as in the standard type conversions.
 
-=== Numeric Overloads
+== Numeric Overloads
 
 A Python number selects the numeric overload it fits without loss, and the most specific of those: `Vector.of(0.1, 0.2, 0.3)` selects `of(double...)`, `Vector.of(0.5, 0.25)` selects `of(float...)` because both values are exactly representable as `float`, and `Vector.of(1, 2, 3)` selects `of(byte...)`. Write the values as floats (`1.0`, `2.0`) to select a floating-point overload.

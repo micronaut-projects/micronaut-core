@@ -72,6 +72,9 @@ public final class PythonStatic {
     private static final String ASSERTION_ERROR = "AssertionError";
     private static final String BIND_COMPILED = "__micronaut_bind_compiled";
     private static final String RAISE_PYTHON = "__micronaut_raise";
+    private static final Object ABSENT = new Object();
+    // the boxed NaNs a key of a dict or an element of a set may be, each equal to a NaN of its class
+    private static final List<Object> NAN_FORMS = List.of(Double.NaN, Float.NaN);
     // the largest magnitude a double holds every long up to exactly
     private static final long EXACT_DOUBLE_LONG = 1L << 53;
     private static final int QUOTIENT_SHIFT = 128;
@@ -795,6 +798,13 @@ public final class PythonStatic {
      * @throws ClassCastException When the element is not a number
      */
     public static double toDouble(@Nullable Object value) {
+        if (value instanceof BigInteger big) {
+            double result = big.doubleValue();
+            if (Double.isInfinite(result)) {
+                throw new ArithmeticException("int too large to convert to float");
+            }
+            return result;
+        }
         if (value instanceof Number number) {
             return number.doubleValue();
         }
@@ -802,6 +812,63 @@ public final class PythonStatic {
             return bool.booleanValue() ? 1.0 : 0.0;
         }
         throw new ClassCastException("not a float: " + str(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Long; a null element (None) stays null, as a cast to the boxed type keeps it
+     * @see #toLong(Object)
+     */
+    public static @Nullable Long toBoxedLong(@Nullable Object value) {
+        return value == null ? null : toLong(value);
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as an Integer; a null element (None) stays null
+     * @throws ArithmeticException When the element does not fit an int
+     * @see #toLong(Object)
+     */
+    public static @Nullable Integer toBoxedInteger(@Nullable Object value) {
+        return value == null ? null : Math.toIntExact(toLong(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Short; a null element (None) stays null
+     * @throws ArithmeticException When the element does not fit a short
+     * @see #toLong(Object)
+     */
+    public static @Nullable Short toBoxedShort(@Nullable Object value) {
+        return value == null ? null : toShortExact(toLong(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Byte; a null element (None) stays null
+     * @throws ArithmeticException When the element does not fit a byte
+     * @see #toLong(Object)
+     */
+    public static @Nullable Byte toBoxedByte(@Nullable Object value) {
+        return value == null ? null : toByteExact(toLong(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Double; a null element (None) stays null
+     * @see #toDouble(Object)
+     */
+    public static @Nullable Double toBoxedDouble(@Nullable Object value) {
+        return value == null ? null : toDouble(value);
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Float; a null element (None) stays null
+     * @see #toDouble(Object)
+     */
+    public static @Nullable Float toBoxedFloat(@Nullable Object value) {
+        return value == null ? null : (float) toDouble(value);
     }
 
     /**
@@ -873,7 +940,7 @@ public final class PythonStatic {
         Set<T> set = new LinkedHashSet<>();
         for (T value : values) {
             requireHashable(value);
-            set.add(value);
+            addElement(set, value);
         }
         return set;
     }
@@ -885,7 +952,7 @@ public final class PythonStatic {
      * @return A Python dict of the entries, in iteration order: {@code {**entries}}
      */
     public static <K, V> Map<K, V> copyOfMap(Map<? extends K, ? extends V> entries) {
-        return new LinkedHashMap<>(entries);
+        return putAll(new LinkedHashMap<>(), entries);
     }
 
     /**
@@ -896,7 +963,9 @@ public final class PythonStatic {
      * @return The dict
      */
     public static <K, V> Map<K, V> putAll(Map<K, V> map, Map<? extends K, ? extends V> entries) {
-        map.putAll(entries);
+        for (Map.Entry<? extends K, ? extends V> entry : entries.entrySet()) {
+            putKey(map, entry.getKey(), entry.getValue());
+        }
         return map;
     }
 
@@ -910,7 +979,7 @@ public final class PythonStatic {
      */
     public static <K, V> Map<K, V> put(Map<K, V> map, K key, V value) {
         requireHashable(key);
-        map.put(key, value);
+        putKey(map, key, value);
         return map;
     }
 
@@ -941,10 +1010,12 @@ public final class PythonStatic {
      */
     @SuppressWarnings("unchecked")
     public static <T> Set<T> set(Object... elements) {
+        Set<Object> set = new LinkedHashSet<>();
         for (Object element : elements) {
             requireHashable(element);
+            addElement(set, element);
         }
-        return (Set<T>) new LinkedHashSet<>(Arrays.asList(elements));
+        return (Set<T>) set;
     }
 
     /**
@@ -958,7 +1029,7 @@ public final class PythonStatic {
         Map<Object, Object> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
             requireHashable(keysAndValues[i]);
-            map.put(keysAndValues[i], keysAndValues[i + 1]);
+            putKey(map, keysAndValues[i], keysAndValues[i + 1]);
         }
         return (Map<K, V>) map;
     }
@@ -1011,10 +1082,9 @@ public final class PythonStatic {
      * @param value The value
      * @return {@code set.add(value)}: None, where the Java method answers a boolean
      */
-    @SuppressWarnings("unchecked")
     public static @Nullable Object add(Set<?> set, @Nullable Object value) {
         requireHashable(value);
-        ((Set<Object>) set).add(value);
+        addElement(set, value);
         return null;
     }
 
@@ -1062,10 +1132,9 @@ public final class PythonStatic {
      * @param key   A key
      * @param value The value
      */
-    @SuppressWarnings("unchecked")
     public static void setItem(Map<?, ?> map, @Nullable Object key, @Nullable Object value) {
         requireHashable(key);
-        ((Map<Object, Object>) map).put(key, value);
+        putKey(map, key, value);
     }
 
     /**
@@ -1076,10 +1145,11 @@ public final class PythonStatic {
      */
     public static @Nullable Object item(Map<?, ?> map, @Nullable Object key) {
         requireHashable(key);
-        if (!containsKey(map, key)) {
+        Object resolved = lookupValue(map, key);
+        if (resolved == ABSENT) {
             throw new NoSuchElementException("KeyError: " + str(key));
         }
-        return map.get(key);
+        return resolved;
     }
 
     /**
@@ -1090,7 +1160,8 @@ public final class PythonStatic {
      */
     public static @Nullable Object get(Map<?, ?> map, @Nullable Object key, @Nullable Object defaultValue) {
         requireHashable(key);
-        return containsKey(map, key) ? map.get(key) : defaultValue;
+        Object resolved = lookupValue(map, key);
+        return resolved == ABSENT ? defaultValue : resolved;
     }
 
     /**
@@ -1122,22 +1193,14 @@ public final class PythonStatic {
      */
     public static boolean contains(@Nullable Object container, @Nullable Object element) {
         if (container instanceof CharSequence text) {
-            if (element == null) {
-                throw new PythonError(TYPE_ERROR, "'in <string>' requires string as left operand, not NoneType");
+            if (!(element instanceof CharSequence needle)) {
+                throw new PythonError(TYPE_ERROR, "'in <string>' requires string as left operand, not " + typeName(element));
             }
-            return text.toString().contains(element.toString());
+            return text.toString().contains(needle.toString());
         }
         if (container instanceof Set<?> set) {
             requireHashable(element);
-            try {
-                return set.contains(element);
-            } catch (NullPointerException e) {
-                // an immutable Java set refuses to look for null: it holds none, so None is not in it
-                if (element == null) {
-                    return false;
-                }
-                throw e;
-            }
+            return findKey(set, element) != ABSENT;
         }
         if (container instanceof Collection<?> collection) {
             for (Object candidate : collection) {
@@ -1149,30 +1212,263 @@ public final class PythonStatic {
         }
         if (container instanceof Map<?, ?> map) {
             requireHashable(element);
-            return containsKey(map, element);
+            // the keys only: a lookup of the value would reorder an access-ordered LinkedHashMap
+            return findKey(map.keySet(), element) != ABSENT;
         }
         throw new ClassCastException("argument of type " + typeName(container) + " is not iterable");
     }
 
-    private static boolean containsKey(Map<?, ?> map, @Nullable Object key) {
+    /**
+     * A key or an element of a Java collection: an immutable Java collection refuses to look for null,
+     * and holds none, so None is not in it; a sorted one refuses an element of a class its elements
+     * cannot be compared with, an {@code Integer} among {@code Long}s, and holds none of that class.
+     */
+    private static boolean holds(Collection<?> elements, @Nullable Object element) {
         try {
-            return map.containsKey(key);
+            return elements.contains(element);
+        } catch (ClassCastException e) {
+            return false;
         } catch (NullPointerException e) {
-            // an immutable Java map refuses to look for a null key: it holds none
-            if (key == null) {
+            if (element == null) {
                 return false;
             }
             throw e;
         }
     }
 
+    private static @Nullable Object lookupValue(Map<?, ?> map, @Nullable Object key) {
+        Object found = findKey(map.keySet(), key);
+        return found == ABSENT ? ABSENT : map.get(found);
+    }
+
     /**
-     * Python's {@code ==} as far as Java's {@code equals} differs from it on the values of a compiled body:
-     * a tuple equals no list and a list no tuple, also as elements of lists, tuples and dict values.
+     * The key of a dict, or the element of a set, that Python holds equal to the given one: Java's
+     * {@code equals} tells {@code 1L} from {@code 1}, {@code 1.0} and {@code True}, which Python holds
+     * equal and hashes alike. The boxed forms such a number can take are looked up by hash, so finding
+     * a key costs a few lookups and no walk over the entries.
+     * <p>
+     * A NaN equals no number, itself included, but GraalPy holds every NaN the same object ({@code is}
+     * compares floats by their values, as in PyPy), so a NaN key finds a NaN key whichever NaN it is, as it
+     * does in the code the compiled body runs beside: {@code {float('nan'): 1}[float('nan')]} is 1.
+     * <p>
+     * A tuple is looked up with its numbers in every form Python holds equal, see {@link #findTuple}.
+     *
+     * @param keys The keys of a dict, or a set
+     * @param key The key or element
+     * @return The key the collection holds, or {@link #ABSENT}
+     */
+    private static @Nullable Object findKey(Collection<?> keys, @Nullable Object key) {
+        if (PythonNumbers.isNaN(key)) {
+            // Double and Float equal their own NaNs, of whatever bits
+            return findAny(keys, NAN_FORMS);
+        }
+        if (holds(keys, key)) {
+            return key;
+        }
+        if (key instanceof Tuple tuple) {
+            return findTuple(keys, tuple);
+        }
+        if (key != null && PythonNumbers.isPythonNumber(key)) {
+            return findAny(keys, PythonNumbers.numericAlternatives(key));
+        }
+        return ABSENT;
+    }
+
+    private static Object findAny(Collection<?> keys, List<?> alternatives) {
+        for (Object alternative : alternatives) {
+            if (holds(keys, alternative)) {
+                return alternative;
+            }
+        }
+        return ABSENT;
+    }
+
+    private static Object findTupleByComparison(Collection<?> keys, Tuple tuple) {
+        for (Object candidate : keys) {
+            if (candidate instanceof Tuple && same(candidate, tuple)) {
+                return candidate;
+            }
+        }
+        return ABSENT;
+    }
+
+    /**
+     * {@code map[key] = value}: an existing key Python holds equal keeps its place and its form.
+     */
+    @SuppressWarnings("unchecked")
+    private static void putKey(Map<?, ?> map, @Nullable Object key, @Nullable Object value) {
+        Object existing = findKey(map.keySet(), key);
+        ((Map<Object, Object>) map).put(existing == ABSENT ? key : existing, value);
+    }
+
+    /**
+     * {@code set.add(element)}: nothing is added for an element Python holds equal to one of the set.
+     */
+    @SuppressWarnings("unchecked")
+    private static void addElement(Set<?> set, @Nullable Object element) {
+        if (findKey(set, element) == ABSENT) {
+            ((Set<Object>) set).add(element);
+        }
+    }
+
+    /**
+     * A tuple key Python holds equal to the given one: its numbers are tried in every boxed form Python holds
+     * equal, as a Java call can return any of them, by hash while that takes fewer lookups than there are
+     * keys, and otherwise by comparing the tuple with the tuple keys one by one.
+     */
+    private static Object findTuple(Collection<?> keys, Tuple tuple) {
+        int limit = keys.size();
+        List<?> @Nullable [] forms = elementForms(tuple, limit);
+        if (forms == null) {
+            return findTupleByComparison(keys, tuple);
+        }
+        // the probe looks at the buffer: a lookup copies no tuple, and only a key it finds is copied
+        @Nullable Object[] buffer = tuple.elements.clone();
+        Tuple probe = new Tuple(buffer);
+        int[] indices = new int[forms.length];
+        // the first probe, every element in its own form, is the tuple itself, which findKey looked up
+        while (advance(indices, forms, buffer)) {
+            if (holds(keys, probe)) {
+                return new Tuple(buffer.clone());
+            }
+        }
+        return ABSENT;
+    }
+
+    /**
+     * The forms of the elements of a tuple a lookup tries.
+     *
+     * @param tuple A tuple
+     * @param limit The most combinations of the forms worth trying
+     * @return The forms of each element, each its own form first, or {@code null} when they make more than
+     * {@code limit} combinations
+     */
+    private static List<?> @Nullable [] elementForms(Tuple tuple, int limit) {
+        // counted first: the forms of a nested tuple are made only when the lookup tries them
+        if (formCount(tuple, limit) > limit) {
+            return null;
+        }
+        List<?>[] forms = new List<?>[tuple.size()];
+        long combinations = 1;
+        for (int i = 0; i < forms.length; i++) {
+            List<?> elementForms = tupleElementForms(tuple.get(i), limit);
+            if (elementForms == null) {
+                return null;
+            }
+            combinations *= elementForms.size();
+            if (combinations > limit) {
+                return null;
+            }
+            forms[i] = elementForms;
+        }
+        return forms;
+    }
+
+    /**
+     * The number of forms of a value a lookup of a tuple tries, counted without making them.
+     *
+     * @return The number, or a number above {@code limit} once it exceeds it
+     */
+    private static long formCount(@Nullable Object element, int limit) {
+        if (element instanceof Tuple tuple) {
+            long count = 1;
+            for (Object nested : tuple) {
+                count *= formCount(nested, limit);
+                if (count > limit) {
+                    return count;
+                }
+            }
+            return count;
+        }
+        if (element == null || !PythonNumbers.isPythonNumber(element)) {
+            return 1;
+        }
+        List<?> forms = tupleElementForms(element, limit);
+        return forms == null ? (long) limit + 1 : forms.size();
+    }
+
+    /**
+     * Moves the buffer to the next combination of the forms, as an odometer does.
+     *
+     * @return {@code false} once every combination was visited
+     */
+    private static boolean advance(int[] indices, List<?>[] forms, @Nullable Object[] buffer) {
+        for (int i = indices.length - 1; i >= 0; i--) {
+            indices[i]++;
+            if (indices[i] < forms[i].size()) {
+                buffer[i] = forms[i].get(indices[i]);
+                return true;
+            }
+            indices[i] = 0;
+            buffer[i] = forms[i].getFirst();
+        }
+        return false;
+    }
+
+    /**
+     * The forms of an element of a tuple a lookup tries: every boxed number Python holds equal to it, an
+     * {@code int} as a {@code Long}, an {@code Integer}, a {@code BigInteger}, a {@code Short}, a {@code Byte},
+     * a {@code Double}, a {@code Float} or a {@code bool} of the same value, and every form of a nested tuple.
+     *
+     * @param element An element of a tuple
+     * @param limit The most forms worth trying
+     * @return Its forms, itself first, or {@code null} when there are more than {@code limit}
+     */
+    private static @Nullable List<?> tupleElementForms(@Nullable Object element, int limit) {
+        if (element instanceof Tuple nested) {
+            return tupleForms(nested, limit);
+        }
+        if (element == null || !PythonNumbers.isPythonNumber(element)) {
+            return Collections.singletonList(element);
+        }
+        // numericAlternatives takes no NaN, which equals no number: a NaN finds a NaN of either class
+        List<Object> alternatives = PythonNumbers.isNaN(element) ? NAN_FORMS : PythonNumbers.numericAlternatives(element);
+        List<Object> forms = new ArrayList<>(alternatives.size() + 1);
+        forms.add(element);
+        for (Object alternative : alternatives) {
+            if (!alternative.equals(element)) {
+                forms.add(alternative);
+            }
+        }
+        return forms;
+    }
+
+    /**
+     * Every form of a nested tuple, for the lookup of the tuple holding it.
+     *
+     * @return The tuples, the tuple itself first, or {@code null} when there are more than {@code limit}
+     */
+    private static @Nullable List<Tuple> tupleForms(Tuple tuple, int limit) {
+        List<?> @Nullable [] forms = elementForms(tuple, limit);
+        if (forms == null) {
+            return null;
+        }
+        @Nullable Object[] buffer = tuple.elements.clone();
+        int[] indices = new int[forms.length];
+        List<Tuple> tuples = new ArrayList<>();
+        tuples.add(tuple);
+        while (advance(indices, forms, buffer)) {
+            tuples.add(new Tuple(buffer.clone()));
+        }
+        return tuples;
+    }
+
+    /**
+     * Python's comparison of the elements of a collection, the same object or {@code ==}, as far as Java's
+     * {@code equals} differs from it on the values of a compiled body:
+     * a tuple equals no list and a list no tuple, also as elements of lists, tuples and dict values, and
+     * Python numbers compare across {@code int}, {@code float} and {@code bool}.
      */
     private static boolean same(@Nullable Object left, @Nullable Object right) {
-        if (left == right) {
+        if (left == right || PythonNumbers.isNaN(left) && PythonNumbers.isNaN(right)) {
+            // an element is compared as itself first, and GraalPy holds every NaN the same object
             return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        if (PythonNumbers.isPythonNumber(left) && PythonNumbers.isPythonNumber(right)) {
+            return PythonNumbers.numbersEqual(left, right);
         }
         if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
             if ((left instanceof Tuple) != (right instanceof Tuple) || leftList.size() != rightList.size()) {
@@ -1186,18 +1482,33 @@ public final class PythonStatic {
             }
             return true;
         }
+        if (left instanceof Set<?> leftSet && right instanceof Set<?> rightSet) {
+            // each holds every element of the other: a Java set may hold elements Python holds equal,
+            // Set.of(1, 1L) is Python's {1}, so the sizes and one direction alone tell nothing
+            return holdsEvery(rightSet, leftSet) && holdsEvery(leftSet, rightSet);
+        }
         if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
             if (leftMap.size() != rightMap.size()) {
                 return false;
             }
             for (Map.Entry<?, ?> entry : leftMap.entrySet()) {
-                if (!containsKey(rightMap, entry.getKey()) || !same(entry.getValue(), rightMap.get(entry.getKey()))) {
+                Object rightValue = lookupValue(rightMap, entry.getKey());
+                if (rightValue == ABSENT || !same(entry.getValue(), rightValue)) {
                     return false;
                 }
             }
             return true;
         }
         return Objects.equals(left, right);
+    }
+
+    private static boolean holdsEvery(Set<?> set, Set<?> elements) {
+        for (Object element : elements) {
+            if (findKey(set, element) == ABSENT) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1270,6 +1581,9 @@ public final class PythonStatic {
         }
         if (value instanceof Number) {
             return "int";
+        }
+        if (value instanceof Tuple) {
+            return "tuple";
         }
         if (value instanceof List<?>) {
             return "list";
@@ -1409,6 +1723,9 @@ public final class PythonStatic {
         if (value instanceof BigInteger big) {
             return big.longValueExact();
         }
+        if (value instanceof BigDecimal decimal) {
+            return decimal.toBigInteger().longValueExact();
+        }
         if (value instanceof Number number) {
             return number.longValue();
         }
@@ -1455,6 +1772,13 @@ public final class PythonStatic {
     public static double toFloat(@Nullable Object value) {
         if (value instanceof Boolean bool) {
             return bool.booleanValue() ? 1.0 : 0.0;
+        }
+        if (value instanceof BigInteger big) {
+            double result = big.doubleValue();
+            if (Double.isInfinite(result)) {
+                throw new ArithmeticException("int too large to convert to float");
+            }
+            return result;
         }
         if (value instanceof Number number) {
             return number.doubleValue();
@@ -1548,6 +1872,16 @@ public final class PythonStatic {
         if (value instanceof Map<?, ?> map) {
             return !map.isEmpty();
         }
+        int arrayLength = arrayLength(value);
+        if (arrayLength >= 0) {
+            return arrayLength > 0;
+        }
+        if (value instanceof BigDecimal decimal) {
+            return decimal.signum() != 0;
+        }
+        if (value instanceof BigInteger big) {
+            return big.signum() != 0;
+        }
         if (value instanceof Number number) {
             return number.doubleValue() != 0;
         }
@@ -1560,10 +1894,10 @@ public final class PythonStatic {
      * compare as Python does instead, where a tuple equals no list ({@link #same}), and take no list as a
      * dict key or a set element ({@link #requireHashable}).
      */
-    private static final class Tuple extends AbstractList<Object> implements RandomAccess {
-        private final Object[] elements;
+    private static final class Tuple extends AbstractList<@Nullable Object> implements RandomAccess {
+        private final @Nullable Object[] elements;
 
-        private Tuple(Object[] elements) {
+        private Tuple(@Nullable Object[] elements) {
             this.elements = elements;
         }
 
@@ -1580,7 +1914,7 @@ public final class PythonStatic {
         }
 
         @Override
-        public Object get(int index) {
+        public @Nullable Object get(int index) {
             return elements[index];
         }
 

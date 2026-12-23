@@ -24,7 +24,6 @@ import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.core.order.OrderUtil;
-import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.version.VersionUtils;
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
@@ -44,6 +43,7 @@ import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.visitor.util.ProcessorOptionsSystemProperties;
 import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder;
+import io.micronaut.inject.writer.OriginatingElements;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.ProcessingEnvironment;
@@ -298,6 +298,8 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
 
     private boolean processRound(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         javaVisitorContext.newRound();
+        List<AbstractBeanDefinitionBuilder> visitedBeans = List.of();
+        List<AbstractBeanDefinitionBuilder> compilationBeans = List.of();
         if (loadedVisitors != null && !loadedVisitors.isEmpty() && !processingGeneratedAnnotation(annotations)) {
 
             TypeElement groovyObjectTypeElement = elementUtils.getTypeElement("groovy.lang.GroovyObject");
@@ -401,13 +403,15 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
                 finishVisitors("the round", TypeElementVisitor::finishRound);
             } else {
                 // every round is over: the beans registered now are written below, in the final round, as files that
-                // follow from the whole compilation
+                // follow from the whole compilation. They are kept apart from the beans of the types postponed to
+                // this round, and from the ones registered in finish, which may follow from a single class
+                visitedBeans = javaVisitorContext.getBeanElementBuilders();
                 classWriterOutputVisitor.finalRound();
-                classWriterOutputVisitor.setWholeCompilation(true);
                 javaVisitorContext.finalRound();
                 javaVisitorContext.setWholeCompilation(true);
                 finishVisitors("the compilation", TypeElementVisitor::finishCompilation);
                 javaVisitorContext.setWholeCompilation(false);
+                compilationBeans = javaVisitorContext.getBeanElementBuilders();
             }
 
             for (LoadedVisitor loadedVisitor : loadedVisitors) {
@@ -423,31 +427,102 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
             }
         }
 
-        final List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders = javaVisitorContext.getBeanElementBuilders();
-        if (!roundEnv.processingOver() && !postponedTypes.isEmpty()) {
-            removeBeansOfPostponedTypes(beanDefinitionBuilders);
-        }
-        if (CollectionUtils.isNotEmpty(beanDefinitionBuilders)) {
-            DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
-            try {
-                // the beans of a round are numbered in the round, and the beans of the final round after every round
-                List<OutputObjectDef> outputObjectDefs = roundEnv.processingOver()
-                    ? AbstractBeanDefinitionBuilder.build(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)
-                    : AbstractBeanDefinitionBuilder.buildRound(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts);
-                for (OutputObjectDef outputObjectDef : outputObjectDefs) {
-                    write(outputObjectDef, javaVisitorContext);
-                }
-            } catch (Exception e) {
-                // raise a compile error
-                String message = e.getMessage();
-                error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
-            }
-        }
-
+        List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders = javaVisitorContext.getBeanElementBuilders();
         if (roundEnv.processingOver()) {
+            // in the order they were registered, which numbers the ones that would get the same name
+            var beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+            writeFinalRoundBeans(visitedBeans, beanDefinitionBuilderFactory, false);
+            writeFinalRoundBeans(compilationBeans, beanDefinitionBuilderFactory, true);
+            writeFinalRoundBeans(beanDefinitionBuilders, beanDefinitionBuilderFactory, false);
             javaVisitorContext.finish();
+        } else {
+            if (!postponedTypes.isEmpty()) {
+                removeBeansOfPostponedTypes(beanDefinitionBuilders);
+            }
+            writeRoundBeans(beanDefinitionBuilders);
         }
         return false;
+    }
+
+    /**
+     * Writes the beans registered during a round that is not the final one, numbered in the round.
+     *
+     * @param beanDefinitionBuilders The beans
+     */
+    private void writeRoundBeans(List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders) {
+        if (beanDefinitionBuilders.isEmpty()) {
+            return;
+        }
+        var beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+        try {
+            for (OutputObjectDef outputObjectDef : AbstractBeanDefinitionBuilder.buildRound(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)) {
+                write(outputObjectDef, javaVisitorContext);
+            }
+        } catch (Exception e) {
+            failWritingBeans(e);
+        }
+    }
+
+    /**
+     * Writes beans registered during the final round, numbered after the beans of every round.
+     *
+     * <p>Gradle tracks a file by a single top level type, so a bean that follows from several of them is written as
+     * following from the whole compilation as well: written with the first one only, it would not be written again
+     * when another one changes. Everything written for the bean follows from the same elements, since the beans a
+     * factory registered for another class produces follow from the factory, and from the class it is registered
+     * for.</p>
+     *
+     * @param beanDefinitionBuilders       The beans
+     * @param beanDefinitionBuilderFactory The factory, the same for every bean of the round, since it numbers the
+     *                                     beans the factories produce
+     * @param wholeCompilation             Whether the beans follow from the whole compilation, whatever their
+     *                                     originating elements
+     */
+    private void writeFinalRoundBeans(List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders,
+                                      DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory,
+                                      boolean wholeCompilation) {
+        try {
+            for (AbstractBeanDefinitionBuilder beanDefinitionBuilder : beanDefinitionBuilders) {
+                List<OutputObjectDef> outputObjectDefs = AbstractBeanDefinitionBuilder.build(List.of(beanDefinitionBuilder), beanDefinitionBuilderFactory, beanNameCounts);
+                Collection<io.micronaut.inject.ast.Element> typeOriginatingElements = findOriginatingElementOfEachType(outputObjectDefs);
+                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || typeOriginatingElements.size() > 1);
+                for (OutputObjectDef outputObjectDef : outputObjectDefs) {
+                    // its own elements stay first
+                    OriginatingElements originatingElements = OriginatingElements.of(outputObjectDef.originatingElements().getOriginatingElements());
+                    typeOriginatingElements.forEach(originatingElements::addOriginatingElement);
+                    write(new OutputObjectDef(outputObjectDef.objectDef(), outputObjectDef.serviceClass(), originatingElements), javaVisitorContext);
+                }
+            }
+        } catch (Exception e) {
+            failWritingBeans(e);
+        } finally {
+            classWriterOutputVisitor.setWholeCompilation(false);
+        }
+    }
+
+    private void failWritingBeans(Exception e) {
+        // raise a compile error
+        String message = e.getMessage();
+        error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
+    }
+
+    /**
+     * Finds the top level types the definitions follow from. One element stands for each of them, since a factory may
+     * have many producer methods, and files are tracked by top level type.
+     *
+     * @param outputObjectDefs The definitions
+     * @return The first originating element of each top level type
+     */
+    private Collection<io.micronaut.inject.ast.Element> findOriginatingElementOfEachType(List<OutputObjectDef> outputObjectDefs) {
+        var elementsByType = new LinkedHashMap<TypeElement, io.micronaut.inject.ast.Element>();
+        for (OutputObjectDef outputObjectDef : outputObjectDefs) {
+            for (io.micronaut.inject.ast.Element element : outputObjectDef.originatingElements().getOriginatingElements()) {
+                if (element.getNativeType() instanceof JavaNativeElement nativeElement) {
+                    elementsByType.putIfAbsent(elementUtils.getOutermostTypeElement(nativeElement.element()), element);
+                }
+            }
+        }
+        return elementsByType.values();
     }
 
     /**

@@ -18,6 +18,8 @@ package io.micronaut.inject.writer;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.MemberElement;
+import io.micronaut.inject.ast.ParameterElement;
 
 import java.util.Map;
 import java.util.Objects;
@@ -30,7 +32,7 @@ import java.util.Objects;
  */
 @Internal
 final class DefaultOriginatingElements implements OriginatingElements {
-    private final Map<String, Element> originatingElements;
+    private final Map<Object, Element> originatingElements;
 
     /**
      * Default constructor.
@@ -41,7 +43,7 @@ final class DefaultOriginatingElements implements OriginatingElements {
         if (originatingElements != null) {
             for (Element originatingElement : originatingElements) {
                 if (originatingElement != null) {
-                    this.originatingElements.put(originatingElement.getName(), originatingElement);
+                    addOriginatingElement(originatingElement);
                 }
             }
         }
@@ -51,7 +53,7 @@ final class DefaultOriginatingElements implements OriginatingElements {
     public void addOriginatingElement(Element element) {
         Objects.requireNonNull(element, "Element cannot be null");
         this.originatingElements.put(
-                element.getName(),
+                key(element),
                 element
         );
     }
@@ -59,5 +61,16 @@ final class DefaultOriginatingElements implements OriginatingElements {
     @Override
     public Element[] getOriginatingElements() {
         return this.originatingElements.values().toArray(Element.EMPTY_ELEMENT_ARRAY);
+    }
+
+    /**
+     * A member is identified with its declaring type, since members of several types may have the same name. So may
+     * parameters, and not every parameter provides its method, so a parameter is identified by the element itself.
+     */
+    private static Object key(Element element) {
+        if (element instanceof ParameterElement) {
+            return element;
+        }
+        return element instanceof MemberElement memberElement ? memberElement.getDeclaringType().getName() + '#' + element.getName() : element.getName();
     }
 }

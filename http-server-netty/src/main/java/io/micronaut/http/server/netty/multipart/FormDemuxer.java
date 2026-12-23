@@ -332,6 +332,12 @@ public final class FormDemuxer implements BufferConsumer {
     }
 
     private void decode(ByteBuf buf) {
+        if (state == null) {
+            // the form has ended, e.g. the input decoded just before made its reader cancel:
+            // the decoder is closed and would keep this input without ever releasing it
+            buf.release();
+            return;
+        }
         int n = buf.readableBytes();
         decoder.add(buf);
         if (forwardOutput()) {
@@ -565,15 +571,14 @@ public final class FormDemuxer implements BufferConsumer {
             return content;
         }
         // validated like the decoded content, e.g. the percent escapes the decoder refuses: the
-        // decoder does not split an escape between two contents
-        ByteBuf check = content.copy();
+        // decoder does not split an escape between two contents. The decoder reads the content
+        // without changing it and returns the decoded bytes in a buffer of their own; a duplicate
+        // keeps the reader index of the content
         try {
-            urlEncoded.decodeComponent(check, false);
+            urlEncoded.decodeComponent(content.duplicate(), false, true).release();
         } catch (RuntimeException e) {
             content.release();
             throw e;
-        } finally {
-            check.release();
         }
         return content;
     }
