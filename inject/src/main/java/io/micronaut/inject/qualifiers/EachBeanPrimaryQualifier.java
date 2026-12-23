@@ -39,7 +39,7 @@ import java.util.stream.Stream;
 @Internal
 public final class EachBeanPrimaryQualifier<T> implements Qualifier<T> {
 
-    private final PrimaryQualifier<T> primary = PrimaryQualifier.instance();
+    private final PrimaryQualifier<T> primaryQualifier = PrimaryQualifier.instance();
     private final EachBeanQualifier<T> origin;
 
     /**
@@ -56,22 +56,22 @@ public final class EachBeanPrimaryQualifier<T> implements Qualifier<T> {
 
     @Override
     public boolean doesQualify(Class<T> beanType, BeanType<T> candidate) {
-        return primary.doesQualify(beanType, candidate);
+        return primaryQualifier.doesQualify(beanType, candidate);
     }
 
     @Override
     public boolean doesQualify(Class<T> beanType, QualifiedBeanType<T> candidate) {
-        return primary.doesQualify(beanType, candidate);
+        return primaryQualifier.doesQualify(beanType, candidate);
     }
 
     @Override
     public <BT extends BeanType<T>> Collection<BT> filter(Class<T> beanType, Collection<BT> candidates) {
-        return preferOrigin(beanType, primary.filter(beanType, candidates));
+        return preferOrigin(beanType, primaryQualifier.filter(beanType, candidates));
     }
 
     @Override
     public <BT extends QualifiedBeanType<T>> Collection<BT> filterQualified(Class<T> beanType, Collection<BT> candidates) {
-        return preferOrigin(beanType, primary.filterQualified(beanType, candidates));
+        return preferOrigin(beanType, primaryQualifier.filterQualified(beanType, candidates));
     }
 
     private <BT extends BeanType<T>> Collection<BT> preferOrigin(Class<T> beanType, Collection<BT> primaries) {
@@ -84,7 +84,7 @@ public final class EachBeanPrimaryQualifier<T> implements Qualifier<T> {
 
     @Override
     public boolean contains(Qualifier<T> qualifier) {
-        return equals(qualifier) || primary.contains(qualifier) || origin.contains(qualifier);
+        return equals(qualifier) || primaryQualifier.contains(qualifier) || origin.contains(qualifier);
     }
 
     @Override
@@ -99,6 +99,6 @@ public final class EachBeanPrimaryQualifier<T> implements Qualifier<T> {
 
     @Override
     public String toString() {
-        return primary.toString();
+        return primaryQualifier.toString();
     }
 }
