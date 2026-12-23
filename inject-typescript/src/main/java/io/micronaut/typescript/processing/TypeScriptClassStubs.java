@@ -329,7 +329,7 @@ final class TypeScriptClassStubs {
     // runs a method that the framework implements, or that advice runs around, and has a collection of its own for it. The
     // overloads of a name that differ in it are left out.
     private static List<ExpressionDef> resultPlans(TypeScriptClassElement element) {
-        Map<String, @Nullable String> plans = new LinkedHashMap<>();
+        Map<String, String> plans = new LinkedHashMap<>();
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method instanceof TypeScriptMethodElement declared && !method.isPrivate()) {
                 String plan = declared.getNativeType().returnType().resultPlan();

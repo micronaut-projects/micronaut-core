@@ -81,8 +81,8 @@ final class JsFunctions {
             return switch (type) {
                 case "java.util.function.Function" -> (Function<Object, @Nullable Object>) given -> call.call(new Object[] {given});
                 case "java.util.function.BiFunction" -> (BiFunction<Object, Object, @Nullable Object>) (one, other) -> call.call(new Object[] {one, other});
-                case "java.util.function.UnaryOperator" -> (UnaryOperator<@Nullable Object>) given -> call.call(new Object[] {given});
-                case "java.util.function.BinaryOperator" -> (BinaryOperator<@Nullable Object>) (one, other) -> call.call(new Object[] {one, other});
+                case "java.util.function.UnaryOperator" -> (UnaryOperator<@Nullable Object>) given -> call.call(new @Nullable Object[] {given});
+                case "java.util.function.BinaryOperator" -> (BinaryOperator<@Nullable Object>) (one, other) -> call.call(new @Nullable Object[] {one, other});
                 case "java.util.function.Supplier" -> (Supplier<@Nullable Object>) () -> call.call(new Object[0]);
                 case "java.util.concurrent.Callable" -> (Callable<@Nullable Object>) () -> call.call(new Object[0]);
                 case "java.util.function.Consumer" -> (Consumer<Object>) given -> call.call(new Object[] {given});
@@ -169,6 +169,8 @@ final class JsFunctions {
      * @return What the method is given
      */
     static <T> Converted<T> converted(Value argument, Class<T> type, boolean awaited) {
+        // the loop this runs on, which is closed with its group
+        //noinspection resource
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {
             return new Converted<>(argument.as(type), true);

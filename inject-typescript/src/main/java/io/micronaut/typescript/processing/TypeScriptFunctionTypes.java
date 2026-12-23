@@ -169,7 +169,7 @@ final class TypeScriptFunctionTypes {
             return raw;
         }
         if (parameters.stream().flatMap(parameter -> parameter.getBounds().stream()).noneMatch(TypeScriptFunctionTypes::namesVariable)) {
-            return TypeDef.parameterized(raw, Collections.<TypeDef>nCopies(parameters.size(), TypeDef.wildcard()));
+            return TypeDef.parameterized(raw, Collections.nCopies(parameters.size(), TypeDef.wildcard()));
         }
         Map<String, Boolean> abstracts = new HashMap<>();
         collectErased(types, type, abstracts);

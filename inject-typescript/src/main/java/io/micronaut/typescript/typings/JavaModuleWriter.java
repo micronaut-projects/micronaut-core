@@ -46,6 +46,10 @@ import java.util.TreeSet;
 @Internal
 final class JavaModuleWriter {
 
+    // names Java can give a constant and JavaScript cannot
+    private static final Set<String> NOT_A_CONSTANT = Set.of("arguments", "await", "debugger", "delete", "eval", "export", "function", "in", "let", "typeof", "var",
+        "with", "yield");
+
     private static final String EXPORT_FUNCTION = "export function ";
     private static final String EXPORT_INTERFACE = "export interface ";
     private static final String STATIC_PREFIX = "static ";
@@ -57,10 +61,6 @@ final class JavaModuleWriter {
     private final String packageName;
     private final JavaTypeRenderer types;
     private final StringBuilder body = new StringBuilder();
-
-    // names Java can give a constant and JavaScript cannot
-    private static final Set<String> NOT_A_CONSTANT = Set.of("arguments", "await", "debugger", "delete", "eval", "export", "function", "in", "let", "typeof", "var",
-        "with", "yield");
 
     private JavaModuleWriter(JavaApiModel model, String packageName) {
         this.model = model;

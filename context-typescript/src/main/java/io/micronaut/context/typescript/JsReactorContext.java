@@ -60,7 +60,8 @@ final class JsReactorContext {
 
     private static boolean isPresent() {
         try {
-            return Reactor.contextOf(PropagatedContext.empty()) != null;
+            Reactor.contextOf(PropagatedContext.empty());
+            return true;
         } catch (NoClassDefFoundError e) {
             return false;
         }
