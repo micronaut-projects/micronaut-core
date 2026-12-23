@@ -8,7 +8,7 @@ TIP: Read the https://guides.micronaut.io/latest/micronaut-static-resources.html
 
 TIP: To serve static resources with the settings of a route, e.g. filters, conditions or a `Cache-Control` header, declare them as a functional route, see <<functionalRoutesStaticResources, Static Resources>> of the functional routes.
 
-IMPORTANT: The directory of a `file:` path must only be writable by trusted users. Symbolic links that lead outside it are refused when a file is looked up, but this does not protect against someone who changes the directory while the server is running.
+IMPORTANT: The directory of a `file:` path and everything under it must only be writable by trusted users. Symbolic links that lead outside the directory are refused when a file is looked up, but this does not protect against someone who changes its content while the server is running.
 
 === Request Paths
 
