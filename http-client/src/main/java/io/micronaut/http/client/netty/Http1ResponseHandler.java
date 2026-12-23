@@ -28,7 +28,6 @@ import io.micronaut.http.client.exceptions.ResponseClosedException;
 import io.micronaut.http.client.exceptions.UnprocessedRequestException;
 import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.micronaut.http.netty.body.StreamingNettyByteBody;
-import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelHandlerContext;
@@ -38,8 +37,6 @@ import io.netty.handler.codec.http.HttpObject;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.LastHttpContent;
-import io.netty.handler.ssl.SslCloseCompletionEvent;
-import io.netty.handler.ssl.SslHandler;
 import io.netty.util.ReferenceCountUtil;
 import org.jspecify.annotations.Nullable;
 
@@ -73,7 +70,6 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      */
     private static final long DISCARD_TIME_LIMIT_MILLIS = 5000;
 
-    private final boolean allowMissingCloseNotify;
     private ReaderState<?> state;
     @Nullable
     private ChannelHandlerContext ctx;
@@ -88,19 +84,7 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      * started with {@link #startRequest(ResponseListener)}.
      */
     public Http1ResponseHandler() {
-        this(false);
-    }
-
-    /**
-     * Create a handler that is installed once and serves any number of sequential requests, each
-     * started with {@link #startRequest(ResponseListener)}.
-     *
-     * @param allowMissingCloseNotify Whether a response body may end with a TLS connection that
-     *                                was closed without {@code close_notify}
-     */
-    Http1ResponseHandler(boolean allowMissingCloseNotify) {
         super(false);
-        this.allowMissingCloseNotify = allowMissingCloseNotify;
         state = Idle.INSTANCE;
     }
 
@@ -111,7 +95,6 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      */
     public Http1ResponseHandler(ResponseListener listener) {
         super(false);
-        this.allowMissingCloseNotify = false;
         this.listener = listener;
         state = new BeforeResponse(listener);
     }
@@ -202,32 +185,17 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         state.exceptionCaught(ctx, cause);
     }
 
-    @Override
-    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-        // A body without Content-Length or chunked encoding ends with the connection, and only the
-        // close_notify tells a complete body from one that was cut off (RFC 9112 section 9.8).
-        // SslHandler fires this event before channelInactive, on which the codec would end the
-        // body successfully, so the body has to fail now
-        if (evt instanceof SslCloseCompletionEvent closeEvent && !closeEvent.isSuccess()
-            && !allowMissingCloseNotify
-            && (state instanceof BufferedContent || state instanceof UnbufferedContent || state instanceof DiscardingContent)
-            && isTargetTlsCutOff(ctx)) {
-            exceptionCaught(ctx, new ResponseClosedException("Connection closed without a TLS close_notify before the response body was received completely", true));
-        }
-        ctx.fireUserEventTriggered(evt);
-    }
-
     /**
-     * The close event does not tell which TLS connection it is for: with TLS to a proxy, the
-     * connection to the proxy may end without {@code close_notify} after the server properly ended
-     * its own.
-     *
-     * @param ctx The handler context
-     * @return Whether the TLS connection to the server ended without {@code close_notify}
+     * Fail the response whose body is being read, if any, because the TLS connection to the server
+     * ended without {@code close_notify}. Must be called before the codec sees the end of the
+     * connection, on which it would end a body without {@code Content-Length} or chunked encoding
+     * successfully.
      */
-    private static boolean isTargetTlsCutOff(ChannelHandlerContext ctx) {
-        return ctx.pipeline().get(ChannelPipelineCustomizer.HANDLER_SSL) instanceof SslHandler sslHandler
-            && sslHandler.sslCloseFuture().cause() != null;
+    void tlsCutOff() {
+        ChannelHandlerContext context = this.ctx;
+        if (context != null && (state instanceof BufferedContent || state instanceof UnbufferedContent || state instanceof DiscardingContent)) {
+            exceptionCaught(context, new ResponseClosedException("Connection closed without a TLS close_notify before the response body was received completely", true));
+        }
     }
 
     @Override

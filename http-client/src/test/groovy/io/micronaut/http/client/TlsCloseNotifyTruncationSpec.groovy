@@ -195,6 +195,69 @@ class TlsCloseNotifyTruncationSpec extends Specification {
         false             | 'fails'
     }
 
+    void "a complete #framing body without close_notify is accepted (split: #split, half closure: #halfClosure)"() {
+        given:
+        ServerSocket upstream = startUpstream(true, false, split, framing)
+        ApplicationContext framedCtx = clientContext(halfClosure, false)
+        HttpClient framed = framedCtx.createBean(HttpClient)
+
+        when:
+        HttpResponse<String> response = framed.toBlocking().exchange(HttpRequest.GET("https://127.0.0.1:$upstream.localPort/"), String)
+
+        then:
+        response.body() == BODY
+
+        cleanup:
+        framedCtx.close()
+        upstream.close()
+
+        where:
+        [framing, split, halfClosure] << [['length', 'chunked'], [false, true], [false, true]].combinations()
+    }
+
+    void "with half closure, an eof-delimited https body is accepted only with close_notify or the opt-out (close_notify: #closeNotify, opt-out: #allowMissing, split: #split)"() {
+        given:
+        ServerSocket upstream = startUpstream(true, closeNotify, split)
+        ApplicationContext halfClosureCtx = clientContext(true, allowMissing)
+        HttpClient halfClosure = halfClosureCtx.createBean(HttpClient)
+
+        when:
+        String body = null
+        Exception failure = null
+        try {
+            body = halfClosure.toBlocking().retrieve(HttpRequest.GET("https://127.0.0.1:$upstream.localPort/"))
+        } catch (Exception e) {
+            failure = e
+        }
+
+        then:
+        closeNotify || allowMissing ? body == BODY : causedByResponseClosed(failure)
+
+        cleanup:
+        halfClosureCtx.close()
+        upstream.close()
+
+        where:
+        closeNotify | allowMissing | split
+        false       | false        | false
+        false       | false        | true
+        true        | false        | false
+        true        | false        | true
+        false       | true         | false
+        false       | true         | true
+    }
+
+    private static ApplicationContext clientContext(boolean halfClosure, boolean allowMissingCloseNotify) {
+        Map<String, Object> properties = [
+            'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+            'micronaut.http.client.ssl.allow-missing-close-notify'     : allowMissingCloseNotify,
+        ]
+        if (halfClosure) {
+            properties['micronaut.http.client.channel-options'] = [ALLOW_HALF_CLOSURE: true]
+        }
+        return ApplicationContext.run(properties)
+    }
+
     private static boolean causedByResponseClosed(Throwable e) {
         for (Throwable t = e; t != null; t = t.cause) {
             if (t instanceof ResponseClosedException) {
@@ -204,7 +267,7 @@ class TlsCloseNotifyTruncationSpec extends Specification {
         return false
     }
 
-    private ServerSocket startUpstream(boolean tls, boolean closeNotify, boolean split = false) {
+    private ServerSocket startUpstream(boolean tls, boolean closeNotify, boolean split = false, String framing = null) {
         ServerSocket upstream = new ServerSocket(0, 50, InetAddress.loopbackAddress)
         Thread.start {
             Socket plain
@@ -217,8 +280,12 @@ class TlsCloseNotifyTruncationSpec extends Specification {
                 plain.soTimeout = 20_000
                 Socket socket = tls ? serverSslContext.socketFactory.createSocket(plain, null, false) : plain
                 readHead(socket.inputStream)
-                // neither Content-Length nor chunked: the body ends with the connection
-                socket.outputStream.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1))
+                // by default neither Content-Length nor chunked: the body ends with the connection
+                String framingHeader = framing == 'chunked' ? 'Transfer-Encoding: chunked\r\n' : framing == 'length' ? "Content-Length: ${BODY.length()}\r\n" : ''
+                socket.outputStream.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n${framingHeader}Connection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1))
+                if (framing == 'chunked') {
+                    socket.outputStream.write("${Integer.toHexString(BODY.length())}\r\n".getBytes(StandardCharsets.ISO_8859_1))
+                }
                 if (split) {
                     // the body arrives over several reads, after the client devolved to streaming
                     for (int i = 0; i < 4; i++) {
@@ -228,6 +295,10 @@ class TlsCloseNotifyTruncationSpec extends Specification {
                     }
                 } else {
                     socket.outputStream.write(BODY.getBytes(StandardCharsets.ISO_8859_1))
+                    socket.outputStream.flush()
+                }
+                if (framing == 'chunked') {
+                    socket.outputStream.write("\r\n0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1))
                     socket.outputStream.flush()
                 }
                 if (closeNotify) {
