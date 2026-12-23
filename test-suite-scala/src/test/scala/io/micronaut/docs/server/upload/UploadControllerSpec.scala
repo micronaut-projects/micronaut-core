@@ -79,11 +79,11 @@ class UploadControllerSpec:
   def testFileUploadWithAShortFilename(): Unit =
     withClient { client =>
       for path <- List("/upload", "/upload/completed", "/upload/bytes") do
-        val builder = MultipartBody.builder()
+        val body = MultipartBody.builder()
           .addPart("file", "a", MediaType.TEXT_PLAIN_TYPE, bytes("content"))
-        if path.endsWith("bytes") then builder.addPart("fileName", "a")
+          .build()
 
-        val response = exchange(client, path, builder.build())
+        val response = exchange(client, path, body)
 
         assertEquals(HttpStatus.OK, response.status(), path)
         assertEquals("Uploaded", response.getBody.get(), path)
@@ -169,7 +169,6 @@ class UploadControllerSpec:
     withClient { client =>
       val body = MultipartBody.builder()
         .addPart("file", "file.json", MediaType.TEXT_PLAIN_TYPE, bytes("some data"))
-        .addPart("fileName", "bar")
         .build()
 
       val response = exchange(client, "/upload/bytes", body)

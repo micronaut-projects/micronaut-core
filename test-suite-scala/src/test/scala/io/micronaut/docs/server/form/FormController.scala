@@ -93,6 +93,7 @@ class FormController:
   // tag::PublisherStreamingFileUpload[]
   @Consumes(Array(MediaType.MULTIPART_FORM_DATA))
   @Post("/file-upload-streaming-publisher")
+  @ExecuteOn(TaskExecutors.BLOCKING)
   def fileUploadStreamingPublisher(userId: Int, avatar: Publisher[StreamingFileUpload]): Publisher[String] =
     val tmp = Files.createTempFile("upload", null) // <1>
     Mono.from(avatar)

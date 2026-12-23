@@ -37,7 +37,7 @@ class BytesUploadController:
 
   @Post(value = "/bytes", consumes = Array(MediaType.MULTIPART_FORM_DATA), produces = Array(MediaType.TEXT_PLAIN)) // <1>
   @ExecuteOn(TaskExecutors.BLOCKING)
-  def uploadBytes(file: Array[Byte], fileName: String): HttpResponse[String] = // <2>
+  def uploadBytes(file: Array[Byte]): HttpResponse[String] = // <2>
     try
       val tempFile = File.createTempFile("upload", "temp")
       val path = Paths.get(tempFile.getAbsolutePath)

@@ -24,6 +24,8 @@ import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.multipart.StreamingFileUpload
+import io.micronaut.scheduling.TaskExecutors
+import io.micronaut.scheduling.annotation.ExecuteOn
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Mono
 
@@ -41,6 +43,7 @@ class UploadController:
 
   // tag::file[]
   @Post(value = "/", consumes = Array(MediaType.MULTIPART_FORM_DATA), produces = Array(MediaType.TEXT_PLAIN)) // <1>
+  @ExecuteOn(TaskExecutors.BLOCKING)
   @SingleResult
   def upload(file: StreamingFileUpload): Publisher[HttpResponse[String]] = // <2>
 
