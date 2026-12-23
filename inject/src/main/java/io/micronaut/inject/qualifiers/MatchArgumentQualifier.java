@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.type.WildcardArgument;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanType;
 import org.jspecify.annotations.Nullable;
@@ -155,6 +156,44 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
         return true;
     }
 
+    /**
+     * Whether a candidate declares type parameters other than those of the argument, like {@code List<Integer>}
+     * for {@code ArrayList<String>}. The type parameters are compared by their position, the same as
+     * {@link #filterArgumentTypeParameters} does after the closest type is selected, so only a candidate that would
+     * be eliminated anyway is reported.
+     *
+     * @param argument          The argument
+     * @param candidateArgument The candidate argument
+     * @return true if the candidate can be eliminated before the closest type is selected
+     */
+    private boolean declaresOtherTypeParameters(Argument<?> argument, Argument<?> candidateArgument) {
+        if (covariantArgument != null) {
+            return false;
+        }
+        Argument<?>[] typeParameters = argument.getTypeParameters();
+        Argument<?>[] candidateTypeParameters = candidateArgument.getTypeParameters();
+        int length = Math.min(typeParameters.length, candidateTypeParameters.length);
+        for (int i = 0; i < length; i++) {
+            Argument<?> typeParameter = typeParameters[i];
+            if (isOpenTypeParameter(typeParameter)) {
+                continue;
+            }
+            Argument<?> candidateTypeParameter = candidateTypeParameters[i];
+            if (!doesMatch(candidateTypeParameter, candidateTypeParameter.getType(), typeParameter, typeParameter.getType())
+                || declaresOtherTypeParameters(typeParameter, candidateTypeParameter)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isOpenTypeParameter(Argument<?> typeParameter) {
+        // An unbounded type variable is also what a raw type has for its type parameters. The type has to be checked
+        // because Argument.of(List.class, String.class) creates a type variable for String as well
+        return typeParameter instanceof WildcardArgument<?>
+            || (typeParameter.isTypeVariable() && typeParameter.getType().equals(Object.class));
+    }
+
     private <BT extends BeanType<T>> Collection<BT> filterArgumentTypeParameters(Argument<?> argument,
                                                                                  Collection<BT> result,
                                                                                  @Nullable Function<BT, Argument<?>> typeArgumentExtractor) {
@@ -205,7 +244,7 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
             }
             Class<?> candidateType = candidateArgument.getType();
             if (argumentTypeClass.equals(candidateType)) {
-                if (!matchesArgumentTypeParameters(argument, candidateArgument)) {
+                if (!matchesArgumentTypeParameters(argument, candidateArgument) || declaresOtherTypeParameters(argument, candidateArgument)) {
                     // Eliminate a candidate that doesn't fully match
                     reject(argument, candidate);
                     continue;
@@ -223,7 +262,8 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
                 reject(argument, candidate);
                 continue;
             }
-            if (!doesMatch(candidateArgument, candidateType, argument, argumentTypeClass)) {
+            if (!doesMatch(candidateArgument, candidateType, argument, argumentTypeClass) || declaresOtherTypeParameters(argument, candidateArgument)) {
+                // A candidate of other type parameters must not displace a more general one that matches
                 reject(argument, candidate);
                 continue;
             }

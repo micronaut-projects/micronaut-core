@@ -195,6 +195,29 @@ class MatchArgumentSpec extends Specification {
             beanDefinitions[0].getBeanType() == IterableSerializer
     }
 
+    void "test match serialize #argument ignores a candidate of other elements"() {
+        when:
+            def beanDefinitions = context.getBeanDefinitions(MyElementSerializer,
+                    MatchArgumentQualifier.contravariant(MyElementSerializer, argument)
+            )
+
+        then:
+            beanDefinitions*.beanType == [expected]
+
+        where:
+            argument                                         || expected
+            Argument.listOf(MyType1)                         || ListMyType1Serializer
+            Argument.listOf(MyType2)                         || IterableElementSerializer
+            Argument.of(ArrayList, MyType1)                  || ListMyType1Serializer
+            Argument.of(ArrayList, Argument.of(MyType1))     || ListMyType1Serializer
+            Argument.of(ArrayList, String)                   || IterableElementSerializer
+            Argument.of(ArrayList, Argument.STRING)          || IterableElementSerializer
+            Argument.listOf(Argument.listOf(MyType1))        || ListListMyType1Serializer
+            Argument.listOf(Argument.listOf(String))         || IterableElementSerializer
+            Argument.of(ArrayList, Argument.listOf(MyType1)) || ListListMyType1Serializer
+            Argument.of(ArrayList, Argument.listOf(String))  || IterableElementSerializer
+    }
+
     void "test match deserialize List String argument"() {
         def item = Argument.of(Collection, [Argument.of(String)] as Argument[])
         given:
@@ -365,6 +388,17 @@ class MatchArgumentSpec extends Specification {
 
     @Singleton
     static class MyPageOnlyStringSerializer implements MyPageRawCompatibleOnlySerializer<MyPage<String>> {}
+
+    interface MyElementSerializer<E> {}
+
+    @Singleton
+    static class ListMyType1Serializer implements MyElementSerializer<List<MyType1>> {}
+
+    @Singleton
+    static class ListListMyType1Serializer implements MyElementSerializer<List<List<MyType1>>> {}
+
+    @Singleton
+    static class IterableElementSerializer<T> implements MyElementSerializer<Iterable<T>> {}
 
     interface MyDeserializer<E> {}
 
