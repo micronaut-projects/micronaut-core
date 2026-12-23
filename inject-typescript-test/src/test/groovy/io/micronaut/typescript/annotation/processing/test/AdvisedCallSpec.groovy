@@ -865,4 +865,116 @@ export class Streaming {
         cleanup:
         context.close()
     }
+
+    void "a method that Java runs for a class gives it the array, the map or the set that the class declares"() {
+        given:
+        ApplicationContext context = buildContext(IMPORTS + '''
+import { Introduction } from "java:io.micronaut.aop";
+import { ArrayList, List, Map as JavaMaps, Set as JavaSets } from "java:java.util";
+import type { JavaList } from "micronaut";
+
+export const Listed = annotation(Introduction);
+
+@Singleton
+@InterceptorBean(Listed)
+export class Lister implements MethodInterceptor.Required<any, any> {
+    intercept(context: MethodInvocationContext<any, any>): any {
+        const names = new ArrayList<string>(List.of("b", "a"));
+        switch (context.getMethodName()) {
+            case "later":
+                return CompletableFuture.completedFuture(names);
+            case "counts":
+            case "record":
+                return JavaMaps.of("a", 1);
+            case "unique":
+                return JavaSets.of("a");
+            default:
+                return names;
+        }
+    }
+}
+
+@Listed
+@Singleton
+export abstract class Names {
+    abstract now(): string[];
+    abstract later(): Promise<string[]>;
+    abstract counts(): Map<string, number>;
+    abstract record(): Record<string, number>;
+    abstract unique(): Set<string>;
+    abstract java(): JavaList<string>;
+
+    async all(): Promise<string> {
+        const seen: string[] = [];
+        this.now().forEach((name, index) => seen.push(name + index));
+        const later = await this.later();
+        return [seen.join(), this.now().sort().join(), later.sort().join(), this.counts().get("a"), this.unique().has("a"),
+            this.java().size(), Array.isArray(this.now()), this.record().a, Object.keys(this.record()).join()].join(" ");
+    }
+}
+
+@Singleton
+@InterceptorBean(Logged)
+export class Copying implements MethodInterceptor.Required<any, any> {
+    intercept(context: MethodInvocationContext<any, any>): any {
+        return context.proceed();
+    }
+}
+
+@Logged
+@Singleton
+export class Advised {
+    names(): string[] {
+        return ["b", "a"];
+    }
+
+    async later(): Promise<readonly string[]> {
+        return ["d", "c"];
+    }
+}
+
+@Singleton
+export class Caller {
+    constructor(private readonly advised: Advised) {
+    }
+
+    async called(): Promise<string> {
+        const later = await this.advised.later();
+        return this.advised.names().sort().join() + " " + [...later].sort().join();
+    }
+
+    sorted(names: string[]): string {
+        return names.sort().map((name, index) => name + index).join();
+    }
+
+    keys(counts: Record<string, number>): string {
+        return Object.keys(counts).join();
+    }
+
+    first(names: JavaList<string>): string {
+        return names.get(0);
+    }
+}
+''')
+
+        when:
+        def names = getBean(context, "app.Names")
+        def caller = getBean(context, "app.Caller")
+        List<String> given = new ArrayList<>(["b", "a"])
+
+        then: "what the framework implements"
+        await(names.all()) == "b0,a1 a,b a,b 1 true 2 true 1 a"
+
+        and: "what advice runs around"
+        await(caller.called()) == "a,b c,d"
+
+        and: "what a method is given, which leaves the list of the caller as it is"
+        caller.sorted(given) == "a0,b1"
+        given == ["b", "a"]
+        caller.first(given) == "b"
+        caller.keys([one: 1d, two: 2d]) == "one,two"
+
+        cleanup:
+        context.close()
+    }
 }

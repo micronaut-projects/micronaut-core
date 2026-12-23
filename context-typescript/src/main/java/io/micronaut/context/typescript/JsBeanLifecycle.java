@@ -283,7 +283,7 @@ final class JsBeanLifecycle {
             }
             return advised.computeIfAbsent(name, ignored -> {
                 Value method = host.getMember(name);
-                return method != null && method.canExecute() ? advice(loop, method, overloads) : given -> null;
+                return method != null && method.canExecute() ? advice(loop, method, overloads, bean.resultPlans.get(name)) : given -> null;
             });
         });
         bean.hold(loop, instance);
@@ -371,12 +371,12 @@ final class JsBeanLifecycle {
         bean.advisedMethods.forEach((name, overloads) -> {
             Value method = host.getMember(name);
             if (method != null && method.canExecute() && loop.inherits(instance, name)) {
-                instance.putMember(name, advice(loop, method, overloads));
+                instance.putMember(name, advice(loop, method, overloads, bean.resultPlans.get(name)));
             }
         });
     }
 
-    private static ProxyExecutable advice(JsEventLoop loop, Value method, List<Argument<?>[]> overloads) {
+    private static ProxyExecutable advice(JsEventLoop loop, Value method, List<Argument<?>[]> overloads, @Nullable String plan) {
         return given -> {
             Value result;
             try {
@@ -387,7 +387,7 @@ final class JsBeanLifecycle {
                 }
                 throw e;
             }
-            return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
+            return result.isHostObject() ? JsConversions.resultToJs(loop, result.asHostObject(), plan) : result;
         };
     }
 
@@ -407,17 +407,18 @@ final class JsBeanLifecycle {
                 instance.putMember(name, view.getMember(name));
                 continue;
             }
+            String plan = bean.resultPlans.get(name);
             int number = Arrays.asList(bean.convertedMethods).indexOf(name);
             if (number >= 0 && implemented instanceof JsProvidedCalls calls) {
                 // what is given is copied on the loop, so that the implementation may read it on any thread
-                instance.putMember(name, (ProxyExecutable) given -> JsConversions.dataToJs(loop, providedCall(calls, number, given)));
+                instance.putMember(name, (ProxyExecutable) given -> JsConversions.resultToJs(loop, providedCall(calls, number, given), plan));
                 continue;
             }
             Value method = host.getMember(name);
             if (method != null && method.canExecute()) {
                 instance.putMember(name, (ProxyExecutable) given -> {
                     Value result = method.execute((Object[]) given);
-                    return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
+                    return result.isHostObject() ? JsConversions.resultToJs(loop, result.asHostObject(), plan) : result;
                 });
             }
         }

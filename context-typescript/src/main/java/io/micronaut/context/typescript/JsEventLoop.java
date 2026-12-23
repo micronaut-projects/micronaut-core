@@ -785,6 +785,11 @@ public final class JsEventLoop implements AutoCloseable {
      * @return A promise that settles on the loop's thread when the stage completes
      */
     public Value toPromise(CompletionStage<?> stage) {
+        return toPromise(stage, null);
+    }
+
+    // With how the value is copied where the promise is declared to be of a collection of JavaScript, or null
+    Value toPromise(CompletionStage<?> stage, @Nullable String plan) {
         requireEventLoop();
         PropagatedContext carried = JsPropagation.current();
         return promiseFactory.execute((ProxyExecutable) arguments -> {
@@ -792,7 +797,7 @@ public final class JsEventLoop implements AutoCloseable {
             Value reject = arguments[1];
             stage.whenComplete((value, failure) -> resumeUnlessClosed(carried, () -> finishing(() -> {
                 if (failure == null) {
-                    settle(resolve, reject, value);
+                    settle(resolve, reject, value, plan);
                 } else {
                     // The Java exception itself, as a call that fails without a stage in between throws it
                     reject.executeVoid(JsConversions.toJs(this, unwrap(failure)));
@@ -809,9 +814,13 @@ public final class JsEventLoop implements AutoCloseable {
     // TypeScript that another loop created, rejects the promise: left to throw, it would leave whoever awaits it
     // waiting for ever.
     void settle(Value resolve, Value reject, @Nullable Object value) {
+        settle(resolve, reject, value, null);
+    }
+
+    private void settle(Value resolve, Value reject, @Nullable Object value, @Nullable String plan) {
         Object given;
         try {
-            given = JsConversions.dataToJs(this, value);
+            given = JsConversions.resultToJs(this, value, plan);
         } catch (RuntimeException e) {
             reject.executeVoid(JsConversions.toJs(this, e));
             return;

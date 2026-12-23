@@ -237,7 +237,7 @@ public final class TypeScriptModelFile {
 
     // A type without arguments that is neither a type variable nor nullable is its name
     private static Object reference(TypeReference type) {
-        if (type.arguments().isEmpty() && !type.typeVariable() && !type.nullable() && !type.keyed()) {
+        if (type.arguments().isEmpty() && !type.typeVariable() && !type.nullable() && !type.keyed() && !type.dictionary()) {
             return type.name();
         }
         Map<String, Object> map = new LinkedHashMap<>();
@@ -246,18 +246,19 @@ public final class TypeScriptModelFile {
         flag(map, "variable", type.typeVariable());
         flag(map, "nullable", type.nullable());
         flag(map, "keyed", type.keyed());
+        flag(map, "dictionary", type.dictionary());
         return map;
     }
 
     private static TypeReference reference(@Nullable Object written) {
         if (written instanceof String name) {
-            return new TypeReference(name, List.of(), false, false, false);
+            return new TypeReference(name, List.of(), false, false);
         }
         if (!(written instanceof Map<?, ?> map)) {
             throw new IllegalArgumentException("The file of a model has no type where it needs one");
         }
         return new TypeReference(text(map, "name"), read(map.get("arguments"), TypeScriptModelFile::reference), flag(map, "variable"), flag(map, "nullable"),
-            flag(map, "keyed"));
+            flag(map, "keyed"), flag(map, "dictionary"));
     }
 
     private static Map<String, Object> values(Map<String, Object> values) {

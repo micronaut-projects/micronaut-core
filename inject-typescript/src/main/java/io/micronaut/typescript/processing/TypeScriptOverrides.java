@@ -206,7 +206,7 @@ final class TypeScriptOverrides {
         }
         List<TypeReference> replaced = new ArrayList<>();
         type.arguments().forEach(argument -> replaced.add(bound(argument, arguments, own)));
-        return new TypeReference(type.name(), replaced, false, type.nullable(), type.keyed());
+        return type.withArguments(replaced);
     }
 
     private static Set<String> names(List<TypeParameter> parameters) {

@@ -46,7 +46,7 @@ class TypeScriptModelFileTest {
     @Test
     void aModelIsReadBackAsItWasWritten() throws IOException {
         TypeReference text = TypeReference.of("java.lang.String");
-        TypeReference items = new TypeReference("java.util.Map", List.of(text, new TypeReference("T", List.of(), true, true)), false, true, true);
+        TypeReference items = new TypeReference("java.util.Map", List.of(text, new TypeReference("T", List.of(), true, true)), false, true, true, true);
         Annotation named = new Annotation("jakarta.inject.Named", Map.of("value", "main"));
         Map<String, Object> members = new LinkedHashMap<>();
         members.put("text", "a \"quoted\" text\nof two lines");

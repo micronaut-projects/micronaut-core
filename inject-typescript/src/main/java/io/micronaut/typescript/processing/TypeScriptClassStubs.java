@@ -183,6 +183,7 @@ final class TypeScriptClassStubs {
         // with each argument copied to Java as its type says.
         Map<String, MethodElement> converted = new LinkedHashMap<>();
         collectProvidedMethods(element, javaMethods, provided, converted);
+        List<ExpressionDef> resultPlans = resultPlans(element);
         // The blocking methods of the Java objects the class is given, numbered across the class
         List<TypeScriptResultViews.BlockingCall> blockingCalls = new ArrayList<>();
         // and the types those methods return whose objects hand out data in turn, each with its methods
@@ -263,6 +264,9 @@ final class TypeScriptClassStubs {
                         bean = bean.invoke("providedBlocking", TypeScriptStubGenerator.JS_BEAN, TypeScriptResultViews.view(aThis, aThis, providedBlocking));
                     }
                 }
+                if (!resultPlans.isEmpty()) {
+                    bean = bean.invoke("returning", TypeScriptStubGenerator.JS_BEAN, resultPlans);
+                }
                 if (!injectedFields.isEmpty()) {
                     bean = bean.invoke("injected", TypeScriptStubGenerator.JS_BEAN, aThis);
                 }
@@ -319,6 +323,27 @@ final class TypeScriptClassStubs {
                 builder.addAnnotation(annotations.annotation(annotation));
             }
         }
+    }
+
+    // The methods the class declares to return a collection of JavaScript, each followed by how such a result is copied. Java
+    // runs a method that the framework implements, or that advice runs around, and has a collection of its own for it. The
+    // overloads of a name that differ in it are left out.
+    private static List<ExpressionDef> resultPlans(TypeScriptClassElement element) {
+        Map<String, @Nullable String> plans = new LinkedHashMap<>();
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (method instanceof TypeScriptMethodElement declared && !method.isPrivate()) {
+                String plan = declared.getNativeType().returnType().resultPlan();
+                plans.merge(method.getName(), plan == null ? "" : plan, (one, other) -> one.equals(other) ? one : "");
+            }
+        }
+        List<ExpressionDef> named = new ArrayList<>();
+        plans.forEach((name, plan) -> {
+            if (!plan.isEmpty()) {
+                named.add(ExpressionDef.constant(name));
+                named.add(ExpressionDef.constant(plan));
+            }
+        });
+        return named;
     }
 
     private static void collectProvidedMethods(TypeScriptClassElement element, Set<String> javaMethods, Set<String> provided, Map<String, MethodElement> converted) {

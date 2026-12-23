@@ -577,7 +577,6 @@ export class Consumer {
         context.close()
     }
 
-    @PendingFeature(reason = "what an injected list holds is converted by the type of its elements, and of a Java interface the elements stay as they are")
     void "beans of a Java interface that are injected as a list are the objects of the event loop"() {
         given:
         java('''

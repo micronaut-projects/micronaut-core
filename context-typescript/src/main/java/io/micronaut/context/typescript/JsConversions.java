@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 
 /**
  * What the generated Java types call to copy values between Java and JavaScript at the edge of an event loop, so
@@ -551,6 +552,27 @@ public final class JsConversions {
             return copy;
         }
         return value;
+    }
+
+    /**
+     * Gives JavaScript what Java returned for a method that a class of TypeScript declares. To be called on the loop's
+     * thread.
+     *
+     * @param loop The loop
+     * @param value What Java returned
+     * @param plan How the result is copied where the class declares a collection of JavaScript, see
+     *     {@link #copyToJs(JsEventLoop, Object, String)}, in {@code P} and parentheses where it declares a promise of one,
+     *     or null where the result is handed over as {@link #dataToJs} does
+     * @return What TypeScript declares
+     */
+    static @Nullable Object resultToJs(JsEventLoop loop, @Nullable Object value, @Nullable String plan) {
+        if (plan == null || value == null) {
+            return dataToJs(loop, value);
+        }
+        if (plan.startsWith("P(")) {
+            return value instanceof CompletionStage<?> stage ? loop.toPromise(stage, plan.substring(2, plan.length() - 1)) : dataToJs(loop, value);
+        }
+        return copyToJs(loop, value, plan);
     }
 
     // Whether a collection of Java holds objects of JavaScript, as one does that TypeScript was handed with its data

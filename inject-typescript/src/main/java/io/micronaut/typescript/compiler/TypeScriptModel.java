@@ -412,12 +412,13 @@ public final class TypeScriptModel {
      * @param arguments The type arguments
      * @param typeVariable Whether the name is that of a type variable
      * @param nullable Whether the type includes null or undefined
-     * @param keyed Whether it is the {@code Map} or the {@code Set} of JavaScript. Java has one type for a map and for an
-     *     object that is used as one, which TypeScript writes as a {@code Record}, and one for a set of either
-     *     language: what is handed to TypeScript has to be the one the source declares. In the same way a
+     * @param keyed Whether it is the {@code Map}, the {@code Set} or the array of JavaScript. Java has one type for a map
+     *     and for an object that is used as one, which TypeScript writes as a {@code Record}, and one for a set or a list
+     *     of either language: what is handed to TypeScript has to be the one the source declares. In the same way a
      *     {@code bigint} is told from a {@code BigInteger} imported from Java.
+     * @param dictionary Whether it is an object that is used as a map, as a {@code Record} is, and not the map of Java
      */
-    public record TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable, boolean keyed) {
+    public record TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable, boolean keyed, boolean dictionary) {
 
         /**
          * What a type the build cannot map stands for.
@@ -432,10 +433,10 @@ public final class TypeScriptModel {
         /**
          * A {@code bigint} of JavaScript.
          */
-        public static final TypeReference BIGINT = new TypeReference("java.math.BigInteger", List.of(), false, false, true);
+        public static final TypeReference BIGINT = new TypeReference("java.math.BigInteger", List.of(), false, false, true, false);
 
         /**
-         * A type that is not the {@code Map} or the {@code Set} of JavaScript.
+         * A type that is not the {@code Map}, the {@code Set} or the array of JavaScript.
          *
          * @param name The name of the Java type, of a primitive, or of a type variable
          * @param arguments The type arguments
@@ -443,19 +444,37 @@ public final class TypeScriptModel {
          * @param nullable Whether the type includes null or undefined
          */
         public TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable) {
-            this(name, arguments, typeVariable, nullable, false);
+            this(name, arguments, typeVariable, nullable, false, false);
         }
 
         /**
-         * @return How a value of the type is copied for JavaScript where the type holds a {@code Map} or a {@code Set}
-         *     of JavaScript somewhere, or null where it holds none and the value says all there is to know: {@code M}
+         * @return How a value of the type is copied for JavaScript where the type is an array or a {@code Record}, or holds a {@code Map} or a
+         *     {@code Set} of JavaScript somewhere, or null where it holds none and the value says all there is to know: {@code M}
          *     for such a map, {@code R} for an object used as one, {@code S} for such a set, {@code L} for a list,
          *     {@code O} for a value that may be absent, each followed by what it holds in parentheses,
          *     and a dot for anything else
          */
         public @Nullable String copyPlan() {
             String plan = plan();
-            return plan.contains("M") || plan.contains("S") || plan.contains("B") ? plan : null;
+            return plan.contains("M") || plan.contains("S") || plan.contains("B") || isCollection() ? plan : null;
+        }
+
+        /**
+         * @return How the result of a method that Java runs for the class that declares it is copied for JavaScript, where
+         *     the class declares a collection of JavaScript: as {@link #copyPlan()} says, in {@code P} and parentheses where
+         *     the method returns a promise of it. Null where the result is handed over as it is, as a list of Java is.
+         */
+        public @Nullable String resultPlan() {
+            if (name.equals("java.util.concurrent.CompletionStage")) {
+                String settled = arguments.isEmpty() ? null : arguments.get(0).resultPlan();
+                return settled == null ? null : "P(" + settled + ")";
+            }
+            return isCollection() ? plan() : null;
+        }
+
+        // Whether it is a collection or a number of JavaScript that Java has a type of its own for, or an optional of one
+        private boolean isCollection() {
+            return keyed || dictionary || name.equals("java.util.Optional") && !arguments.isEmpty() && arguments.get(0).isCollection();
         }
 
         /**
@@ -489,10 +508,26 @@ public final class TypeScriptModel {
         }
 
         /**
+         * @param value The type of a value
+         * @return The object that is used as a map from strings to such values
+         */
+        public static TypeReference dictionaryOf(TypeReference value) {
+            return new TypeReference("java.util.Map", List.of(of("java.lang.String"), value), false, false, false, true);
+        }
+
+        /**
+         * @param replaced The type arguments
+         * @return This type with other type arguments
+         */
+        public TypeReference withArguments(List<TypeReference> replaced) {
+            return new TypeReference(name, replaced, false, nullable, keyed, dictionary);
+        }
+
+        /**
          * @return This type, including null
          */
         public TypeReference asNullable() {
-            return nullable ? this : new TypeReference(name, arguments, typeVariable, true, keyed);
+            return nullable ? this : new TypeReference(name, arguments, typeVariable, true, keyed, dictionary);
         }
     }
 }

@@ -87,8 +87,9 @@ final class TscTypeReader {
 
     /** The types TypeScript and JavaScript define themselves, as the Java types they stand for. */
     private static final Set<String> ASYNC_ITERABLES = Set.of("AsyncGenerator", "AsyncIterable", "AsyncIterableIterator");
-    // the types of JavaScript that are a map with keys of any type, and not an object used as one
-    private static final Set<String> KEYED_TYPES = Set.of("Map", "ReadonlyMap", "Set", "ReadonlySet");
+    // the types of JavaScript that Java has the same type for as for another: a map with keys of any type, which is not an
+    // object used as one, a set, and an array, which is not a list of Java
+    private static final Set<String> KEYED_TYPES = Set.of("Map", "ReadonlyMap", "Set", "ReadonlySet", "Array", "ReadonlyArray");
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
         Map.entry("Array", JAVA_LIST),
         Map.entry("ReadonlyArray", JAVA_LIST),
@@ -271,7 +272,7 @@ final class TscTypeReader {
         }
         List<TypeReference> arguments = new ArrayList<>();
         type.arguments().forEach(argument -> arguments.add(substituted(argument, bound)));
-        return new TypeReference(type.name(), arguments, false, type.nullable(), type.keyed());
+        return type.withArguments(arguments);
     }
 
     // The type a field or a parameter is declared with. One declared without a type has the type of the literal it
@@ -397,10 +398,10 @@ final class TscTypeReader {
             return TypeReference.of("io.micronaut.http.HttpResponse", TypeReference.OBJECT);
         }
         if (name.equals("Record")) {
-            return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
+            return TypeReference.dictionaryOf(arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
         }
         String java = GLOBAL_TYPES.get(name);
-        return java == null ? null : new TypeReference(java, arguments, false, false, KEYED_TYPES.contains(name));
+        return java == null ? null : new TypeReference(java, arguments, false, false, KEYED_TYPES.contains(name), false);
     }
 
     TypeReference type(FileScope scope, int node) {
@@ -422,7 +423,7 @@ final class TscTypeReader {
                 return TypeReference.BIGINT;
             }
             case "ArrayType" -> {
-                return TypeReference.of(JAVA_LIST, type(scope, file.child(node, "elementType")));
+                return new TypeReference(JAVA_LIST, List.of(type(scope, file.child(node, "elementType"))), false, false, true, false);
             }
             case "TypeOperator" -> {
                 // what is read only is the type it is read as. The others, as keyof, name no type of Java
@@ -470,8 +471,13 @@ final class TscTypeReader {
                         nullable = true;
                     } else {
                         TypeReference written = type(scope, member);
-                        same &= only == null || only.equals(written);
-                        only = written;
+                        if (only != null && isSameList(only, written)) {
+                            // an array or a list of Java is a list of Java
+                            only = only.keyed() ? written : only;
+                        } else {
+                            same &= only == null || only.equals(written);
+                            only = written;
+                        }
                     }
                 }
                 TypeReference union = same && only != null ? only : TypeReference.OBJECT;
@@ -481,6 +487,11 @@ final class TscTypeReader {
                 return TypeReference.OBJECT;
             }
         }
+    }
+
+    // Whether two types are one list to Java, be one the array of JavaScript and the other not
+    private static boolean isSameList(TypeReference one, TypeReference other) {
+        return one.name().equals(JAVA_LIST) && other.name().equals(JAVA_LIST) && one.arguments().equals(other.arguments());
     }
 
     /**
@@ -495,7 +506,7 @@ final class TscTypeReader {
         TscSourceFile file = scope.file();
         List<Integer> members = file.list(node, MEMBERS);
         if (isDictionary(file, node)) {
-            return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), type(scope, file.child(members.get(0), "type")));
+            return TypeReference.dictionaryOf(type(scope, file.child(members.get(0), "type")));
         }
         if (members.isEmpty() || !expanding.isEmpty()) {
             return TypeReference.OBJECT;

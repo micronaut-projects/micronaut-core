@@ -110,6 +110,7 @@ Because the object never leaves its owning loop:
 * Cross-loop synchronous calls dispatch to the owning loop and wait for the result; `async` methods return a `CompletionStage` immediately without blocking the caller.
 * You can instantiate a TypeScript class implementing a Java interface and hand it to any Java API—even one that invokes callbacks from background threads.
 * Lists of exported class instances (or beans) convert automatically between Java `List` and TypeScript arrays.
+* A parameter that a TypeScript method declares as an array (`string[]`) or a `Record` receives a copy of the Java `List` or `Map`, so sorting or changing it does not affect the caller. Declare a `JavaList` or a `JavaMap` to receive the Java object itself.
 * **Export visibility:** An unexported class can cross to Java only when explicitly declared as a method's return type. Untyped Java APIs (like `Object`) can wrap only exported classes, because the runtime must perform `instanceof` checks against the class. Classes extending a Java class must be exported to be constructed with `new`.
 
 == Functions stay on their owning loop

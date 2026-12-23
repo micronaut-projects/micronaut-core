@@ -27,6 +27,8 @@ Arguments passed to a framework-implemented method are copied to Java before exe
 
 Because arguments are copied at the boundary, the framework implementation can safely access them from any thread.
 
+Results are copied in the other direction: a method declared to return an array, a `Map`, a `Set` or a `Record`, or a `Promise` of one, gives TypeScript that JavaScript object. A method declared to return a `JavaList` or a `JavaMap`, or one inherited from a Java interface, gives the Java collection.
+
 === Inheriting methods from a Java interface
 
 Framework-implemented methods can also come from a Java interface—such as a Micronaut Data repository. Declare an `abstract` class paired with a declaration-merged interface of the same name extending the Java interface (see <<tsJavaInterfaces, Java Interfaces and Classes>>).

@@ -294,7 +294,7 @@ export class Ticket {
 
         and: "a method that returns data names the conversion, and one that takes a list of it has the list copied"
         sources["app.Library"].contains('micronautConverter1 = JsConversions.listOf(($mnValue) -> Book.fromPolyglotValue($mnValue))')
-        sources["app.Library"].contains('this.micronautJsBean.call("titles", Library.micronautConverter2, new Object[]{JsBean.copied(books)})')
+        sources["app.Library"].contains('this.micronautJsBean.call("titles", Library.micronautConverter2, new Object[]{JsBean.copied(books, "L(.)")})')
     }
 
     void "the lists of a data class are copied whatever their length, with what is null in them"() {

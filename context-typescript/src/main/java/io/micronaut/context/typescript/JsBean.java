@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -109,6 +110,9 @@ public final class JsBean {
     // those of them the generated type calls itself, with the arguments copied as their types say, by their number
     String[] convertedMethods = StringUtils.EMPTY_STRING_ARRAY;
     @Nullable JsBlockingMethods blockingProvided;
+    // how the results of methods that Java runs are copied, by the name of the method, where the class declares a
+    // collection of JavaScript
+    Map<String, String> resultPlans = Map.of();
     // the Java object of a class that extends a Java class, and the names of the methods of that class
     @Nullable Object javaObject;
     String[] javaMethods = StringUtils.EMPTY_STRING_ARRAY;
@@ -288,6 +292,23 @@ public final class JsBean {
      */
     public JsBean converted(String... methods) {
         this.convertedMethods = methods.clone();
+        return this;
+    }
+
+    /**
+     * Names the methods the class declares to return an array, or another collection of JavaScript. Where Java runs one,
+     * for the framework implements it or advice runs around it, TypeScript is given a copy of that kind.
+     *
+     * @param namesAndPlans The name of each method, followed by how its result is copied, see
+     *     {@link JsConversions#resultToJs}
+     * @return This bean
+     */
+    public JsBean returning(String... namesAndPlans) {
+        Map<String, String> plans = new HashMap<>();
+        for (int i = 0; i + 1 < namesAndPlans.length; i += 2) {
+            plans.put(namesAndPlans[i], namesAndPlans[i + 1]);
+        }
+        this.resultPlans = plans;
         return this;
     }
 
