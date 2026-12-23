@@ -26,8 +26,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
-import java.util.{List as JList}
-import java.util.{Map as JMap}
+import java.util.Map as JMap
 import scala.jdk.CollectionConverters.*
 
 class ShoppingCartControllerTest:
@@ -55,9 +54,9 @@ class ShoppingCartControllerTest:
       )
 
       val body = responseException.getResponse.getBody(classOf[JMap[String, Object]]).get()
-      val embedded = body.get("_embedded").asInstanceOf[JMap[String, Object]]
-      val errors = embedded.get("errors").asInstanceOf[JList[JMap[String, Object]]]
-      val message = errors.get(0).get("message")
+      val embedded = body.get("_embedded").asInstanceOf[Map[String, Any]]
+      val errors = embedded("errors").asInstanceOf[Seq[Map[String, Any]]]
+      val message = errors.head("message")
 
       assertEquals("Required ShoppingCart [sessionId] not specified", message)
     }

@@ -26,8 +26,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
-import java.util.{List as JList}
-import java.util.{Map as JMap}
+import java.util.Map as JMap
 import scala.jdk.CollectionConverters.*
 
 class ExceptionHandlerSpec:
@@ -56,11 +55,10 @@ class ExceptionHandlerSpec:
 
       val response = ex.getResponse
       val body = response.getBody(errorType).get()
-      val embedded = body.get("_embedded").asInstanceOf[JMap[String, Object]]
-      val message = embedded.get("errors")
-        .asInstanceOf[JList[JMap[String, Object]]]
-        .get(0)
-        .get("message")
+      val embedded = body.get("_embedded").asInstanceOf[Map[String, Any]]
+      val message = embedded("errors")
+        .asInstanceOf[Seq[Map[String, Any]]]
+        .head("message")
 
       assertEquals(HttpStatus.BAD_REQUEST, response.status())
       assertEquals("No stock available", message)

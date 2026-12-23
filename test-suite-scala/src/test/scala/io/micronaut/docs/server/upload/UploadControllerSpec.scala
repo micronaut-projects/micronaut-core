@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 import java.nio.charset.StandardCharsets
-import java.util.{List as JList, Map as JMap}
+import java.util.Map as JMap
 import scala.jdk.CollectionConverters.*
 
 class UploadControllerSpec:
@@ -56,11 +56,11 @@ class UploadControllerSpec:
       classOf[String]
     )
 
-  private def errorMessage(e: HttpClientResponseException): Object =
+  private def errorMessage(e: HttpClientResponseException): Any =
     val body = e.getResponse.getBody(classOf[JMap[String, Object]]).get()
-    val embedded = body.get("_embedded").asInstanceOf[JMap[String, Object]]
-    val errors = embedded.get("errors").asInstanceOf[JList[JMap[String, Object]]]
-    errors.get(0).get("message")
+    val embedded = body.get("_embedded").asInstanceOf[Map[String, Any]]
+    val errors = embedded("errors").asInstanceOf[Seq[Map[String, Any]]]
+    errors.head("message")
 
   @Test
   def testFileUpload(): Unit =
