@@ -56,7 +56,10 @@ class NettyWebSocketClientHandlerSpec extends Specification {
     void 'cancelling the connect after the handler was added closes the channel'() {
         given:
         NettyWebSocketClientHandler<EmbeddedClient> handler = handler()
-        EmbeddedChannel channel = new EmbeddedChannel(handler)
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpClientCodec(), handler)
+
+        expect:
+        channel.open
 
         when:
         handler.handshakeCompletedFlow.cancel()
@@ -68,7 +71,7 @@ class NettyWebSocketClientHandlerSpec extends Specification {
         channel.finishAndReleaseAll()
     }
 
-    void 'a handshake that cannot be written fails the connect'() {
+    void 'a handshake that cannot be written fails the connect and closes the channel'() {
         given: 'a pipeline without an HTTP encoder, so that the handshake request cannot be sent'
         NettyWebSocketClientHandler<EmbeddedClient> handler = handler()
 
@@ -77,7 +80,10 @@ class NettyWebSocketClientHandlerSpec extends Specification {
 
         then:
         handler.handshakeCompletedFlow.tryCompleteError() != null
-        channel.open
+        !channel.open
+
+        and: 'the failure is local, it is not reported as a reset by the instance'
+        handler.handshakeOutcome == null
 
         cleanup:
         channel.finishAndReleaseAll()
@@ -142,7 +148,10 @@ class NettyWebSocketClientHandlerSpec extends Specification {
     void 'closing an unclaimed endpoint without a session closes the channel'() {
         given:
         NettyWebSocketClientHandler<EmbeddedClient> handler = handler()
-        EmbeddedChannel channel = new EmbeddedChannel(handler)
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpClientCodec(), handler)
+
+        expect:
+        channel.open
 
         when:
         handler.closeUnclaimed()
@@ -150,6 +159,9 @@ class NettyWebSocketClientHandlerSpec extends Specification {
         then:
         !channel.open
         handler.clientEndpoint instanceof EmbeddedClient
+
+        cleanup:
+        channel.finishAndReleaseAll()
     }
 
     void 'closing an unclaimed endpoint that was never added does nothing'() {
