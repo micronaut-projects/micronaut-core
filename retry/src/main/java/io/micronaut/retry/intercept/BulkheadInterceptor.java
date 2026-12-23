@@ -301,7 +301,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         });
         if (place.isDone()) {
             // there was a place, or none and no time to wait for one: the method is called on the thread of the call
-            if (Boolean.TRUE.equals(place.join())) {
+            if (place.join()) {
                 call(permits, interceptedMethod, result, returned, taken, cancellable);
             } else {
                 result.completeExceptionally(full(permits));
