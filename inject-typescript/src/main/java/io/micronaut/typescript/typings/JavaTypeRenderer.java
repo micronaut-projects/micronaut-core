@@ -158,8 +158,9 @@ final class JavaTypeRenderer {
                     parameterType = parameterType + " | (" + function + ")";
                 }
             }
-            if (!rest && arguments.get(i) instanceof Signature.ClassTypeSig collection) {
-                // where Java takes a collection, TypeScript hands over its own, which the run time copies
+            if (!rest && functionDepth == 0 && arguments.get(i) instanceof Signature.ClassTypeSig collection) {
+                // where Java takes a collection, TypeScript hands over its own, which the run time copies; a function
+                // is handed one by Java, which is always Java's
                 String own = ownCollection(collection, scope);
                 if (own != null) {
                     parameterType = parameterType + " | " + own;
@@ -383,17 +384,29 @@ final class JavaTypeRenderer {
     // The collection of JavaScript that a parameter of a collection of Java also takes, or null for another type
     private @Nullable String ownCollection(Signature.ClassTypeSig collection, JavaApiModel.Scope scope) {
         List<Signature.TypeArg> arguments = collection.typeArgs();
-        String first = arguments.isEmpty() ? JavaApiModel.ANY : typeArgument(arguments.get(0), scope);
         return switch (JavaApiModel.binaryName(collection)) {
-            case "java.util.List", "java.util.Collection" -> "readonly " + arrayOf(first);
-            case "java.util.Set" -> "ReadonlySet<" + first + ">";
+            case "java.util.List", "java.util.Collection" -> "readonly " + arrayOf(ownElement(arguments, 0, scope));
+            case "java.util.Set" -> "ReadonlySet<" + ownElement(arguments, 0, scope) + ">";
             case "java.util.Map" -> {
-                String values = arguments.size() > 1 ? typeArgument(arguments.get(1), scope) : JavaApiModel.ANY;
+                String keys = ownElement(arguments, 0, scope);
+                String values = ownElement(arguments, 1, scope);
                 // an object of string keys is a map too
-                yield "ReadonlyMap<" + first + ", " + values + ">" + (first.equals("string") ? " | { readonly [key: string]: " + values + " }" : "");
+                yield "ReadonlyMap<" + keys + ", " + values + ">" + (keys.equals("string") ? " | { readonly [key: string]: " + values + " }" : "");
             }
             default -> null;
         };
+    }
+
+    // What a collection of JavaScript holds where Java takes it: the run time copies what is in it too, so that a
+    // collection in it may be one of JavaScript as well
+    private String ownElement(List<Signature.TypeArg> arguments, int index, JavaApiModel.Scope scope) {
+        if (index >= arguments.size()) {
+            return JavaApiModel.ANY;
+        }
+        String element = typeArgument(arguments.get(index), scope);
+        String own = arguments.get(index) instanceof Signature.TypeArg.Bounded bounded && bounded.boundType() instanceof Signature.ClassTypeSig collection
+            ? ownCollection(collection, scope) : null;
+        return own == null ? element : element + " | " + own;
     }
 
     // A bound TypeScript can use names a class or an interface: by its name, or by the name it is imported by where

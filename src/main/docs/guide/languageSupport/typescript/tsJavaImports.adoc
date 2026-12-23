@@ -43,6 +43,8 @@ The JDK collection interfaces—`List`, `Set`, and `Map` from `java:java.util`�
 * `value instanceof Map` narrows `value` to the Java `Map`, and `Map.Entry` refers to its nested type.
 * `CompletableFuture`, which can be constructed with `new`, remains a normal class.
 
+A method that takes one of them also accepts a JavaScript array, `Set`, `Map` or object of string keys, and so does each collection inside it. For example, a `Map<String, Map<String, Object>>` parameter takes `{ local: { key: "value" } }`. Java is given a copy.
+
 Nested JDK types are imported alongside their enclosing type and referenced through it—for example, `WebSocket.Listener` from `java:java.net.http`.
 
 JDK types referenced by declared APIs (such as `Stream` returned by `BeanProvider.stream()`) are declared even if no source imports them directly, so calling a nonexistent method fails at compile time. Types referenced only transitively by those JDK types are typed as `any` to avoid declaring the entire JDK.

@@ -706,6 +706,122 @@ export class Collections {
         context?.close()
     }
 
+    void "a collection of collections takes those of JavaScript at each level"() {
+        given:
+        java('''
+package nested;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class Providers {
+    public static String nameOf(Object value) {
+        if (value instanceof byte[] bytes) {
+            return "bytes " + bytes.length;
+        }
+        if (value instanceof Map<?, ?> map) {
+            StringBuilder names = new StringBuilder("map");
+            map.forEach((key, held) -> names.append(' ').append(key).append('=').append(nameOf(held)));
+            return names.toString();
+        }
+        if (value instanceof Collection<?> values) {
+            StringBuilder names = new StringBuilder(value instanceof Set<?> ? "set" : "list");
+            values.forEach(held -> names.append(' ').append(nameOf(held)));
+            return names.toString();
+        }
+        return String.valueOf(value);
+    }
+
+    public String keys(Map<String, Map<String, Object>> providers) {
+        return nameOf(providers);
+    }
+
+    public String rows(List<Map<String, Object>> rows) {
+        return nameOf(rows);
+    }
+
+    public String headers(Map<String, List<String>> headers) {
+        return nameOf(headers);
+    }
+
+    public String deep(Collection<? extends List<Set<String>>> values) {
+        return nameOf(values);
+    }
+
+    public <T> T first(List<List<T>> values) {
+        return values.get(0).get(0);
+    }
+
+    public String visit(Visitor visitor) {
+        return visitor.visit(Map.of("a", List.of("b", "c")));
+    }
+
+    public interface Visitor {
+        String visit(Map<String, List<String>> headers);
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { List, Map as JavaMap } from "java:java.util";
+import { Providers } from "java:nested";
+
+@Singleton
+export class Calls {
+    private readonly providers = new Providers();
+
+    keys(): string {
+        return this.providers.keys({ local: { key: new Uint8Array(96) } });
+    }
+
+    mixed(): string {
+        return this.providers.keys(new Map([["local", JavaMap.of("key", "java")]]));
+    }
+
+    rows(): string {
+        return this.providers.rows([{ name: "a" }, new Map([["name", "b"]])]);
+    }
+
+    headers(): string {
+        return this.providers.headers({ Accept: ["text/html"], Allow: List.of("GET") });
+    }
+
+    deep(): string {
+        return this.providers.deep([[new Set(["x"])]]);
+    }
+
+    first(): string {
+        const first: string = this.providers.first([["inferred"]]);
+        return first.toUpperCase();
+    }
+
+    // what Java hands a function is Java's own, at each level
+    visit(): string {
+        return this.providers.visit(headers => `${headers.size()} ${headers.get("a")!.get(1)}`);
+    }
+}
+''', [:])
+        def calls = getBean(context, "app.Calls")
+
+        expect: "Java is given its own collections, as deep as they go"
+        calls.keys() == "map local=map key=bytes 96"
+        calls.mixed() == "map local=map key=java"
+        calls.rows() == "list map name=a map name=b"
+        calls.headers() == "map Accept=list text/html Allow=list GET"
+        calls.deep() == "list list set x"
+
+        and: "the type of an element is inferred from the inner array"
+        calls.first() == "INFERRED"
+
+        and: "a function is handed the collections of Java"
+        calls.visit() == "1 c"
+
+        cleanup:
+        context?.close()
+    }
+
     void "an await of a publisher of one result, of a Java object no class is injected with, gives the result"() {
         given:
         ApplicationContext context = buildContext('''\
