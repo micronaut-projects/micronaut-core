@@ -185,6 +185,19 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         state.exceptionCaught(ctx, cause);
     }
 
+    /**
+     * Fail the response whose body is being read, if any, because the TLS connection to the server
+     * ended without {@code close_notify}. Must be called before the codec sees the end of the
+     * connection, on which it would end a body without {@code Content-Length} or chunked encoding
+     * successfully.
+     */
+    void tlsCutOff() {
+        ChannelHandlerContext context = this.ctx;
+        if (context != null && (state instanceof BufferedContent || state instanceof UnbufferedContent || state instanceof DiscardingContent)) {
+            exceptionCaught(context, new ResponseClosedException("Connection closed without a TLS close_notify before the response body was received completely", true));
+        }
+    }
+
     @Override
     public void channelWritabilityChanged(ChannelHandlerContext ctx) {
         ResponseListener current = this.listener;

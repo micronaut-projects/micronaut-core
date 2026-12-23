@@ -16,6 +16,12 @@ When a URI variable of a declarative client method was not set, for example beca
 
 If a URI variable has its own argument, and that argument is `null` or empty, the value of the body is no longer used in its place. An optional variable is omitted if the argument is `null`, while an empty string can be sent as an empty value, such as `?name=`. For a required path variable the call fails with an `IllegalArgumentException` if the body has a value for it. To use the value of the body, remove the argument.
 
+=== HTTPS response bodies that end without a TLS `close_notify` fail (5.3.4)
+
+An HTTP/1.1 response that has neither a `Content-Length` nor chunked encoding ends when the server closes the connection. Over TLS, the server announces the end with a `close_notify` alert; without it, a complete body cannot be told apart from one that was cut off. The Netty HTTP client used to accept such a body as complete. It now fails with a api:http.client.exceptions.ResponseClosedException[]. Responses with a `Content-Length` or chunked encoding, HTTP/2 and HTTP/3 are not affected.
+
+Some old or simple servers leave out the alert. Set `micronaut.http.services.<id>.ssl.allow-missing-close-notify`, to `true` to accept their responses as before. For a client that is not a service, set `micronaut.http.client.ssl.allow-missing-close-notify`. That setting also applies to every service without an `ssl` block, as such a service uses the whole `ssl` configuration of the default client, so prefer the setting of the service if only one server needs it.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
@@ -85,6 +91,10 @@ When the read that delivers the end of an HTTP/1 response also holds more data, 
 === Bean registration collections are unmodifiable (5.3)
 
 The collection that `getBeanRegistrations(...)` of the api:context.BeanContext[] returns, and a `Collection<BeanRegistration<T>>` or `List<BeanRegistration<T>>` injected into a bean, is now unmodifiable for every bean type. Previously only the collection of a type whose candidates were all singletons was shared between callers, and the collection of any other type was a new mutable list, which a caller could sort or change. Sorting or changing it now throws an `UnsupportedOperationException`. The registrations are already sorted by api:core.order.OrderUtil[]: to order them differently, copy them first, for example `new ArrayList<>(registrations)`.
+
+=== `@Fallback` includes and excludes are applied (5.3)
+
+The `includes` and `excludes` members of ann:retry.annotation.Fallback[] were ignored, and a fallback handled every exception. They are now applied, so an exception that they filter out is passed on to the caller. Remove the members to have the fallback handle every exception again. See <<clientFallback, Client Fallbacks>>.
 
 === An `@Any` factory resolved by its definition without a qualifier is resolved as an unqualified lookup (5.3)
 
