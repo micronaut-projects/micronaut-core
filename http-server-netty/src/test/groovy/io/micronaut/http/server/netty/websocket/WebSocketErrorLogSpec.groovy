@@ -35,6 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * Messages that cannot be decoded and pong handlers that fail go to the @OnError handler, and are
@@ -133,12 +134,13 @@ class WebSocketErrorLogSpec extends Specification {
         logger.addAppender(appender)
         Level previousLevel = logger.level
         logger.level = Level.DEBUG
-        WebSocket ws = HttpClient.newHttpClient().newWebSocketBuilder()
+        HttpClient httpClient = HttpClient.newHttpClient()
+        WebSocket ws = httpClient.newWebSocketBuilder()
             .buildAsync(URI.create("ws://localhost:${server.port}/ws/$path"), new WebSocket.Listener() {})
-            .join()
+            .get(10, TimeUnit.SECONDS)
 
         when:
-        ws.sendPong(ByteBuffer.allocate(0)).join()
+        ws.sendPong(ByteBuffer.allocate(0)).get(10, TimeUnit.SECONDS)
 
         then:
         new PollingConditions(timeout: 10).eventually {
@@ -153,6 +155,7 @@ class WebSocketErrorLogSpec extends Specification {
         logger.level = previousLevel
         logger.detachAppender(appender)
         ws?.abort()
+        httpClient?.close()
         server?.close()
 
         where:
