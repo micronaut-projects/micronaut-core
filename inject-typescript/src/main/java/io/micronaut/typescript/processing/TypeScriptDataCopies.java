@@ -101,7 +101,8 @@ final class TypeScriptDataCopies {
     // it is written: a response with a list of 50 objects takes 6% less. It takes an object of a class that extends the class for
     // one of the class if a program deleted the constructor from the prototype of its class, or replaced it by this one.
     private static String isOther(String object, String type) {
-        return object + ".constructor !== " + type + " || hasOwn(" + object + ", 'constructor') || !(" + object + " instanceof " + type + ")";
+        // whether it has its own is asked first, as reading that could run a getter
+        return "hasOwn(" + object + ", 'constructor') || " + object + ".constructor !== " + type + " || !(" + object + " instanceof " + type + ")";
     }
 
     /**

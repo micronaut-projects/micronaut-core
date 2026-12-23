@@ -528,6 +528,7 @@ Older.prototype = Object.create(Item.prototype);
 const kinds: Record<string, () => Item> = {
     item: () => new Item("one", 1),
     ownConstructor: () => Object.assign(new Item("own", 2), { constructor: "something else" }),
+    ownGetter: () => Object.defineProperty(new Item("getter", 8), "constructor", { get() { throw new Error("read"); } }),
     proxied: () => new Proxy(new Item("proxied", 3), {}),
     extended: () => new Special("noted"),
     inherits: () => Object.create(new Item("inherited", 4)),
@@ -565,6 +566,7 @@ export class Items {
         kind                  | type      | name        | size
         "item"                | "Item"    | "one"       | 1
         "ownConstructor"      | "Item"    | "own"       | 2
+        "ownGetter"           | "Item"    | "getter"    | 8
         "proxied"             | "Item"    | "proxied"   | 3
         "extended"            | "Special" | "special"   | 1
         "extendedSaysItIsNot" | "Special" | "special"   | 1
