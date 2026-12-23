@@ -1,8 +1,8 @@
 <!-- tag::maven[] -->
 <project>
   <properties>
-    <scala.version>3.3.8</scala.version>
-    <micronaut.scala.version>1.0.0-SNAPSHOT</micronaut.scala.version>
+    <scala.version>3.9.0</scala.version>
+    <micronaut.scala.version>1.0.0-M3</micronaut.scala.version>
   </properties>
   <dependencies>
     <dependency>
@@ -12,7 +12,7 @@
     </dependency>
     <dependency>
       <groupId>io.micronaut.scala</groupId>
-      <artifactId>micronaut-inject-scala_3.3.8</artifactId>
+      <artifactId>micronaut-runtime-scala</artifactId>
       <version>${micronaut.scala.version}</version>
       <scope>runtime</scope>
     </dependency>
@@ -34,13 +34,13 @@
           <compilerPlugins>
             <compilerPlugin>
               <groupId>io.micronaut.scala</groupId>
-              <artifactId>micronaut-inject-scala_3.3.8</artifactId>
+              <artifactId>micronaut-inject-scala_${scala.version}</artifactId>
               <version>${micronaut.scala.version}</version>
             </compilerPlugin>
           </compilerPlugins>
           <args>
             <arg>-release:25</arg>
-            <arg>-Yexplicit-nulls</arg>
+            <arg>-J--add-modules=java.compiler</arg>
           </args>
         </configuration>
       </plugin>

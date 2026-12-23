@@ -20,6 +20,7 @@ import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.validation.ConstraintViolationException
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import reactor.core.publisher.Mono
 
@@ -48,6 +49,7 @@ class PetControllerSpec:
       // end::post[]
     }
 
+  @Disabled("Micronaut Scala 1.0.0-M3 drops the validation advice of a @Client trait that inherits @Validated (micronaut-scala#61)")
   @Test
   def testPostPetValidation(): Unit =
     withClient { client =>

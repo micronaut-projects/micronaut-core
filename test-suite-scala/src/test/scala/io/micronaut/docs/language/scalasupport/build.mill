@@ -2,21 +2,21 @@
 import mill.*, scalalib.*
 
 object app extends ScalaModule:
-  def scalaVersion = "3.3.8"
-  def micronautVersion = sys.props.getOrElse("micronaut.version", "5.0.1-SNAPSHOT")
-  def micronautScalaVersion = sys.props.getOrElse("micronaut.scala.version", "1.0.0-SNAPSHOT")
+  def scalaVersion = "3.9.0"
+  def micronautVersion = "5.3.0"
+  def micronautScalaVersion = "1.0.0-M3"
 
   def ivyDeps = Agg(
     ivy"io.micronaut:micronaut-runtime:$micronautVersion"
   )
 
   def runIvyDeps = Agg(
-    ivy"io.micronaut.scala:::micronaut-inject-scala:$micronautScalaVersion"
+    ivy"io.micronaut.scala:micronaut-runtime-scala:$micronautScalaVersion"
   )
 
   def scalacPluginIvyDeps = Agg(
     ivy"io.micronaut.scala:::micronaut-inject-scala:$micronautScalaVersion"
   )
 
-  def scalacOptions = Seq("-release:25", "-Yexplicit-nulls")
+  def scalacOptions = Seq("-release:25", "-J--add-modules=java.compiler")
 // end::mill[]

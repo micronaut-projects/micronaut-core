@@ -8,35 +8,30 @@ plugins {
 micronautBuild {
     core {
         usesMicronautTestJunit()
-        usesMicronautTestSpock()
-    }
-}
-
-repositories {
-    mavenLocal {
-        content {
-            includeGroup("io.micronaut.scala")
-        }
     }
 }
 
 dependencies {
-    implementation(libs.scala3.library)
+    // A self-contained jar: it bundles the Micronaut classes it runs in the Scala compiler.
+    scalaCompilerPlugins(libs.micronaut.scala.inject)
+
+    // the expression context registrar of the main source set, which the compiler plugin loads for the tests
     compileOnly(projects.micronautCoreProcessor)
-    scalaCompilerPlugins(libs.micronaut.scala.inject) {
+
+    testImplementation(libs.scala3.library)
+    testImplementation(libs.micronaut.scala.runtime) {
         exclude(group = "io.micronaut")
     }
 
     testImplementation(projects.micronautContext)
     testImplementation(projects.micronautContextPropagation)
+    // the reload harness of the development mode guide
+    testImplementation(projects.micronautDevTck)
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(projects.micronautHttpClient)
     testImplementation(projects.micronautRuntime)
     testImplementation(projects.micronautInject)
     testImplementation(projects.micronautManagement)
-    testRuntimeOnly(libs.micronaut.scala.inject) {
-        exclude(group = "io.micronaut")
-    }
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(libs.managed.reactor)
     testImplementation(libs.managed.groovy.templates)
@@ -50,11 +45,28 @@ dependencies {
     }
 }
 
+// The compiler plugin 1.0.0-M3 overflows the stack on an annotation whose meta-annotation names the annotation
+// itself, as @Endpoint and @ServerWebSocket do with @Indexed (micronaut-scala#61).
+sourceSets.test {
+    scala.exclude(
+        "io/micronaut/docs/server/endpoint/**",
+        "io/micronaut/docs/http/server/netty/websocket/**"
+    )
+}
+
+val javaTarget = 25
+
 tasks.withType<ScalaCompile>().configureEach {
-    sourceCompatibility = JavaVersion.VERSION_25.toString()
-    targetCompatibility = JavaVersion.VERSION_25.toString()
-    scalaCompileOptions.additionalParameters.add("-release:25")
-    scalaCompileOptions.additionalParameters.add("-J--add-modules=java.compiler")
-    scalaCompileOptions.forkOptions.memoryMaximumSize = "6g"
-    scalaCompileOptions.forkOptions.jvmArgs = (scalaCompileOptions.forkOptions.jvmArgs ?: emptyList()) + "--add-modules=java.compiler"
+    sourceCompatibility = javaTarget.toString()
+    targetCompatibility = javaTarget.toString()
+    scalaCompileOptions.additionalParameters.addAll(
+        listOf(
+            "-release:$javaTarget",
+            // the compiler plugin uses javax.lang.model
+            "-J--add-modules=java.compiler"
+        )
+    )
+    scalaCompileOptions.forkOptions.memoryMaximumSize = "2g"
+    scalaCompileOptions.forkOptions.jvmArgs =
+        (scalaCompileOptions.forkOptions.jvmArgs ?: emptyList()) + "--add-modules=java.compiler"
 }

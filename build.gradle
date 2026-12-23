@@ -3,6 +3,8 @@ import io.micronaut.build.python.MicronautPythonPlugin
 import org.gradle.api.tasks.PathSensitivity
 
 plugins {
+    // the scala plugin of test-suite-scala configures the ideaProject task of the root project
+    id "idea"
     id "io.micronaut.build.internal.parent"
     id "io.micronaut.build.internal.dependency-updates"
     id "io.micronaut.build.internal.version-catalog-updates"
@@ -40,6 +42,9 @@ def languageSnippetSources = files(
         },
         fileTree("test-suite-python/src/test/python") {
             include "**/*.py"
+        },
+        fileTree("test-suite-scala/src/test/scala") {
+            include "**/*.scala"
         }
 )
 
