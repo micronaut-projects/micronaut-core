@@ -480,7 +480,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 router.applyDefaultPorts(List.of());
             }
             List<Listener> listeners = new ArrayList<>();
-            this.activeListeners = Collections.unmodifiableList(listeners);
+            this.activeListeners = List.of();
             NettyHttpServerConfiguration.NettyListenerConfiguration http3Listener = implicitHttp3Listener;
             int implicitHttp3Port = http3Listener == null ? -1 : http3Listener.getPort();
             try {
@@ -844,6 +844,37 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     @Override
     public ApplicationConfiguration getApplicationConfiguration() {
         return serverConfiguration.getApplicationConfiguration();
+    }
+
+    @Override
+    public final Set<SocketAddress> getBoundAddresses() {
+        List<Listener> listeners = activeListeners;
+        // startInternal publishes one Listener per configuration after each bind: a shorter list is still binding
+        if (listeners == null || listeners.size() != listenerConfigurations.size()) {
+            return Set.of();
+        }
+        Set<SocketAddress> addresses = new LinkedHashSet<>();
+        for (Listener listener : listeners) {
+            SocketAddress address = listeningAddress(listener);
+            if (address == null) {
+                return Set.of();
+            }
+            addresses.add(address);
+        }
+        return Collections.unmodifiableSet(addresses);
+    }
+
+    // Only a bound listening channel has its listener's address: a server socket, or the QUIC datagram channel,
+    // bound whatever the server-socket flag says. A never-bound inherited fd is active on port 0. A TCP or UNIX
+    // listener with accepted-fd also serves a connection from a socket of unknown address (QUIC ignores accepted-fd).
+    private static @Nullable SocketAddress listeningAddress(Listener listener) {
+        Channel channel = listener.serverChannel;
+        if ((listener instanceof UdpListener || listener.config.getAcceptedFd() == null)
+            && (channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
+            SocketAddress address = channel.localAddress();
+            return address instanceof InetSocketAddress inet && inet.getPort() == 0 ? null : address;
+        }
+        return null;
     }
 
     @Override
