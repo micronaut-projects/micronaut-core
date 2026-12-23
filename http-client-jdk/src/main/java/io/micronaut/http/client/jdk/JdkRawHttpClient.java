@@ -51,9 +51,11 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
     public Publisher<? extends HttpResponse<?>> exchange(HttpRequest<?> request, @Nullable CloseableByteBody requestBody, @Nullable Thread blockedThread) {
         // null is equivalent to an empty body
         CloseableByteBody body = requestBody == null ? AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().createEmpty()) : requestBody;
+        RawHttpRequestWrapper<?> rawRequest;
         Flux<? extends HttpResponse<?>> response;
         try {
-            response = exchangeImpl(new RawHttpRequestWrapper<>(conversionService, request.toMutableRequest(), body), null);
+            rawRequest = new RawHttpRequestWrapper<>(conversionService, request.toMutableRequest(), body);
+            response = exchangeImpl(rawRequest, null);
         } catch (RuntimeException e) {
             // building the exchange failed, so nothing else releases the body
             body.close();
@@ -61,7 +63,7 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
         }
         // the body is released however the exchange ends, also when the JDK client never reads
         // it, e.g. because the connection was refused or the request is a GET
-        return response.doFinally(signal -> body.close());
+        return response.doFinally(signal -> rawRequest.close());
     }
 
     @Override

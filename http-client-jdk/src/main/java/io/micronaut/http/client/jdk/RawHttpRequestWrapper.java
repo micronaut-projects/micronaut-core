@@ -67,8 +67,13 @@ final class RawHttpRequestWrapper<B> extends MutableHttpRequestWrapper<B> implem
         return this;
     }
 
+    /**
+     * Release the body, unless it is claimed already. A body is not thread-safe: the exchange can
+     * be cancelled while another thread claims the body, so the claim holds the monitor of this
+     * request too.
+     */
     @Override
-    public void close() {
+    public synchronized void close() {
         byteBody.close();
     }
 }
