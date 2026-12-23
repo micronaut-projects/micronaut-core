@@ -45,6 +45,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A {@link MethodInterceptor} that fails a call whose result is not there within the time its
@@ -126,16 +127,15 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
 
     private Publisher<Object> limited(Publisher<?> publisher, Plan plan, long left) {
         return Flux.defer(() -> {
-            // the limit cancels the publisher and ends what it relayed, and the failure follows that end
-            AtomicBoolean exceeded = new AtomicBoolean();
-            // a publisher that ended in time does not fail, also where the limit is up before its end was relayed
-            AtomicBoolean ended = new AtomicBoolean();
+            // the limit cancels the publisher and ends what it relayed, and the failure follows that end: the one of the
+            // two that is first says how the call ends, also where the other comes while that is relayed
+            AtomicReference<Outcome> outcome = new AtomicReference<>(Outcome.RUNNING);
             Mono<Long> limit = Mono.delay(Duration.ofNanos(left), reactiveScheduler)
-                .doOnNext(tick -> exceeded.set(ended.compareAndSet(false, true)));
+                .doOnNext(tick -> outcome.compareAndSet(Outcome.RUNNING, Outcome.EXCEEDED));
             return Flux.<Object>from(publisher)
-                .doOnComplete(() -> ended.set(true))
+                .doOnComplete(() -> outcome.compareAndSet(Outcome.RUNNING, Outcome.ENDED))
                 .takeUntilOther(limit)
-                .concatWith(Mono.defer(() -> exceeded.get() ? Mono.error(exceeded(plan)) : Mono.empty()));
+                .concatWith(Mono.defer(() -> outcome.get() == Outcome.EXCEEDED ? Mono.error(exceeded(plan)) : Mono.empty()));
         });
     }
 
@@ -191,6 +191,13 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
 
     private static TimeLimitExceededException exceeded(Plan plan) {
         return new TimeLimitExceededException("The call of " + plan.user() + " took longer than " + plan.limit());
+    }
+
+    /**
+     * How a publisher ends.
+     */
+    private enum Outcome {
+        RUNNING, ENDED, EXCEEDED
     }
 
     /**
