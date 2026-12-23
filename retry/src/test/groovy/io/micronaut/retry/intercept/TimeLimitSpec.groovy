@@ -25,6 +25,8 @@ import io.micronaut.retry.annotation.TimeLimit
 import io.micronaut.retry.exception.TimeLimitExceededException
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
+import org.reactivestreams.Subscription
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
@@ -118,6 +120,29 @@ class TimeLimitSpec extends Specification {
         thrown(TimeLimitExceededException)
         seen == ["one", "two"]
         calls.cancelled.get()
+    }
+
+    void "a publisher that fails when the limit cancels it ran out of time"() {
+        given:
+        Calls calls = context.getBean(Calls)
+
+        when:
+        Mono.from(calls.failsWhenCancelled()).block()
+
+        then:
+        TimeLimitExceededException e = thrown()
+        e.suppressed*.message.contains("cancelled")
+    }
+
+    void "a publisher that fails in time fails as it does"() {
+        given:
+        Calls calls = context.getBean(Calls)
+
+        when:
+        Mono.from(calls.failsInTime()).block()
+
+        then:
+        thrown(IllegalArgumentException)
     }
 
     void "a method that answers on its thread is refused"() {
@@ -390,6 +415,27 @@ class TimeLimitSpec extends Specification {
         @TimeLimit("200ms")
         Publisher<String> stalls() {
             Flux.concat(Flux.just("one", "two"), Flux.<String> never()).doOnCancel { cancelled.set(true) }
+        }
+
+        @TimeLimit("50ms")
+        Publisher<String> failsWhenCancelled() {
+            { Subscriber<String> subscriber ->
+                subscriber.onSubscribe(new Subscription() {
+                    @Override
+                    void request(long n) {
+                    }
+
+                    @Override
+                    void cancel() {
+                        subscriber.onError(new IllegalStateException("cancelled"))
+                    }
+                })
+            } as Publisher<String>
+        }
+
+        @TimeLimit("5s")
+        Publisher<String> failsInTime() {
+            Mono.error(new IllegalArgumentException("in time"))
         }
 
         @TimeLimit("1s")

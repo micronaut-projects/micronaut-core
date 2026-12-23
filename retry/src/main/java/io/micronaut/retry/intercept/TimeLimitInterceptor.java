@@ -133,6 +133,14 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
             Mono<Long> limit = Mono.delay(Duration.ofNanos(left), reactiveScheduler)
                 .doOnNext(tick -> outcome.compareAndSet(Outcome.RUNNING, Outcome.EXCEEDED));
             return Flux.<Object>from(publisher)
+                .onErrorMap(failure -> {
+                    if (outcome.compareAndSet(Outcome.RUNNING, Outcome.ENDED)) {
+                        return failure;
+                    }
+                    TimeLimitExceededException exceeded = exceeded(plan);
+                    exceeded.addSuppressed(failure);
+                    return exceeded;
+                })
                 .doOnComplete(() -> outcome.compareAndSet(Outcome.RUNNING, Outcome.ENDED))
                 .takeUntilOther(limit)
                 .concatWith(Mono.defer(() -> outcome.get() == Outcome.EXCEEDED ? Mono.error(exceeded(plan)) : Mono.empty()));
