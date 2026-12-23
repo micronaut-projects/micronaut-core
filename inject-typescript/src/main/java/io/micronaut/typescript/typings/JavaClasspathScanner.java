@@ -68,6 +68,9 @@ final class JavaClasspathScanner {
     // where the chain of superclasses of the JDK is not followed further
     private static final Set<String> JDK_ROOTS = Set.of("java/lang/Object", "java/lang/Enum", "java/lang/Record");
     private static final Set<String> JDK_CLOSEABLE = Set.of("java/io/Closeable", "java/lang/AutoCloseable");
+    // interfaces of the JDK that say something of a type and give it nothing to call
+    private static final Set<String> JDK_MARKERS = Set.of("java.lang.Comparable", "java.lang.Cloneable", "java.io.Serializable",
+        "java.lang.constant.Constable", "java.lang.constant.ConstantDesc");
     // types of the JDK the API names that are not declared for it: an annotation the sources declare is no Annotation
     // to the compiler, so a bound of Annotation stays any
     private static final Set<String> JDK_UNDECLARED = Set.of("java.lang.annotation.Annotation");
@@ -160,8 +163,7 @@ final class JavaClasspathScanner {
     private void declareJdkReferences() throws IOException {
         Set<String> referenced = referencedTypes(name -> name.startsWith("java.") && !name.contains("$"));
         for (String name : referenced) {
-            if (classes.containsKey(name) || JavaApiModel.SIMPLE_TYPES.containsKey(name) || JavaApiModel.HELPER_TYPES.containsKey(name)
-                || JavaApiModel.JDK_FUNCTIONS.containsKey(name) || JDK_ROOTS.contains(name.replace('.', '/')) || JDK_UNDECLARED.contains(name)) {
+            if (classes.containsKey(name) || !isDeclarable(name)) {
                 continue;
             }
             try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + CLASS_SUFFIX)) {
@@ -170,6 +172,12 @@ final class JavaClasspathScanner {
                 }
             }
         }
+    }
+
+    // Whether a type of the JDK is declared where the API leads to it: some have a type of TypeScript in place of them
+    private static boolean isDeclarable(String name) {
+        return !JavaApiModel.SIMPLE_TYPES.containsKey(name) && !JavaApiModel.HELPER_TYPES.containsKey(name) && !JavaApiModel.JDK_FUNCTIONS.containsKey(name)
+            && !JDK_ROOTS.contains(name.replace('.', '/')) && !JDK_UNDECLARED.contains(name);
     }
 
     // A type of a package that is not selected, which a member of the declared API names, is declared with the types
@@ -279,6 +287,9 @@ final class JavaClasspathScanner {
     // A class that extends a class of the JDK has the members of that class, getMessage of an exception among
     // them, only where the class is declared. So the classes of the JDK that a declared class extends are declared
     // too, up to Object. An enum and a record are declared without what they extend, as before.
+    // The same holds for the interfaces a type of the JDK extends or implements: a PreparedStatement is closed by the
+    // method of Statement, and a ZonedDateTime is made an Instant by a default method of ChronoZonedDateTime. Those of
+    // the other types are declared already, as what they name.
     private void declareJdkSuperclasses() throws IOException {
         Deque<ClassModel> pending = new ArrayDeque<>(classes.values());
         while (!pending.isEmpty()) {
@@ -287,7 +298,8 @@ final class JavaClasspathScanner {
             model.superclass().map(ClassEntry::asInternalName).filter(superclass -> superclass.startsWith("java/") && !JDK_ROOTS.contains(superclass))
                 .ifPresent(extended::add);
             // and what can be closed says so, an upload among them
-            model.interfaces().stream().map(ClassEntry::asInternalName).filter(JDK_CLOSEABLE::contains).forEach(extended::add);
+            boolean followed = isFollowed(model.thisClass().asInternalName());
+            model.interfaces().stream().map(ClassEntry::asInternalName).filter(name -> JDK_CLOSEABLE.contains(name) || followed && isFollowed(name)).forEach(extended::add);
             for (String supertype : extended) {
                 if (classes.containsKey(supertype.replace('/', '.'))) {
                     continue;
@@ -303,6 +315,13 @@ final class JavaClasspathScanner {
                 }
             }
         }
+    }
+
+    // Whether it is a type of the JDK whose members are its own and those of its interfaces. A List has the members of the
+    // type that TypeScript has in place of it
+    private static boolean isFollowed(String internalName) {
+        String name = internalName.replace('/', '.');
+        return name.startsWith("java.") && !JDK_MARKERS.contains(name) && isDeclarable(name);
     }
 
     // A nested type is only declared inside its enclosing type

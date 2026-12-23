@@ -587,6 +587,28 @@ export class Garage {
         context.close()
     }
 
+    void "a type of the JDK has the default methods of the interfaces it implements"() {
+        given: "an interface of a package that no source imports"
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { ZonedDateTime } from "java:java.time";
+
+@Singleton
+export class Clocks {
+    // of ChronoZonedDateTime
+    millis(): number {
+        return ZonedDateTime.parse("1970-01-01T00:00:01Z").toInstant().toEpochMilli();
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Clocks").millis() == 1000d
+
+        cleanup:
+        context?.close()
+    }
+
     void "a call that the Stream of a provider does not have is a type error, where it was any before"() {
         when:
         buildBeanDefinition("app", "Garage", '''

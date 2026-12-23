@@ -91,6 +91,25 @@ class JdkTypesTest {
     }
 
     @Test
+    void theInterfacesATypeOfTheJdkExtendsAreDeclaredWithIt() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { PreparedStatement } from \"java:java.sql\";",
+            "import { ZonedDateTime } from \"java:java.time\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String sql = result.files().get("java/java.sql.d.ts");
+        assertTrue(sql.contains("class PreparedStatement"), sql);
+        assertTrue(sql.contains("class Statement"), sql);
+        // and what those extend in turn
+        assertTrue(sql.contains("class Wrapper"), sql);
+        String chrono = result.files().get("java/java.time.chrono.d.ts");
+        assertTrue(chrono != null && chrono.contains("class ChronoZonedDateTime"), String.valueOf(result.files().keySet()));
+        // not what has nothing to call
+        assertTrue(!result.files().containsKey("java/java.io.d.ts"), result.files().keySet().toString());
+        // what a method names is still not followed
+        assertTrue(!sql.contains("class ResultSet"), sql);
+    }
+
+    @Test
     void thePackagesSourcesImportAreReadInEveryFormOfImport() {
         assertEquals(java.util.Set.of("org.slf4j", "java.time", "javax.sql", "example.notices", "com.acme.types", "com.acme.again", "com.acme.loaded"),
             JavaApiTypings.importedPackages(List.of("""
