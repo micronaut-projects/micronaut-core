@@ -53,7 +53,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * filled it: {@code @Retryable(excludes = BulkheadFullException.class)} leaves such a call failed.</p>
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Documented
 @Retention(RUNTIME)

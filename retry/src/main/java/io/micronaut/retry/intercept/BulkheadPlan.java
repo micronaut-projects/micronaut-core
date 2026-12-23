@@ -30,7 +30,7 @@ import java.time.Duration;
  * @param maxConcurrent How many calls run at the same time, or {@link #NONE} without the annotation
  * @param maxWaitNanos How long a call waits for a place
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 record BulkheadPlan(String name, int maxConcurrent, long maxWaitNanos) {

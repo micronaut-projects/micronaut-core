@@ -61,7 +61,7 @@ import java.util.function.Function;
  * {@link Bulkhead} annotation says.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Singleton

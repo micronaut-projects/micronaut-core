@@ -46,7 +46,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * has the limit to itself, and the wait for a place of a bulkhead counts.</p>
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Documented
 @Retention(RUNTIME)

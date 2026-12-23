@@ -22,7 +22,7 @@ import io.micronaut.core.annotation.Experimental;
  * {@link io.micronaut.retry.annotation.TimeLimit}.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public class TimeLimitExceededException extends RetryException {

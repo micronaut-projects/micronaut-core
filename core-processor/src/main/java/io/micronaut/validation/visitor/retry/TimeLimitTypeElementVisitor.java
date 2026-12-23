@@ -35,7 +35,7 @@ import java.util.Set;
  * leaves out the methods a bean is injected or told of its life cycle with: those are checked when called.</p>
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 public final class TimeLimitTypeElementVisitor implements TypeElementVisitor<Object, Object> {

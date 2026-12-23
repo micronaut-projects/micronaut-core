@@ -30,7 +30,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * place is handed to a call or the call gives up, and never both.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class BulkheadPermits {

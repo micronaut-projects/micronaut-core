@@ -26,7 +26,7 @@ import java.util.Set;
  * once the application has started, whether a call has reached it or not.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public interface BulkheadRegistry {
