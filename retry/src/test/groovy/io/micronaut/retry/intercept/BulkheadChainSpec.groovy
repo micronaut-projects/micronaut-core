@@ -22,6 +22,7 @@ import io.micronaut.aop.MethodInvocationContext
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.DefaultBeanContext
 import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.EachBean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
@@ -633,6 +634,26 @@ class BulkheadChainSpec extends Specification {
         context.environment.refresh()
     }
 
+    void "the bulkhead of a bean that came after the start stays when another method is given another number"() {
+        given: "a bean for each account, of which there is none at the start"
+        ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 1)
+        context.registerSingleton(Account, new Account(), Qualifiers.byName("late"))
+        PerAccount late = context.getBean(PerAccount, Qualifiers.byName("late"))
+
+        expect:
+        !late.call().done
+
+        when:
+        limit(context, 2)
+        context.getBean(BulkheadRegistry).names
+
+        then: "the call that runs has the one place"
+        failure(late.call()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
     void "a bulkhead that has an expression is refused through the result of the method, of #method"() {
         given:
         ApplicationContext context = start('spec.expressions': true)
@@ -903,6 +924,17 @@ class BulkheadChainSpec extends Specification {
         @Bulkhead(maxConcurrent = '${chain.refreshed}')
         Client second() {
             new Client()
+        }
+    }
+
+    static class Account {
+    }
+
+    @EachBean(Account)
+    static class PerAccount {
+        @Bulkhead(name = "chain-account", maxConcurrent = "1")
+        CompletableFuture<String> call() {
+            new CompletableFuture<String>()
         }
     }
 
