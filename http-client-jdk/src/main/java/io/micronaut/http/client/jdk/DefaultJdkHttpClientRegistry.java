@@ -54,6 +54,7 @@ import io.micronaut.http.client.RawHttpClientRegistry;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
+import io.micronaut.http.client.internal.ClientConfigurationLookup;
 import io.micronaut.http.client.jdk.cookie.CompositeCookieDecoder;
 import io.micronaut.http.client.jdk.cookie.CookieDecoder;
 import io.micronaut.http.client.jdk.cookie.DefaultCookieDecoder;
@@ -347,10 +348,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
             if (configurationClass != null) {
                 configuration = (HttpClientConfiguration) this.beanContext.getBean(configurationClass);
             } else if (clientId != null) {
-                configuration = this.beanContext.findBean(
-                    HttpClientConfiguration.class,
-                    Qualifiers.byName(clientId)
-                ).orElse(defaultHttpClientConfiguration);
+                configuration = ClientConfigurationLookup.find(this.beanContext, clientId, defaultHttpClientConfiguration);
             } else {
                 configuration = defaultHttpClientConfiguration;
             }

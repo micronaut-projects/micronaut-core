@@ -16,7 +16,7 @@ micronaut:
 
 You can then inject a client with `@Client("foo")`, and it will use the above configuration to load balance between the two configured servers.
 
-IMPORTANT: When using `@Client` with service discovery, the service id must be specified in the annotation in kebab-case. The configuration in the example above however can be in camel case.
+NOTE: Service ids are in kebab-case. A service id in another form, such as `@Client("fooBar")`, is converted to kebab-case, so it selects both the URLs and the other settings of the service `foo-bar`. The configuration in the example above can be in camel case too.
 
 TIP: You can override this configuration in production by specifying an environment variable such as `MICRONAUT_HTTP_SERVICES_FOO_URLS=http://prod1,http://prod2`
 
