@@ -66,19 +66,19 @@ public final class EachBeanPrimaryQualifier<T> implements Qualifier<T> {
 
     @Override
     public <BT extends BeanType<T>> Collection<BT> filter(Class<T> beanType, Collection<BT> candidates) {
-        return preferOrigin(primary.filter(beanType, candidates));
+        return preferOrigin(beanType, primary.filter(beanType, candidates));
     }
 
     @Override
     public <BT extends QualifiedBeanType<T>> Collection<BT> filterQualified(Class<T> beanType, Collection<BT> candidates) {
-        return preferOrigin(primary.filterQualified(beanType, candidates));
+        return preferOrigin(beanType, primary.filterQualified(beanType, candidates));
     }
 
-    <BT extends BeanType<T>> Collection<BT> preferOrigin(Collection<BT> primaries) {
+    private <BT extends BeanType<T>> Collection<BT> preferOrigin(Class<T> beanType, Collection<BT> primaries) {
         if (primaries.size() < 2) {
             return primaries;
         }
-        Collection<BT> ofOrigin = EachBeanQualifier.selectOrigin(origin, primaries);
+        Collection<BT> ofOrigin = origin.filter(beanType, primaries);
         return ofOrigin.isEmpty() ? primaries : ofOrigin;
     }
 

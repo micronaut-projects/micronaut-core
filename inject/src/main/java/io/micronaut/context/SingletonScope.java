@@ -363,6 +363,9 @@ final class SingletonScope {
      */
     @SuppressWarnings("unchecked")
     Collection<BeanRegistration<?>> getBeanRegistrations(Qualifier<?> qualifier) {
+        if (EachBeanQualifier.choosesOrigin(qualifier)) {
+            return getBeanRegistrationsOfOrigin((Qualifier<Object>) qualifier);
+        }
         List<BeanRegistration<?>> beanRegistrations = new ArrayList<>();
         for (BeanRegistration<?> beanRegistration : singletonByBeanDefinition.values()) {
             BeanDefinition<Object> beanDefinition = (BeanDefinition<Object>) beanRegistration.beanDefinition;
@@ -370,16 +373,19 @@ final class SingletonScope {
                 beanRegistrations.add(beanRegistration);
             }
         }
-        if (beanRegistrations.size() > 1) {
-            List<BeanDefinition<Object>> definitions = new ArrayList<>(beanRegistrations.size());
-            for (BeanRegistration<?> beanRegistration : beanRegistrations) {
-                definitions.add((BeanDefinition<Object>) beanRegistration.beanDefinition);
-            }
-            Collection<BeanDefinition<Object>> selected = EachBeanQualifier.selectOrigin((Qualifier<Object>) qualifier, definitions);
-            if (selected.size() < definitions.size()) {
-                beanRegistrations.removeIf(beanRegistration -> !selected.contains(beanRegistration.beanDefinition));
-            }
+        return beanRegistrations;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Collection<BeanRegistration<?>> getBeanRegistrationsOfOrigin(Qualifier<Object> qualifier) {
+        List<BeanRegistration<?>> beanRegistrations = new ArrayList<>();
+        List<BeanDefinition<Object>> definitions = new ArrayList<>();
+        for (BeanRegistration<?> beanRegistration : singletonByBeanDefinition.values()) {
+            beanRegistrations.add(beanRegistration);
+            definitions.add((BeanDefinition<Object>) beanRegistration.beanDefinition);
         }
+        Collection<BeanDefinition<Object>> selected = EachBeanQualifier.filterByOwnType(qualifier, definitions);
+        beanRegistrations.removeIf(beanRegistration -> !selected.contains(beanRegistration.beanDefinition));
         return beanRegistrations;
     }
 

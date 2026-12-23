@@ -73,31 +73,54 @@ public final class EachBeanQualifier<T> implements Qualifier<T> {
     }
 
     /**
-     * Applies the choice of an origin to candidates that a qualifier accepted one by one. This qualifier and
-     * {@link EachBeanPrimaryQualifier}, also as a part of a composite, choose among all the candidates. Any other
-     * qualifier decides on each candidate alone, so it keeps them all.
+     * Whether the qualifier chooses an origin among all the candidates, as this qualifier and
+     * {@link EachBeanPrimaryQualifier} do, also as a part of a composite. Any other qualifier decides on each candidate
+     * alone.
      *
-     * @param qualifier  The qualifier that accepted the candidates
-     * @param candidates The candidates
-     * @param <T>        The type
-     * @param <BT>       The bean type subclass
-     * @return The candidates of the origin
+     * @param qualifier The qualifier
+     * @return Whether it has to be given all the candidates at once
      * @since 5.3.4
      */
-    public static <T, BT extends BeanType<T>> Collection<BT> selectOrigin(Qualifier<T> qualifier, Collection<BT> candidates) {
-        if (qualifier instanceof EachBeanQualifier<T> origin) {
-            return origin.select(candidates);
-        }
-        if (qualifier instanceof EachBeanPrimaryQualifier<T> primaryOrigin) {
-            return primaryOrigin.preferOrigin(candidates);
-        }
-        Collection<BT> selected = candidates;
-        if (qualifier instanceof CompositeQualifier<T> composite) {
-            for (Qualifier<T> part : composite.getQualifiers()) {
-                selected = selectOrigin(part, selected);
+    public static boolean choosesOrigin(Qualifier<?> qualifier) {
+        if (qualifier instanceof CompositeQualifier<?> composite) {
+            for (Qualifier<?> part : composite.getQualifiers()) {
+                if (choosesOrigin(part)) {
+                    return true;
+                }
             }
+            return false;
         }
-        return selected;
+        return qualifier instanceof EachBeanQualifier<?> || qualifier instanceof EachBeanPrimaryQualifier<?>;
+    }
+
+    /**
+     * Filters candidates of different types. The parts of a composite apply in their order: one that chooses an origin
+     * to all the candidates left, and any other to each candidate, as a bean of its own type.
+     *
+     * @param qualifier  The qualifier
+     * @param candidates The candidates
+     * @param <BT>       The bean type
+     * @return The candidates that qualify
+     * @since 5.3.4
+     */
+    public static <BT extends QualifiedBeanType<Object>> Collection<BT> filterByOwnType(Qualifier<Object> qualifier, Collection<BT> candidates) {
+        if (!choosesOrigin(qualifier)) {
+            List<BT> filtered = new ArrayList<>(candidates.size());
+            for (BT candidate : candidates) {
+                if (qualifier.doesQualify(candidate.getBeanType(), candidate)) {
+                    filtered.add(candidate);
+                }
+            }
+            return filtered;
+        }
+        if (qualifier instanceof CompositeQualifier<Object> composite) {
+            Collection<BT> filtered = candidates;
+            for (Qualifier<Object> part : composite.getQualifiers()) {
+                filtered = filterByOwnType(part, filtered);
+            }
+            return filtered;
+        }
+        return qualifier.filterQualified(Object.class, candidates);
     }
 
     /**

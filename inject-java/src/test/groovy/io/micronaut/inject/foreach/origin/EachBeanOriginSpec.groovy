@@ -2,6 +2,7 @@ package io.micronaut.inject.foreach.origin
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.RuntimeBeanDefinition
+import io.micronaut.core.type.Argument
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.qualifiers.EachBeanPrimaryQualifier
 import io.micronaut.inject.qualifiers.EachBeanQualifier
@@ -96,6 +97,33 @@ class EachBeanOriginSpec extends Specification {
                 context.getActiveBeanRegistrations(it)*.bean.findAll { it instanceof Db }*.name() == [context.getBean(definition).name()]
             }
         }
+
+        cleanup:
+        context.close()
+    }
+
+    void "a composite qualifier applies its parts in order to the active beans"() {
+        given:
+        ApplicationContext context = run('unqualified', null)
+        BeanDefinition<Db> originDefinition = context.getBeanDefinition(Db)
+        def origin = new EachBeanQualifier(originDefinition)
+        def derived = RuntimeBeanDefinition.builder(DbDialect, { new DbDialect(context.getBean(Db), null) } as Supplier)
+                .qualifier(origin).singleton(true).build()
+        context.registerBeanDefinition(derived)
+        context.getBean(Db)
+        context.getBean(derived)
+
+        expect:
+        context.getActiveBeanRegistrations(origin)*.bean == [context.getBean(Db)]
+        context.getActiveBeanRegistrations(Qualifiers.byQualifiers(origin, Qualifiers.byType(DbDialect))).empty
+        context.getActiveBeanRegistrations(Qualifiers.byQualifiers(Qualifiers.byType(DbDialect), origin))*.bean == [context.getBean(derived)]
+
+        and: "each other part sees a bean as one of its own type"
+        def holder = RuntimeBeanDefinition.builder(Argument.of(List, String), { ['held'] } as Supplier).qualifier(origin).singleton(true).build()
+        context.registerBeanDefinition(holder)
+        context.getBean(holder) == ['held']
+        context.getActiveBeanRegistrations(Qualifiers.byQualifiers(Qualifiers.byTypeArguments(String), Qualifiers.byType(List), origin))*.bean == [['held']]
+        context.getActiveBeanRegistrations(Qualifiers.byQualifiers(Qualifiers.byTypeArguments(Integer), Qualifiers.byType(List), origin)).empty
 
         cleanup:
         context.close()
