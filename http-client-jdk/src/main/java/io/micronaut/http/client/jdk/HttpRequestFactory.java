@@ -115,14 +115,20 @@ public final class HttpRequestFactory {
                 return HttpRequest.BodyPublishers.noBody();
             }
             if (raw.byteBody() instanceof AvailableByteBody available) {
-                // copied and released before the request is sent, so that the JDK client sending
-                // the body and the end of the exchange do not compete for the buffer
-                return HttpRequest.BodyPublishers.ofByteArray(available.toByteArray());
+                // copied and released before the request is sent, so that the release does not
+                // depend on how the JDK client reads the body
+                synchronized (raw) {
+                    return HttpRequest.BodyPublishers.ofByteArray(available.toByteArray());
+                }
             }
             // the bytes are only claimed when the JDK client sends the body: if it never does,
             // e.g. when the connection is refused, the exchange releases them
             Flow.Publisher<ByteBuffer> buffers = JdkFlowAdapter.publisherToFlowPublisher(
-                Flux.defer(() -> raw.byteBody().toByteArrayPublisher()).map(ByteBuffer::wrap));
+                Flux.defer(() -> {
+                    synchronized (raw) {
+                        return raw.byteBody().toByteArrayPublisher();
+                    }
+                }).map(ByteBuffer::wrap));
             if (length.isPresent()) {
                 return HttpRequest.BodyPublishers.fromPublisher(buffers, length.getAsLong());
             } else {

@@ -2,17 +2,24 @@ package io.micronaut.http.client.jdk
 
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.body.CloseableAvailableByteBody
 import io.micronaut.http.body.CloseableByteBody
 import io.micronaut.http.client.DefaultHttpClientConfiguration
+import io.micronaut.http.client.RawHttpClient
 import io.micronaut.http.netty.body.NettyByteBodyFactory
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
+import reactor.core.publisher.BaseSubscriber
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * An in-memory request body of the raw client is released before the request is sent, so its
@@ -68,6 +75,63 @@ class JdkRawAvailableBodyReleaseSpec extends Specification {
         then:
         noExceptionThrown()
         buf.refCnt() == 0
+    }
+
+    void "a cancel while the body is claimed does not release the buffer a second time"() {
+        given:
+        RawHttpClient client = RawHttpClient.create(TARGET)
+        CountDownLatch claiming = new CountDownLatch(1)
+        CountDownLatch finishClaim = new CountDownLatch(1)
+        AtomicBoolean claimed = new AtomicBoolean()
+        AtomicBoolean closedDuringClaim = new AtomicBoolean()
+        CloseableAvailableByteBody available = (CloseableAvailableByteBody) body
+        CloseableAvailableByteBody slow = new CloseableAvailableByteBody() {
+            @Delegate(excludes = ['toByteArray', 'close'])
+            CloseableAvailableByteBody delegate = available
+
+            @Override
+            byte[] toByteArray() {
+                claiming.countDown()
+                finishClaim.await(30, TimeUnit.SECONDS)
+                byte[] bytes = delegate.toByteArray()
+                claimed.set(true)
+                return bytes
+            }
+
+            @Override
+            void close() {
+                if (!claimed.get()) {
+                    closedDuringClaim.set(true)
+                }
+                delegate.close()
+            }
+        }
+        BaseSubscriber<Object> subscriber = new BaseSubscriber<Object>() {
+            @Override
+            protected void hookOnError(Throwable throwable) {
+            }
+        }
+
+        when:
+        Thread exchange = Thread.start { client.exchange(HttpRequest.POST(TARGET, null), slow, null).subscribe(subscriber) }
+        assert claiming.await(30, TimeUnit.SECONDS)
+        Thread cancel = Thread.start { subscriber.cancel() }
+        // the cancel either waits for the claim, or closes the body in the middle of it
+        new PollingConditions(timeout: 30).eventually {
+            assert closedDuringClaim.get() || cancel.state == Thread.State.BLOCKED
+        }
+        finishClaim.countDown()
+        cancel.join(30_000)
+        exchange.join(30_000)
+
+        then:
+        !closedDuringClaim.get()
+        claimed.get()
+        buf.refCnt() == 0
+
+        cleanup:
+        finishClaim.countDown()
+        client?.close()
     }
 
     private java.net.http.HttpRequest.BodyPublisher publisher() {
