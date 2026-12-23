@@ -14,6 +14,6 @@ dependencies {
 
 tasks.withType<ScalaCompile>().configureEach {
     scalaCompileOptions.additionalParameters.add("-release:25")
-    scalaCompileOptions.additionalParameters.add("-J--add-modules=java.compiler")
+    scalaCompileOptions.forkOptions.jvmArgs = listOf("--add-modules=java.compiler")
 }
 // end::gradle[]

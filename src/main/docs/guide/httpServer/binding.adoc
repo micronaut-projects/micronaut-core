@@ -108,7 +108,7 @@ NOTE: `java.util.Optional` can also be used, but that is discouraged for method 
 
 [.lang-scala]
 --
-NOTE: In Scala, declare a request value that can be absent as `java.util.Optional`. An absent value declared as `Option` is an error, not `None`.
+NOTE: In Scala, declare a request value that can be absent as a union with `Null`, as in the example, or as `java.util.Optional`. Do not use `Option`: an absent value is then an error, not `None`.
 --
 
 Additionally, any `DateTime` that conforms to link:{jdkapi}/java.base/java/time/format/DateTimeFormatter.html#RFC_1123_DATE_TIME[RFC-1123] can be bound to a parameter. Alternatively the format can be customized with the link:{api}/io/micronaut/core/convert/format/Format.html[Format] annotation:
