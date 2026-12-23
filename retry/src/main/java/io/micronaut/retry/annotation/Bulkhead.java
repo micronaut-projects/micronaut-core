@@ -47,7 +47,12 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  *
  * <p>A caller that cancels the {@link java.util.concurrent.CompletableFuture} it was given cancels the
  * one the method returned, or gives up the place the call waits for. A function that suspends is not told:
- * once it runs it holds its place until it ends.</p>
+ * once it runs it holds its place until it ends. Work that goes on although its future was cancelled, as the
+ * body of an {@link io.micronaut.scheduling.annotation.Async} method does, goes on without a place.</p>
+ *
+ * <p>The members are strings, so that each can be a placeholder. A value is meant to be the same for every call
+ * of a bean: one that an expression reads from the call makes a bulkhead for each value, which stays until the
+ * application ends.</p>
  *
  * <p>The advice runs inside {@link Retryable} and {@link TimeLimit}: each attempt of a retry takes a
  * place of its own, and a time limit counts the wait for a place. A {@link Retryable} without
@@ -79,8 +84,8 @@ public @interface Bulkhead {
     /**
      * The name of a bulkhead that the method shares with every other method of the same name: together
      * they run {@link #maxConcurrent()} calls, which they must all declare alike. A method without a
-     * name has a bulkhead of its own, for all the beans of one class. The {@link io.micronaut.retry.BulkheadRegistry} says how full a
-     * named bulkhead is.
+     * name has a bulkhead of its own, for all the beans of one class. The
+     * {@link io.micronaut.retry.BulkheadRegistry} says how full a named bulkhead is.
      *
      * @return The name of the bulkhead
      */
