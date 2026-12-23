@@ -44,7 +44,7 @@ Mono<Pet> save(
 
 If no parameter sets a URI variable, its value is taken from the property of the `@Body` object, or the entry of the `@Body` map, with the same name. The other properties are only sent in the body. This does not apply to a reactive body.
 
-If a parameter does declare the variable, but its value is `null` or empty and it has no default value, the body is not used in its place: an optional variable such as `{?name}` stays unset. For a required variable such as `{name}`, the call fails with an `IllegalArgumentException` if the body has a value for it.
+If a parameter does declare the variable, but its value is `null` or empty and it has no default value, the body is not used in its place. For an optional variable such as `{?name}`, `null` omits the query parameter, while an empty string can be sent as an empty value, `?name=`. For a required variable such as `{name}`, the call fails with an `IllegalArgumentException` if the body has a value for it.
 
 For methods that are sent without a body, such as `GET`, the properties of the body may be added to the query if a URI variable is not set. Do not rely on this. To send a parameter in the query, annotate it with ann:http.annotation.QueryValue[], or list it in the URI template, for example `/pets{?name,age}`.
 
