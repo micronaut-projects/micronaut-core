@@ -53,8 +53,8 @@ public final class JsDataCopy {
      * @param module The absolute path of the module of the class
      * @param exportName The name the class is exported with
      * @param javaType The generated Java type of the class
-     * @param source The function, which takes the class, the Java type, the Java types of the data it copies by their
-     *     own functions and the converters, and returns the function that copies
+     * @param source The function, which takes the class, the Java type, what the functions of all data classes share
+     *     and the converters, and returns the function that copies
      * @param nested The Java types of data classes whose objects the function copies by their own functions
      * @param converters The converters the function calls for the properties it does not convert itself
      */
@@ -103,13 +103,14 @@ public final class JsDataCopy {
      * Evaluates the function on a loop.
      *
      * @param loop The loop the function is evaluated on
+     * @param parts What the functions of all data classes share, see {@link JsScript#DATA_COPIES}
      * @return The function that copies, for the loop
      */
-    Value evaluate(JsEventLoop loop) {
+    Value evaluate(JsEventLoop loop, Value parts) {
         Object[] arguments = new Object[3 + converters.length];
         arguments[0] = loop.exported(module, exportName);
         arguments[1] = javaType;
-        arguments[2] = nested;
+        arguments[2] = parts.execute(this, nested);
         System.arraycopy(converters, 0, arguments, 3, converters.length);
         org.graalvm.polyglot.Source function = compiled.get();
         if (function == null) {

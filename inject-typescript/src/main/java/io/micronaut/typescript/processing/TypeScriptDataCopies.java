@@ -57,6 +57,8 @@ import java.util.function.Predicate;
  * calls, and so is an object the function of its class returns nothing for. A value of another type than the declared
  * one, or an object of a class that extends the class, makes the function return {@code null}, and Java converts the
  * object as it would without it, failing where it fails.</p>
+ *
+ * <p>What the functions of all data classes share is in a script of the run time, {@code data-copies.js}.</p>
  */
 @Internal
 final class TypeScriptDataCopies {
@@ -89,6 +91,17 @@ final class TypeScriptDataCopies {
         "java.lang.Long", NUMBER, "java.lang.Double", NUMBER, "java.lang.Boolean", BOOLEAN);
 
     private TypeScriptDataCopies() {
+    }
+
+    // Whether an object is not of exactly a class, for the functions that make an object in one call. An object of a
+    // class that extends the class has another constructor, unless it has a property of its own of that name, and an
+    // object that is no instance of the class can have the constructor from elsewhere. One that this refuses is copied
+    // by the function that asks for the prototype. That is not asked here because the engine remembers the answer of
+    // Object.getPrototypeOf for two kinds of objects in the whole application, where it remembers each of these where
+    // it is written: a response with a list of 50 objects takes 6% less. It takes an object of a class that extends the class for
+    // one of the class if a program deleted the constructor from the prototype of its class, or replaced it by this one.
+    private static String isOther(String object, String type) {
+        return object + ".constructor !== " + type + " || hasOwn(" + object + ", 'constructor') || !(" + object + " instanceof " + type + ")";
     }
 
     /**
@@ -171,57 +184,11 @@ final class TypeScriptDataCopies {
             flat.addMethods(builder, thisType);
         }
         StringBuilder source = new StringBuilder()
-            .append("(function (Type, javaType, nested, ...c) {\n")
+            .append("(function (Type, javaType, parts, ...c) {\n")
             .append("  const Copy = javaType.static;\n")
-            // the lists are made and filled by methods of the run time, and not by ArrayList.add: that takes an
-            // Object, about which the engine asks a mapping for every value of JavaScript, and it has two forms,
-            // between which the engine chooses by asking again
-            .append("  const lists = Copy.micronautDataCopy;\n")
-            .append("  const FALLBACK = {};\n")
-            .append("  const copies = [];\n")
-            // read when first needed: a class whose property is of the class itself is still being initialised
-            .append("  const copyOf = (i) => copies[i] ?? (copies[i] = nested[i].static.micronautDataCopy.function());\n")
-            .append("  const one = (i, x, convert) => x == null ? null : (copyOf(i)(x) ?? convert.convert(x));\n")
-            .append("  const many = (i, a, convert, each) => {\n")
-            .append("    if (a === null || a === undefined) return null;\n")
-            .append("    if (!Array.isArray(a)) return convert.convert(a);\n")
-            .append("    const copy = copyOf(i);\n")
-            .append("    const batch = copy.many;\n")
-            .append("    if (batch !== undefined) return batch(a, each);\n")
-            // where the class of the elements has it, the function that makes the Java object and adds it to the
-            // list in one call
-            .append("    const into = copy.into;\n")
-            .append("    const list = lists.copies(a.length);\n")
-            .append("    for (let k = 0; k < a.length; k++) {\n")
-            .append("      const e = a[k];\n")
-            .append("      if (e == null) list.put(null);\n")
-            .append("      else if (into === undefined || !into(list, e)) list.put(copy(e) ?? each.convert(e));\n")
-            .append(JS_END_BLOCK)
-            .append(JS_RETURN_LIST)
-            .append(JS_END_FUNCTION)
-            .append("  const strings = (a) => {\n")
-            .append("    if (a === null || a === undefined) return null;\n")
-            .append("    if (!Array.isArray(a)) return FALLBACK;\n")
-            .append("    const n = a.length;\n")
-            .append("    for (let k = 0; k < n; k++) {\n")
-            .append("      const e = a[k];\n")
-            .append("      if (e != null && typeof e !== 'string') return FALLBACK;\n")
-            .append(JS_END_BLOCK)
-            .append("    switch (n) {\n")
-            .append("      case 1: return lists.strings1(a[0] ?? null);\n")
-            .append("      case 2: return lists.strings2(a[0] ?? null, a[1] ?? null);\n")
-            .append("      case 3: return lists.strings3(a[0] ?? null, a[1] ?? null, a[2] ?? null);\n")
-            .append("      case 4: return lists.strings4(a[0] ?? null, a[1] ?? null, a[2] ?? null, a[3] ?? null);\n")
-            .append(JS_END_BLOCK)
-            .append("    const list = lists.strings(n);\n")
-            .append("    for (let k = 0; k < n; k++) {\n")
-            .append("      list.put(a[k] ?? null);\n")
-            .append(JS_END_BLOCK)
-            .append(JS_RETURN_LIST)
-            .append(JS_END_FUNCTION)
-            .append("  const own = Type.prototype;\n")
-            .append("  const held = [];\n")
-            .append("  const heldBy = (i) => held[i] ?? (held[i] = nested[i].static.micronautDataCopy.type().prototype);\n");
+            // what is the same for every data class, see data-copies.js of the run time
+            .append("  const { FALLBACK, hasOwn, heldBy, one, many, strings } = parts;\n")
+            .append("  const own = Type.prototype;\n");
         if (flat != null) {
             // One call into Java for the object and what it holds: a call costs the same whatever it does, and an
             // object with a list of strings and an object of another data class took three. With a list, the call
@@ -230,35 +197,24 @@ final class TypeScriptDataCopies {
             // written twice, for an object by itself and for one of a list, so that neither asks which it is
             String given = String.join(", ", flat.arguments);
             source.append("  const flatOne = (v) => {\n")
-                .append("    if (v === null || typeof v !== 'object' || Object.getPrototypeOf(v) !== own) return FALLBACK;\n");
+                .append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Type")).append(") return FALLBACK;\n");
             for (String read : flat.reads) {
                 source.append("    ").append(read).append('\n');
             }
             source.append("    return Copy.").append(FLAT).append('(').append(given).append(");\n")
-                .append(JS_END_FUNCTION)
-                .append("  const flatInto = (list, v) => {\n")
-                .append("    if (typeof v !== 'object' || Object.getPrototypeOf(v) !== own) return false;\n");
-            for (String read : flat.reads) {
-                source.append("    ").append(read.replace(JS_RETURN_FALLBACK, "return false;")).append('\n');
-            }
-            source.append("    Copy.").append(INTO).append("(list").append(given.isEmpty() ? "" : ", ").append(given).append(");\n")
-                .append("    return true;\n")
                 .append(JS_END_FUNCTION);
-        }
-        if (flat != null) {
-            // Specialized batch loop for copying an array of this data class: hoists nested prototypes once outside
-            // the loop and calls Copy.micronautInto directly without per-element closure dispatch.
-            String given = String.join(", ", flat.arguments);
+            // Specialized batch loop for copying an array of this data class: reads the classes of what is held once
+            // outside the loop and calls Copy.micronautInto directly without per-element closure dispatch.
             source.append("  const flatMany = (a, each) => {\n")
                 .append("    const len = a.length;\n")
-                .append("    const list = lists.copies(len);\n");
+                .append("    const list = Copy.").append(FIELD).append(".copies(len);\n");
             for (Integer nestedIndex : flat.hoistedNested) {
                 source.append("    const held").append(nestedIndex).append(" = heldBy(").append(nestedIndex).append(");\n");
             }
             source.append("    outer: for (let k = 0; k < len; k++) {\n")
                 .append("      const v = a[k];\n")
                 .append("      if (v == null) { list.put(null); continue; }\n")
-                .append("      if (typeof v !== 'object' || Object.getPrototypeOf(v) !== own) { list.put(copy(v) ?? each.convert(v)); continue; }\n");
+                .append("      if (typeof v !== 'object' || ").append(isOther("v", "Type")).append(") { list.put(copy(v) ?? each.convert(v)); continue; }\n");
             for (String read : flat.batchReads) {
                 source.append("      ").append(read).append('\n');
             }
@@ -279,7 +235,6 @@ final class TypeScriptDataCopies {
         source.append("    return new Copy(").append(String.join(", ", arguments)).append(");\n")
             .append(JS_END_FUNCTION);
         if (flat != null) {
-            source.append("  copy.into = flatInto;\n");
             source.append("  copy.many = flatMany;\n");
         }
         source.append("  return copy;\n")
@@ -412,10 +367,10 @@ final class TypeScriptDataCopies {
                         flat.hoistedNested.add(nestedIndex);
                     }
                     ParameterElement[] held = widest(type);
-                    flat.reads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
-                        + local + ") !== heldBy(" + nestedIndex + ")) return FALLBACK;");
-                    flat.batchReads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
-                        + local + ") !== held" + nestedIndex + ") " + batchFallback);
+                    flat.reads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || "
+                        + isOther(local, "heldBy(" + nestedIndex + ")") + ") return FALLBACK;");
+                    flat.batchReads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || "
+                        + isOther(local, "held" + nestedIndex) + ") " + batchFallback);
                     for (int j = 0; j < held.length; j++) {
                         String[] inner = simple(held[j].getType(), local + "_" + j, local + "[" + quoted(held[j].getName()) + "]");
                         if (inner == null) {

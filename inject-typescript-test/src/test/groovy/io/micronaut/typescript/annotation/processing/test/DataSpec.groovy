@@ -492,6 +492,89 @@ export class Items {
         context?.close()
     }
 
+    void "an object is copied as what it is, whatever it says its constructor is: #kind"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Introspected
+export class Item {
+    constructor(readonly name: string, readonly size: int) {
+    }
+}
+
+@Introspected
+export class Special extends Item {
+    constructor(readonly note: string) {
+        super("special", 1);
+    }
+}
+
+@Introspected
+export class Page {
+    constructor(readonly items: Item[], readonly first: Item | null) {
+    }
+}
+
+// a class as JavaScript was written before it had any, which has the constructor of what it extends
+function Older(this: any, name: string) {
+    this.name = name;
+    this.size = 7;
+}
+Older.prototype = Object.create(Item.prototype);
+
+const kinds: Record<string, () => Item> = {
+    item: () => new Item("one", 1),
+    ownConstructor: () => Object.assign(new Item("own", 2), { constructor: "something else" }),
+    proxied: () => new Proxy(new Item("proxied", 3), {}),
+    extended: () => new Special("noted"),
+    inherits: () => Object.create(new Item("inherited", 4)),
+    plain: () => ({ name: "plain", size: 5 }),
+    saysItIs: () => ({ name: "says", size: 6, constructor: Item }) as Item,
+    extendedSaysItIsNot: () => Object.assign(new Special("noted"), { constructor: Item }),
+    olderClass: () => new (Older as any)("older")
+};
+
+@Singleton
+export class Items {
+    one(kind: string): Item {
+        return kinds[kind]();
+    }
+
+    page(kind: string): Page {
+        return new Page([new Item("before", 0), kinds[kind](), new Item("after", 0)], kinds[kind]());
+    }
+}
+''')
+        def items = getBean(context, "app.Items")
+        JsEventLoop loop = eventLoops(context).loops()[0]
+        def item = loop.submit { items.one(kind) }.get(5, TimeUnit.SECONDS)
+        def page = loop.submit { items.page(kind) }.get(5, TimeUnit.SECONDS)
+
+        expect:
+        [item, page.items[1], page.first].every { it.class.simpleName == type && it.name == name && it.size == size }
+        page.items*.name == ["before", name, "after"]
+        type == "Item" || page.items[1].note == "noted"
+
+        cleanup:
+        context?.close()
+
+        where:
+        kind                  | type      | name        | size
+        "item"                | "Item"    | "one"       | 1
+        "ownConstructor"      | "Item"    | "own"       | 2
+        "proxied"             | "Item"    | "proxied"   | 3
+        "extended"            | "Special" | "special"   | 1
+        "extendedSaysItIsNot" | "Special" | "special"   | 1
+        // no object of the class: Java makes one of what it reads of them
+        "inherits"            | "Item"    | "inherited" | 4
+        "plain"               | "Item"    | "plain"     | 5
+        "saysItIs"            | "Item"    | "says"      | 6
+        "olderClass"          | "Item"    | "older"     | 7
+    }
+
     void "an object that is data is copied as it passes between Java and JavaScript"() {
         given:
         ApplicationContext context = buildContext(BOOKS)
