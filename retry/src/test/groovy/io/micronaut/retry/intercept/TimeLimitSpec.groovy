@@ -200,10 +200,12 @@ class TimeLimitSpec extends Specification {
         failure(second) instanceof TimeLimitExceededException
     }
 
-    void "a caller that cancels ends the call and its limit, also while the call waits for a place"() {
+    void "a caller that #ends ends the call and its limit, also while the call waits for a place"() {
         given:
         Calls calls = context.getBean(Calls)
         BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        calls.cancelledCalls.clear()
 
         when: "a call is running and another waits for its place"
         CompletableFuture<String> first = calls.cancelled()
@@ -214,18 +216,23 @@ class TimeLimitSpec extends Specification {
         registry.findSnapshot("cancelled").get().waiting() == 1
 
         when:
-        second.cancel(false)
+        end(second)
 
         then: "the second no longer waits"
         registry.findSnapshot("cancelled").get().waiting() == 0
 
         when:
-        first.cancel(false)
+        end(first)
 
         then: "the future of the first is cancelled, and its place is free"
         calls.cancelledCalls[0].cancelled
         registry.findSnapshot("cancelled").get().active() == 0
         calls.cancelledCalls.size() == 1
+
+        where:
+        ends                    | end
+        "cancels"               | { it.cancel(false) }
+        "completes its result"  | { it.complete("another") }
     }
 
     void "a call that ran out of time is withdrawn before the caller is told"() {

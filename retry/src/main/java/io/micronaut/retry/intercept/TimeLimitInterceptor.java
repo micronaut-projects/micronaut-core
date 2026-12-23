@@ -128,9 +128,12 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
         return Flux.defer(() -> {
             // the limit cancels the publisher and ends what it relayed, and the failure follows that end
             AtomicBoolean exceeded = new AtomicBoolean();
+            // a publisher that ended in time does not fail, also where the limit is up before its end was relayed
+            AtomicBoolean ended = new AtomicBoolean();
             Mono<Long> limit = Mono.delay(Duration.ofNanos(left), reactiveScheduler)
-                .doOnNext(tick -> exceeded.set(true));
+                .doOnNext(tick -> exceeded.set(ended.compareAndSet(false, true)));
             return Flux.<Object>from(publisher)
+                .doOnComplete(() -> ended.set(true))
                 .takeUntilOther(limit)
                 .concatWith(Mono.defer(() -> exceeded.get() ? Mono.error(exceeded(plan)) : Mono.empty()));
         });
@@ -165,6 +168,13 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
             ended.set(true);
             end.cancel(false);
             CancellableResult.cancel(stage);
+        });
+        // a caller can also complete the result itself
+        result.whenComplete((value, failure) -> {
+            if (ended.compareAndSet(false, true)) {
+                end.cancel(false);
+                CancellableResult.cancel(stage);
+            }
         });
         stage.whenComplete((value, failure) -> {
             if (ended.compareAndSet(false, true)) {
