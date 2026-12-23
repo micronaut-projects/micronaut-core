@@ -19,19 +19,21 @@ import io.micronaut.core.annotation.Internal;
 
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
-import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
@@ -47,7 +49,8 @@ import java.util.function.UnaryOperator;
  * over calls the function on whichever thread Java calls it from. A function belongs to the context of one event
  * loop, which only one thread may be in at a time: a route handler that another loop calls would run into the
  * loop that created it. So Java is handed an object that carries each call to the loop of the function, as the calls
- * of an object of a TypeScript class are carried to the loop of the object.
+ * of an object of a TypeScript class are carried to the loop of the object. The build writes what makes the object of
+ * each interface, see {@link JsFunctionTypes}.
  *
  * <p>A call made on that loop runs there and then. One made by another thread is run by the loop: the caller waits
  * where the interface gives the result at once, and is handed a stage or a publisher where it declares one.</p>
@@ -55,22 +58,42 @@ import java.util.function.UnaryOperator;
 @Internal
 final class JsFunctions {
 
-    private static final String NOTHING = "void";
-    private static final String OBJECT = "java.lang.Object";
     // the functional interfaces of the JDK that the declarations write as functions
-    private static final JsFunctionTypes STANDARD = to -> {
-        to.add(Function.class, 1, OBJECT);
-        to.add(BiFunction.class, 2, OBJECT);
-        to.add(UnaryOperator.class, 1, OBJECT);
-        to.add(BinaryOperator.class, 2, OBJECT);
-        to.add(Supplier.class, 0, OBJECT);
-        to.add(Callable.class, 0, OBJECT);
-        to.add(Consumer.class, 1, NOTHING);
-        to.add(BiConsumer.class, 2, NOTHING);
-        to.add(Runnable.class, 0, NOTHING);
-        to.add(Predicate.class, 1, "boolean");
-        to.add(BiPredicate.class, 2, "boolean");
-        to.add(java.util.Comparator.class, 2, "int");
+    private static final JsFunctionTypes STANDARD = new JsFunctionTypes() {
+        @Override
+        public void list(Listed to) {
+            to.add(Function.class, 1, Object.class);
+            to.add(BiFunction.class, 2, Object.class);
+            to.add(UnaryOperator.class, 1, Object.class);
+            to.add(BinaryOperator.class, 2, Object.class);
+            to.add(Supplier.class, 0, Object.class);
+            to.add(Callable.class, 0, Object.class);
+            to.add(Consumer.class, 1, void.class);
+            to.add(BiConsumer.class, 2, void.class);
+            to.add(Runnable.class, 0, void.class);
+            to.add(Predicate.class, 1, boolean.class);
+            to.add(BiPredicate.class, 2, boolean.class);
+            to.add(Comparator.class, 2, int.class);
+        }
+
+        @Override
+        public @Nullable Object function(String type, Call call) {
+            return switch (type) {
+                case "java.util.function.Function" -> (Function<Object, @Nullable Object>) given -> call.call(new Object[] {given});
+                case "java.util.function.BiFunction" -> (BiFunction<Object, Object, @Nullable Object>) (one, other) -> call.call(new Object[] {one, other});
+                case "java.util.function.UnaryOperator" -> (UnaryOperator<@Nullable Object>) given -> call.call(new Object[] {given});
+                case "java.util.function.BinaryOperator" -> (BinaryOperator<@Nullable Object>) (one, other) -> call.call(new Object[] {one, other});
+                case "java.util.function.Supplier" -> (Supplier<@Nullable Object>) () -> call.call(new Object[0]);
+                case "java.util.concurrent.Callable" -> (Callable<@Nullable Object>) () -> call.call(new Object[0]);
+                case "java.util.function.Consumer" -> (Consumer<Object>) given -> call.call(new Object[] {given});
+                case "java.util.function.BiConsumer" -> (BiConsumer<Object, Object>) (one, other) -> call.call(new Object[] {one, other});
+                case "java.lang.Runnable" -> (Runnable) () -> call.call(new Object[0]);
+                case "java.util.function.Predicate" -> (Predicate<Object>) given -> Boolean.TRUE.equals(call.call(new Object[] {given}));
+                case "java.util.function.BiPredicate" -> (BiPredicate<Object, Object>) (one, other) -> Boolean.TRUE.equals(call.call(new Object[] {one, other}));
+                case "java.util.Comparator" -> (Comparator<Object>) (one, other) -> Objects.requireNonNull(call.<Integer>call(new Object[] {one, other}));
+                default -> null;
+            };
+        }
     };
 
     private JsFunctions() {
@@ -84,14 +107,14 @@ final class JsFunctions {
      */
     static void register(HostAccess.Builder builder, Collection<? extends JsFunctionTypes> listed) {
         Map<Class<?>, Listed> types = new LinkedHashMap<>();
-        STANDARD.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(parameters, Returns.of(returns))));
+        STANDARD.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(STANDARD, parameters, returns)));
         Set<Class<?>> viewed = new LinkedHashSet<>();
         viewed.add(Object.class);
         for (JsFunctionTypes found : listed) {
             found.list(new JsFunctionTypes.Listed() {
                 @Override
-                public void add(Class<?> type, int parameters, String returns) {
-                    types.putIfAbsent(type, new Listed(parameters, Returns.of(returns)));
+                public void add(Class<?> type, int parameters, Class<?> returns) {
+                    types.putIfAbsent(type, new Listed(found, parameters, returns));
                 }
 
                 @Override
@@ -100,7 +123,7 @@ final class JsFunctions {
                 }
             });
         }
-        types.forEach((type, known) -> register(builder, type, known.parameters(), known.returns()));
+        types.forEach((type, known) -> register(builder, type, known));
         viewed.forEach(type -> unwrap(builder, type));
     }
 
@@ -122,56 +145,43 @@ final class JsFunctions {
     // others, the function goes to the interface whose method takes as many parameters as the function declares,
     // as a lambda of Java does: before(request => ...) and before((request, context) => ...) reach different
     // overloads. A function that declares fewer parameters than either is still an error between the two.
-    private static <T> void register(HostAccess.Builder builder, Class<T> type, int parameters, Returns returns) {
+    private static <T> void register(HostAccess.Builder builder, Class<T> type, Listed known) {
         if (type == Function.class) {
-            builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, returns, true),
+            builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, known, true),
                 HostAccess.TargetMappingPrecedence.HIGHEST);
             return;
         }
-        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) == parameters,
-            function -> bound(function, type, returns, true), HostAccess.TargetMappingPrecedence.HIGH);
-        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) != parameters,
-            function -> bound(function, type, returns, false), HostAccess.TargetMappingPrecedence.LOW);
+        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) == known.parameters(),
+            function -> bound(function, type, known, true), HostAccess.TargetMappingPrecedence.HIGH);
+        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) != known.parameters(),
+            function -> bound(function, type, known, false), HostAccess.TargetMappingPrecedence.LOW);
     }
 
     /**
-     * Whether a value is the function a Java object of a functional interface calls, which any thread may call: it
-     * carries the call to the loop of the function.
+     * Converts an argument of a Java method, and tells whether a function was handed over as an interface whose method
+     * takes another number of parameters than the function declares: an overload that takes a fitting one goes before it.
      *
-     * @param value A value
-     * @return Whether it is such a function
+     * @param argument The argument
+     * @param type The type of the parameter
+     * @param awaited Whether the method blocks. Where a function returns a promise, the thread that calls it then waits
+     *     for the value: what the method does around the call, as a transaction it ends, comes after all the function does.
+     * @param <T> The type of the parameter
+     * @return What the method is given
      */
-    static boolean isCarried(Value value) {
-        return value.isProxyObject() && value.asProxyObject() instanceof Carried;
-    }
-
-    /**
-     * The function for a method that blocks: where it returns a promise, the thread that calls it waits for the value.
-     * What the method does around the call, as a transaction it ends, comes after all the function does.
-     *
-     * @param carried A function that {@link #isCarried(Value)}
-     * @param type The functional interface
-     * @param <T> The functional interface
-     * @return The object Java calls
-     */
-    static <T> T awaited(Value carried, Class<T> type) {
-        Carried function = carried.asProxyObject();
-        return function.loop().bridge().asValue(new Carried(function.loop(), function.function(), function.returns(), function.fits(), true)).as(type);
-    }
-
-    /**
-     * Whether an object that Java was handed for a function is of an interface whose method takes another number of
-     * parameters than the function declares: an overload that takes a fitting one goes before it.
-     *
-     * @param converted What a value was converted to
-     * @return Whether it is such an object
-     */
-    static boolean isMisfit(@Nullable Object converted) {
-        if (converted == null) {
-            return false;
+    static <T> Converted<T> converted(Value argument, Class<T> type, boolean awaited) {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null) {
+            return new Converted<>(argument.as(type), true);
         }
-        Value guest = Value.asValue(converted);
-        return guest.isProxyObject() && guest.asProxyObject() instanceof Carried carried && !carried.fits();
+        Handover before = loop.handover();
+        Handover handover = new Handover(awaited);
+        loop.handover(handover);
+        try {
+            T converted = argument.as(type);
+            return new Converted<>(converted, handover.fits);
+        } finally {
+            loop.handover(before);
+        }
     }
 
     private static boolean isFunction(@Nullable Value value) {
@@ -184,16 +194,15 @@ final class JsFunctions {
         return length != null && length.fitsInInt() ? length.asInt() : -1;
     }
 
-    private static <T> T bound(Value function, Class<T> type, Returns returns, boolean fits) {
+    private static <T> T bound(Value function, Class<T> type, Listed known, boolean fits) {
         JsEventLoop loop = JsEventLoop.current();
-        if (loop == null) {
-            // a context that no event loop runs: whoever uses it keeps to one thread
-            ProxyExecutable direct = function::execute;
-            return function.getContext().asValue(direct).as(type);
+        // a context that no event loop runs is one that whoever uses it keeps to one thread with
+        Handover handover = loop == null ? null : loop.handover();
+        if (handover != null) {
+            handover.fits = fits;
         }
-        // The object Java holds is made in a context of its own, which any thread may enter: one made in the context
-        // of the loop would enter that context on the calling thread before the call could be carried anywhere
-        return loop.bridge().asValue(new Carried(loop, function, returns, fits, false)).as(type);
+        Carried carried = new Carried(loop, function, Returns.of(known.returns()), known.returns(), handover != null && handover.awaited);
+        return type.cast(Objects.requireNonNull(known.by().function(type.getName(), carried), type.getName()));
     }
 
     // What an async iterable of JavaScript is to a Java method that takes a publisher: its items are asked for on
@@ -231,10 +240,32 @@ final class JsFunctions {
     }
 
     private static boolean isLater(Value value) {
-        return value.isHostObject() ? value.asHostObject() instanceof java.util.concurrent.CompletionStage<?> : value.canInvokeMember("then");
+        return value.isHostObject() ? value.asHostObject() instanceof CompletionStage<?> : value.canInvokeMember("then");
     }
 
-    private record Listed(int parameters, Returns returns) {
+    private record Listed(JsFunctionTypes by, int parameters, Class<?> returns) {
+    }
+
+    /**
+     * An argument as a Java method is given it.
+     *
+     * @param value The value
+     * @param fits Whether a function takes as many parameters as the method of the interface it is handed over as
+     * @param <T> The type of the parameter
+     */
+    record Converted<T>(@Nullable T value, boolean fits) {
+    }
+
+    /**
+     * What the conversion of one argument is told, and tells, as the engine makes it. Of the thread of a loop.
+     */
+    static final class Handover {
+        final boolean awaited;
+        boolean fits = true;
+
+        Handover(boolean awaited) {
+            this.awaited = awaited;
+        }
     }
 
     /**
@@ -243,56 +274,49 @@ final class JsFunctions {
     private enum Returns {
         NOTHING, VALUE, ANY, LATER, PUBLISHER;
 
-        static Returns of(String type) {
-            return switch (type) {
-                case JsFunctions.NOTHING -> NOTHING;
-                case OBJECT -> ANY;
-                case "java.util.concurrent.CompletionStage", "java.util.concurrent.CompletableFuture", "java.util.concurrent.Future" -> LATER;
-                case "org.reactivestreams.Publisher" -> PUBLISHER;
-                default -> VALUE;
-            };
+        static Returns of(Class<?> type) {
+            if (type == void.class) {
+                return NOTHING;
+            }
+            if (type == Object.class) {
+                return ANY;
+            }
+            if (type == CompletionStage.class || type == CompletableFuture.class || type == Future.class) {
+                return LATER;
+            }
+            return type == Publisher.class ? PUBLISHER : VALUE;
         }
     }
 
     /**
-     * A function, as the object Java calls.
+     * A function, as the object of an interface calls it.
      *
-     * @param loop The loop the function was created on
+     * @param loop The loop the function was created on, or null where no loop runs its context
      * @param function The function
      * @param returns What the interface returns
-     * @param fits Whether the method of the interface takes as many parameters as the function declares
+     * @param result The type the interface returns
      * @param awaited Whether a thread that calls the function waits for the promise it returns
      */
-    private record Carried(JsEventLoop loop, Value function, Returns returns, boolean fits, boolean awaited) implements ProxyExecutable {
+    private record Carried(@Nullable JsEventLoop loop, Value function, Returns returns, Class<?> result, boolean awaited) implements JsFunctionTypes.Call {
 
         @Override
-        @SuppressWarnings("resource") // the loop of the calling thread is the run time's, which closes it
-        public @Nullable Object execute(Value... arguments) {
-            @Nullable Object[] given = new Object[arguments.length];
-            for (int i = 0; i < arguments.length; i++) {
-                Value argument = arguments[i];
-                if (argument.isNull()) {
-                    given[i] = null;
-                } else if (argument.isHostObject()) {
-                    given[i] = argument.asHostObject();
-                } else if (argument.isString() || argument.isNumber() || argument.isBoolean()) {
-                    given[i] = argument.as(Object.class);
-                } else {
-                    // an object of JavaScript that passed through Java: its loop is given it back
-                    given[i] = argument;
-                }
+        @SuppressWarnings({"unchecked", "resource"}) // the interface returns that type; the run time closes the loop of a thread
+        public <R> @Nullable R call(@Nullable Object[] given) {
+            JsEventLoop owner = loop;
+            if (owner == null) {
+                return (R) typed(function.execute(given), false);
             }
-            if (JsEventLoop.current() == loop) {
-                return here(given);
+            if (JsEventLoop.current() == owner) {
+                return (R) here(owner, given);
             }
-            return switch (returns) {
-                case LATER -> loop.submit(() -> loop.toCompletableFuture(call(given), JsFunctions::leaving)).thenCompose(Function.identity());
+            return (R) switch (returns) {
+                case LATER -> owner.submit(() -> owner.toCompletableFuture(run(owner, given), JsFunctions::leaving)).thenCompose(Function.identity());
                 case PUBLISHER -> (Publisher<@Nullable Object>) subscriber ->
-                    loop.resume(JsReactorContext.of(subscriber), () -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
+                    owner.resume(JsReactorContext.of(subscriber), () -> owner.toPublisher(run(owner, given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
-                        yield awaited ? JsEventLoop.waitFor(() -> loop.submit(() -> settled(call(given))).thenCompose(Function.identity()))
-                            : JsEventLoop.waitFor(() -> loop.<@Nullable Object>submit(() -> answer(call(given))));
+                        yield awaited ? JsEventLoop.waitFor(() -> owner.submit(() -> settled(owner, run(owner, given))).thenCompose(Function.identity()))
+                            : JsEventLoop.waitFor(() -> owner.<@Nullable Object>submit(() -> answer(owner, run(owner, given))));
                     } catch (CompletionException e) {
                         throw JsBean.rethrow(e);
                     }
@@ -300,68 +324,94 @@ final class JsFunctions {
             };
         }
 
-        private Value call(@Nullable Object[] given) {
+        private Value run(JsEventLoop owner, @Nullable Object[] given) {
             @Nullable Object[] arguments = new Object[given.length];
             for (int i = 0; i < given.length; i++) {
                 // the Java object that stands for an object of a TypeScript class is that object again
-                arguments[i] = given[i] instanceof Value ? given[i]
-                    : given[i] instanceof JsBeanHolder holder ? holder.micronautJsBean().on(loop) : JsConversions.toJs(loop, given[i]);
+                arguments[i] = given[i] instanceof JsBeanHolder holder ? holder.micronautJsBean().on(owner) : JsConversions.toJs(owner, given[i]);
             }
             return function.execute(arguments);
         }
 
         // The call of the loop itself, which is handed what the function returned as it is
-        private @Nullable Object here(@Nullable Object[] given) {
-            Value result = call(given);
+        private @Nullable Object here(JsEventLoop owner, @Nullable Object[] given) {
+            Value answered = run(owner, given);
             return switch (returns) {
-                case NOTHING -> watched(result);
-                case LATER -> loop.toCompletableFuture(result, JsFunctions::staying);
-                case PUBLISHER -> loop.toPublisher(result, JsFunctions::staying);
-                case ANY -> isLater(result) && !result.isHostObject() ? loop.toCompletableFuture(result, JsFunctions::staying) : staying(result);
-                case VALUE -> staying(notLater(result));
+                case NOTHING -> watched(owner, answered);
+                case LATER -> owner.toCompletableFuture(answered, JsFunctions::staying);
+                case PUBLISHER -> owner.toPublisher(answered, JsFunctions::staying);
+                case ANY -> isLater(answered) && !answered.isHostObject() ? owner.toCompletableFuture(answered, JsFunctions::staying) : staying(answered);
+                case VALUE -> typed(notLater(answered), false);
             };
         }
 
         // The answer for a caller that waits on another thread
-        private @Nullable Object answer(Value result) {
+        private @Nullable Object answer(JsEventLoop owner, Value answered) {
             if (returns == Returns.NOTHING) {
-                return watched(result);
+                return watched(owner, answered);
             }
-            if (returns == Returns.ANY && !result.isHostObject() && isLater(result)) {
+            if (returns == Returns.ANY && !answered.isHostObject() && isLater(answered)) {
                 // a promise where Java takes any type, as a supplier of a stage does that is called again after it fails
-                return loop.toCompletableFuture(result, JsFunctions::leaving);
+                return owner.toCompletableFuture(answered, JsFunctions::leaving);
             }
-            return leaving(notLater(result));
+            return typed(notLater(answered), true);
         }
 
         // The answer for a caller that waits on another thread for all the function does
-        private CompletableFuture<@Nullable Object> settled(Value result) {
-            Value later = JsEventLoop.isAwaitable(result) ? loop.awaitableToPromise(result) : result;
+        private CompletableFuture<@Nullable Object> settled(JsEventLoop owner, Value answered) {
+            Value later = JsEventLoop.isAwaitable(answered) ? owner.awaitableToPromise(answered) : answered;
             if (isLater(later)) {
-                return loop.toCompletableFuture(later, value -> returns == Returns.NOTHING ? null : leaving(value));
+                return owner.toCompletableFuture(later, value -> returns == Returns.NOTHING ? null : typed(value, true));
             }
-            return CompletableFuture.completedFuture(returns == Returns.NOTHING ? null : leaving(result));
+            return CompletableFuture.completedFuture(returns == Returns.NOTHING ? null : typed(answered, true));
+        }
+
+        // What the function returned as the type the interface returns. A caller on another thread is handed no view of
+        // an object of JavaScript, as the engine makes of an array where Java declares a list
+        private @Nullable Object typed(Value value, boolean leaves) {
+            if (value.isNull()) {
+                if (result.isPrimitive() && result != void.class) {
+                    throw new IllegalStateException("The function returned nothing where Java takes a value of the type [" + result + "]");
+                }
+                return null;
+            }
+            if (result == void.class) {
+                return null;
+            }
+            if (result == Object.class) {
+                return leaves ? leaving(value) : staying(value);
+            }
+            Object converted = value.as(result);
+            if (leaves && !(converted instanceof String || converted instanceof Number || converted instanceof Boolean || converted instanceof Character)
+                && !Value.asValue(converted).isHostObject()) {
+                Object copied = leaving(value);
+                if (!result.isInstance(copied)) {
+                    throw new ClassCastException("A function returned [" + value + "], which is no " + result.getName());
+                }
+                return copied;
+            }
+            return converted;
         }
 
         // A promise the function returned where Java takes nothing, as an async handler of events returns one: what
         // it fails with reaches the handler of uncaught errors of the loop, as what a timer throws does
-        private @Nullable Object watched(Value result) {
-            if (!result.isHostObject() && isLater(result)) {
-                loop.toCompletableFuture(result, JsFunctions::staying).whenComplete((ignored, error) -> {
+        private @Nullable Object watched(JsEventLoop owner, Value answered) {
+            if (!answered.isHostObject() && isLater(answered)) {
+                owner.toCompletableFuture(answered, JsFunctions::staying).whenComplete((ignored, error) -> {
                     if (error != null) {
-                        loop.uncaught(error);
+                        owner.uncaught(error);
                     }
                 });
             }
             return null;
         }
 
-        private Value notLater(Value result) {
-            if (returns != Returns.ANY && !result.isHostObject() && isLater(result)) {
+        private Value notLater(Value answered) {
+            if (returns != Returns.ANY && !answered.isHostObject() && isLater(answered)) {
                 throw new IllegalStateException("The function returned a promise where Java takes the result at once."
                     + " Hand an async function to the method that takes one, or return the result");
             }
-            return result;
+            return answered;
         }
     }
 }

@@ -326,7 +326,7 @@ final class JavaTypeRenderer {
                 return null;
             }
             if (model.isPublic(name)) {
-                model.putFunction(name, new JavaApiTypings.FunctionType(method.methodTypeSymbol().parameterCount(), JavaApiModel.erasure(method.methodTypeSymbol().returnType())));
+                model.putFunction(name, new JavaApiTypings.FunctionType(method.methodTypeSymbol().parameterCount()));
             }
             String returned = later(type(signature.result(), functionScope));
             if (JavaNullability.isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returned.equals("void") && !returned.equals(JavaApiModel.ANY)) {

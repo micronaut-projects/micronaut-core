@@ -137,7 +137,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final HostAccess hostAccess;
     // the contexts created beside the one of the application, closed with the loop
     private final List<Context> ownedContexts = new ArrayList<>();
-    private @Nullable Context bridge;
+    private JsFunctions.@Nullable Handover handover;
     // what the loop is called where a thread is told that it is not the one: by its thread, or as the worker it is
     private final String name;
     private final int index;
@@ -1322,22 +1322,13 @@ public final class JsEventLoop implements AutoCloseable {
         return group.get();
     }
 
-    /**
-     * A context that runs no JavaScript, which any thread may therefore enter. The object Java is handed for a
-     * function is made in it, so that a call of that object reaches Java code first, on whichever thread makes it,
-     * and is carried to this loop from there. To be called on the loop's thread.
-     *
-     * @return The context
-     */
-    Context bridge() {
-        requireEventLoop();
-        Context created = bridge;
-        if (created == null) {
-            created = Context.newBuilder().engine(engine).allowHostAccess(hostAccess).build();
-            ownedContexts.add(created);
-            bridge = created;
-        }
-        return created;
+    // What the conversion of an argument is told that is being made. Of the thread of the loop.
+    JsFunctions.@Nullable Handover handover() {
+        return handover;
+    }
+
+    void handover(JsFunctions.@Nullable Handover made) {
+        this.handover = made;
     }
 
     /**

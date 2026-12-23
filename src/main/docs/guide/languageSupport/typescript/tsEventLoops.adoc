@@ -124,7 +124,8 @@ snippet::docs.eventloops.routes[tags="routes", indent=0, language="typescript"]
 Keep in mind:
 
 * Every invocation runs on the creating loop, so captured closure variables have a single copy—but all routes registered this way share that one event loop (whereas `@Controller` methods run on each request's own event loop).
-* Passing an `async` function where Java expects a synchronous return value is rejected at runtime rather than leaking a raw Promise to Java.
+* Passing an `async` function where Java expects a synchronous return value is rejected at runtime rather than leaking a raw Promise to Java. The exception is a `@Blocking` method of an injected bean, which waits for the promise (see <<tsAsync, Async and Reactive>>).
+* A function that Java hands back is a Java object of the functional interface it was passed as. Call it through the interface, whose default methods it also has: `Rule.where(rule).or(other)`.
 * Return values sent back to another thread must be Java objects, primitives, or copied data.
 
 == Graceful shutdown

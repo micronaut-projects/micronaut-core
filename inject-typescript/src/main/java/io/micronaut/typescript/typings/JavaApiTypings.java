@@ -209,8 +209,7 @@ public final class JavaApiTypings {
      *
      * @param parameters The number of parameters of its method, by which a function is given to one of two
      *     overloads that take functions
-     * @param returns The binary name of the type its method returns, without type arguments, or {@code void}
      */
-    public record FunctionType(int parameters, String returns) {
+    public record FunctionType(int parameters) {
     }
 }

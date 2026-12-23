@@ -119,16 +119,16 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
     // Value.as gives null for null and undefined, which the inspections take for a method that never does
     @SuppressWarnings({"ConstantValue", "DataFlowIssue"})
     public static <T> @Nullable T argument(Value argument, Class<T> type) {
-        @Nullable T converted = argument.as(type);
+        return argument(argument, JsFunctions.converted(argument, type, true).value(), type);
+    }
+
+    private static <T> @Nullable T argument(Value argument, @Nullable T converted, Class<?> type) {
         if (converted == null || converted instanceof String || converted instanceof Number || converted instanceof Boolean || converted instanceof Character) {
             return converted;
         }
         Value guest = Value.asValue(converted);
         if (guest.isHostObject() || guest.isString() || guest.isNumber() || guest.isBoolean()) {
             return converted;
-        }
-        if (JsFunctions.isCarried(guest)) {
-            return JsFunctions.awaited(guest, type);
         }
         throw new IllegalArgumentException("A blocking method is given Java objects and values copied out of JavaScript, or a function where it declares a functional interface: ["
             + argument + "] cannot be passed as [" + type.getName() + "]");
@@ -265,23 +265,12 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                             // a view of a Java object goes back to Java as the object
                             converted[i] = viewed;
                         } else {
-                            converted[i] = leavesLoop ? argument(arguments[i], type) : arguments[i].as(type);
-                            fits &= isFitting(arguments[i], viewed, type, converted[i]);
+                            JsFunctions.Converted<?> argument = JsFunctions.converted(arguments[i], type, leavesLoop);
+                            converted[i] = leavesLoop ? argument(arguments[i], argument.value(), type) : argument.value();
+                            fits &= argument.fits() && isFitting(arguments[i], viewed, type);
                         }
                     }
-                    int number = candidate.number;
-                    int view = candidate.view;
-                    boolean single = candidate.single;
-                    // a list that may hold null
-                    List<@Nullable Object> given = Collections.unmodifiableList(Arrays.asList(converted));
-                    Callable<?> call = () -> {
-                        Object result = calls.blockingCall(number, target, given);
-                        if (single && result instanceof Publisher<?> publisher) {
-                            return new JsSinglePublisher<>(publisher);
-                        }
-                        // the description of a view is all Java: the loop makes the view of it as it hands it over
-                        return result == null || view < 0 ? result : calls.blockingView(view, result);
-                    };
+                    Callable<?> call = call(candidate, converted);
                     if (fits) {
                         return call;
                     }
@@ -297,16 +286,29 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
         }
 
+        private Callable<?> call(Overload overload, @Nullable Object[] arguments) {
+            int number = overload.number;
+            int view = overload.view;
+            boolean single = overload.single;
+            // a list that may hold null
+            List<@Nullable Object> given = Collections.unmodifiableList(Arrays.asList(arguments));
+            return () -> {
+                Object result = calls.blockingCall(number, target, given);
+                if (single && result instanceof Publisher<?> publisher) {
+                    return new JsSinglePublisher<>(publisher);
+                }
+                // the description of a view is all Java: the loop makes the view of it as it hands it over
+                return result == null || view < 0 ? result : calls.blockingView(view, result);
+            };
+        }
+
         // Whether an argument is what the parameter declares, and not only something the engine makes that of: it makes any
-        // interface of a Java object that does not implement it, and of a function that takes other parameters
-        private static boolean isFitting(Value argument, @Nullable Object viewed, Class<?> type, @Nullable Object converted) {
+        // interface of a Java object that does not implement it
+        private static boolean isFitting(Value argument, @Nullable Object viewed, Class<?> type) {
             if (viewed != null) {
                 return false;
             }
-            if (argument.isHostObject()) {
-                return type.isInstance(argument.asHostObject());
-            }
-            return !argument.canExecute() || !JsFunctions.isMisfit(converted);
+            return !argument.isHostObject() || type.isInstance(argument.asHostObject());
         }
 
         // Whether a method declares a class wherever it is given a class of JavaScript, and is given one

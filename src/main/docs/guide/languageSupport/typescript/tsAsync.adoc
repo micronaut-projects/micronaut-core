@@ -34,6 +34,14 @@ snippet::docs.async.later[tags="later", indent=0, language="typescript"]
 
 NOTE: An event loop never blocks waiting for a promise. The only thread that blocks on a returned promise is the JUnit thread invoking a test method.
 
+== Functions passed to blocking methods
+
+A blocking Java method can take a function, as a transaction manager does: `await this.transactions.executeWrite(async () => { ... })`. The Java method runs on a virtual thread and calls the function there, but the function itself runs on the event loop that created it, with the `PropagatedContext` of the Java method that calls it. The transaction, for example, is active inside the function, also after an `await`.
+
+If the function returns a promise, the Java method waits for it. A transaction therefore commits after everything the function awaits has finished, and rolls back if the promise is rejected.
+
+Inside the function, the event loop rules still apply: `await` the blocking methods of injected beans. A direct call that blocks, such as plain JDBC on a `Connection`, stalls the event loop. Put such code in a method annotated with `@ExecuteOn`.
+
 == Blocking code and `@ExecuteOn`
 
 Blocking methods on **injected** Java beans are offloaded automatically as shown above. Other operations—such as static Java calls (`Files.write`), methods on Java objects you instantiated yourself, or CPU-intensive TypeScript—block the current thread and would stall an event loop. Annotate such methods with `@ExecuteOn` just as in Java:

@@ -96,11 +96,28 @@ class JsFunctionsTest {
         engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(List.of())).build();
         netty = new MultiThreadIoEventLoopGroup(LOOPS, NioIoHandler.newFactory());
         JsModuleFileSystem modules = new JsModuleFileSystem().module(MODULE, SOURCE);
-        JsFunctionTypes listed = to -> {
-            to.add(Handler.class, 1, String.class.getName());
-            to.add(LaterHandler.class, 1, CompletionStage.class.getName());
-            to.add(Before.class, 1, "void");
-            to.add(ContextBefore.class, 2, "void");
+        JsFunctionTypes listed = new JsFunctionTypes() {
+            @Override
+            public void list(Listed to) {
+                to.add(Handler.class, 1, String.class);
+                to.add(LaterHandler.class, 1, CompletionStage.class);
+                to.add(Before.class, 1, void.class);
+                to.add(ContextBefore.class, 2, void.class);
+            }
+
+            @Override
+            public Object function(String type, Call call) {
+                if (type.equals(Handler.class.getName())) {
+                    return (Handler) name -> call.call(new Object[] {name});
+                }
+                if (type.equals(LaterHandler.class.getName())) {
+                    return (LaterHandler) name -> call.call(new Object[] {name});
+                }
+                if (type.equals(Before.class.getName())) {
+                    return (Before) request -> call.call(new Object[] {request});
+                }
+                return type.equals(ContextBefore.class.getName()) ? (ContextBefore) (request, context) -> call.call(new Object[] {request, context}) : null;
+            }
         };
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of(), List.of(listed)), null);
         bean = new JsBean(group, MODULE, "Hooks", registry).onOneLoop();

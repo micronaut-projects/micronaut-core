@@ -18,13 +18,15 @@ package io.micronaut.context.typescript;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 
+import org.jspecify.annotations.Nullable;
 
 /**
  * The functional interfaces of Java that the TypeScript of an application may hand a function to: those the
  * declarations of the Java types offer a function for. The build writes one implementation for each compilation.
  *
  * <p>A function belongs to the event loop it was created on. Java may call it from any thread, so each of these
- * interfaces is given the function as an object that carries the call to that loop.</p>
+ * interfaces is given the function as an object that carries the call to that loop. It is an object of the interface
+ * like any other of Java, with the default methods the interface has, also where TypeScript is handed it again.</p>
  *
  * @since 5.4.0
  */
@@ -41,6 +43,31 @@ public interface JsFunctionTypes {
     void list(Listed to);
 
     /**
+     * Makes an object of an interface that this lists.
+     *
+     * @param type The binary name of the interface
+     * @param call What its method calls
+     * @return The object, or null where this does not list the interface
+     */
+    @Nullable Object function(String type, Call call);
+
+    /**
+     * A function of TypeScript as the method of an interface calls it.
+     */
+    @FunctionalInterface
+    interface Call {
+
+        /**
+         * Calls the function on its loop.
+         *
+         * @param arguments What the method was given
+         * @param <R> The type the method returns
+         * @return What the function returned, as that type
+         */
+        <R> @Nullable R call(@Nullable Object[] arguments);
+    }
+
+    /**
      * What is told of each interface.
      */
     @FunctionalInterface
@@ -49,9 +76,9 @@ public interface JsFunctionTypes {
         /**
          * @param type The interface
          * @param parameters The number of parameters of its method
-         * @param returns The binary name of the type its method returns, without type arguments, or {@code void}
+         * @param returns The type its method returns, without type arguments
          */
-        void add(Class<?> type, int parameters, String returns);
+        void add(Class<?> type, int parameters, Class<?> returns);
 
         /**
          * Names a Java type that TypeScript is given a view of in place of an object it is injected with, or a type

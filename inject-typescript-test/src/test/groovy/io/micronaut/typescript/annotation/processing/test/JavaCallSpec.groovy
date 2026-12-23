@@ -1158,6 +1158,47 @@ export class Lengths implements Parsing.Required {
         context?.close()
     }
 
+    void "a function that Java hands back is an object of the interface it was given as"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Rule } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Asker {
+    private readonly long = Rule.where<string>((value, least) => value.length > least);
+    private readonly first = Rule.where<string>((value, least) => value.startsWith("a"));
+    private readonly book = new Rule.Book();
+
+    own(): string {
+        return `${this.long.matches("abc", 3)} ${this.first.matches("abc", 3)}`;
+    }
+
+    joined(): string {
+        return `${this.long.or(this.first).matches("abc", 3)} ${this.long.or((value, least) => false).matches("abc", 3)}`;
+    }
+
+    told(): string {
+        return this.book.tell(this.long.or(this.first)) + ", " + this.book.tell(this.long);
+    }
+
+    async asked(): Promise<string> {
+        return await this.book.ask(this.first) + ", " + await this.book.ask(this.long.or(this.first));
+    }
+}
+''')
+        def asker = getBean(context, "app.Asker")
+
+        expect:
+        asker.own() == "false true"
+        asker.joined() == "true false"
+        asker.told() == "rule true, rule false"
+        asker.asked().toCompletableFuture().get(10, TimeUnit.SECONDS) == "rule true, rule true"
+
+        cleanup:
+        context.close()
+    }
+
     void "a function given to a method that blocks runs on the loop, and the method waits for all it does"() {
         given:
         ApplicationContext context = buildContext('''\

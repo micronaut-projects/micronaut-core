@@ -307,7 +307,7 @@ final class TypeScriptLibraryReader {
         }
         if (!written.isEmpty()) {
             StringBuilder record = new StringBuilder(written).append('\n');
-            new TreeMap<>(declared.functions()).forEach((name, function) -> record.append(name).append('\t').append(function.parameters()).append('\t').append(function.returns()).append('\n'));
+            new TreeMap<>(declared.functions()).forEach((name, function) -> record.append(name).append('\t').append(function.parameters()).append('\n'));
             Files.writeString(directory.resolve(DECLARED_RECORD), record);
         }
         // the functional interfaces these declare a function for, which the run time is told of
@@ -328,11 +328,11 @@ final class TypeScriptLibraryReader {
         Map<String, JavaApiTypings.FunctionType> functions = new LinkedHashMap<>();
         for (String line : lines.subList(1, lines.size())) {
             String[] fields = line.split("\t");
-            if (fields.length != 3) {
+            if (fields.length != 2) {
                 return null;
             }
             try {
-                functions.put(fields[0], new JavaApiTypings.FunctionType(Integer.parseInt(fields[1]), fields[2]));
+                functions.put(fields[0], new JavaApiTypings.FunctionType(Integer.parseInt(fields[1])));
             } catch (NumberFormatException e) {
                 return null;
             }

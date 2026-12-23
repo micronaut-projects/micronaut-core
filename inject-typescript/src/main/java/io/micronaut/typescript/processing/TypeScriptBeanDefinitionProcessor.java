@@ -529,7 +529,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         // and the list of the functional interfaces a function may be handed to, which stands for no type
         ObjectDef functions = functionTypes.isEmpty() && viewedTypes.isEmpty() || every.isEmpty() ? null
-            : TypeScriptFunctionTypes.generate(functionTypes, viewedTypes);
+            : TypeScriptFunctionTypes.generate(processingEnv.getElementUtils(), processingEnv.getTypeUtils(), functionTypes, viewedTypes);
         if (functions != null) {
             definitions.add(functions);
             aggregates.put("functions", functions.getName());

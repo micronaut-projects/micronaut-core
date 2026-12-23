@@ -55,6 +55,7 @@ GraalJS resolves Java method overloads at runtime based on the arguments passed:
 
 * When one overload accepts a `Map` and another accepts a functional interface, passing a JavaScript object or `Map` selects the `Map` overload, while passing a function selects the functional-interface overload.
 * Between two functional-interface overloads, GraalJS selects the one whose abstract method matches the function's declared parameter count. Two functional interfaces with the same parameter count are ambiguous and fail, except that `java.util.function.Function` takes precedence.
+* For `@Blocking` methods of injected beans, a Java object selects the overload that declares a type the object implements.
 
 The generated declarations omit or narrow overloads that GraalJS cannot dispatch to, turning potential runtime dispatch failures into compile-time errors.
 
