@@ -297,14 +297,6 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
     }
 
     /**
-     * Finds the introspection of the argument type. A specific binder looks it up once: the introspections do not
-     * change, and the lookup is most of the cost of binding a missing simple value.
-     *
-     * @param argument The argument
-     * @return The introspection
-     */
-    @SuppressWarnings("unchecked")
-    /**
      * The {@link io.micronaut.core.io.Readable} that the conversion of the parameters to a bean would set.
      */
     private @Nullable Argument<?> findReadableProperty(Argument<T> argument) {
@@ -325,6 +317,14 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         return null;
     }
 
+    /**
+     * Finds the introspection of the argument type. A specific binder looks it up once: the introspections do not
+     * change, and the lookup is most of the cost of binding a missing simple value.
+     *
+     * @param argument The argument
+     * @return The introspection
+     */
+    @SuppressWarnings("unchecked")
     private Optional<BeanIntrospection<T>> findIntrospection(Argument<T> argument) {
         if (!specific) {
             return BeanIntrospector.SHARED.findIntrospection(argument.getType());

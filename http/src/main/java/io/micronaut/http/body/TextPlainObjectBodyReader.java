@@ -74,9 +74,9 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
         try {
             byte[] bytes = inputStream.readAllBytes();
             if (type.getType() == Readable.class) {
-                return (T) ContentReadable.of(bytes, ContentReadable.charset(mediaType, defaultCharset), type.getName());
+                return (T) ContentReadable.of(bytes, getCharset(type, mediaType), type.getName());
             }
-            String string = new String(bytes, getCharset(mediaType));
+            String string = new String(bytes, getCharset(type, mediaType));
             return conversionService.convertRequired(string, type);
         } catch (IOException e) {
             throw new CodecException("Failed to read InputStream", e);
@@ -85,7 +85,7 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
 
     @Override
     public T read(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, ByteBuffer<?> byteBuffer) throws CodecException {
-        return read0(type, byteBuffer, getCharset(mediaType));
+        return read0(type, byteBuffer, getCharset(type, mediaType));
     }
 
     private T read0(Argument<T> type, ByteBuffer<?> byteBuffer, Charset charset) {
@@ -104,12 +104,12 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
 
     @Override
     public Publisher<T> readChunked(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, Publisher<ByteBuffer<?>> input) {
-        return BodyPublishers.map(input, byteBuffer -> readChunk(byteBuffer, () -> read0(type, byteBuffer, getCharset(mediaType))));
+        return BodyPublishers.map(input, byteBuffer -> readChunk(byteBuffer, () -> read0(type, byteBuffer, getCharset(type, mediaType))));
     }
 
     @Override
     public PieceReader<T> openPieceReader(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, long maxElementSize) {
-        Charset charset = getCharset(mediaType);
+        Charset charset = getCharset(type, mediaType);
         return PieceReaders.eachPiece(byteBuffer -> readChunk(byteBuffer, () -> read0(type, byteBuffer, charset)));
     }
 
@@ -128,8 +128,12 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
     /**
      * Only the charset of the {@code Content-Type} describes how the body is encoded. The
      * {@code Accept-Charset} header is a preference for the response and is not consulted.
+     * A {@link Readable} gives access to the bytes, so a charset that is not supported does not fail it.
      */
-    private Charset getCharset(@Nullable MediaType mediaType) {
+    private Charset getCharset(Argument<T> type, @Nullable MediaType mediaType) {
+        if (type.getType() == Readable.class) {
+            return ContentReadable.charset(mediaType, defaultCharset);
+        }
         if (mediaType == null) {
             return defaultCharset;
         }

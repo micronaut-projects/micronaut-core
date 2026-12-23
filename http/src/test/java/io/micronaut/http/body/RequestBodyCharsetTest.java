@@ -3,6 +3,8 @@ package io.micronaut.http.body;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.core.io.Readable;
+import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.HttpHeaders;
@@ -15,10 +17,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -109,6 +113,28 @@ class RequestBodyCharsetTest {
 
         assertThrows(CodecException.class, () -> textPlainReader.read(Argument.STRING, mediaType, headers, utf8Buffer(LATIN1_TEXT)));
         assertThrows(CodecException.class, () -> textPlainReader.openPieceReader(Argument.STRING, mediaType, headers, 100));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"nope", "n@pe"})
+    void aReadableGivesTheBytesWithAnUnsupportedOrIllegalCharsetOfContentType(String charset) throws IOException {
+        TextPlainObjectBodyReader<Readable> reader = new TextPlainObjectBodyReader<>(new ApplicationConfiguration(), ConversionService.SHARED);
+        Argument<Readable> type = Argument.of(Readable.class);
+        MediaType mediaType = MediaType.of("text/plain; charset=" + charset);
+        SimpleHttpHeaders headers = new SimpleHttpHeaders();
+        byte[] bytes = LATIN1_TEXT.getBytes(StandardCharsets.ISO_8859_1);
+
+        assertContent(bytes, reader.read(type, mediaType, headers, new ByteArrayInputStream(bytes)));
+        assertContent(bytes, reader.read(type, mediaType, headers, latin1Buffer(LATIN1_TEXT)));
+        assertContent(bytes, Flux.from(reader.readChunked(type, mediaType, headers, Flux.just(latin1Buffer(LATIN1_TEXT)))).blockFirst());
+        try (PieceReader<Readable> pieces = reader.openPieceReader(type, mediaType, headers, 100)) {
+            pieces.read(ReadBufferFactory.getJdkFactory().adapt(bytes));
+            assertContent(bytes, pieces.poll());
+        }
+    }
+
+    private static void assertContent(byte[] expected, Readable readable) throws IOException {
+        assertArrayEquals(expected, readable.asInputStream().readAllBytes());
     }
 
     private static SimpleHttpHeaders acceptCharset(String charset) {
