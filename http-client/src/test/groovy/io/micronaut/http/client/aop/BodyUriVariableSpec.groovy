@@ -153,6 +153,46 @@ class BodyUriVariableSpec extends Specification {
         user << [null, '']
     }
 
+    void "an empty argument without annotation is an error if the body has a value for its path variable"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        when:
+        client.updateArgument('', new Cred(user: 'bob', secret: 's3cr3t'))
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
+    void "an empty path variable is sent if the body has no value for it"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.itemText('', 'text').path == '/body-uri-variable/items/'
+        client.itemMap('', [other: 'x']).path == '/body-uri-variable/items/'
+    }
+
+    void "a variable that is required in one place of the template is an error"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        when:
+        client.updateMixed(null, [user: 'bob'])
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
+    void "a null property of a nested request bean is not replaced by a body entry"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.nestedRequestBean(new Outer(options: new Options()), [verbose: true]).query == null
+        client.nestedRequestBean(new Outer(options: new Options(flag: false)), [verbose: true]).query == 'verbose=false'
+    }
+
     void "a null argument without annotation is not replaced by a body entry"() {
         given:
         def client = embeddedServer.applicationContext.getBean(BodyClient)
@@ -229,6 +269,16 @@ class BodyUriVariableSpec extends Specification {
     }
 
     @Introspected
+    static class Outer {
+        @Nullable
+        @NestedBean
+        Options options
+        @Nullable
+        @NestedBean
+        Outer outer
+    }
+
+    @Introspected
     static class Options {
         @Nullable
         @QueryValue('verbose')
@@ -274,6 +324,18 @@ class BodyUriVariableSpec extends Specification {
 
         @Put('/users/{user}')
         Echo updateRequired(@Nullable @PathVariable String user, @Body Map<String, Object> body)
+
+        @Put('/users/{user}{?user}')
+        Echo updateMixed(@Nullable @PathVariable String user, @Body Map<String, Object> body)
+
+        @Post('/items/{item}')
+        Echo itemText(String item, @Body String text)
+
+        @Post('/items/{item}')
+        Echo itemMap(String item, @Body Map<String, Object> body)
+
+        @Post('/things{?verbose}')
+        Echo nestedRequestBean(@RequestBean Outer outer, @Body Map<String, Object> body)
 
         @Put('/users/{user}')
         CompletableFuture<Echo> updateRequiredAsync(@Nullable @PathVariable String user, @Body Map<String, Object> body)
@@ -328,6 +390,11 @@ class BodyUriVariableSpec extends Specification {
             echo(request, body)
         }
 
+        @Post('/items/')
+        Echo item(HttpRequest<?> request, @Body String body) {
+            echo(request, body)
+        }
+
         @Post('/optional{/user}')
         Echo optional(@Nullable String user, HttpRequest<?> request, @Body String body) {
             echo(request, body)
@@ -343,4 +410,10 @@ class BodyUriVariableSpec extends Specification {
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.PARAMETER)
 @interface Verbose {
+}
+
+@RequestBean
+@Retention(RetentionPolicy.RUNTIME)
+@Target([ElementType.FIELD, ElementType.PARAMETER])
+@interface NestedBean {
 }

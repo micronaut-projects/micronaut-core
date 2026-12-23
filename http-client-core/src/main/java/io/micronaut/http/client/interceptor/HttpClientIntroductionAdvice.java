@@ -481,48 +481,78 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
                                 Map<String, Object> pathParams,
                                 @Nullable Object body,
                                 boolean sendsBody) {
-        List<String> uriVariables = uriBinding.variableNames();
-        if (body == null || pathParams.keySet().containsAll(uriVariables)) {
+        if (body == null) {
             return;
         }
-        Set<String> unboundVariables = new HashSet<>(uriVariables);
-        unboundVariables.removeAll(pathParams.keySet());
-        // These variables have an argument, but it is null or empty. An optional variable stays unset,
-        // and a required one is an error if the body has another value for it.
-        Set<String> declaredVariables = findDeclaredVariables(arguments, uriVariables);
-        declaredVariables.retainAll(unboundVariables);
-        for (UriMatchVariable variable : uriBinding.uriTemplate().getVariables()) {
-            if (variable.isOptional() && declaredVariables.contains(variable.getName())) {
-                unboundVariables.remove(variable.getName());
-            }
+        List<String> uriVariables = uriBinding.variableNames();
+        Set<String> unsetVariables = new HashSet<>(uriVariables);
+        unsetVariables.removeAll(pathParams.keySet());
+        Set<String> missingVariables = findMissingPathVariables(uriBinding, pathParams);
+        if (unsetVariables.isEmpty() && missingVariables.isEmpty()) {
+            return;
         }
-        if (sendsBody && unboundVariables.isEmpty()) {
+        boolean addToQuery = !sendsBody && !unsetVariables.isEmpty();
+
+        // If a variable has its own argument, and that argument is null or empty, the body is not used
+        // in its place: an optional variable stays unset, and a required one is an error if the body
+        // has another value for it.
+        Set<String> declaredVariables = findDeclaredVariables(arguments, uriVariables);
+        missingVariables.retainAll(declaredVariables);
+        unsetVariables.removeAll(declaredVariables);
+        if (unsetVariables.isEmpty() && missingVariables.isEmpty() && !addToQuery) {
             return;
         }
         if (body instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (entry.getKey() != null) {
                     String k = entry.getKey().toString();
-                    if (unboundVariables.contains(k) || (!sendsBody && !uriVariables.contains(k))) {
-                        putBodyValue(pathParams, declaredVariables, k, entry.getValue());
+                    if (unsetVariables.contains(k) || missingVariables.contains(k) || (addToQuery && !uriVariables.contains(k))) {
+                        putBodyValue(pathParams, missingVariables, k, entry.getValue());
                     }
                 }
             }
         } else if (!Publishers.isConvertibleToPublisher(body)) {
+            if (unsetVariables.isEmpty() && !addToQuery && BeanIntrospector.SHARED.findIntrospection(body.getClass()).isEmpty()) {
+                // for example a String, which has no property that could be meant
+                return;
+            }
             BeanMap<Object> beanMap = BeanMap.of(body);
-            for (String k : sendsBody ? unboundVariables : beanMap.keySet()) {
-                if (unboundVariables.contains(k) || !uriVariables.contains(k)) {
-                    putBodyValue(pathParams, declaredVariables, k, beanMap.get(k));
+            Set<String> names = new HashSet<>(unsetVariables);
+            names.addAll(missingVariables);
+            if (addToQuery) {
+                for (String k : beanMap.keySet()) {
+                    if (!uriVariables.contains(k)) {
+                        names.add(k);
+                    }
                 }
+            }
+            for (String k : names) {
+                putBodyValue(pathParams, missingVariables, k, beanMap.get(k));
             }
         }
     }
 
-    private static void putBodyValue(Map<String, Object> pathParams, Set<String> declaredVariables, String name, @Nullable Object value) {
+    /**
+     * Find the variables that the URI needs, but that have no value or an empty one.
+     */
+    private static Set<String> findMissingPathVariables(UriBinding uriBinding, Map<String, Object> pathParams) {
+        Set<String> names = new HashSet<>();
+        for (UriMatchVariable variable : uriBinding.uriTemplate().getVariables()) {
+            if (!variable.isOptional()) {
+                Object value = pathParams.get(variable.getName());
+                if (value == null || (value instanceof CharSequence cs && cs.isEmpty())) {
+                    names.add(variable.getName());
+                }
+            }
+        }
+        return names;
+    }
+
+    private static void putBodyValue(Map<String, Object> pathParams, Set<String> missingVariables, String name, @Nullable Object value) {
         if (value == null) {
             return;
         }
-        if (declaredVariables.contains(name)) {
+        if (missingVariables.contains(name)) {
             throw new IllegalArgumentException(("The argument for the path variable [%s] is null or empty, but the body has a value with that name. "
                 + "Pass a value, or remove the argument to use the value of the body").formatted(name));
         }
@@ -537,12 +567,7 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
         for (Argument<?> argument : arguments) {
             Class<? extends Annotation> bindingType = findBindingType(argument);
             if (bindingType == RequestBean.class) {
-                BeanIntrospector.SHARED.findIntrospection(argument.getType()).ifPresent(introspection -> {
-                    for (BeanProperty<?, ?> property : introspection.getBeanProperties()) {
-                        Argument<?> propertyArgument = property.asArgument();
-                        addDeclaredVariable(names, propertyArgument, findBindingType(propertyArgument));
-                    }
-                });
+                addRequestBeanVariables(names, argument.getType(), new HashSet<>());
             } else if (binderRegistry.findArgumentBinder(argument).isPresent()) {
                 addDeclaredVariable(names, argument, bindingType);
             } else if (uriVariables.contains(argument.getName())) {
@@ -551,6 +576,23 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
             }
         }
         return names;
+    }
+
+    private static void addRequestBeanVariables(Set<String> names, Class<?> beanType, Set<Class<?>> visitedTypes) {
+        if (!visitedTypes.add(beanType)) {
+            return;
+        }
+        BeanIntrospector.SHARED.findIntrospection(beanType).ifPresent(introspection -> {
+            for (BeanProperty<?, ?> property : introspection.getBeanProperties()) {
+                Argument<?> argument = property.asArgument();
+                Class<? extends Annotation> bindingType = findBindingType(argument);
+                if (bindingType == RequestBean.class) {
+                    addRequestBeanVariables(names, argument.getType(), visitedTypes);
+                } else {
+                    addDeclaredVariable(names, argument, bindingType);
+                }
+            }
+        });
     }
 
     private static void addDeclaredVariable(Set<String> names, Argument<?> argument, @Nullable Class<? extends Annotation> bindingType) {
