@@ -75,6 +75,7 @@ import io.micronaut.http.server.netty.handler.ProxyProtocolHandler;
 import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.http.server.netty.handler.Http2ServerHandler;
 import io.micronaut.http.server.netty.multipart.FormDemuxer;
+import io.micronaut.http.uri.UriBuilder;
 import io.micronaut.web.router.RouteAttributes;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -1382,6 +1383,23 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
                 headers.add(HttpHeaderNames.COOKIE, value);
             }
             return this;
+        }
+
+        @Override
+        public MutableHttpRequest<T> uri(Consumer<UriBuilder> consumer) {
+            Objects.requireNonNull(consumer, "URI builder cannot be null");
+            URI current = getUri();
+            if (current.getRawQuery() == null) {
+                return MutableHttpRequest.super.uri(consumer);
+            }
+            // Start from the parameters that getParameters() has, with the same limit
+            String withQuery = current.toString();
+            String fragment = current.getRawFragment();
+            String withoutQuery = withQuery.substring(0, withQuery.indexOf('?'));
+            UriBuilder builder = UriBuilder.of(URI.create(fragment == null ? withoutQuery : withoutQuery + '#' + fragment));
+            createDecoder(current).parameters().forEach((name, values) -> builder.queryParam(name, values.toArray()));
+            consumer.accept(builder);
+            return uri(builder.build());
         }
 
         @Override

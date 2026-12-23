@@ -171,9 +171,7 @@ class QueryParametersSpec extends Specification {
         List<String> params = rawQuery.split('&') as List<String>
 
         then:
-        params.count { it.startsWith('ids=') } == 1100
-        params.contains('owner=alice')
-        params.contains('extra=x')
+        params == ids.collect { "ids=$it".toString() } + ['owner=alice', 'extra=x']
     }
 
     void "test a client filter adding #name=#value keeps all existing parameters"() {
@@ -185,15 +183,13 @@ class QueryParametersSpec extends Specification {
         List<String> params = rawQuery.split('&') as List<String>
 
         then:
-        params.count { it.startsWith('ids=') } == expectedIds
-        params.findAll { it.startsWith('owner=') } == expectedOwner
-        params.contains("$name=$value".toString())
+        params == (ids + extraIds).collect { "ids=$it".toString() } + expectedRest
 
         where:
-        name     | value    | expectedIds | expectedOwner
-        'apikey' | 'secret' | 1100        | ['owner=alice']
-        'ids'    | 'x'      | 1101        | ['owner=alice']
-        'owner'  | 'bob'    | 1100        | ['owner=alice', 'owner=bob']
+        name     | value    | extraIds | expectedRest
+        'apikey' | 'secret' | []       | ['owner=alice', 'apikey=secret']
+        'ids'    | 'x'      | ['x']    | ['owner=alice']
+        'owner'  | 'bob'    | []       | ['owner=alice', 'owner=bob']
     }
 
     void "test template literal query is still encoded when extra query values are appended"() {
