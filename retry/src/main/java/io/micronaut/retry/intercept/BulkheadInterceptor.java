@@ -84,8 +84,10 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private final @Nullable BeanWatch watch;
     private final NamedBulkheads named;
     /**
-     * The bulkheads of the methods without a name, by the class of the bean and the method: methods of
-     * different beans can share an {@link ExecutableMethod} that is equal, e.g. an inherited one.
+     * The bulkheads of the methods without a name, by the class of the bean, the method and the number of calls:
+     * methods of different beans can share an {@link ExecutableMethod} that is equal, e.g. an inherited one, the
+     * beans a factory makes of one class can declare different numbers, and a number read from the configuration can
+     * change with it.
      */
     private final Map<Key, BulkheadPermits> unnamed = new ConcurrentHashMap<>();
     private final Function<ExecutableMethod<?, ?>, BulkheadPlan> planOf;
@@ -180,7 +182,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private BulkheadPermits permits(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         if (plan.name().isEmpty()) {
             return unnamed.computeIfAbsent(
-                new Key(context.getTarget().getClass(), context.getExecutableMethod()),
+                new Key(context.getTarget().getClass(), context.getExecutableMethod(), plan.maxConcurrent()),
                 key -> new BulkheadPermits(user(context), plan.maxConcurrent(), user(context))
             );
         }
@@ -192,11 +194,14 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     /**
-     * The method as a call goes on with it that is made after the interceptor returned, or once for each subscriber.
-     * Another attempt of a retry, or another subscriber, proceeds with the same invocation meanwhile, which has one
-     * place in the chain: this one keeps its own.
+     * The method as a call goes on with it that can still be under way when another attempt of a retry, or another
+     * subscriber, proceeds with the same invocation, which has one place in the chain: this one keeps its own.
+     *
+     * @param context The invocation
+     * @param conversionService The conversion service
+     * @return The method, to proceed with and not to answer for
      */
-    private InterceptedMethod detached(MethodInvocationContext<Object, Object> context) {
+    static InterceptedMethod detached(MethodInvocationContext<Object, Object> context, ConversionService conversionService) {
         return InterceptedMethod.of(
             context instanceof MethodInterceptorChain<Object, Object> chain ? chain.fork() : context,
             conversionService
@@ -297,7 +302,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         if (place.isDone()) {
             // there was a place, or none and no time to wait for one: the method is called on the thread of the call
             if (Boolean.TRUE.equals(place.join())) {
-                call(permits, interceptedMethod, result, returned, taken, cancellable, null);
+                call(permits, interceptedMethod, result, returned, taken, cancellable);
             } else {
                 result.completeExceptionally(full(permits));
             }
@@ -306,14 +311,14 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         // a call that waited goes on when another leaves, with the context of its own and on a thread of the
         // executor: the thread of the call that left is not one for this call to run on
         PropagatedContext propagated = PropagatedContext.getOrEmpty();
-        InterceptedMethod detached = detached(context);
+        InterceptedMethod detached = detached(context, conversionService);
         place.whenComplete((admitted, error) -> {
             if (!Boolean.TRUE.equals(admitted)) {
                 result.completeExceptionally(full(permits));
                 return;
             }
             try {
-                resumes.execute(() -> call(permits, detached, result, returned, taken, cancellable, propagated));
+                resumes.execute(propagated.wrap(() -> call(permits, detached, result, returned, taken, cancellable)));
             } catch (Throwable e) {
                 // e.g. an executor that was shut down
                 if (taken.compareAndSet(false, true)) {
@@ -333,8 +338,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
                       CompletableFuture<Object> result,
                       AtomicReference<@Nullable CompletionStage<?>> returned,
                       AtomicBoolean taken,
-                      boolean cancellable,
-                      @Nullable PropagatedContext propagated) {
+                      boolean cancellable) {
         if (!taken.compareAndSet(false, true)) {
             // the caller gave the place back while the call was queued
             return;
@@ -345,11 +349,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         }
         CompletionStage<?> stage;
         try {
-            if (propagated == null) {
-                stage = interceptedMethod.interceptResultAsCompletionStage(this);
-            } else {
-                stage = propagated.propagate(() -> interceptedMethod.interceptResultAsCompletionStage(this));
-            }
+            stage = interceptedMethod.interceptResultAsCompletionStage(this);
         } catch (Throwable e) {
             permits.leave();
             result.completeExceptionally(e);
@@ -400,7 +400,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
                             return;
                         }
                         try {
-                            resumes.execute(() -> sink.success(Boolean.TRUE));
+                            resumes.execute(propagated.wrap(() -> sink.success(Boolean.TRUE)));
                         } catch (Throwable e) {
                             if (taken.compareAndSet(false, true)) {
                                 permits.leave();
@@ -418,12 +418,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
                     }
                     Publisher<?> publisher;
                     try {
-                        InterceptedMethod interceptedMethod = detached(context);
-                        if (propagated == null) {
-                            publisher = interceptedMethod.interceptResultAsPublisher(this);
-                        } else {
-                            publisher = propagated.propagate(() -> interceptedMethod.interceptResultAsPublisher(this));
-                        }
+                        publisher = detached(context, conversionService).interceptResultAsPublisher(this);
                     } catch (Throwable e) {
                         permits.leave();
                         return Flux.error(e);
@@ -449,8 +444,9 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     /**
      * @param targetType The class of the intercepted bean
      * @param method The method
+     * @param maxConcurrent How many calls of it run at the same time
      */
-    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method) {
+    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method, int maxConcurrent) {
 
         /**
          * @param methods Methods of beans

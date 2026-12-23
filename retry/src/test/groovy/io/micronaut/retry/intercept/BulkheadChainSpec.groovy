@@ -24,6 +24,10 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.env.PropertySource
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.retry.BulkheadRegistry
 import io.micronaut.retry.annotation.Bulkhead
 import io.micronaut.retry.annotation.Retryable
@@ -50,6 +54,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Supplier
 
 /**
  * A bulkhead with the rest of the application around it: other advice, other beans, the executors and the start.
@@ -253,6 +258,101 @@ class BulkheadChainSpec extends Specification {
         context.close()
     }
 
+    void "an attempt that goes on after its limit goes through all the advice inside it, and so does the next one"() {
+        given:
+        ApplicationContext context = start()
+        ChainCalls calls = context.getBean(ChainCalls)
+        DeferredInterceptor deferred = context.getBean(DeferredInterceptor)
+        CountedInterceptor counted = context.getBean(CountedInterceptor)
+
+        when: "advice inside the limit has proceeded with neither the first attempt nor the second"
+        CompletableFuture<String> retried = calls.deferredAttempts()
+
+        then:
+        conditions.eventually {
+            assert deferred.deferred.size() == 2
+        }
+
+        when: "it proceeds with both"
+        deferred.deferred.each { it.run() }
+
+        then:
+        retried.get(5, TimeUnit.SECONDS) == "deferred"
+        counted.calls.get() == 2
+
+        cleanup:
+        context.close()
+    }
+
+    void "a subscriber that waited is subscribed with the propagated context of its own"() {
+        given:
+        ApplicationContext context = start('micronaut.propagation': mode)
+        ChainCalls calls = context.getBean(ChainCalls)
+        calls.holdsContext()
+
+        when: "a subscriber waits with a context of its own, and the call it waits for leaves with another"
+        CompletableFuture<String> waits = PropagatedContext.getOrEmpty().plus(new Subscriber("waits"))
+            .propagate({ Mono.from(calls.context()).toFuture() } as Supplier)
+        PropagatedContext.getOrEmpty().plus(new Subscriber("leaves"))
+            .propagate({ calls.holdsContext[0].complete("left") } as Supplier)
+
+        then: "what the publisher does when it is subscribed sees that of the subscriber"
+        waits.get(5, TimeUnit.SECONDS) == "waits"
+
+        cleanup:
+        context.close()
+
+        where:
+        mode << ["thread-local", "scoped-value"]
+    }
+
+    void "a limit read from the configuration follows a refresh"() {
+        given:
+        ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 1)
+        Refreshed refreshed = context.getBean(Refreshed)
+
+        expect:
+        !refreshed.one().done
+        failure(refreshed.two()) instanceof BulkheadFullException
+        !refreshed.unnamed().done
+        failure(refreshed.unnamed()) instanceof BulkheadFullException
+
+        when:
+        context.environment.addPropertySource(PropertySource.of("refreshed", ['chain.refreshed': 2], Integer.MAX_VALUE))
+        context.environment.refresh()
+
+        then: "the methods of the name agree still, on the new number"
+        !refreshed.two().done
+        !refreshed.one().done
+        failure(refreshed.two()) instanceof BulkheadFullException
+        context.getBean(BulkheadRegistry).findSnapshot("chain-refreshed").get().maxConcurrent() == 2
+
+        and:
+        !refreshed.unnamed().done
+        !refreshed.unnamed().done
+        failure(refreshed.unnamed()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
+    void "beans of one class whose bulkheads declare different numbers do not share one"() {
+        given:
+        ApplicationContext context = start()
+        Client narrow = context.getBean(Client, Qualifiers.byName("narrow"))
+        Client wide = context.getBean(Client, Qualifiers.byName("wide"))
+
+        expect:
+        !narrow.send().done
+        failure(narrow.send()) instanceof BulkheadFullException
+        !wide.send().done
+        !wide.send().done
+        failure(wide.send()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
     void "a publisher that ended has given its place back before its subscriber is told"() {
         given:
         ApplicationContext context = start()
@@ -315,6 +415,52 @@ class BulkheadChainSpec extends Specification {
     @Requires(property = "spec.name", value = "BulkheadChainSpec")
     @Bean(typed = ExtendsFirst)
     static class ExtendsFirst extends First {
+    }
+
+    static record Subscriber(String name) implements PropagatedContextElement {
+    }
+
+    static class Client {
+        CompletableFuture<String> send() {
+            new CompletableFuture<String>()
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "BulkheadChainSpec")
+    static class ClientFactory {
+        @Singleton
+        @Named("narrow")
+        @Bulkhead(maxConcurrent = "1")
+        Client narrow() {
+            new Client()
+        }
+
+        @Singleton
+        @Named("wide")
+        @Bulkhead(maxConcurrent = "2")
+        Client wide() {
+            new Client()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.refreshed")
+    static class Refreshed {
+        @Bulkhead(name = "chain-refreshed", maxConcurrent = '${chain.refreshed}')
+        CompletableFuture<String> one() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(name = "chain-refreshed", maxConcurrent = '${chain.refreshed}')
+        CompletableFuture<String> two() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(maxConcurrent = '${chain.refreshed}')
+        CompletableFuture<String> unnamed() {
+            new CompletableFuture<String>()
+        }
     }
 
     static class Made {
@@ -385,6 +531,7 @@ class BulkheadChainSpec extends Specification {
     static class ChainCalls {
         final List<CompletableFuture<String>> queued = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> limited = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> holdsContext = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> holdsAttempts = new CopyOnWriteArrayList<>()
 
         @Bulkhead(name = "chain-queued", maxConcurrent = "1", maxWait = "10s")
@@ -427,6 +574,26 @@ class BulkheadChainSpec extends Specification {
         @Bulkhead(name = "chain-attempts", maxConcurrent = "1", maxWait = "10s")
         CompletableFuture<String> attempts() {
             CompletableFuture.completedFuture("attempt")
+        }
+
+        @Deferred
+        @Counted
+        @Retryable(attempts = "1", delay = "1ms", includes = TimeLimitExceededException)
+        @TimeLimit("300ms")
+        CompletableFuture<String> deferredAttempts() {
+            CompletableFuture.completedFuture("deferred")
+        }
+
+        @Bulkhead(name = "chain-context", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> holdsContext() {
+            CompletableFuture<String> work = new CompletableFuture<>()
+            holdsContext.add(work)
+            work
+        }
+
+        @Bulkhead(name = "chain-context", maxConcurrent = "1", maxWait = "10s")
+        Publisher<String> context() {
+            Mono.fromCallable { PropagatedContext.getOrEmpty().find(Subscriber).map { it.name() }.orElse("none") }
         }
 
         @Bulkhead(name = "chain-ends", maxConcurrent = "1")

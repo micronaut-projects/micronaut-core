@@ -220,7 +220,7 @@ snippet::io.micronaut.docs.aop.retry.ReportService[tags="named", indent=0, title
 <1> One call of either method runs at a time, and the next waits up to five seconds for it to end
 <2> The method shares the place of the `archive` bulkhead
 
-The members of the annotation are strings, so each can be a placeholder: `@Bulkhead(maxConcurrent = "${reports.concurrent:2}")`.
+The members of the annotation are strings, so each can be a placeholder: `@Bulkhead(maxConcurrent = "${reports.concurrent:2}")`. A number that a refresh of the configuration changes makes a new bulkhead, and the calls that run then end in the old one.
 
 == Time Limit
 
@@ -231,7 +231,7 @@ snippet::io.micronaut.docs.aop.retry.ReportService[tags="limit", indent=0, title
 <1> The result has to be there within 200 milliseconds
 <2> The method returns a `CompletionStage` or a `Publisher`, or is a function that suspends
 
-The advice does not interrupt a thread. A method that answers on the thread it was called on cannot be limited: an annotated method that returns nothing or a primitive does not compile, and a call of any other fails with an `IllegalStateException` that says so, since whether a type is a reactive one is known only to the running application, and which methods the annotation of a class applies to is decided when its bean is built. At the limit a `Publisher` is cancelled, and so is a `CompletableFuture`, also where the method has a bulkhead, whose place the cancelled call gives back; work that listens to neither goes on, and its result is dropped. A function that suspends is not told either: one that runs at the limit goes on, and holds its place in a bulkhead until it ends. A caller that cancels the `CompletableFuture` it was given ends the call as the limit does.
+The advice does not interrupt a thread. A method that answers on the thread it was called on cannot be limited: an annotated method that returns nothing or a primitive does not compile, and a call of any other fails with an `IllegalStateException` that says so, since whether a type is a reactive one is known only to the running application, and which methods the annotation of a class applies to is decided when its bean is built. At the limit a `Publisher` is cancelled, and so is a `CompletableFuture`, also where the method has a bulkhead, whose place the cancelled call gives back; work that listens to neither goes on, and its result is dropped. A function that suspends is not told either: one that runs at the limit goes on, and holds its place in a bulkhead until it ends. A caller that cancels the `CompletableFuture` it was given ends the call as the limit does. The future that is cancelled is the one the method returned, so its own actions do not run any more: a method that cleans up with `whenComplete`, for example closes a connection, attaches that to the work and returns another stage of it.
 
 The three kinds of advice nest in one order whatever the order of the annotations: retries outside, the time limit inside them, the bulkhead innermost. Each attempt of a retry has the time limit to itself and takes a place of its own, and the time a call waits for a place counts towards its limit. A call that ran out of time while it waited no longer waits, and has left the line before its caller is told. A `@Fallback` answers for a call that was refused or ran out of time as for any other failure.
 

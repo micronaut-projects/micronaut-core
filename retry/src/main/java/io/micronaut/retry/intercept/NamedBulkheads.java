@@ -41,6 +41,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The bulkheads that have a name, shared by the methods annotated {@code @Bulkhead(name = "...")}.
@@ -67,6 +68,10 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * last method that declares its number, which is how one whose declaration was edited is made anew in development.
      */
     private final Map<BeanExecutableMethod<Bulkhead>, BulkheadPlan> declared = new ConcurrentHashMap<>();
+    /**
+     * Held while what the methods declare changes, by a reload in development or with the configuration.
+     */
+    private final ReentrantLock lock = new ReentrantLock();
     private final ConversionService conversionService;
     private final @Nullable BeanWatch watch;
 
@@ -104,26 +109,60 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      */
     @Override
     public void onChange(ExecutableMethodChange<Bulkhead> change) {
-        Set<String> left = new TreeSet<>();
-        for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
-            BulkheadPlan plan = declared.remove(gone);
-            if (plan != null) {
-                left.add(plan.name());
+        lock.lock();
+        try {
+            Set<String> left = new TreeSet<>();
+            for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
+                BulkheadPlan plan = declared.remove(gone);
+                if (plan != null) {
+                    left.add(plan.name());
+                }
             }
+            left.forEach(this::declareAnew);
+            change.added().forEach(this::declare);
+        } finally {
+            lock.unlock();
         }
-        for (String name : left) {
-            BulkheadPermits permits = bulkheads.get(name);
-            if (permits != null && declared.values().stream().noneMatch(plan -> plan.name().equals(name) && plan.maxConcurrent() == permits.maxConcurrent())) {
-                // no method declares the number of the bulkhead any more: those that are left declare it anew
-                bulkheads.remove(name, permits);
-                declared.forEach((method, plan) -> {
-                    if (plan.name().equals(name)) {
-                        declare(method, plan);
-                    }
-                });
-            }
+    }
+
+    /**
+     * Replaces a bulkhead whose number no method declares any more by the one that the methods of its name declare.
+     * The calls that hold a place of the one that goes leave that one.
+     */
+    private void declareAnew(String name) {
+        BulkheadPermits permits = bulkheads.get(name);
+        if (permits != null && declared.values().stream().noneMatch(plan -> plan.name().equals(name) && plan.maxConcurrent() == permits.maxConcurrent())) {
+            bulkheads.remove(name, permits);
+            declared.forEach((method, plan) -> {
+                if (plan.name().equals(name) && plan.maxConcurrent() != BulkheadPlan.NONE) {
+                    declare(method, plan);
+                }
+            });
         }
-        change.added().forEach(this::declare);
+    }
+
+    /**
+     * Reads what the methods of a name declare again: a number that comes from the configuration changes with it, and
+     * the bulkhead with the number.
+     */
+    private void readAgain(String name) {
+        lock.lock();
+        try {
+            declared.replaceAll((method, plan) -> {
+                if (!plan.name().equals(name)) {
+                    return plan;
+                }
+                try {
+                    return BulkheadPlan.of(method.method(), conversionService);
+                } catch (RuntimeException e) {
+                    // a value that cannot be read any more, which each call of the method says, declares no number
+                    return new BulkheadPlan(name, BulkheadPlan.NONE, 0);
+                }
+            });
+            declareAnew(name);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void declare(BeanExecutableMethod<Bulkhead> method) {
@@ -144,21 +183,34 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     }
 
     private void declare(BeanExecutableMethod<Bulkhead> method, BulkheadPlan plan) {
-        try {
-            join(plan.name(), plan.maxConcurrent(), BulkheadPlan.user(method.method()));
-        } catch (IllegalStateException e) {
+        String user = BulkheadPlan.user(method.method());
+        BulkheadPermits permits = permits(plan.name(), plan.maxConcurrent(), user);
+        if (permits.maxConcurrent() != plan.maxConcurrent()) {
             // a number that another method of the name does not declare: every call of the method fails with the same
             // message, which is said once here and names both methods
-            LOG.error("{}", e.getMessage());
+            LOG.error("{}", disagreement(permits, plan.maxConcurrent(), user));
         }
     }
 
+    private BulkheadPermits permits(String name, int maxConcurrent, String user) {
+        return bulkheads.computeIfAbsent(name, n -> new BulkheadPermits(n, maxConcurrent, user));
+    }
+
+    private static String disagreement(BulkheadPermits permits, int maxConcurrent, String user) {
+        return "The bulkhead [" + permits.name() + "] runs " + permits.maxConcurrent()
+            + " calls at the same time, as " + permits.user() + " declared it, and " + user + " declares "
+            + maxConcurrent + ": the methods of one bulkhead declare the same number";
+    }
+
     BulkheadPermits join(String name, int maxConcurrent, String user) {
-        BulkheadPermits permits = bulkheads.computeIfAbsent(name, n -> new BulkheadPermits(n, maxConcurrent, user));
+        BulkheadPermits permits = permits(name, maxConcurrent, user);
         if (permits.maxConcurrent() != maxConcurrent) {
-            throw new IllegalStateException("The bulkhead [" + name + "] runs " + permits.maxConcurrent()
-                + " calls at the same time, as " + permits.user() + " declared it, and " + user + " declares "
-                + maxConcurrent + ": the methods of one bulkhead declare the same number");
+            // the methods disagree, unless the configuration their number is read from changed
+            readAgain(name);
+            permits = permits(name, maxConcurrent, user);
+            if (permits.maxConcurrent() != maxConcurrent) {
+                throw new IllegalStateException(disagreement(permits, maxConcurrent, user));
+            }
         }
         return permits;
     }

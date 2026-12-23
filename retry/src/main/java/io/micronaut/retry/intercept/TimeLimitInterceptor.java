@@ -96,18 +96,20 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
             return context.proceed();
         }
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
+        // an attempt that ran out of time can go on, e.g. in a queue of an executor, while the next one is made
+        InterceptedMethod attempt = BulkheadInterceptor.detached(context, conversionService);
         try {
             switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
                     // the time the method takes to return counts; the rest runs from the subscription
                     long start = System.nanoTime();
-                    Publisher<?> publisher = interceptedMethod.interceptResultAsPublisher(this);
+                    Publisher<?> publisher = attempt.interceptResultAsPublisher(this);
                     long left = plan.nanos() - (System.nanoTime() - start);
                     return interceptedMethod.handleResult(left <= 0 ? Flux.error(exceeded(plan)) : limited(publisher, plan, left));
                 }
                 case COMPLETION_STAGE -> {
                     long start = System.nanoTime();
-                    CompletionStage<?> stage = interceptedMethod.interceptResultAsCompletionStage(this);
+                    CompletionStage<?> stage = attempt.interceptResultAsCompletionStage(this);
                     return interceptedMethod.handleResult(limited(stage, plan, plan.nanos() - (System.nanoTime() - start)));
                 }
                 case SYNCHRONOUS -> throw new IllegalStateException("@TimeLimit of " + plan.user()

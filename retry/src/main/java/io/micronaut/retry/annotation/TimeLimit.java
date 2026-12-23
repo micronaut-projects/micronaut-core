@@ -40,7 +40,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  *
  * <p>At the limit a publisher is cancelled and a {@link java.util.concurrent.CompletableFuture} too,
  * through a {@link Bulkhead} as without one. Work that does not listen to either goes on, and its
- * result is dropped.</p>
+ * result is dropped. The future that is cancelled is the one the method returned, whose own action, e.g.
+ * of a {@code whenComplete} that cleans up, does not run any more: such a method returns another stage.</p>
  *
  * <p>The advice runs inside {@link Retryable} and outside {@link Bulkhead}: each attempt of a retry
  * has the limit to itself, and the wait for a place of a bulkhead counts.</p>

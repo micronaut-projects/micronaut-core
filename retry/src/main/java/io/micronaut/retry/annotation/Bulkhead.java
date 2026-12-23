@@ -79,7 +79,7 @@ public @interface Bulkhead {
     /**
      * The name of a bulkhead that the method shares with every other method of the same name: together
      * they run {@link #maxConcurrent()} calls, which they must all declare alike. A method without a
-     * name has a bulkhead of its own. The {@link io.micronaut.retry.BulkheadRegistry} says how full a
+     * name has a bulkhead of its own, for all the beans of one class. The {@link io.micronaut.retry.BulkheadRegistry} says how full a
      * named bulkhead is.
      *
      * @return The name of the bulkhead

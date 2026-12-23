@@ -24,6 +24,9 @@ import org.jspecify.annotations.Nullable
 
 import java.lang.annotation.Retention
 import java.lang.annotation.RetentionPolicy
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -38,7 +41,16 @@ import java.util.concurrent.atomic.AtomicInteger
 }
 
 /**
- * Advice inside that of {@link Held}, which counts the calls that reach it.
+ * Advice that answers with a future and proceeds when it is told to, on the thread that tells it.
+ */
+@Around
+@Type(DeferredInterceptor)
+@Retention(RetentionPolicy.RUNTIME)
+@interface Deferred {
+}
+
+/**
+ * Advice inside that of {@link Held} and {@link Deferred}, which counts the calls that reach it.
  */
 @Around
 @Type(CountedInterceptor)
@@ -65,6 +77,26 @@ class HeldInterceptor implements MethodInterceptor<Object, Object> {
             release.await(10, TimeUnit.SECONDS)
         }
         context.proceed()
+    }
+}
+
+@Singleton
+class DeferredInterceptor implements MethodInterceptor<Object, Object> {
+    final List<Runnable> deferred = new CopyOnWriteArrayList<>()
+
+    @Override
+    int getOrder() {
+        BulkheadInterceptor.POSITION + 1
+    }
+
+    @Nullable
+    @Override
+    Object intercept(MethodInvocationContext<Object, Object> context) {
+        CompletableFuture<Object> answer = new CompletableFuture<>()
+        deferred.add({
+            ((CompletionStage<Object>) context.proceed()).whenComplete { value, failure -> answer.complete(value) }
+        } as Runnable)
+        answer
     }
 }
 
