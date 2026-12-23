@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.inject.processing.JavaModelUtils;
 
+import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -47,6 +48,8 @@ import static javax.lang.model.element.Modifier.STATIC;
  */
 @Internal
 public class ModelUtils {
+
+    private static final String GENERATED_ANNOTATION_NAME = Generated.class.getName();
 
     private final Elements elementUtils;
     private final Types typeUtils;
@@ -90,7 +93,17 @@ public class ModelUtils {
             .filter(element -> JavaModelUtils.isClassOrInterface(element) || JavaModelUtils.isEnum(element) || JavaModelUtils.isRecord(element))
             .map(this::classElementFor)
             .filter(Objects::nonNull)
-            .filter(element -> element.getAnnotation(Generated.class) == null);
+            .filter(element -> !isGenerated(element));
+    }
+
+    private static boolean isGenerated(TypeElement element) {
+        for (AnnotationMirror mirror : element.getAnnotationMirrors()) {
+            Element annElement = mirror.getAnnotationType().asElement();
+            if (annElement instanceof TypeElement te && te.getQualifiedName().contentEquals(GENERATED_ANNOTATION_NAME)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -20,6 +20,7 @@ import io.micronaut.context.annotation.Property;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.format.ReadableBytes;
+import io.micronaut.core.io.socket.LoopbackHosts;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.HttpVersion;
@@ -27,6 +28,7 @@ import io.micronaut.http.context.ServerContextPathProvider;
 import io.micronaut.http.server.cors.CrossOriginEmbedderPolicy;
 import io.micronaut.http.server.cors.CrossOriginResourcePolicy;
 import io.micronaut.http.server.cors.CorsOriginConfiguration;
+import io.micronaut.http.server.cors.OriginCheck;
 import io.micronaut.http.server.util.locale.HttpLocaleResolutionConfiguration;
 import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.scheduling.executor.ThreadSelection;
@@ -42,12 +44,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -148,12 +152,22 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     @SuppressWarnings("WeakerAccess")
     public static final int DEFAULT_MAX_PARAMS = 1024;
 
+    /**
+     * The default value of {@link #isLoopbackHostCheck()}.
+     *
+     * @since 5.3.0
+     */
+    public static final boolean DEFAULT_LOOPBACK_HOST_CHECK = true;
+
     private static final Logger LOG = LoggerFactory.getLogger(HttpServerConfiguration.class);
 
     @Nullable
     private Integer port;
     @Nullable
     private String host;
+    private boolean loopbackHostCheck = DEFAULT_LOOPBACK_HOST_CHECK;
+    private List<String> allowedHostsOnLoopback = List.of();
+    private volatile @Nullable Set<String> loopbackHostNames; // NOSONAR java:S3077 an unmodifiable set, replaced whole
     @Nullable
     private Integer readTimeout;
     private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;
@@ -494,6 +508,101 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     public void setHost(String host) {
         if (StringUtils.isNotEmpty(host)) {
             this.host = host;
+            loopbackHostNames = null;
+        }
+    }
+
+    /**
+     * @return Whether a listener bound to a loopback address answers only the hosts of
+     * {@link #getAllowedHostsOnLoopback()}. Defaults to {@value #DEFAULT_LOOPBACK_HOST_CHECK}.
+     * @since 5.3.0
+     */
+    public boolean isLoopbackHostCheck() {
+        return loopbackHostCheck;
+    }
+
+    /**
+     * Sets whether a listener bound to a loopback address, as development mode binds the server, answers only
+     * requests whose {@code Host} (the {@code :authority} of HTTP/2 and HTTP/3) names {@code localhost}, a subdomain
+     * of it, a loopback address, the configured {@link #getHost() host}, or a host of
+     * {@link #getAllowedHostsOnLoopback()}. Other requests, including WebSocket handshakes, are answered with
+     * {@code 421 Misdirected Request} before any filter or route runs. This stops a page of another site whose name
+     * the attacker makes resolve to {@code 127.0.0.1} (DNS rebinding) from reaching the server through the
+     * visitor's browser. A listener bound to the wildcard address or to another address is not checked. Default
+     * value {@value #DEFAULT_LOOPBACK_HOST_CHECK}.
+     *
+     * @param loopbackHostCheck Whether to check the host
+     * @since 5.3.0
+     */
+    public void setLoopbackHostCheck(boolean loopbackHostCheck) {
+        this.loopbackHostCheck = loopbackHostCheck;
+    }
+
+    /**
+     * @return The hosts a listener bound to a loopback address answers besides the loopback names
+     * @since 5.3.0
+     */
+    public List<String> getAllowedHostsOnLoopback() {
+        return allowedHostsOnLoopback;
+    }
+
+    /**
+     * Sets the hosts a listener bound to a loopback address answers besides {@code localhost}, its subdomains and
+     * the loopback addresses, see {@link #setLoopbackHostCheck(boolean)}: host names or addresses, without a port,
+     * compared without case, for example a name in {@code /etc/hosts} that points to this machine. Unlike
+     * {@code micronaut.server.host-resolution.allowed-hosts}, these are names, not patterns. In development mode the
+     * development pages answer these hosts too.
+     *
+     * @param allowedHostsOnLoopback The hosts
+     * @since 5.3.0
+     */
+    public void setAllowedHostsOnLoopback(@Nullable List<String> allowedHostsOnLoopback) {
+        this.allowedHostsOnLoopback = allowedHostsOnLoopback == null ? List.of() : List.copyOf(allowedHostsOnLoopback);
+        for (String allowed : this.allowedHostsOnLoopback) {
+            if (LoopbackHosts.hostName(allowed) == null) {
+                LOG.warn("Ignoring the entry [{}] of micronaut.server.allowed-hosts-on-loopback: it is not a host name or "
+                    + "address. The entries are names, such as myapp.test, not patterns or URLs.", allowed);
+            }
+        }
+        loopbackHostNames = null;
+    }
+
+    /**
+     * The host names, as {@link LoopbackHosts#hostName(String)} gives them, that a listener bound to a loopback
+     * address answers besides the loopback names: the configured {@link #getHost() host} and the hosts of
+     * {@link #getAllowedHostsOnLoopback()}. A wildcard address is no host a client names, and is left out.
+     *
+     * @return The names
+     * @since 5.3.0
+     */
+    @Internal
+    public Set<String> getLoopbackHostNames() {
+        Set<String> names = loopbackHostNames;
+        if (names == null) {
+            Set<String> collected = new HashSet<>();
+            addLoopbackHostName(collected, host);
+            for (String allowed : allowedHostsOnLoopback) {
+                addLoopbackHostName(collected, allowed);
+            }
+            names = Set.copyOf(collected);
+            loopbackHostNames = names;
+        }
+        return names;
+    }
+
+    /**
+     * Adds the name of a host to the {@link #getLoopbackHostNames() names a loopback listener answers}, unless it is
+     * no host or the wildcard address.
+     *
+     * @param names The names
+     * @param host The host
+     * @since 5.3.0
+     */
+    @Internal
+    protected static void addLoopbackHostName(Set<String> names, @Nullable String host) {
+        String name = LoopbackHosts.hostName(host);
+        if (name != null && !LoopbackHosts.isWildcardName(name)) {
+            names.add(name);
         }
     }
 
@@ -1002,10 +1111,17 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         public static final boolean DEFAULT_ENABLED = false;
         public static final boolean DEFAULT_SINGLE_HEADER = false;
         public static final boolean DEFAULT_LOCALHOST_PASS_THROUGH = false;
+        /**
+         * The default value of {@link #getOriginCheck()}.
+         *
+         * @since 5.3.0
+         */
+        public static final OriginCheck DEFAULT_ORIGIN_CHECK = OriginCheck.LOCALHOST;
 
         private boolean enabled = DEFAULT_ENABLED;
         private boolean singleHeader = DEFAULT_SINGLE_HEADER;
         private boolean localhostPassThrough = DEFAULT_LOCALHOST_PASS_THROUGH;
+        private OriginCheck originCheck = DEFAULT_ORIGIN_CHECK;
         private @Nullable CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
         private @Nullable CrossOriginResourcePolicy crossOriginResourcePolicy;
 
@@ -1027,6 +1143,31 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
          */
         public boolean isLocalhostPassThrough() {
             return localhostPassThrough;
+        }
+
+        /**
+         * @return Which requests are accepted only from their own origin. Defaults to {@code LOCALHOST}.
+         * @since 5.3.0
+         */
+        public OriginCheck getOriginCheck() {
+            return originCheck;
+        }
+
+        /**
+         * Sets which requests are accepted only from their own origin: a checked request that carries an
+         * {@code Origin} header is answered with 403 unless the origin names the host and port of the request, or a
+         * CORS configuration that applies to the request allows the origin by name or pattern, see
+         * {@link OriginCheck}. A browser sends a "simple" cross-origin request, such as a form post, without a
+         * preflight, so without the check such a request reaches the route and CORS only hides the response from the
+         * page. Default value {@code LOCALHOST}: the routes marked with
+         * {@link io.micronaut.http.annotation.SameOrigin}, such as the management endpoints, and the requests to a
+         * server bound to a loopback address, as in development mode.
+         *
+         * @param originCheck Which requests are checked
+         * @since 5.3.0
+         */
+        public void setOriginCheck(OriginCheck originCheck) {
+            this.originCheck = originCheck;
         }
 
         /**
@@ -1059,7 +1200,9 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
 
         /**
          * Sets whether localhost pass-through is enabled. Default value {@value #DEFAULT_LOCALHOST_PASS_THROUGH}.
-         * Setting this to true will allow requests to be made to localhost from any origin.
+         * Setting this to true turns off the drive-by localhost protection, which rejects requests to localhost from
+         * origins that are not local, and the {@code localhost} level of {@link #getOriginCheck()}. The routes marked
+         * with {@link io.micronaut.http.annotation.SameOrigin}, such as the management endpoints, are still checked.
          *
          * @param localhostPassThrough True if localhost pass-through is enabled
          * @since 3.8.5

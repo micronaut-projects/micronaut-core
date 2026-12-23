@@ -148,6 +148,24 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     }
 
     private JsonNode buildSourceObjectNode(Set<? extends Map.Entry<? extends CharSequence, Object>> source) throws IOException {
+        if (isFlatSource(source)) {
+            Map<String, JsonNode> values = CollectionUtils.newLinkedHashMap(source.size());
+            for (Map.Entry<? extends CharSequence, Object> entry : source) {
+                String property = entry.getKey().toString();
+                if (property.isEmpty()) {
+                    continue;
+                }
+                JsonNode valueNode = jsonMapper.writeValueToTree(entry.getValue());
+                if (valueNode.isValueNode()) {
+                    // Store root values as an array of a single value to
+                    // simplify deserialization cases of usersId=1&usersId=2 vs usersId=1 into a collection
+                    values.put(property, JsonNode.createArrayNode(List.of(valueNode)));
+                } else {
+                    values.put(property, valueNode);
+                }
+            }
+            return JsonNode.createObjectNode(values);
+        }
         var rootNode = new ObjectBuilder();
         // array padding is bounded by the threshold plus the size of the keys, so a key can not
         // allocate much more than its own length, however deeply it nests indexed segments
@@ -212,6 +230,19 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             }
         }
         return rootNode.build();
+    }
+
+    private static boolean isFlatSource(Set<? extends Map.Entry<? extends CharSequence, Object>> source) {
+        for (Map.Entry<? extends CharSequence, Object> entry : source) {
+            CharSequence key = entry.getKey();
+            for (int i = 0, len = key.length(); i < len; i++) {
+                char c = key.charAt(i);
+                if (c == '.' || c == '[') {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private ObjectBuilder getOrCreateObjectAtKey(ObjectBuilder objectNode, String key) {

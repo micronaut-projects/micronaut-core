@@ -19,11 +19,13 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.python.annotation.PythonClass;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.HostAccess.TargetMappingPrecedence;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
@@ -32,11 +34,13 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,8 +62,9 @@ import java.util.stream.Collectors;
  * available TargetTypeMapping beans discovered by the Micronaut DI container.
  * These mappings enable custom Value.as(Target) conversions for Python→Java types.
  */
+@Internal
 @Factory
-final class GraalPyHostAccessFactory {
+public final class GraalPyHostAccessFactory {
 
     public static final String CLASS_META = "__class__";
     private static final String FACADE_TARGET = "_target";
@@ -137,13 +142,30 @@ final class GraalPyHostAccessFactory {
                           BeanContext beanContext,
                           Environment environment) {
         ClassLoader classLoader = beanContext.getClassLoader();
+        Collection<TargetTypeMapping<?>> allMappings = mergeTargetTypeMappings(mappings, classLoader);
         List<PythonFunctionalInterfaceProvider.Entry> functionalInterfaces = entries(functionalInterfaceProviders);
         if (GraalPyWarmEngine.isEnabled(environment)) {
             // the warm engine of a generation takes one host access for all its contexts
-            return GraalPyWarmEngine.hostAccess(classLoader, mappings, functionalInterfaces,
-                () -> hostAccess(mappings, classLoader, functionalInterfaces));
+            return GraalPyWarmEngine.hostAccess(classLoader, allMappings, functionalInterfaces,
+                () -> hostAccess(allMappings, classLoader, functionalInterfaces));
         }
-        return hostAccess(mappings, classLoader, functionalInterfaces);
+        return hostAccess(allMappings, classLoader, functionalInterfaces);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Collection<TargetTypeMapping<?>> mergeTargetTypeMappings(Collection<TargetTypeMapping<?>> beanMappings,
+                                                                           ClassLoader classLoader) {
+        List<TargetTypeMapping<?>> merged = new ArrayList<>(beanMappings);
+        Set<String> seenClasses = new HashSet<>(beanMappings.size());
+        for (TargetTypeMapping<?> mapping : beanMappings) {
+            seenClasses.add(mapping.getClass().getName());
+        }
+        for (TargetTypeMapping<?> mapping : (List<TargetTypeMapping<?>>) (List) SoftServiceLoader.load(TargetTypeMapping.class, classLoader).collectAll()) {
+            if (seenClasses.add(mapping.getClass().getName())) {
+                merged.add(mapping);
+            }
+        }
+        return merged;
     }
 
     /**
@@ -490,19 +512,36 @@ final class GraalPyHostAccessFactory {
 
     /**
      * @param value a Python {@code datetime}
-     * @return whether it has a Java counterpart: any naive value, and an aware one whose offset is an
-     * exact number of seconds
+     * @return whether it has a Java counterpart: a value without a {@code tzinfo}, and an aware one whose
+     * offset is an exact number of seconds within the range of {@link ZoneOffset}. A {@code tzinfo} whose
+     * {@code utcoffset} answers {@code None} or raises has none: {@link LocalDateTime} refuses any
+     * {@code tzinfo}, so such a value keeps the default mapping rather than failing the call
      */
     private static boolean isConvertibleDateTime(Value value) {
-        if (isNaive(value)) {
+        Value tzinfo = value.getMember("tzinfo");
+        if (tzinfo == null || tzinfo.isNull()) {
             return true;
         }
+        Value offset;
         try {
-            PythonConversion.convertDateTime(value);
-            return true;
-        } catch (RuntimeException e) {
+            offset = value.invokeMember("utcoffset");
+        } catch (PolyglotException e) {
             return false;
         }
+        if (offset == null || offset.isNull()) {
+            return false;
+        }
+        Value microseconds = offset.getMember("microseconds");
+        if (microseconds == null || !microseconds.fitsInLong() || microseconds.asLong() != 0L) {
+            return false;
+        }
+        Value days = offset.getMember("days");
+        Value seconds = offset.getMember("seconds");
+        if (days == null || seconds == null || !days.fitsInLong() || !seconds.fitsInLong()) {
+            return false;
+        }
+        long totalSeconds = days.asLong() * 86_400L + seconds.asLong();
+        return totalSeconds >= -18L * 3_600L && totalSeconds <= 18L * 3_600L;
     }
 
     /**

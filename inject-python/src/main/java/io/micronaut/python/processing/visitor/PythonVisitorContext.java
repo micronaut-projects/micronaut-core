@@ -436,7 +436,7 @@ public final class PythonVisitorContext implements VisitorContext {
         // Add Python classes from the environment
         for (var entry : processingEnvironment.classes().entrySet()) {
             var classElement = entry.getValue();
-            if (classElement.getPackageName().equals(aPackage)) {
+            if (classElement.getPackageName().equals(aPackage) && matchesStereotypes(classElement, stereotypes)) {
                 pythonClasses.add(classElement);
             }
         }
@@ -444,7 +444,7 @@ public final class PythonVisitorContext implements VisitorContext {
         if (scripts != null) {
             for (var entry : scripts.entrySet()) {
                 var classElement = entry.getValue();
-                if (classElement.getPackageName().equals(aPackage)) {
+                if (classElement.getPackageName().equals(aPackage) && matchesStereotypes(classElement, stereotypes)) {
                     pythonClasses.add(classElement);
                 }
             }
@@ -455,6 +455,18 @@ public final class PythonVisitorContext implements VisitorContext {
             pythonClasses.addAll(javaClasses);
         }
         return pythonClasses.toArray(new io.micronaut.inject.ast.ClassElement[0]);
+    }
+
+    private static boolean matchesStereotypes(io.micronaut.inject.ast.ClassElement classElement, String... stereotypes) {
+        if (stereotypes == null || stereotypes.length == 0) {
+            return true;
+        }
+        for (String stereotype : stereotypes) {
+            if ("*".equals(stereotype) || classElement.hasStereotype(stereotype)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

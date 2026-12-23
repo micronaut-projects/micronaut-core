@@ -36,4 +36,19 @@ public interface HttpHostResolver {
      * @return The host information
      */
     String resolve(@Nullable HttpRequest request);
+
+    /**
+     * Returns the host the request was sent to, as {@link #resolve(HttpRequest)} does, or {@code null} when it cannot
+     * be told from the request: when {@code micronaut.server.host-resolution.allowed-hosts} rejects it, or when the
+     * request does not carry the configured header and {@link #resolve(HttpRequest)} falls back to the host of the
+     * server. A check that compares the host with what a client sent, such as the origin check of the
+     * {@link io.micronaut.http.server.cors.CorsFilter}, refuses the request then.
+     *
+     * @param request The current request
+     * @return The host information, or {@code null}
+     * @since 5.3.0
+     */
+    default @Nullable String resolveRequested(HttpRequest<?> request) {
+        return resolve(request);
+    }
 }

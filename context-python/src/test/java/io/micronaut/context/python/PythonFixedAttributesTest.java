@@ -4,10 +4,12 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -152,6 +154,44 @@ final class PythonFixedAttributesTest {
                     assertEquals(2, conversions.get(), "read every time: " + object);
                 }
                 assertEquals("__setattr__", context.eval(PYTHON, "Guarded.__setattr__.__name__").asString(), "the class keeps its own __setattr__");
+            } finally {
+                PythonContextRegistry.unregisterContext(context);
+            }
+        }
+    }
+
+    @Test
+    void aPrimingThatFailsKeepsNoStateOnTheThread() throws Exception {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            PythonContextRegistry.registerContext(context);
+            try {
+                Value service = context.eval(PYTHON, """
+                    class Unreadable(type):
+                        def __getattribute__(cls, name):
+                            if name == "__getattribute__":
+                                raise RuntimeError("the class cannot be inspected")
+                            return type.__getattribute__(cls, name)
+                    class Service(metaclass=Unreadable):
+                        def __init__(self):
+                            self.rate = 1
+                    Service()
+                    """);
+                Field field = PythonFixedAttributes.class.getDeclaredField("PRIMING");
+                field.setAccessible(true);
+                ThreadLocal<?> priming = (ThreadLocal<?>) field.get(null);
+                // the deque the priming will use: still bound to the thread afterwards only if it leaked
+                Object deque = priming.get();
+
+                new PythonFixedAttributes().prime(
+                    service,
+                    new String[] {"rate"},
+                    new PythonFixedAttributes.Slot[] {new PythonFixedAttributes.Slot()},
+                    new PolyglotValueConverter<?>[] {converter},
+                    new boolean[] {false}
+                );
+
+                assertNotSame(deque, priming.get(), "a priming whose lookup failed left its deque bound to the thread");
+                priming.remove();
             } finally {
                 PythonContextRegistry.unregisterContext(context);
             }

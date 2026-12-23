@@ -28,6 +28,8 @@ jobs:
       present: ${{ steps.detect.outputs.present }}
       shards: ${{ steps.detect.outputs.shards }}
       shard-count: ${{ steps.detect.outputs.shard-count }}
+      graalvm-version: ${{ steps.graalvm.outputs.version }}
+      graalvm-java-version: ${{ steps.graalvm.outputs.java-version }}
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -50,6 +52,12 @@ jobs:
           shards=$(printf ',%s' $(seq 1 "$count"))
           echo "shards=[${shards#,}]" >> "$GITHUB_OUTPUT"
           echo "Running the Python tests in $count job(s)"
+      - name: "🔍 Detect the GraalVM version"
+        id: graalvm
+        if: steps.detect.outputs.present == 'true'
+        # GraalPy only runs on the GraalVM JDK of its own Truffle line, so the version is read from the repository
+        # instead of pinned here: see .github/scripts/python-graalvm-version.py for where it comes from.
+        run: python3 .github/scripts/python-graalvm-version.py
   build:
     # Modules with a single shard keep the plain job and check names
     name: ${{ needs.detect.outputs.shard-count == '1' && 'build' || format('build ({0}/{1})', matrix.shard, needs.detect.outputs.shard-count) }}
@@ -90,8 +98,8 @@ jobs:
         uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           distribution: 'graalvm'
-          java-version: '25'
-          version: '25.4'
+          java-version: ${{ needs.detect.outputs.graalvm-java-version }}
+          version: ${{ needs.detect.outputs.graalvm-version }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: true
 

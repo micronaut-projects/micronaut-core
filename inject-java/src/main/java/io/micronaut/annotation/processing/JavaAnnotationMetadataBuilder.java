@@ -19,6 +19,7 @@ import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
@@ -55,6 +56,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -62,7 +64,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 /**
  * A {@link io.micronaut.core.annotation.AnnotationMetadata} for builder for Java to be used at compile time.
@@ -72,11 +73,19 @@ import java.util.stream.Collectors;
  */
 public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBuilder<Element, AnnotationMirror> {
 
+    private static final String NO_REPEATABLE = "";
+
     private final Elements elementUtils;
     private final Messager messager;
     private final ModelUtils modelUtils;
     private final JavaNativeElementsHelper nativeElementsHelper;
     private final JavaVisitorContext visitorContext;
+    private final Map<Element, Map<Element, AnnotationValue>> defaultValuesCache = new HashMap<>();
+    private final Map<Element, Map<Element, AnnotationValue>> defaultValuesIncludingEmptyCache = new HashMap<>();
+    private final Map<Element, RetentionPolicy> retentionPolicyCache = new HashMap<>();
+    private final Map<Element, String> repeatableContainerCache = new HashMap<>();
+    private final Map<Element, Boolean> validationRequiredCache = new HashMap<>();
+    private final Map<String, Optional<Element>> annotationMirrorCache = new HashMap<>();
 
     /**
      * Default constructor.
@@ -140,9 +149,35 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
         return getRepeatableContainerNameForType(typeElement);
     }
 
+    /**
+     * Clears per-round lookup caches.
+     *
+     * @since 5.3.0
+     */
+    @Internal
+    public void newRound() {
+        defaultValuesCache.clear();
+        defaultValuesIncludingEmptyCache.clear();
+        retentionPolicyCache.clear();
+        repeatableContainerCache.clear();
+        validationRequiredCache.clear();
+        annotationMirrorCache.clear();
+    }
+
+    @Override
+    public void clearProcessedAnnotationTypes() {
+        super.clearProcessedAnnotationTypes();
+        newRound();
+    }
+
     @Nullable
     @Override
     public String getRepeatableContainerNameForType(Element annotationType) {
+        String cached = repeatableContainerCache.get(annotationType);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        String resolved = null;
         List<? extends AnnotationMirror> mirrors = annotationType.getAnnotationMirrors();
         for (AnnotationMirror mirror : mirrors) {
             String name = mirror.getAnnotationType().toString();
@@ -154,23 +189,33 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
                         Object value = av.getValue();
                         if (value instanceof DeclaredType type) {
                             Element element = type.asElement();
-                            return JavaModelUtils.getClassName((TypeElement) element);
+                            resolved = JavaModelUtils.getClassName((TypeElement) element);
+                            break;
                         }
                     }
                 }
+                if (resolved != null) {
+                    break;
+                }
             }
         }
-        return null;
+        repeatableContainerCache.put(annotationType, resolved != null ? resolved : NO_REPEATABLE);
+        return resolved;
     }
 
     @Override
     protected Optional<Element> getAnnotationMirror(String annotationName) {
+        if (annotationMirrorCache.containsKey(annotationName)) {
+            return annotationMirrorCache.get(annotationName);
+        }
         TypeElement typeElement = elementUtils.getTypeElement(annotationName);
-        if (typeElement == null) {
+        if (typeElement == null && annotationName.indexOf('$') >= 0) {
             // maybe inner class?
             typeElement = elementUtils.getTypeElement(annotationName.replace('$', '.'));
         }
-        return Optional.ofNullable(typeElement);
+        Optional<Element> result = Optional.ofNullable(typeElement);
+        annotationMirrorCache.put(annotationName, result);
+        return result;
     }
 
     @Override
@@ -180,6 +225,11 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
 
     @Override
     public RetentionPolicy getRetentionPolicy(Element annotation) {
+        RetentionPolicy cached = retentionPolicyCache.get(annotation);
+        if (cached != null) {
+            return cached;
+        }
+        RetentionPolicy policy = RetentionPolicy.RUNTIME;
         final List<? extends AnnotationMirror> annotationMirrors = annotation.getAnnotationMirrors();
         for (AnnotationMirror annotationMirror : annotationMirrors) {
             final String annotationTypeName = getAnnotationTypeName(annotationMirror);
@@ -190,13 +240,14 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
                 if (i.hasNext()) {
                     final AnnotationValue av = i.next();
                     final String v = av.getValue().toString();
-                    return RetentionPolicy.valueOf(v);
+                    policy = RetentionPolicy.valueOf(v);
                 }
                 break;
             }
 
         }
-        return RetentionPolicy.RUNTIME;
+        retentionPolicyCache.put(annotation, policy);
+        return policy;
     }
 
     @Override
@@ -221,34 +272,48 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
 
     @Override
     protected List<? extends AnnotationMirror> getAnnotationsForType(Element element) {
-        var expanded = new ArrayList<AnnotationMirror>();
-        for (AnnotationMirror annotation : element.getAnnotationMirrors()) {
+        List<? extends AnnotationMirror> annotationMirrors = element.getAnnotationMirrors();
+        if (annotationMirrors.isEmpty()) {
+            return Collections.emptyList();
+        }
+        ArrayList<AnnotationMirror> expanded = null;
+        for (int i = 0, len = annotationMirrors.size(); i < len; i++) {
+            AnnotationMirror annotation = annotationMirrors.get(i);
             boolean repeatable = false;
             boolean hasOtherMembers = false;
-            for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry : annotation.getElementValues().entrySet()) {
-                if (entry.getKey().getSimpleName().toString().equals("value")) {
-                    Object value = entry.getValue().getValue();
-                    if (value instanceof List<?> list) {
-                        String parentAnnotationName = getAnnotationTypeName(annotation);
-                        for (Object val : list) {
-                            if (val instanceof AnnotationMirror mirror) {
-                                String name = getRepeatableName(mirror);
-                                if (name != null && name.equals(parentAnnotationName)) {
-                                    repeatable = true;
-                                    expanded.add(mirror);
+            Map<? extends ExecutableElement, ? extends AnnotationValue> elementValues = annotation.getElementValues();
+            if (!elementValues.isEmpty()) {
+                for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry : elementValues.entrySet()) {
+                    if (entry.getKey().getSimpleName().toString().equals("value")) {
+                        Object value = entry.getValue().getValue();
+                        if (value instanceof List<?> list && !list.isEmpty()) {
+                            String parentAnnotationName = getAnnotationTypeName(annotation);
+                            for (Object val : list) {
+                                if (val instanceof AnnotationMirror mirror) {
+                                    String name = getRepeatableName(mirror);
+                                    if (name != null && name.equals(parentAnnotationName)) {
+                                        if (expanded == null) {
+                                            expanded = new ArrayList<>(len + list.size());
+                                            for (int j = 0; j < i; j++) {
+                                                expanded.add(annotationMirrors.get(j));
+                                            }
+                                        }
+                                        repeatable = true;
+                                        expanded.add(mirror);
+                                    }
                                 }
                             }
                         }
+                    } else {
+                        hasOtherMembers = true;
                     }
-                } else {
-                    hasOtherMembers = true;
                 }
             }
-            if (!repeatable || hasOtherMembers) {
+            if (expanded != null && (!repeatable || hasOtherMembers)) {
                 expanded.add(annotation);
             }
         }
-        return expanded;
+        return expanded != null ? expanded : annotationMirrors;
     }
 
     @Override
@@ -497,23 +562,36 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
 
     @Override
     protected boolean isValidationRequired(Element member) {
+        Boolean cached = validationRequiredCache.get(member);
+        if (cached != null) {
+            return cached;
+        }
         final List<? extends AnnotationMirror> annotationMirrors = member.getAnnotationMirrors();
-        return isValidationRequired(annotationMirrors);
+        boolean required = !annotationMirrors.isEmpty() && isValidationRequired(annotationMirrors, null);
+        validationRequiredCache.put(member, required);
+        return required;
     }
 
-    private boolean isValidationRequired(List<? extends AnnotationMirror> annotationMirrors) {
+    private boolean isValidationRequired(List<? extends AnnotationMirror> annotationMirrors, @Nullable String skipAnnotationName) {
         for (AnnotationMirror annotationMirror : annotationMirrors) {
             final String annotationName = getAnnotationTypeName(annotationMirror);
+            if (annotationName.equals(skipAnnotationName)) {
+                continue;
+            }
             if (annotationName.startsWith("jakarta.validation")) {
                 return true;
             } else if (!AnnotationUtil.INTERNAL_ANNOTATION_NAMES.contains(annotationName)) {
                 final Element element = getAnnotationMirror(annotationName).orElse(null);
                 if (element != null) {
-                    final List<? extends AnnotationMirror> childMirrors = element.getAnnotationMirrors()
-                        .stream()
-                        .filter(ann -> !getAnnotationTypeName(ann).equals(annotationName))
-                        .collect(Collectors.toList());
-                    if (isValidationRequired(childMirrors)) {
+                    Boolean cached = validationRequiredCache.get(element);
+                    if (cached != null) {
+                        if (cached) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    final List<? extends AnnotationMirror> childMirrors = element.getAnnotationMirrors();
+                    if (!childMirrors.isEmpty() && isValidationRequired(childMirrors, annotationName)) {
                         return true;
                     }
                 }
@@ -545,22 +623,28 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
 
     @Override
     protected Map<? extends Element, ?> readAnnotationDefaultValues(String annotationTypeName, Element element, boolean includeEmptyValues) {
-        var defaultValues = new LinkedHashMap<Element, AnnotationValue>();
+        Map<Element, Map<Element, AnnotationValue>> cache = includeEmptyValues ? defaultValuesIncludingEmptyCache : defaultValuesCache;
+        Map<Element, AnnotationValue> cached = cache.get(element);
+        if (cached != null) {
+            return cached;
+        }
+        Map<Element, AnnotationValue> defaultValues = null;
         if (element instanceof TypeElement annotationElement) {
-            final List<? extends Element> allMembers = elementUtils.getAllMembers(annotationElement);
-            allMembers
-                .stream()
-                .filter(member -> member.getEnclosingElement().equals(annotationElement))
-                .filter(ExecutableElement.class::isInstance)
-                .map(ExecutableElement.class::cast)
-                .filter(executableElement -> isValidDefaultValue(executableElement, includeEmptyValues))
-                .forEach(executableElement -> {
-                        final AnnotationValue defaultValue = executableElement.getDefaultValue();
+            for (Element member : annotationElement.getEnclosedElements()) {
+                if (member instanceof ExecutableElement executableElement) {
+                    AnnotationValue defaultValue = executableElement.getDefaultValue();
+                    if (isValidDefaultValue(defaultValue, includeEmptyValues)) {
+                        if (defaultValues == null) {
+                            defaultValues = new LinkedHashMap<>(4);
+                        }
                         defaultValues.put(executableElement, defaultValue);
                     }
-                );
+                }
+            }
         }
-        return defaultValues;
+        Map<Element, AnnotationValue> result = defaultValues == null ? Collections.emptyMap() : defaultValues;
+        cache.put(element, result);
+        return result;
     }
 
     /**
@@ -585,12 +669,11 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
      * and Groovy builders apply the same rule, so all three languages report the same defaults for the same
      * annotation.</p>
      *
-     * @param executableElement  The annotation member
+     * @param defaultValue       The annotation member's default value
      * @param includeEmptyValues Whether empty values should be included
      * @return Whether the default should be recorded
      */
-    private boolean isValidDefaultValue(ExecutableElement executableElement, boolean includeEmptyValues) {
-        AnnotationValue defaultValue = executableElement.getDefaultValue();
+    private boolean isValidDefaultValue(@Nullable AnnotationValue defaultValue, boolean includeEmptyValues) {
         if (defaultValue != null) {
             Object v;
             try {
