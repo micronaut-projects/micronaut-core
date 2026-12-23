@@ -22,6 +22,7 @@ import io.micronaut.context.watch.BeanExecutableMethod;
 import io.micronaut.context.watch.BeanWatch;
 import io.micronaut.context.watch.ExecutableMethodChange;
 import io.micronaut.context.watch.ExecutableMethodWatcher;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.inject.BeanDefinition;
@@ -71,14 +72,15 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * The methods of the application with a bulkhead, named or not, in the order they came, and what each declares, or
      * {@link #UNREAD} where that could not be read yet: the configuration can give a method a name or a number later. A
      * named bulkhead goes with the last method that declares it, which is how one whose declaration was edited is made
-     * anew in development.
+     * anew in development. The watch does not tell of every bean that came after the start: a method of such a bean is
+     * here from its first call on, once for all beans of its class, and stays where the watch never tells that it is gone.
      */
-    private final Map<BeanExecutableMethod<Bulkhead>, BulkheadPlan> declared = new LinkedHashMap<>();
+    private final Map<Declaration, BulkheadPlan> declared = new LinkedHashMap<>();
     /**
      * The methods whose plan cannot be read now, which is said once. What each declared before stands only where no
      * method that can be read declares the name.
      */
-    private final Set<BeanExecutableMethod<Bulkhead>> unreadable = new HashSet<>();
+    private final Set<Declaration> unreadable = new HashSet<>();
     /**
      * Held while what the methods declare is read or changes, by a reload in development or with the configuration.
      */
@@ -110,7 +112,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         if (watch == null) {
             lock.lock();
             try {
-                declared.put(new BeanExecutableMethod<>(beanDefinition, method), UNREAD);
+                declared.put(new Declaration(beanDefinition, method), UNREAD);
                 readAgain();
             } finally {
                 lock.unlock();
@@ -135,18 +137,17 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     public void onChange(ExecutableMethodChange<Bulkhead> change) {
         lock.lock();
         try {
-            Set<String> left = new HashSet<>();
+            // a method that a call told of is one the watch tells of now, or is gone with it
             for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
-                BulkheadPlan plan = declared.remove(gone);
-                unreadable.remove(gone);
-                if (plan != null) {
-                    left.add(plan.name());
-                }
+                declared.remove(new Declaration(gone.definition(), gone.method()));
+                declared.keySet().removeIf(declaration -> declaration.isCallOf(gone.method()));
             }
             for (BeanExecutableMethod<Bulkhead> method : change.added()) {
-                declared.put(method, UNREAD);
+                declared.keySet().removeIf(declaration -> declaration.isCallOf(method.method()));
+                declared.put(new Declaration(method.definition(), method.method()), UNREAD);
             }
-            read(left);
+            unreadable.retainAll(declared.keySet());
+            read(!change.removed().isEmpty());
         } finally {
             lock.unlock();
         }
@@ -158,7 +159,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     void readAgain() {
         lock.lock();
         try {
-            read(new HashSet<>());
+            read(false);
         } finally {
             lock.unlock();
         }
@@ -168,29 +169,28 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * Reads what every method declares: a bulkhead that no method declares any more is replaced by the one that the
      * methods of its name declare, if any. The calls that hold a place of the one that goes leave that one.
      *
-     * @param left The names that methods which are gone declared, to which those that a method declares no more are added
+     * @param removed Whether methods are gone, whose bulkheads can be ones that no method declares any more
      */
-    private void read(Set<String> left) {
-        Set<BeanExecutableMethod<Bulkhead>> changed = new HashSet<>();
-        for (Map.Entry<BeanExecutableMethod<Bulkhead>, BulkheadPlan> entry : declared.entrySet()) {
-            BeanExecutableMethod<Bulkhead> method = entry.getKey();
+    private void read(boolean removed) {
+        Set<Declaration> changed = new HashSet<>();
+        for (Map.Entry<Declaration, BulkheadPlan> entry : declared.entrySet()) {
+            Declaration method = entry.getKey();
             BulkheadPlan before = entry.getValue();
             boolean wasUnreadable = unreadable.contains(method);
             BulkheadPlan now = read(method, before);
             if (!now.isSameBulkhead(before)) {
                 entry.setValue(now);
-                left.add(before.name());
                 changed.add(method);
             } else if (wasUnreadable != unreadable.contains(method)) {
                 changed.add(method);
             }
         }
-        if (left.isEmpty() && changed.isEmpty()) {
+        if (!removed && changed.isEmpty()) {
             return;
         }
         Set<String> dropped = new HashSet<>();
         bulkheads.values().removeIf(permits -> {
-            if (isDeclared(permits, left)) {
+            if (isDeclared(permits)) {
                 return false;
             }
             permits.replace();
@@ -204,7 +204,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         });
     }
 
-    private BulkheadPlan read(BeanExecutableMethod<Bulkhead> method, BulkheadPlan before) {
+    private BulkheadPlan read(Declaration method, BulkheadPlan before) {
         try {
             BulkheadPlan plan = Objects.requireNonNull(
                 method.method().getCachedValue(BulkheadPlan.class, m -> BulkheadPlan.of(m, conversionService)), "plan");
@@ -224,15 +224,13 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
 
     /**
      * @param permits A bulkhead
-     * @param left The names that a method declared before and does not now
      * @return Whether the bulkhead stays: a method that can be read declares it or, where none declares the name, one
-     * that cannot be read now did, or no method left it, as it is one of a bean that the watch did not tell of, e.g. one
-     * for each of what was registered after the start
+     * that cannot be read now did
      */
-    private boolean isDeclared(BulkheadPermits permits, Set<String> left) {
-        boolean stays = !left.contains(permits.name());
+    private boolean isDeclared(BulkheadPermits permits) {
+        boolean stays = false;
         boolean named = false;
-        for (Map.Entry<BeanExecutableMethod<Bulkhead>, BulkheadPlan> entry : declared.entrySet()) {
+        for (Map.Entry<Declaration, BulkheadPlan> entry : declared.entrySet()) {
             BulkheadPlan plan = entry.getValue();
             if (plan.name().equals(permits.name())) {
                 boolean same = plan.maxConcurrent() == permits.maxConcurrent();
@@ -249,7 +247,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         return stays && !named;
     }
 
-    private void declare(BeanExecutableMethod<Bulkhead> method, BulkheadPlan plan) {
+    private void declare(Declaration method, BulkheadPlan plan) {
         String user = BulkheadPlan.user(method.method());
         BulkheadPermits permits = permits(plan.name(), plan.maxConcurrent(), user);
         if (permits.maxConcurrent() != plan.maxConcurrent()) {
@@ -271,20 +269,24 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
 
     /**
      * The bulkhead of a name, for a method whose call chooses one, after {@link #readAgain()} under the same lock: the
-     * methods do not disagree then where the configuration gave all of them another number.
+     * methods do not disagree then where the configuration gave all of them another number. The method declares it from
+     * now on, where it did not yet.
      *
-     * @param name The name
-     * @param maxConcurrent The number the method declares
-     * @param user How a message names the method
+     * @param method The method
+     * @param plan What it declares, with a name
      * @return The bulkhead
      * @throws IllegalStateException where another method declares another number
      */
-    BulkheadPermits join(String name, int maxConcurrent, String user) {
+    BulkheadPermits join(ExecutableMethod<?, ?> method, BulkheadPlan plan) {
         lock.lock();
         try {
-            BulkheadPermits permits = permits(name, maxConcurrent, user);
-            if (permits.maxConcurrent() != maxConcurrent) {
-                throw new IllegalStateException(disagreement(permits, maxConcurrent, user));
+            if (declared.keySet().stream().noneMatch(declaration -> declaration.isLike(method))) {
+                declared.put(Declaration.ofCall(method), plan);
+            }
+            String user = BulkheadPlan.user(method);
+            BulkheadPermits permits = permits(plan.name(), plan.maxConcurrent(), user);
+            if (permits.maxConcurrent() != plan.maxConcurrent()) {
+                throw new IllegalStateException(disagreement(permits, plan.maxConcurrent(), user));
             }
             return permits;
         } finally {
@@ -312,6 +314,31 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
             return permits == null ? Optional.empty() : Optional.of(permits.snapshot());
         } finally {
             lock.unlock();
+        }
+    }
+
+    /**
+     * A method that declares a bulkhead.
+     *
+     * @param source The definition of its bean, or the annotation of a method that a call told of
+     * @param method The method
+     */
+    private record Declaration(Object source, ExecutableMethod<?, ?> method) {
+
+        static Declaration ofCall(ExecutableMethod<?, ?> method) {
+            return new Declaration(Objects.requireNonNull(method.getAnnotation(Bulkhead.class), "annotation"), method);
+        }
+
+        /**
+         * @param other A method, which is never the very one: a call has another object for it than the watch
+         * @return Whether it is the same method, declared the same way, as an equal one can be declared otherwise
+         */
+        boolean isLike(ExecutableMethod<?, ?> other) {
+            return method.equals(other) && Objects.equals(method.getAnnotation(Bulkhead.class), other.getAnnotation(Bulkhead.class));
+        }
+
+        boolean isCallOf(ExecutableMethod<?, ?> other) {
+            return source instanceof AnnotationValue && isLike(other);
         }
     }
 }

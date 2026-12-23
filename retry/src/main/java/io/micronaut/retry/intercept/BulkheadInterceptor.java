@@ -217,7 +217,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             Chosen before = chosen.remove(key);
             Chosen choice = new Chosen(plan, plan.name().isEmpty()
                 ? unnamed(key, before, plan, context)
-                : named.join(plan.name(), plan.maxConcurrent(), "@Bulkhead of " + user(context)));
+                : named.join(context.getExecutableMethod(), plan));
             chosen.put(key, choice);
             return choice;
         } finally {

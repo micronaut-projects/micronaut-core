@@ -22,6 +22,7 @@ import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.inject.ExecutableMethod
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.retry.BulkheadRegistry
 import io.micronaut.retry.annotation.Bulkhead
@@ -488,6 +489,30 @@ class BulkheadSpec extends Specification {
 
         then:
         !named.names.contains("disagree")
+    }
+
+    void "a method that its calls told of goes with the watch that tells of it later"() {
+        given:
+        NamedBulkheads named = new NamedBulkheads(ConversionService.SHARED, null)
+        BeanDefinition<Calls> definition = context.getBeanDefinition(Calls)
+        ExecutableMethod<?, ?> method = definition.getRequiredMethod("disagreeOne")
+        BeanExecutableMethod<Bulkhead> one = new BeanExecutableMethod<>(definition, method)
+        BulkheadPlan plan = BulkheadPlan.of(method, ConversionService.SHARED)
+
+        when: "a call comes before the watch"
+        BulkheadPermits permits = named.join(method, plan)
+        named.onChange(new ExecutableMethodChange<Bulkhead>([one], [], [one], false))
+
+        then: "the bulkhead stays"
+        named.join(method, plan).is(permits)
+        named.@declared.size() == 1
+
+        when:
+        named.onChange(new ExecutableMethodChange<Bulkhead>([], [one], [], false))
+
+        then:
+        permits.replaced
+        named.names.empty
     }
 
     void "methods of one name share the places, and the registry says how full it is"() {

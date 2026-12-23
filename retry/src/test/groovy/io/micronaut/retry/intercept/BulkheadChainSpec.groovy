@@ -654,6 +654,86 @@ class BulkheadChainSpec extends Specification {
         context.close()
     }
 
+    void "the bulkhead of a bean that came after the start stays when another method of its name gets another"() {
+        given:
+        ApplicationContext context = start('spec.moved': true, 'moved.name': 'chain-account', 'moved.number': 1)
+        context.registerSingleton(Account, new Account(), Qualifiers.byName("late"))
+        PerAccount late = context.getBean(PerAccount, Qualifiers.byName("late"))
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        expect:
+        !late.call().done
+
+        when: "the method that was there at the start leaves the bulkhead"
+        supply(context, ['moved.name': 'chain-other'])
+
+        then: "the call that runs has the one place"
+        registry.findSnapshot("chain-account").get().active() == 1
+        failure(late.call()) instanceof BulkheadFullException
+        !context.getBean(Moved).moved().done
+        registry.names.containsAll(["chain-account", "chain-other"])
+
+        cleanup:
+        context.close()
+    }
+
+    void "a bean that came after the start follows the name and the number the configuration gives it"() {
+        given:
+        ApplicationContext context = start('account.name': 'chain-before', 'account.number': 1)
+        context.registerSingleton(Account, new Account(), Qualifiers.byName("late"))
+        PerAccount late = context.getBean(PerAccount, Qualifiers.byName("late"))
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        expect:
+        !late.configured().done
+        failure(late.configured()) instanceof BulkheadFullException
+
+        when:
+        supply(context, ['account.number': 2])
+
+        then: "also in the registry, before a call"
+        registry.findSnapshot("chain-before").get().maxConcurrent() == 2
+        !late.configured().done
+        !late.configured().done
+        failure(late.configured()) instanceof BulkheadFullException
+
+        when:
+        supply(context, ['account.name': 'chain-after', 'account.number': 2])
+
+        then:
+        !registry.names.contains("chain-before")
+        registry.names.contains("chain-after")
+        !late.configured().done
+
+        cleanup:
+        context.close()
+    }
+
+    void "a method is recorded once, whether the start or its first call tells of it"() {
+        given:
+        ApplicationContext context = start('spec.moved': true, 'moved.name': 'chain-moved', 'moved.number': 1)
+        NamedBulkheads bulkheads = context.getBean(NamedBulkheads)
+        int before = bulkheads.@declared.size()
+
+        when:
+        context.getBean(Moved).moved()
+
+        then:
+        bulkheads.@declared.size() == before
+
+        when:
+        ["late", "later"].each {
+            context.registerSingleton(Account, new Account(), Qualifiers.byName(it))
+            2.times { i -> context.getBean(PerAccount, Qualifiers.byName(it)).call() }
+        }
+
+        then: "one more for the method of both"
+        bulkheads.@declared.size() == before + 1
+
+        cleanup:
+        context.close()
+    }
+
     void "a bulkhead that has an expression is refused through the result of the method, of #method"() {
         given:
         ApplicationContext context = start('spec.expressions': true)
@@ -932,6 +1012,11 @@ class BulkheadChainSpec extends Specification {
 
     @EachBean(Account)
     static class PerAccount {
+        @Bulkhead(name = '${account.name:chain-configured}', maxConcurrent = '${account.number:1}')
+        CompletableFuture<String> configured() {
+            new CompletableFuture<String>()
+        }
+
         @Bulkhead(name = "chain-account", maxConcurrent = "1")
         CompletableFuture<String> call() {
             new CompletableFuture<String>()
