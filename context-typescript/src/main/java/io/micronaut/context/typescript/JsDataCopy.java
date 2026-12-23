@@ -125,14 +125,6 @@ public final class JsDataCopy {
         return requireLoop().dataCopyParts().execute(this, nested);
     }
 
-    /**
-     * @return Whether a class compiled after this one extends it, as one of an application extends one of a library
-     */
-    @SuppressWarnings("resource") // the loop is the run time's, which closes it
-    public boolean isExtendedLater() {
-        return requireLoop().isExtendedLater(javaType);
-    }
-
     private static JsEventLoop requireLoop() {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {

@@ -118,10 +118,6 @@ final class JsLoopInterop {
         this.laterSubclasses = subclasses;
     }
 
-    boolean isExtendedLater(Class<?> type) {
-        return laterSubclasses.containsKey(type);
-    }
-
     @Nullable Object laterSubclass(Value value, Class<?> type) {
         List<JsClassMapping<?>> subclasses = laterSubclasses.get(type);
         if (subclasses != null) {

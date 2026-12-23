@@ -66,7 +66,7 @@ import java.util.stream.Stream;
  * Writes the serializer of a list of a data class that Micronaut Serialization writes a serializer of. What
  * Micronaut Serialization has for the list calls the serializer of the element for each, and that one calls a
  * serializer for each list of strings and each object the element holds. The serializer written here makes the same
- * calls of the {@code Encoder} in one loop, which takes a sixth off a response with a list of 50 objects.
+ * calls of the {@code Encoder} in one loop, which takes about 15% off a response with a list of 50 objects.
  *
  * <p>It is a bean that is declared for an {@code Iterable} of the class, as the serializer Micronaut Serialization has
  * for every list is declared for an {@code Iterable}: Micronaut Serialization looks for the type of the list first,

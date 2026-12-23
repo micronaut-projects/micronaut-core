@@ -55,8 +55,8 @@ import java.util.function.Predicate;
  * them, by the function of that class, which it reads from the public field of the class's Java type when it first
  * needs it. Any other property is converted by the converter the generated type already has, which the function
  * calls, and so is an object the function of its class returns nothing for. A value of another type than the declared
- * one, or an object of a class that extends the class and has a Java type too, makes the function return
- * {@code null}, and Java converts the object as it would without it, failing where it fails.</p>
+ * one, or an object of a class that extends the class, makes the function return {@code null}, and Java converts the
+ * object as it would without it, failing where it fails.</p>
  *
  * <p>What the functions of all data classes share is in a script of the run time, {@code data-copies.js}.</p>
  */
@@ -93,14 +93,12 @@ final class TypeScriptDataCopies {
     private TypeScriptDataCopies() {
     }
 
-    // Whether an object is not to be copied as a class: one that is no object of it, or one of a class that extends it
-    // and has a Java type of its own. The Java type of the class tells that the same way, by instanceof, for the
-    // classes it knows to extend it. Where there is none, instanceof is all that is asked: the engine remembers its
-    // answer where it is written, and the answer of Object.getPrototypeOf for two kinds of objects in the whole
-    // application, which took a tenth of a response with a list of 50 objects. Neither reads a property of the object,
-    // and the class is not asked: a kind is a function of the run time with the prototype of the class.
-    private static String isOther(String object, String kind, String extended) {
-        return "!(" + object + " instanceof " + kind + ") || " + extended + " && Object.getPrototypeOf(" + object + ") !== " + kind + ".prototype";
+    // Whether an object is not one of exactly the class with the prototype. That reads no property of the object and
+    // calls nothing of the class. It is no faster by instanceof: the engine remembers the prototypes of two kinds of
+    // objects for all of an application, by either, and looks up those of others, which takes an eighth of a response
+    // with a list of 50 objects. https://github.com/oracle/graaljs/pull/1213 has it remember them for each call.
+    private static String isOther(String object, String prototype) {
+        return "Object.getPrototypeOf(" + object + ") !== " + prototype;
     }
 
     /**
@@ -130,14 +128,12 @@ final class TypeScriptDataCopies {
      * @param parameters The parameters of the constructor that every property is given to, in order
      * @param converter The converter the generated type has for a declared type
      * @param copiedByJs Whether JavaScript copies an object of a declared type too
-     * @param extended Whether a class of the same compilation extends the class, whose objects have a Java type of
-     *     their own
      * @return What writes, for the value {@code fromPolyglotValue} is given, the statement that returns the copy the
      *     function made
      */
     static Function<ExpressionDef, StatementDef> add(ClassDef.ClassDefBuilder builder, ClassTypeDef thisType, String modulePath, String exportName,
                                                      ParameterElement[] parameters, Function<ClassElement, ExpressionDef> converter,
-                                                     Predicate<ClassElement> copiedByJs, boolean extended) {
+                                                     Predicate<ClassElement> copiedByJs) {
         List<ExpressionDef> converters = new ArrayList<>();
         List<ExpressionDef> nested = new ArrayList<>();
         List<String> reads = new ArrayList<>();
@@ -188,10 +184,8 @@ final class TypeScriptDataCopies {
             .append("(function (Type, javaType, nested, ...c) {\n")
             .append("  const Copy = javaType.static;\n")
             // what is the same for every data class, see data-copies.js of the run time
-            .append("  const { FALLBACK, kindOf, heldBy, isExtended, one, many, strings } = Copy.").append(FIELD).append(".parts();\n")
-            .append("  const Kind = kindOf(Type);\n")
-            // one of an application may extend a class of a library, which the run time knows
-            .append("  const extended = ").append(extended ? "true" : "Copy." + FIELD + ".isExtendedLater()").append(";\n");
+            .append("  const { FALLBACK, heldBy, one, many, strings } = Copy.").append(FIELD).append(".parts();\n")
+            .append("  const own = Type.prototype;\n");
         if (flat != null) {
             // One call into Java for the object and what it holds: a call costs the same whatever it does, and an
             // object with a list of strings and an object of another data class took three. With a list, the call
@@ -200,25 +194,24 @@ final class TypeScriptDataCopies {
             // written twice, for an object by itself and for one of a list, so that neither asks which it is
             String given = String.join(", ", flat.arguments);
             source.append("  const flatOne = (v) => {\n")
-                .append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Kind", "extended")).append(") return FALLBACK;\n");
+                .append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "own")).append(") return FALLBACK;\n");
             for (String read : flat.reads) {
                 source.append("    ").append(read).append('\n');
             }
             source.append("    return Copy.").append(FLAT).append('(').append(given).append(");\n")
                 .append(JS_END_FUNCTION);
-            // Specialized batch loop for copying an array of this data class: reads the classes of what is held once
-            // outside the loop and calls Copy.micronautInto directly without per-element closure dispatch.
+            // Specialized batch loop for copying an array of this data class: reads the prototypes of what is held
+            // once outside the loop and calls Copy.micronautInto directly without per-element closure dispatch.
             source.append("  const flatMany = (a, each) => {\n")
                 .append("    const len = a.length;\n")
                 .append("    const list = Copy.").append(FIELD).append(".copies(len);\n");
             for (Integer nestedIndex : flat.hoistedNested) {
-                source.append("    const held").append(nestedIndex).append(" = heldBy(").append(nestedIndex).append(");\n")
-                    .append("    const extended").append(nestedIndex).append(" = isExtended(").append(nestedIndex).append(");\n");
+                source.append("    const held").append(nestedIndex).append(" = heldBy(").append(nestedIndex).append(");\n");
             }
             source.append("    outer: for (let k = 0; k < len; k++) {\n")
                 .append("      const v = a[k];\n")
                 .append("      if (v == null) { list.put(null); continue; }\n")
-                .append("      if (typeof v !== 'object' || ").append(isOther("v", "Kind", "extended")).append(") { list.put(copy(v) ?? each.convert(v)); continue; }\n");
+                .append("      if (typeof v !== 'object' || ").append(isOther("v", "own")).append(") { list.put(copy(v) ?? each.convert(v)); continue; }\n");
             for (String read : flat.batchReads) {
                 source.append("      ").append(read).append('\n');
             }
@@ -232,7 +225,7 @@ final class TypeScriptDataCopies {
             source.append("    const made = flatOne(v);\n")
                 .append("    if (made !== FALLBACK) return made;\n");
         }
-        source.append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Kind", "extended")).append(") return null;\n");
+        source.append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "own")).append(") return null;\n");
         for (String read : reads) {
             source.append("    ").append(read).append('\n');
         }
@@ -241,8 +234,7 @@ final class TypeScriptDataCopies {
         if (flat != null) {
             source.append("  copy.many = flatMany;\n");
         }
-        source.append("  copy.extended = extended;\n")
-            .append("  return copy;\n")
+        source.append("  return copy;\n")
             .append("})");
         List<ExpressionDef> created = new ArrayList<>();
         created.add(ExpressionDef.constant(modulePath));
@@ -373,9 +365,9 @@ final class TypeScriptDataCopies {
                     }
                     ParameterElement[] held = widest(type);
                     flat.reads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || "
-                        + isOther(local, "heldBy(" + nestedIndex + ")", "isExtended(" + nestedIndex + ")") + ") return FALLBACK;");
+                        + isOther(local, "heldBy(" + nestedIndex + ")") + ") return FALLBACK;");
                     flat.batchReads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || "
-                        + isOther(local, "held" + nestedIndex, "extended" + nestedIndex) + ") " + batchFallback);
+                        + isOther(local, "held" + nestedIndex) + ") " + batchFallback);
                     for (int j = 0; j < held.length; j++) {
                         String[] inner = simple(held[j].getType(), local + "_" + j, local + "[" + quoted(held[j].getName()) + "]");
                         if (inner == null) {

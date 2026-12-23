@@ -756,14 +756,6 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
-     * @param type The Java type of a data class
-     * @return Whether a class compiled after it extends it
-     */
-    boolean isExtendedLater(Class<?> type) {
-        return interop.isExtendedLater(type);
-    }
-
-    /**
      * Evaluates a function of JavaScript on this loop. To be called on the loop's thread.
      *
      * @param source A function of JavaScript, as one source that every loop evaluates
