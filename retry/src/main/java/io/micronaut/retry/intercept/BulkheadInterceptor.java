@@ -85,11 +85,10 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private final @Nullable BeanWatch watch;
     private final NamedBulkheads named;
     /**
-     * The bulkhead each method without a name has now, by the class of the bean and the very method: methods of
-     * different beans can be equal, e.g. an inherited one, and the beans a factory makes of one class can declare
-     * different numbers. Changed under {@link #lock} only.
+     * The bulkhead each method has, with the plan it was chosen for: a call whose plan is still that one takes it
+     * without a lock, and any other chooses anew, whatever changed. Changed under {@link #lock} only.
      */
-    private final Map<Key, BulkheadPermits> unnamed = new ConcurrentHashMap<>();
+    private final Map<Key, Chosen> chosen = new ConcurrentHashMap<>();
     private final ReentrantLock lock = new ReentrantLock();
     private final Function<ExecutableMethod<?, ?>, BulkheadPlan> planOf;
 
@@ -110,15 +109,15 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         this.resumes = blockingExecutor;
         this.named = named;
         this.planOf = method -> BulkheadPlan.of(method, conversionService);
-        this.watch = beanContext instanceof WatchableBeanContext watchable ? watchable.methods(Bulkhead.class).watch(this::dropUnnamed) : null;
+        this.watch = beanContext instanceof WatchableBeanContext watchable ? watchable.methods(Bulkhead.class).watch(this::drop) : null;
     }
 
     /**
      * A bulkhead without a name belongs to the method of a bean and goes with it, and not with another bean that
      * inherits the same method.
      */
-    private void dropUnnamed(ExecutableMethodChange<Bulkhead> change) {
-        if (change.removed().isEmpty() || unnamed.isEmpty()) {
+    private void drop(ExecutableMethodChange<Bulkhead> change) {
+        if (change.removed().isEmpty() || chosen.isEmpty()) {
             return;
         }
         // the methods of the beans that stay: one that came back changed is current too, and has its bulkhead made anew
@@ -127,7 +126,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         left.removeAll(change.removed());
         lock.lock();
         try {
-            unnamed.keySet().removeIf(key -> key.isOf(change.removed()) && !key.isOf(left)
+            chosen.keySet().removeIf(key -> key.isOf(change.removed()) && !key.isOf(left)
                 // the class of what a factory made is known from the bean only, and can be any the type of the factory has
                 || key.fits(change.removed()) && !key.fits(left));
         } finally {
@@ -193,59 +192,74 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     private BulkheadPermits permits(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
-        if (plan.name().isEmpty()) {
-            Key key = new Key(context.getTarget().getClass(), context.getExecutableMethod());
-            BulkheadPermits permits = unnamed.get(key);
-            return permits != null && permits.maxConcurrent() == plan.maxConcurrent() ? permits : declare(key, context);
-        }
-        String user = "@Bulkhead of " + user(context);
-        try {
-            return named.join(plan.name(), plan.maxConcurrent(), user);
-        } catch (IllegalStateException e) {
-            BulkheadPlan now = plan(context);
-            if (now.equals(plan)) {
-                throw e;
-            }
-            // the configuration changed since the call read its number: the methods agree, on another one
-            return named.join(now.name(), now.maxConcurrent(), user);
-        }
+        Chosen choice = chosen.get(Key.of(context, plan));
+        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice.permits() : choose(context);
     }
 
     /**
-     * Gives a method the bulkhead of the number it declares now: the one that an equal method of the same class has,
-     * and a new one otherwise, also where the number is one it had before. The calls that hold a place of the one that
-     * goes leave that one.
+     * Chooses the bulkhead of a method by its whole plan as it is now, and not by the one the call read before, so that
+     * a call that was on its way when the configuration changed does not bring back what was.
+     *
+     * @throws IllegalStateException where the methods of the name declare different numbers
      */
-    private BulkheadPermits declare(Key key, MethodInvocationContext<Object, Object> context) {
+    private BulkheadPermits choose(MethodInvocationContext<Object, Object> context) {
         lock.lock();
         try {
-            // read again: a call that read the number before the configuration changed does not bring the old one back
-            int maxConcurrent = plan(context).maxConcurrent();
-            BulkheadPermits permits = unnamed.get(key);
-            if (permits != null && permits.maxConcurrent() == maxConcurrent) {
-                return permits;
+            BulkheadPlan plan = plan(context);
+            try {
+                return choose(plan, context);
+            } catch (IllegalStateException e) {
+                BulkheadPlan now = plan(context);
+                if (now.equals(plan)) {
+                    chosen.remove(Key.of(context, plan));
+                    throw e;
+                }
+                // the configuration changed between the plans of the methods being read
+                return choose(now, context);
             }
-            // nor does an equal method that was not called since
-            unnamed.entrySet().removeIf(entry -> entry.getKey().equals(key)
-                || entry.getKey().isLike(key) && !isCurrent(entry.getKey(), entry.getValue()));
-            permits = unnamed.entrySet().stream()
-                .filter(entry -> entry.getKey().isLike(key) && entry.getValue().maxConcurrent() == maxConcurrent)
-                .map(Map.Entry::getValue)
-                .findFirst()
-                .orElseGet(() -> new BulkheadPermits(user(context), maxConcurrent, user(context)));
-            unnamed.put(key, permits);
-            return permits;
         } finally {
             lock.unlock();
         }
     }
 
-    private boolean isCurrent(Key key, BulkheadPermits permits) {
+    private BulkheadPermits choose(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
+        Key key = Key.of(context, plan);
+        BulkheadPermits permits = plan.name().isEmpty()
+            ? unnamed(key, plan, context)
+            : named.join(plan.name(), plan.maxConcurrent(), "@Bulkhead of " + user(context));
+        chosen.put(key, new Chosen(plan, permits));
+        return permits;
+    }
+
+    /**
+     * @return The bulkhead of a method without a name: the one it has where the number is the same, or else the one that
+     * an equal method of the same class has with that number, or a new one. The calls that hold a place of the one it
+     * had leave that one.
+     */
+    private BulkheadPermits unnamed(Key key, BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
+        Chosen before = chosen.get(key);
+        if (before != null && before.plan().isSameBulkhead(plan)) {
+            return before.permits();
+        }
+        // an equal method that was not called since its plan changed does not bring back what it had either
+        chosen.entrySet().removeIf(entry -> entry.getKey().isLike(key) && !isCurrent(entry.getKey(), entry.getValue().plan()));
+        return chosen.entrySet().stream()
+            .filter(entry -> entry.getKey().isLike(key) && entry.getValue().plan().isSameBulkhead(plan))
+            .map(entry -> entry.getValue().permits())
+            .findFirst()
+            .orElseGet(() -> new BulkheadPermits(user(context), plan.maxConcurrent(), user(context)));
+    }
+
+    private boolean isCurrent(Key key, BulkheadPlan plan) {
+        if (key.ofCall() != null) {
+            // only a call of the method can read it
+            return true;
+        }
         try {
-            BulkheadPlan plan = key.method().getCachedValue(BulkheadPlan.class, planOf);
-            return plan == null || plan.maxConcurrent() == permits.maxConcurrent();
+            BulkheadPlan now = key.method().getCachedValue(BulkheadPlan.class, planOf);
+            return now != null && now.isSameBulkhead(plan);
         } catch (RuntimeException e) {
-            // e.g. a number that only a call of the method can read
+            // it cannot be read now, which changes nothing until it can be
             return true;
         }
     }
@@ -503,21 +517,33 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     /**
+     * @param plan The plan of the method when its bulkhead was chosen
+     * @param permits The bulkhead
+     */
+    private record Chosen(BulkheadPlan plan, BulkheadPermits permits) {
+    }
+
+    /**
      * A method of the beans of a class, which is the very method: an equal one can be declared otherwise.
      *
      * @param targetType The class of the intercepted bean
      * @param method The method
+     * @param ofCall The plan where it is one of the call, each of which has a bulkhead, or {@code null}
      */
-    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method) {
+    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method, @Nullable BulkheadPlan ofCall) {
+
+        static Key of(MethodInvocationContext<Object, Object> context, BulkheadPlan plan) {
+            return new Key(context.getTarget().getClass(), context.getExecutableMethod(), plan.ofCall() ? plan : null);
+        }
 
         @Override
         public boolean equals(@Nullable Object other) {
-            return other instanceof Key key && key.targetType == targetType && key.method == method;
+            return other instanceof Key key && key.targetType == targetType && key.method == method && Objects.equals(key.ofCall, ofCall);
         }
 
         @Override
         public int hashCode() {
-            return 31 * targetType.hashCode() + System.identityHashCode(method);
+            return 31 * (31 * targetType.hashCode() + System.identityHashCode(method)) + Objects.hashCode(ofCall);
         }
 
         /**

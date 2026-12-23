@@ -23,6 +23,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.DefaultBeanContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.PropertySource
@@ -381,32 +382,137 @@ class BulkheadChainSpec extends Specification {
         context.close()
     }
 
-    void "a call that read the number before the configuration changed takes a place of the bulkhead there is now, of #method"() {
+    void "a call that read its plan before the configuration changed takes a place of the bulkhead there is now, of #method as [#name] with 1"() {
         given:
         ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 2)
         Refreshed refreshed = context.getBean(Refreshed)
         ExecutableMethod<?, ?> executable = context.getBeanDefinition(Refreshed).getRequiredMethod(method)
         BulkheadPlan now = BulkheadPlan.of(executable, context.conversionService)
-        MethodInvocationContext<Object, Object> late = Stub(MethodInvocationContext) {
-            getTarget() >> refreshed
-            getExecutableMethod() >> executable
-            getDeclaringType() >> executable.declaringType
-            getMethodName() >> executable.methodName
-            getReturnType() >> executable.returnType
-            getCachedValue(_, _) >>> [new BulkheadPlan(now.name(), 1, now.maxWaitNanos()), now]
-            proceed(_) >> new CompletableFuture<String>()
-        }
+        BulkheadPlan before = new BulkheadPlan(name, 1, 0, false)
 
-        expect:
+        expect: "also where it changed between its plan and those of the other methods being read"
         !refreshed."$method"().done
-        !context.getBean(BulkheadInterceptor).intercept(late).done
+        !context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now))).done
+        failure(context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now)))) instanceof BulkheadFullException
         failure(refreshed."$method"()) instanceof BulkheadFullException
 
         cleanup:
         context.close()
 
         where:
-        method << ["unnamed", "one"]
+        method    | name              | plans
+        "unnamed" | ""                | { b, n -> [b, n] }
+        "unnamed" | "chain-refreshed" | { b, n -> [b, n] }
+        "unnamed" | "chain-refreshed" | { b, n -> [b, b, n] }
+        "one"     | "chain-refreshed" | { b, n -> [b, n] }
+        "one"     | "chain-refreshed" | { b, n -> [b, b, n] }
+        "one"     | ""                | { b, n -> [b, n] }
+    }
+
+    private MethodInvocationContext<Object, Object> late(Object bean, ExecutableMethod<?, ?> executable, List<BulkheadPlan> plans) {
+        Stub(MethodInvocationContext) {
+            getTarget() >> bean
+            getExecutableMethod() >> executable
+            getDeclaringType() >> executable.declaringType
+            getMethodName() >> executable.methodName
+            getReturnType() >> executable.returnType
+            getCachedValue(_, _) >>> plans
+            proceed(_) >> new CompletableFuture<String>()
+        }
+    }
+
+    void "a method follows the name and the number the configuration gives it, #description"() {
+        given: "a method whose name and number are configured, and one of a bulkhead that is full"
+        ApplicationContext context = start(['spec.moved': true] + steps[0].config.findAll { it.value != null })
+        Moved moved = context.getBean(Moved)
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        expect:
+        !moved.full().done
+        steps.eachWithIndex { step, i ->
+            if (i > 0) {
+                supply(context, step.config.collectEntries { [it.key, it.value == null ? "none" : it.value] })
+            }
+            if (step.config['moved.name'] && step.places >= 0) {
+                assert registry.findSnapshot(step.config['moved.name']).get().maxConcurrent() == step.config['moved.number']
+            }
+            if (step.places < 0) {
+                assert !(failure(moved.moved()) instanceof BulkheadFullException)
+            } else {
+                step.places.times { assert !moved.moved().done }
+                assert failure(moved.moved()) instanceof BulkheadFullException
+            }
+            assert named(registry) == step.names
+        }
+
+        cleanup:
+        context.close()
+
+        where: "each step has the places that are free after it, less than none where the method cannot be called"
+        description                                      | steps
+        "a number there after the start, and another"    | [step("a", null, -1, []), step("a", 1, 1), step("a", 2, 2)]
+        "a number that goes and comes back"              | [step("a", 1, 1), step("a", null, -1), step("a", 1, 0)]
+        "a number and back"                              | [step("a", 1, 1), step("a", 2, 2), step("a", 1, 1)]
+        "no name, a number and back"                     | [step("", 1, 1), step("", 2, 2), step("", 1, 1)]
+        "no name, a number that goes and comes back"     | [step("", 1, 1), step("", null, -1), step("", 1, 0)]
+        "a name and back"                                | [step("a", 1, 1), step("b", 1, 1), step("a", 1, 1)]
+        "a name, with another number, and back"          | [step("a", 1, 1), step("b", 2, 2), step("a", 1, 1)]
+        "no name to a full one and back"                 | [step("", 1, 1), step("moved-full", 1, 0), step("", 1, 1)]
+        "a name to a full one and back"                  | [step("a", 1, 1), step("moved-full", 1, 0), step("a", 1, 1)]
+        "a full one to no name"                          | [step("moved-full", 1, 0), step("", 1, 1)]
+        "a name to none and back"                        | [step("a", 2, 2), step("", 2, 2), step("a", 2, 2)]
+        "a disagreement and back"                        | [step("a", 1, 1), step("moved-full", 2, -2), step("a", 1, 1)]
+        "a disagreement from the start that is settled"  | [step("moved-full", 2, -2), step("moved-full", 1, 0)]
+        "nothing"                                        | [step("a", 1, 1), step("a", 1, 0), step("a", 1, 0)]
+    }
+
+    private static Map<String, Object> step(String name, Integer number, int places, List<String> names = [name]) {
+        [config: ['moved.name': name, 'moved.number': number], places: places, names: ((names + "moved-full") - "") as Set]
+    }
+
+    private static Set<String> named(BulkheadRegistry registry) {
+        registry.names.findAll { it in ["a", "b", "moved-full"] }
+    }
+
+    void "the registry follows the configuration before a method is called"() {
+        given:
+        ApplicationContext context = start('spec.moved': true, 'moved.name': 'a', 'moved.number': 1)
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        when:
+        supply(context, ['moved.name': 'b', 'moved.number': 3])
+
+        then:
+        named(registry) == ["b", "moved-full"] as Set
+        registry.findSnapshot("a").empty
+        registry.findSnapshot("b").get().maxConcurrent() == 3
+
+        cleanup:
+        context.close()
+    }
+
+    void "beans of one class whose number an expression reads from the bean do not take each other's bulkhead"() {
+        given:
+        ApplicationContext context = start('spec.expressions': true)
+        Counting one = context.createBean(Counting)
+        Counting two = context.createBean(Counting)
+        two.number = 2
+
+        expect:
+        !one.counted().done
+        !two.counted().done
+        failure(one.counted()) instanceof BulkheadFullException
+        !two.counted().done
+        failure(two.counted()) instanceof BulkheadFullException
+        failure(one.counted()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
+    private static void supply(ApplicationContext context, Map<String, Object> values) {
+        context.environment.addPropertySource(PropertySource.of("supplied", values, Integer.MAX_VALUE))
+        context.environment.refresh()
     }
 
     void "a number that an expression reads from the bean limits its calls, and two that differ are a disagreement"() {
@@ -666,6 +772,31 @@ class BulkheadChainSpec extends Specification {
 
         @TimeLimit('${chain.missing}')
         CompletableFuture<String> limited() {
+            new CompletableFuture<String>()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.moved")
+    static class Moved {
+        @Bulkhead(name = "moved-full", maxConcurrent = "1")
+        CompletableFuture<String> full() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(name = '${moved.name:}', maxConcurrent = '${moved.number}')
+        CompletableFuture<String> moved() {
+            new CompletableFuture<String>()
+        }
+    }
+
+    @Prototype
+    @Requires(property = "spec.expressions")
+    static class Counting {
+        int number = 1
+
+        @Bulkhead(maxConcurrent = "#{this.number}")
+        CompletableFuture<String> counted() {
             new CompletableFuture<String>()
         }
     }

@@ -32,13 +32,15 @@ import java.util.concurrent.CompletionStage;
 @Internal
 final class CancellableResult extends CompletableFuture<Object> {
     private volatile boolean cancelling;
-    private @Nullable Runnable end;
+    private volatile @Nullable Runnable end;
 
     /**
-     * @param end What ends the call when its caller cancels, set before the caller is given the result
+     * @param end What ends the call when its caller cancels, set before the caller is given the result. It is kept only
+     * until the result is complete: it refers to what the method returned, whose value can come later than the result
      */
     void endWith(Runnable end) {
         this.end = end;
+        whenComplete((value, failure) -> this.end = null);
     }
 
     /**
@@ -52,8 +54,9 @@ final class CancellableResult extends CompletableFuture<Object> {
     public boolean cancel(boolean mayInterruptIfRunning) {
         if (!isDone()) {
             cancelling = true;
-            if (end != null) {
-                end.run();
+            Runnable action = end;
+            if (action != null) {
+                action.run();
             }
         }
         return super.cancel(mayInterruptIfRunning);

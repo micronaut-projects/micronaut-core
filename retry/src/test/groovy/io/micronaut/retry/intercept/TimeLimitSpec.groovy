@@ -32,6 +32,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
@@ -258,6 +259,49 @@ class TimeLimitSpec extends Specification {
         failure(calls.uncancellable().toCompletableFuture()) instanceof TimeLimitExceededException
     }
 
+    void "a result that is kept does not keep what comes too late from a stage that cannot be cancelled"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        CompletableFuture<Object> result = calls.uncancellableWork().toCompletableFuture()
+
+        expect:
+        failure(result) instanceof TimeLimitExceededException
+
+        when:
+        WeakReference<Object> value = late(calls.work)
+
+        then:
+        new PollingConditions(timeout: 10).eventually {
+            System.gc()
+            assert value.get() == null
+        }
+        result.completedExceptionally
+    }
+
+    private static WeakReference<Object> late(List<CompletableFuture<Object>> work) {
+        Object value = new Object()
+        work.remove(0).complete(value)
+        new WeakReference<Object>(value)
+    }
+
+    void "a result does not keep what ends the call once it is complete, #description"() {
+        given:
+        CancellableResult result = new CancellableResult()
+
+        when:
+        ends(result)
+
+        then:
+        result.@end == null
+
+        where:
+        description                  | ends
+        "with a value"               | { it.endWith { }; it.complete("value") }
+        "with a failure"             | { it.endWith { }; it.completeExceptionally(new IOException()) }
+        "with its caller"            | { it.endWith { }; it.cancel(false) }
+        "before it is told how"      | { it.complete("value"); it.endWith { } }
+    }
+
     void "a call that waited is withdrawn before the future its caller cancels says so, #description"() {
         given:
         Calls calls = context.getBean(Calls)
@@ -398,6 +442,15 @@ class TimeLimitSpec extends Specification {
         CompletableFuture<String> withdrawnWithoutLimit() {
             withdrawnCalls.incrementAndGet()
             CompletableFuture.completedFuture("called")
+        }
+
+        final List<CompletableFuture<Object>> work = new CopyOnWriteArrayList<>()
+
+        @TimeLimit("100ms")
+        CompletionStage<Object> uncancellableWork() {
+            CompletableFuture<Object> future = new CompletableFuture<>()
+            work.add(future)
+            future.minimalCompletionStage()
         }
 
         @TimeLimit("100ms")

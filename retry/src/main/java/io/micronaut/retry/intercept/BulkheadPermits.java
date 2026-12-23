@@ -47,6 +47,7 @@ final class BulkheadPermits {
     private final ReentrantLock lock = new ReentrantLock();
     private final ArrayDeque<CompletableFuture<Boolean>> waiting = new ArrayDeque<>();
     private int active;
+    private volatile boolean replaced;
 
     /**
      * @param name The name of the bulkhead, or what describes it where it has none
@@ -69,6 +70,20 @@ final class BulkheadPermits {
 
     String user() {
         return user;
+    }
+
+    /**
+     * @return Whether no method declares the bulkhead any more, which a call that has not entered it yet looks for anew
+     */
+    boolean isReplaced() {
+        return replaced;
+    }
+
+    /**
+     * Leaves the bulkhead to the calls that are in it.
+     */
+    void replace() {
+        replaced = true;
     }
 
     /**
