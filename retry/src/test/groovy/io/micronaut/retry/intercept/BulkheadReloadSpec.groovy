@@ -38,6 +38,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The bulkheads when a reload in development brings another generation of a class.
@@ -124,6 +125,29 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
         !send(made[0]).done
     }
 
+    void "the method of a factory that is given another name takes the place of the one that a call told of, #description"() {
+        given:
+        List<BeanExecutableMethod<Bulkhead>> made = ["a", "b"].collect { factoryOf([edited: "name = \"$it\", maxConcurrent = \"1\""], Made.canonicalName, qualified)[0] }
+
+        expect:
+        !send(made[0]).done
+        named.names == ["a"] as Set
+
+        when:
+        named.onChange(new ExecutableMethodChange<Bulkhead>([made[1]], [], [made[1]], false))
+
+        then: "the bean from before and the new one share the bulkhead"
+        !send(made[1]).done
+        failure(send(made[0])) instanceof BulkheadFullException
+        named.names == ["b"] as Set
+        named.@declared.size() == 1
+
+        where:
+        description           | qualified
+        "with a qualifier"    | true
+        "without a qualifier" | false
+    }
+
     void "a bean from before a reload goes by the one of the methods of a factory that is declared as its own is"() {
         given: "the beans of a factory whose class a reload replaced"
         List<BeanExecutableMethod<Bulkhead>> before = factoryOf(narrow: 'maxConcurrent = "1"', wide: 'maxConcurrent = "2"')
@@ -188,6 +212,7 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
     void "a method that keeps no values and has another name each time does not hold up the start or a call"() {
         given:
         BeanExecutableMethod<Bulkhead> method = generation('name = "drawn", maxConcurrent = "1"')
+        AtomicInteger reads = new AtomicInteger()
         ExecutableMethod<Object, Object> drawn = Stub(ExecutableMethod) {
             getMethodName() >> method.method().methodName
             getDeclaringType() >> method.method().declaringType
@@ -195,7 +220,7 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
             getReturnType() >> method.method().returnType
             getAnnotationNamesByStereotype(_) >> []
             getAnnotation(_) >> { Object type -> method.method().getAnnotation(Bulkhead) }
-            getCachedUnevaluatedValue(_, _) >> { new BulkheadPlan("drawn-" + UUID.randomUUID(), 1, 0) }
+            getCachedUnevaluatedValue(_, _) >> { new BulkheadPlan("drawn-" + reads.incrementAndGet(), 1, 0) }
         }
 
         when:
@@ -207,6 +232,13 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
         then:
         !call.done
         CompletableFuture.supplyAsync { named.names }.get(10, TimeUnit.SECONDS).size() == 1
+
+        when: "its plan is asked for"
+        int before = reads.get()
+        named.plan(named.declaration(drawn))
+
+        then: "it is read five times, for all loops together"
+        reads.get() - before == 5
     }
 
     void "a method that a call told of stays when another one of its name goes"() {
@@ -232,7 +264,7 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
      * What the methods of a factory make, each of which has its name and what its bulkhead declares: of a class that is
      * replaced with the factory, or of another that stays.
      */
-    private List<BeanExecutableMethod<Bulkhead>> factoryOf(Map<String, String> methods, String type = null) {
+    private List<BeanExecutableMethod<Bulkhead>> factoryOf(Map<String, String> methods, String type = null, boolean qualified = true) {
         String made = type ?: "Client"
         ApplicationContext context = buildContext("""
 package test;
@@ -253,7 +285,7 @@ class Client {
 class Clients {
 ${methods.collect { name, members -> """
     @Singleton
-    @Named("$name")
+    ${qualified ? "@Named(\"$name\")" : ""}
     @Bulkhead($members)
     $made $name() {
         return new $made();
@@ -264,7 +296,7 @@ ${methods.collect { name, members -> """
         contexts << context
         Class<?> madeType = type ? Made : context.classLoader.loadClass("test.Client")
         methods.keySet().collect { name ->
-            BeanDefinition<?> definition = context.getBeanDefinition(madeType, Qualifiers.byName(name))
+            BeanDefinition<?> definition = context.getBeanDefinition(madeType, qualified ? Qualifiers.byName(name) : null)
             new BeanExecutableMethod<>(definition, definition.executableMethods.find { it.methodName == "work" })
         }
     }

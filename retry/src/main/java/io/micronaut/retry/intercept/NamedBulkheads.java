@@ -71,6 +71,7 @@ import java.util.stream.Stream;
 @Singleton
 public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodProcessor<Bulkhead>, ExecutableMethodWatcher<Bulkhead> {
     private static final Logger LOG = LoggerFactory.getLogger(NamedBulkheads.class);
+    private static final int OTHER_NAME = 0;
     private static final int SAME_NAME = 1;
     private static final int SAME_ANNOTATION = 2;
     /**
@@ -164,9 +165,10 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     private void add(BeanDefinition<?> definition, ExecutableMethod<?, ?> method, Collection<BeanExecutableMethod<Bulkhead>> removed) {
         Declaration added = new Declaration(definition, method);
         added.edited = declared.stream().anyMatch(declaration -> declaration.definition == null && declaration.isEqual(method)
-                && declaration.likeness(method) == SAME_NAME)
+                && declaration.likeness(method) != SAME_ANNOTATION)
             || removed.stream().anyMatch(gone -> !gone.definition().equals(definition) && added.isEqual(gone.method()));
-        forget(definition, method, SAME_NAME);
+        // what a call told of the bean, whatever it declared then: another name is another declaration of the same method
+        forget(definition, method, OTHER_NAME);
         int known = (int) declared.stream().filter(declaration -> declaration.definition != null).count();
         declared.add(known, added);
     }
@@ -212,10 +214,10 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * @throws IllegalStateException where that cannot be read
      */
     BulkheadPlan plan(Declaration declaration) {
-        int reads = 0;
+        int left = MAX_READS;
         do {
-            readAgain();
-        } while (!declaration.read().equals(declaration.plan) && ++reads < MAX_READS);
+            left = readAgain(left);
+        } while (left > 0 && !declaration.read().equals(declaration.plan));
         return declaration.plan;
     }
 
@@ -224,11 +226,22 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * that are declared then. It ends where a method declares something else each time.
      */
     private void readAgain() {
+        readAgain(MAX_READS);
+    }
+
+    /**
+     * @param reads How often all may be read
+     * @return How often it may be read after this
+     */
+    private int readAgain(int reads) {
+        int left = reads;
         // while something changed: the configuration may have changed meanwhile
         boolean changed = true;
-        for (int reads = 0; changed && reads < MAX_READS; reads++) {
+        while (changed && left > 0) {
             changed = read(false);
+            left--;
         }
+        return left;
     }
 
     /**
@@ -428,12 +441,12 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
             AnnotationValue<Bulkhead> bulkhead = method.getAnnotation(Bulkhead.class);
             AnnotationValue<Bulkhead> otherBulkhead = other.getAnnotation(Bulkhead.class);
             if (bulkhead == null || otherBulkhead == null) {
-                return 0;
+                return OTHER_NAME;
             }
             if (bulkhead.equals(otherBulkhead) || bulkhead.hasEvaluatedExpressions() && otherBulkhead.hasEvaluatedExpressions()) {
                 return SAME_ANNOTATION;
             }
-            return Objects.equals(bulkhead.getValues().get("name"), otherBulkhead.getValues().get("name")) ? SAME_NAME : 0;
+            return Objects.equals(bulkhead.getValues().get("name"), otherBulkhead.getValues().get("name")) ? SAME_NAME : OTHER_NAME;
         }
 
         /**
