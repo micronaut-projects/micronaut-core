@@ -96,6 +96,20 @@
                 return (onFulfilled, onRejected) => toPromise(awaitable).then(onFulfilled, onRejected);
             }
         });
+        // What a method declares as a promise has these two as well. Java reserves both words, so no Java object has a
+        // method of the name; the object TypeScript has for one may, which is asked next.
+        for (const name of ['catch', 'finally']) {
+            Object.defineProperty(prototype, name, {
+                configurable: true,
+                get() {
+                    if (!isAwaitable(this)) {
+                        return Reflect.get(Object.getPrototypeOf(prototype), name, this);
+                    }
+                    const awaitable = this;
+                    return (callback) => toPromise(awaitable)[name](callback);
+                }
+            });
+        }
         Object.defineProperty(prototype, Symbol.asyncIterator, {
             configurable: true,
             get() {

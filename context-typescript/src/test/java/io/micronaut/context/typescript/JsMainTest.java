@@ -108,6 +108,18 @@ public class JsMainTest {
     }
 
     @Test
+    void whatAJavaCallReturnsIsCaughtAndEndedAsAPromiseIs() {
+        assertEquals(43, run("""
+            const Later = Java.type('io.micronaut.context.typescript.JsMainTest');
+            export default async function main() {
+                let ended = 0;
+                const first = await Later.later(40).finally(() => { ended++; });
+                return first + ended + await Later.refused().catch(() => 2);
+            }
+            """));
+    }
+
+    @Test
     void aContextIsStartedAndAskedAndClosed() {
         assertEquals(0, run("""
             const ApplicationContext = Java.type('io.micronaut.context.ApplicationContext');

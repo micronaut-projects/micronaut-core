@@ -19,6 +19,8 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import spock.lang.PendingFeature
 
+import java.util.concurrent.TimeUnit
+
 /**
  * The methods of a TypeScript class that advice runs around, and those it does not, whatever their visibility.
  */
@@ -358,6 +360,52 @@ export class Getting {
         expect:
         getBean(context, "app.Named").rename() == "tx(tx(m))"
         recorded() == ["tx rename", "tx setName", "tx getName"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "TypeScript catches and ends what an async method with advice returns as a promise"() {
+        given:
+        ApplicationContext context = contextOf(TX + '''
+@Singleton
+export class Orders {
+    @Tx
+    async place(title: string): Promise<string> {
+        await Promise.resolve();
+        if (title === "") {
+            throw new Error("Refused");
+        }
+        return title;
+    }
+}
+
+@Singleton
+export class Desk {
+    constructor(private readonly orders: Orders) {}
+
+    async caught(): Promise<string> {
+        return await this.orders.place("").catch(e => (e as Error).message);
+    }
+
+    async ended(): Promise<string> {
+        const steps: string[] = [];
+        const placed = await this.orders.place("Dune").finally(() => { steps.push("ended"); });
+        const refused = await this.orders.place("").finally(() => { steps.push("ended"); }).catch(() => "refused");
+        return [placed, refused, ...steps].join();
+    }
+
+    async passed(): Promise<string> {
+        return await this.orders.place("Dune").catch(() => "caught").then(title => title + "!");
+    }
+}
+''')
+        def desk = context.getBean(context.classLoader.loadClass("app.Desk"))
+
+        expect:
+        desk.caught().toCompletableFuture().get(10, TimeUnit.SECONDS) == "Refused"
+        desk.ended().toCompletableFuture().get(10, TimeUnit.SECONDS) == "Dune,refused,ended,ended"
+        desk.passed().toCompletableFuture().get(10, TimeUnit.SECONDS) == "Dune!"
 
         cleanup:
         context.close()
