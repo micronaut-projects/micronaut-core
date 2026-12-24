@@ -58,6 +58,7 @@ Key rules for worker contexts:
 * **Pool sizing (`micronaut.typescript.workers`):** Each executor creates up to `micronaut.typescript.workers` worker contexts (**4** by default), lazily on demand. At most that many `@ExecuteOn` calls run concurrently per executor; additional calls wait for a free worker. Because each worker loads your application modules, this setting trades memory for blocking concurrency.
 * **Class-level defaults:** Annotating a class with `@ExecuteOn` applies to all its methods unless overridden on an individual method.
 * **Framework entry points only:** `@ExecuteOn` takes effect when Micronaut invokes the method (routes, filters, etc.). Direct calls from TypeScript or Java running on an event loop execute on the caller's thread, just as in Java.
+* **Java threads that are not event loops:** A thread that a Java library calls your bean on, such as one that delivers messages, runs an `@ExecuteOn` method itself, in a worker context, unless Micronaut has moved the call to the named executor. The method may block there, and Java sees its result or its exception as that of any Java method.
 * **Functional routes unaffected:** Functions passed to Java remain pinned to their creating event loop and are not moved to an executor.
 
 With `@ExecuteOn`, a filter can also wait synchronously on a route response, just as in Java:
