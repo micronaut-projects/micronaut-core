@@ -140,6 +140,9 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         boolean all = List.of(stereotypes).equals(List.of("*"));
         List<ClassElement> found = new ArrayList<>();
         for (ClassElement element : java.getClassElements(aPackage, "*")) {
+            if (environment.isHelper(element.getName())) {
+                continue;
+            }
             ClassElement declared = environment.findClassElement(element.getName());
             ClassElement selected = declared != null ? declared : element;
             if (all || Arrays.stream(stereotypes).anyMatch(selected::hasStereotype)) {

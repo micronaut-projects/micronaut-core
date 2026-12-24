@@ -42,6 +42,9 @@ import java.util.function.Predicate;
 @Internal
 final class TypeScriptMappingStubs {
 
+    /** What the bean that converts to a type is named, after the name of the type. */
+    static final String MAPPING_SUFFIX = "TargetTypeMapping";
+
     private static final String IS_INSTANCE = "isInstance";
     private static final String VALUE_PARAMETER = "value";
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
@@ -81,7 +84,7 @@ final class TypeScriptMappingStubs {
         boolean exception = environment.isException(declared);
         // an exported class can be asked whether an object is one of its own; an interface or a type alias cannot
         boolean known = exception || declared.isClass() && declared.exportName() != null;
-        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping",
+        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + MAPPING_SUFFIX,
             exception ? JS_EXCEPTION_MAPPING : known ? JS_CLASS_MAPPING : TARGET_TYPE_MAPPING, dataType);
         if (known) {
             // how the run time knows an object of the class: an error when one is thrown, and data that is handed to
@@ -108,7 +111,7 @@ final class TypeScriptMappingStubs {
         ClassTypeDef type = ClassTypeDef.of(element.getName());
         Type declared = element.getNativeType();
         boolean adopts = element.javaBase() != null && !element.isAbstract();
-        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping", adopts ? JS_JAVA_BASE_MAPPING : JS_CLASS_MAPPING, type);
+        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + MAPPING_SUFFIX, adopts ? JS_JAVA_BASE_MAPPING : JS_CLASS_MAPPING, type);
         if (adopts) {
             // how TypeScript creates an object of the class with new: the Java object is created for it
             mapping.addMethod(MethodDef.builder("isClass").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("type", TypeScriptStubGenerator.VALUE)).returns(TypeDef.Primitive.BOOLEAN)

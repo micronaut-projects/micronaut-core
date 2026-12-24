@@ -126,6 +126,7 @@ public class FromJava {
 
         when:
         buildTypeScriptClassLoader("app", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
 import { Singleton } from "java:jakarta.inject";
 
 export enum Level {
@@ -142,12 +143,16 @@ export class Shelf {
 
 export class Plain {
 }
+
+@Introspected
+export class Volume {
+    title: string = "";
+}
 ''')
 
-        then:
-        all.containsAll(["app.Level", "app.Shelf", "app.Plain", "app.FromJava"])
-        singletons.containsAll(["app.FromJava", "app.Shelf"])
-        !singletons.contains("app.Plain")
+        then: "the types that somebody declared, and none that the build writes to convert to them"
+        all.toSorted() == ["app.FromJava", "app.Level", "app.Plain", "app.Shelf", "app.Volume"]
+        singletons.toSorted() == ["app.FromJava", "app.Shelf"]
         elements.find { it.name == "app.Level" }.enum
         declaredInTypeScript(elements.find { it.name == "app.Shelf" })
     }

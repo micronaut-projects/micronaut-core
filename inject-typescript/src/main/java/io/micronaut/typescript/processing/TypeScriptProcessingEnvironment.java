@@ -619,6 +619,23 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
+     * @param name The qualified name of a Java class
+     * @return Whether the build writes the class to help one of the TypeScript types, such as the bean that converts
+     *     to it: nobody declared it, so whoever asks for the types of a package is not given it
+     */
+    boolean isHelper(String name) {
+        if (helps(name, TypeScriptMappingStubs.MAPPING_SUFFIX) != null) {
+            return true;
+        }
+        Type converted = helps(name, TypeScriptEnumStubs.CONVERTER_SUFFIX);
+        return converted != null && converted.isEnum();
+    }
+
+    private @Nullable Type helps(String name, String suffix) {
+        return name.endsWith(suffix) && !types.containsKey(name) ? types.get(name.substring(0, name.length() - suffix.length())) : null;
+    }
+
+    /**
      * Turns a type a source names into an element.
      *
      * @param reference The type

@@ -40,6 +40,9 @@ import java.util.Locale;
 @Internal
 final class TypeScriptEnumStubs {
 
+    /** What the bean that finds a constant for a piece of text is named, after the name of the enum. */
+    static final String CONVERTER_SUFFIX = "TypeConverter";
+
     private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
     private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
     private static final ClassTypeDef JS_CONVERSIONS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConversions");
@@ -120,7 +123,7 @@ final class TypeScriptEnumStubs {
      * @return The bean that tells the run time how a Java method that declares the enum is handed a member
      */
     static ClassDef mappingType(Type type) {
-        return GuestConversions.targetTypeMapping(type.qualifiedName() + "TargetTypeMapping", JS_ENUM_MAPPING, ClassTypeDef.of(type.qualifiedName())).build();
+        return GuestConversions.targetTypeMapping(type.qualifiedName() + TypeScriptMappingStubs.MAPPING_SUFFIX, JS_ENUM_MAPPING, ClassTypeDef.of(type.qualifiedName())).build();
     }
 
     /**
@@ -131,7 +134,7 @@ final class TypeScriptEnumStubs {
     static ClassDef converterType(Type type) {
         ClassTypeDef thisType = ClassTypeDef.of(type.qualifiedName());
         TypeDef found = TypeDef.parameterized(OPTIONAL, thisType);
-        return ClassDef.builder(type.qualifiedName() + "TypeConverter").addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+        return ClassDef.builder(type.qualifiedName() + CONVERTER_SUFFIX).addModifiers(Modifier.PUBLIC, Modifier.FINAL)
             .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
             .addSuperinterface(TypeDef.parameterized(TYPE_CONVERTER, CHAR_SEQUENCE, thisType))
             .addMethod(MethodDef.builder("convert").addModifiers(Modifier.PUBLIC).overrides()
