@@ -252,6 +252,98 @@ export class Supplied implements WildcardSupplier {
         context.close()
     }
 
+    void "a wildcard bounded by the type variable of the interface, which stands for a TypeScript class"() {
+        given:
+        java('''
+package overrides;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+
+public interface Converter<T> {
+    String write(List<? extends T> type, T value);
+
+    T read(List<? super T> type, String text);
+
+    <R> List<R> map(Function<? super T, ? extends R> function, Map<String, ? extends List<? extends T>[]> values, int... counts);
+
+    int count(List<T>[] lists, Map<String, ? extends List<? super T>> values);
+
+    static <T> String writeWith(Converter<T> converter, T value) {
+        return converter.write(List.of(value), value);
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import type { Converter } from "java:overrides";
+import type { JavaList } from "micronaut";
+
+@Introspected
+export class Point {
+    x: number;
+
+    constructor(x: number) {
+        this.x = x;
+    }
+}
+
+@Singleton
+export class PointConverter implements Converter<Point> {
+    write(type: JavaList<Point>, value: Point): string {
+        return "x=" + value.x;
+    }
+
+    read(type: JavaList<Point>, text: string): Point {
+        return new Point(Number(text.substring(2)));
+    }
+
+    map(convert: any, values: any, counts: any): any {
+        return null;
+    }
+
+    count(lists: any, values: any): number {
+        return 0;
+    }
+}
+
+export abstract class Converting<V> implements Converter<V> {
+    abstract write(type: JavaList<V>, value: V): string;
+
+    abstract read(type: JavaList<V>, text: string): V;
+
+    abstract map(convert: any, values: any, counts: any): any;
+
+    abstract count(lists: any, values: any): number;
+}
+''')
+        def point = context.classLoader.loadClass("app.Point")
+        def types = { String type, String method ->
+            context.classLoader.loadClass("app.$type").declaredMethods.find { it.name == method && !it.bridge }.genericParameterTypes*.typeName
+        }
+
+        expect: "the methods are declared with the wildcards, so they are those of the interface"
+        types("PointConverter", "write") == ["java.util.List<? extends app.Point>", "app.Point"]
+        types("PointConverter", "read") == ["java.util.List<? super app.Point>", "java.lang.String"]
+        types("PointConverter", "map") == ["java.util.function.Function<? super app.Point, ? extends R>",
+                                           "java.util.Map<java.lang.String, ? extends java.util.List<? extends app.Point>[]>", "int[]"]
+        types("PointConverter", "count") == ["java.util.List<app.Point>[]", "java.util.Map<java.lang.String, ? extends java.util.List<? super app.Point>>"]
+        types("Converting", "write") == ["java.util.List<? extends V>", "V"]
+
+        when: "Java calls them by the interface"
+        def converter = getBean(context, "app.PointConverter")
+        def read = converter.read([], "x=3")
+
+        then:
+        point.isInstance(read)
+        context.classLoader.loadClass("overrides.Converter").writeWith(converter, read) == "x=3"
+
+        cleanup:
+        context.close()
+    }
+
     void "methods with their own type variables, wildcard results and bounds that name themselves"() {
         given:
         java(BOOK, '''

@@ -474,7 +474,7 @@ final class TypeScriptClassStubs {
                         if (type.isPrimitive() && !type.isArray()) {
                             arguments.add(TypeScriptStubConversions.primitive(given, type));
                         } else {
-                            arguments.add(ofMethod.get(i).invoke("convert", TypeDef.OBJECT, given).cast(TypeScriptStubConversions.literalType(type)));
+                            arguments.add(ofMethod.get(i).invoke("convert", TypeDef.OBJECT, given).cast(argumentType(element, method, type)));
                         }
                     }
                     ExpressionDef.InvokeInstanceMethod invocation = aThis.invoke(method.getName(), JavaSignatures.sourceSignatureType(method.getReturnType()), arguments);
@@ -486,6 +486,20 @@ final class TypeScriptClassStubs {
                 statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a method the framework implements for " + element.getName())).doThrow());
                 return StatementDef.multi(statements);
             }));
+    }
+
+    // What an argument is cast to: a type variable of the class is written by its name, as in the method that is called
+    private static TypeDef argumentType(TypeScriptClassElement element, MethodElement method, ClassElement type) {
+        if (type instanceof GenericPlaceholderElement variable) {
+            String name = variable.getVariableName();
+            boolean ofClass = element.getDeclaredGenericPlaceholders().stream().anyMatch(declared -> declared.getVariableName().equals(name))
+                && method.getDeclaredTypeVariables().stream().noneMatch(own -> own.getVariableName().equals(name));
+            if (ofClass) {
+                TypeDef named = ClassTypeDef.of(name);
+                return type.isArray() ? named.array(type.getArrayDimensions()) : named;
+            }
+        }
+        return TypeScriptStubConversions.literalType(type);
     }
 
     private static void addBlockingViewMethod(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, List<TypeScriptResultViews.ResultView> resultViews) {

@@ -179,7 +179,7 @@ final class TypeScriptJavaBaseStubs {
         MethodElement method = inherited.method();
         Set<Integer> erasedParameters = inherited.erasedParameters();
         ClassElement returned = method.getGenericReturnType();
-        TypeDef returns = erasedParameters.contains(TypeScriptMethodElement.RETURN_TYPE) ? ClassTypeDef.of(returned.getName())
+        TypeDef returns = erasedParameters.contains(TypeScriptMethodElement.RETURN_TYPE) ? withoutArguments(returned)
             : JavaSignatures.sourceSignatureType(inherited.returned());
         MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
         TypeScriptStubCalls.typeVariables(inherited).forEach(definition::addTypeVariable);
@@ -189,7 +189,7 @@ final class TypeScriptJavaBaseStubs {
             ClassElement parameterType = declared[i].getGenericType();
             // a wildcard bounded by what the class passes as a type argument, as in Function<? super K, ? extends V>,
             // has no element of its own: the parameter is the type without its arguments
-            definition.addParameter("argument" + i, erasedParameters.contains(i) ? ClassTypeDef.of(parameterType.getName()) : JavaSignatures.sourceSignatureType(inherited.parameter(i)));
+            definition.addParameter("argument" + i, erasedParameters.contains(i) ? withoutArguments(parameterType) : JavaSignatures.sourceSignatureType(inherited.parameter(i)));
         }
         for (ClassElement thrown : method.getThrownTypes()) {
             definition.addThrows(ClassTypeDef.of(thrown.getName()));
@@ -202,6 +202,11 @@ final class TypeScriptJavaBaseStubs {
             // what a method returns that is given a type without its arguments is erased too
             return (erased ? call.cast(returns) : call).returning();
         });
+    }
+
+    private static TypeDef withoutArguments(ClassElement type) {
+        TypeDef erased = ClassTypeDef.of(type.getName());
+        return type.isArray() ? erased.array(type.getArrayDimensions()) : erased;
     }
 
     private static double numberOf(String literal) {

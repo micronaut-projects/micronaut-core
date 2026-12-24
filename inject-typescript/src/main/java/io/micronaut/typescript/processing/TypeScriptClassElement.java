@@ -57,6 +57,7 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.TypeVariable;
@@ -767,6 +768,15 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             return executable == null ? type : withOwnVariables(executable.getParameters().get(index).asType(), type, 0);
         }
 
+        /**
+         * @param index The index of a parameter
+         * @return The type of the parameter as the Java method declares it, or null if its declaration is not known
+         */
+        @Nullable TypeMirror declaredParameter(int index) {
+            ExecutableElement executable = executable();
+            return executable == null ? null : executable.getParameters().get(index).asType();
+        }
+
         private @Nullable ExecutableElement executable() {
             return method.getNativeType() instanceof ElementProvider provider && provider.element() instanceof ExecutableElement executable ? executable : null;
         }
@@ -819,13 +829,22 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         }
 
         private static boolean boundsWildcard(TypeMirror type) {
+            if (type instanceof ArrayType array) {
+                // nor is there one for an array of a type that has the variable, as in List<T>[]
+                return !(array.getComponentType() instanceof TypeVariable) && namesClassVariable(array.getComponentType());
+            }
             return type instanceof DeclaredType declared && declared.getTypeArguments().stream().anyMatch(argument -> argument instanceof WildcardType wildcard
                 ? namesClassVariable(wildcard.getSuperBound()) || namesClassVariable(wildcard.getExtendsBound()) : boundsWildcard(argument));
         }
 
         private static boolean namesClassVariable(@Nullable TypeMirror type) {
-            return type instanceof TypeVariable variable ? variable.asElement().getEnclosingElement() instanceof TypeElement
-                : type instanceof DeclaredType declared && declared.getTypeArguments().stream().anyMatch(JavaMethod::namesClassVariable);
+            return switch (type) {
+                case TypeVariable variable -> variable.asElement().getEnclosingElement() instanceof TypeElement;
+                case ArrayType array -> namesClassVariable(array.getComponentType());
+                case WildcardType wildcard -> namesClassVariable(wildcard.getSuperBound()) || namesClassVariable(wildcard.getExtendsBound());
+                case DeclaredType declared -> declared.getTypeArguments().stream().anyMatch(JavaMethod::namesClassVariable);
+                case null, default -> false;
+            };
         }
 
         /**

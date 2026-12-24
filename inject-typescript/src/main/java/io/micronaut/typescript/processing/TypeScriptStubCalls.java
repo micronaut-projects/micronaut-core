@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Shared builders for stub method signatures, type variables, checked exceptions, and JavaScript method call bodies.
@@ -269,7 +270,7 @@ final class TypeScriptStubCalls {
         addThrown(definition, method);
         ParameterElement[] parameters = method.getParameters();
         for (int i = 0; i < parameters.length; i++) {
-            definition.addParameter(JavaNames.variable(parameters[i].getName()), JavaSignatures.sourceSignatureType(implemented.parameter(i)));
+            definition.addParameter(JavaNames.variable(parameters[i].getName()), TypeScriptJavaWildcards.parameter(implemented, i));
         }
         return definition;
     }
@@ -286,8 +287,13 @@ final class TypeScriptStubCalls {
     }
 
     static void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method, boolean annotated, TypeScriptAnnotationStubs annotations) {
-        for (ParameterElement parameter : method.getParameters()) {
-            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(JavaNames.variable(parameter.getName()), JavaSignatures.sourceSignatureType(parameter.getGenericType()));
+        JavaMethod implemented = method instanceof TypeScriptMethodElement written ? written.javaBinding() : null;
+        Set<Integer> wildcards = implemented == null ? Set.of() : implemented.erasedParameters();
+        ParameterElement[] parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            ParameterElement parameter = parameters[i];
+            TypeDef type = implemented != null && wildcards.contains(i) ? TypeScriptJavaWildcards.parameter(implemented, i) : JavaSignatures.sourceSignatureType(parameter.getGenericType());
+            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(JavaNames.variable(parameter.getName()), type);
             if (annotated && parameter.getNativeType() instanceof Parameter declared) {
                 declared.annotations().forEach(annotation -> written.addAnnotation(annotations.annotation(annotation)));
             }
