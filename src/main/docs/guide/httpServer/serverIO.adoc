@@ -80,4 +80,6 @@ Returning an empty `java.util.Optional` triggers a 404 (Not Found) response too,
 
 NOTE: Responding with an empty `Publisher` or `Flux` is a streaming response, which results in an empty array being returned if the content type is JSON. Annotate the method with api:core.async.annotation.SingleResult[] to disable streaming.
 
+An empty `java.util.Optional` triggers it too. So does the empty value of another type for which `Argument.isWrapperType()` is true, if the method declares that type and a `TypeConverter` converts the value to an empty `Optional`.
+
 To disable 404 on a null body or an empty publisher set `micronaut.server.not-found-on-missing-body` to `false`.
