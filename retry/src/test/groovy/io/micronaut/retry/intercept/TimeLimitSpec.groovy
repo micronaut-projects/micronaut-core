@@ -345,7 +345,7 @@ class TimeLimitSpec extends Specification {
         ends(result)
 
         then:
-        result.@end == null
+        result.@end.get() == null
 
         where:
         description                  | ends

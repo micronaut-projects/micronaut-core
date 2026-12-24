@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * What the caller of a method with advice is given, which ends the call before it says that it is cancelled. An action
@@ -32,15 +33,15 @@ import java.util.concurrent.CompletionStage;
 @Internal
 final class CancellableResult extends CompletableFuture<Object> {
     private volatile boolean cancelling;
-    private volatile @Nullable Runnable end;
+    private final AtomicReference<@Nullable Runnable> end = new AtomicReference<>();
 
     /**
      * @param end What ends the call when its caller cancels, set before the caller is given the result. It is kept only
      * until the result is complete: it refers to what the method returned, whose value can come later than the result
      */
     void endWith(Runnable end) {
-        this.end = end;
-        whenComplete((value, failure) -> this.end = null);
+        this.end.set(end);
+        whenComplete((value, failure) -> this.end.set(null));
     }
 
     /**
@@ -54,7 +55,7 @@ final class CancellableResult extends CompletableFuture<Object> {
     public boolean cancel(boolean mayInterruptIfRunning) {
         if (!isDone()) {
             cancelling = true;
-            Runnable action = end;
+            Runnable action = end.get();
             if (action != null) {
                 action.run();
             }
