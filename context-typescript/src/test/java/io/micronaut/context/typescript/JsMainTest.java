@@ -15,11 +15,15 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.typescript.fixture.MainCommand;
 import org.junit.jupiter.api.Test;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +49,30 @@ public class JsMainTest {
      */
     public static CompletableFuture<Integer> later(int value) {
         return CompletableFuture.supplyAsync(() -> value, CompletableFuture.delayedExecutor(30, TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * @param value A value
+     * @return A publisher of it, which another thread publishes a little later
+     */
+    public static Publisher<Integer> published(int value) {
+        return Mono.delay(Duration.ofMillis(30)).map(ignored -> value);
+    }
+
+    /**
+     * @param type A Java type
+     * @return How long its name is
+     */
+    public static int nameLength(Class<?> type) {
+        return type.getName().length();
+    }
+
+    /**
+     * @param value A value
+     * @return Whether it is the Java type of the command
+     */
+    public static boolean isCommand(Object value) {
+        return value == MainCommand.class;
     }
 
     /**
@@ -170,7 +198,69 @@ public class JsMainTest {
         IllegalStateException rejected = assertThrows(IllegalStateException.class, () -> run("export default async function main() { throw new Error('later'); }"));
         assertTrue(rejected.getMessage().contains("later"), rejected.getMessage());
         IllegalStateException missing = assertThrows(IllegalStateException.class, () -> run("import { Greeter } from './hello/hello'; export default () => 0;"));
-        assertTrue(missing.getMessage().contains("imports the Java API and no module of the application"), missing.getMessage());
+        assertTrue(missing.getMessage().contains("a class of the application only to name it to Java"), missing.getMessage());
+    }
+
+    @Test
+    void aClassOfTheApplicationIsHandedToJavaAsItsJavaType() {
+        JsModuleFileSystem modules = new JsModuleFileSystem()
+            .module("/io/micronaut/context/typescript/fixture/commands.js", """
+                class MainCommand { }
+                class Unknown { }
+                export { Unknown, MainCommand as Command };
+                """)
+            .module("/other/commands.js", "export { Command } from '../io/micronaut/context/typescript/fixture/commands.js';")
+            .module("/other/failing.js", "throw new Error('of a module that nothing needs');")
+            .module(JsMain.MODULE, """
+                import { Command, Unknown } from './io/micronaut/context/typescript/fixture/commands.js';
+                const Test = Java.type('io.micronaut.context.typescript.JsMainTest');
+                export default async function main(args) {
+                    switch (args[0]) {
+                        case 'exported again': {
+                            const failed = await import('./other/failing.js').then(() => 0, () => 1);
+                            return failed + Test.nameLength((await import('./other/commands.js')).Command);
+                        }
+                        case 'class': return Test.nameLength(Command);
+                        case 'object': return Test.isCommand(Command) && !Test.isCommand(Unknown) && !Test.isCommand({}) ? 1 : 0;
+                        default: return Test.nameLength(Unknown);
+                    }
+                }
+                """);
+        ClassLoader loader = JsMainTest.class.getClassLoader();
+        assertEquals(MainCommand.class.getName().length(), JsMain.run(modules, loader, new String[] {"class"}));
+        assertEquals(1, JsMain.run(modules, loader, new String[] {"object"}));
+        // from a module that exports it again, where another could not be loaded
+        assertEquals(MainCommand.class.getName().length() + 1, JsMain.run(modules, loader, new String[] {"exported again"}));
+        // the build wrote no Java type for it
+        assertThrows(IllegalStateException.class, () -> JsMain.run(modules, loader, new String[] {"unknown"}));
+    }
+
+    @Test
+    void aModuleOfTheApplicationIsLoadedWithWhatTheBuildWritesIntoIt() {
+        JsModuleFileSystem modules = new JsModuleFileSystem()
+            .module("/app/closing.js", """
+                import { AsyncLocalStorage } from 'node:async_hooks';
+                const Exception = Java.type('java.lang.Exception');
+                export const storage = new AsyncLocalStorage();
+                export class Closing extends __micronautJavaBase(Exception) { }
+                export class Limits { }
+                typeof __micronautJavaType === "function" && __micronautJavaType(Limits, "java.lang.Runnable");
+                """)
+            .module(JsMain.MODULE, """
+                import { Closing, Limits, storage } from './app/closing.js';
+                const Test = Java.type('io.micronaut.context.typescript.JsMainTest');
+                export default async function main() {
+                    let caught = 0;
+                    try {
+                        new Closing();
+                    } catch (e) {
+                        caught = String(__micronautCaught(e).message).includes('An object of Closing') ? 1 : 0;
+                    }
+                    const item = await __micronautSingle(Test.published(20));
+                    return Test.nameLength(Limits) + caught + item + storage.run(300, () => storage.getStore()) + await __micronautSingle(4000);
+                }
+                """);
+        assertEquals(Runnable.class.getName().length() + 4321, JsMain.run(modules, JsMainTest.class.getClassLoader(), new String[0]));
     }
 
     @Test

@@ -209,7 +209,7 @@ export default async function main(args: string[]): Promise<number> {
 
 `main.ts` executes before the application starts, on the JVM's main thread, inside its own standalone JavaScript context (before any event loops exist). Keep these rules in mind:
 
-* **Import Java APIs only**: `main.ts` cannot import application TypeScript modules. Look up beans from the `ApplicationContext` using a Java interface they implement.
+* **Import application classes only to name them**: `main.ts` can import a class of the application and pass it to a Java method, which receives the Java type of the class, as in `PicocliRunner.execute(MyCommand, ...args)`. Do not create objects of the class there, because they would belong to no event loop. Look up beans from the `ApplicationContext` instead.
 * **Bean calls block the main thread**: Invoking a TypeScript bean (or `await`-ing its result) dispatches the call to an event loop and waits for completion.
 * **No timers**: Event loop timers do not exist in `main.ts`. A promise that can only settle via a timer is reported as permanently unsettled.
 * **Exit codes**: Returning a number (or a `Promise<number>`) exits the JVM with that status code. Returning `void` leaves the process running while the application stays active.

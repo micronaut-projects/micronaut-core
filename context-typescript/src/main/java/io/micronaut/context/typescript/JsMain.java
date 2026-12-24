@@ -15,16 +15,28 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.DefaultBeanDefinitionsProvider;
+import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.core.type.Argument;
+import io.micronaut.inject.BeanDefinitionReference;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.SourceSection;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
 import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -47,9 +59,11 @@ import java.util.concurrent.ExecutionException;
  *
  * <p>It runs before the application does, on the thread that started the JVM, in a context of JavaScript of its
  * own: there is no event loop yet, and the event loops of the application, once it has started, are other
- * contexts. So the module imports the Java API and none of the modules of the application, and asks the context it
- * started for a bean by a Java type. A call of a bean is carried to an event loop, and the thread waits for it; an
- * {@code await} of what such a call returns waits for it in the same way. There are no timers.</p>
+ * contexts. So the module imports the Java API, and a class of the application only to name it to Java, as what runs
+ * a command is given the class of the command: Java is handed the Java type of the class. An object the module
+ * created of the class itself would belong to no event loop. The module asks the context it started for a bean by
+ * its type. A call of a bean is carried to an event loop, and the thread waits for it; an {@code await} of what such
+ * a call returns waits for it in the same way. There are no timers.</p>
  */
 @Internal
 final class JsMain {
@@ -89,7 +103,7 @@ final class JsMain {
         modules.access(JsAccess.ALL);
         Context.Builder builder = Context.newBuilder("js")
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
-            .allowHostAccess(JsEventLoop.hostAccess(List.of()))
+            .allowHostAccess(hostAccess(modules, loader))
             .allowHostClassLookup(name -> true)
             .option("js.esm-eval-returns-exports", "true")
             .option(JsEventLoop.UNHANDLED_REJECTIONS, JsEventLoop.HANDLER);
@@ -113,10 +127,21 @@ final class JsMain {
         return status;
     }
 
+    // What the module hands to Java, as an event loop hands it over, and a class of the application as its Java type
+    private static HostAccess hostAccess(JsModuleFileSystem modules, @Nullable ClassLoader loader) {
+        ApplicationClasses classes = new ApplicationClasses(modules, loader != null ? loader : JsMain.class.getClassLoader());
+        return HostAccess.newBuilder(JsEventLoop.hostAccess(List.of()))
+            .targetTypeMapping(Value.class, Class.class, value -> classes.javaType(value) != null, classes::javaType)
+            .targetTypeMapping(Value.class, Object.class, value -> classes.javaType(value) != null, classes::javaType)
+            .build();
+    }
+
     private static @Nullable Integer runIn(Context context, JsModuleFileSystem modules, String[] args) {
         @Nullable Object[] settled = new Object[2];
         try {
-            context.eval(JsScript.MAIN_COMPILED.source());
+            JsPlatformInstaller.installShared(context);
+            context.eval(JsScript.MAIN_COMPILED.source()).executeVoid(
+                (ProxyExecutable) arguments -> firstItem(arguments[0]));
             ProxyExecutable report = arguments -> {
                 System.err.println("Uncaught in main.ts: " + JsExceptions.rejection(arguments.length == 0 ? null : arguments[0]));
                 return null;
@@ -145,7 +170,7 @@ final class JsMain {
             }
         } catch (PolyglotException e) {
             throw new IllegalStateException("main.ts failed: " + e.getMessage() + ". It runs before the application does, with no event loop: it imports the "
-                + "Java API and no module of the application, and asks the context it starts for the beans it calls", e);
+                + "Java API, and a class of the application only to name it to Java, and asks the context it starts for the beans it calls", e);
         }
         if (!(settled[0] instanceof Boolean fulfilled) || !(settled[1] instanceof Value value)) {
             throw new IllegalStateException("main.ts returned a promise that nothing settled. It runs before the application does, with no event loop and no "
@@ -155,6 +180,18 @@ final class JsMain {
             throw new IllegalStateException("main.ts failed: " + JsExceptions.rejection(value).getMessage(), JsExceptions.rejection(value));
         }
         return value.isNumber() && value.fitsInInt() ? value.asInt() : null;
+    }
+
+    // What an await of a publisher of one result waits for, such as what an HTTP client returns: a stage of its first
+    // item. Any other value is what it was.
+    private static Object firstItem(Value awaited) {
+        Object host = awaited.isHostObject() ? awaited.asHostObject() : null;
+        if (host == null || host instanceof CompletionStage<?> || !Publishers.isConvertibleToPublisher(host)) {
+            return awaited;
+        }
+        FirstItem first = new FirstItem();
+        JsEventLoop.publisherOf(awaited).subscribe(first);
+        return first.item;
     }
 
     // Waits on this thread for what a call of Java returned, and settles the promise of JavaScript with it
@@ -168,5 +205,93 @@ final class JsMain {
             reject.executeVoid(e);
         }
         return null;
+    }
+
+    /**
+     * Waits for the first item of a publisher, which gives none where it completes without one.
+     */
+    private static final class FirstItem implements Subscriber<Object> {
+
+        final CompletableFuture<@Nullable Object> item = new CompletableFuture<>();
+        private @Nullable Subscription subscription;
+
+        @Override
+        public void onSubscribe(Subscription started) {
+            subscription = started;
+            started.request(1);
+        }
+
+        @Override
+        public void onNext(Object value) {
+            if (item.complete(value) && subscription != null) {
+                subscription.cancel();
+            }
+        }
+
+        @Override
+        public void onError(Throwable failure) {
+            item.completeExceptionally(failure);
+        }
+
+        @Override
+        public void onComplete() {
+            item.complete(null);
+        }
+    }
+
+    /**
+     * The classes of the application that the module names to Java. An event loop asks the mapping the build wrote for
+     * a class, which is a bean. There is no context here that has it, and what the build wrote about the bean says which
+     * Java type it is for.
+     */
+    private static final class ApplicationClasses {
+
+        private final JsModuleFileSystem modules;
+        private final ClassLoader loader;
+        // the Java types that the application has a mapping for, by their names, read once a class is named and not before
+        private @Nullable Map<String, Class<?>> mapped;
+
+        ApplicationClasses(JsModuleFileSystem modules, ClassLoader loader) {
+            this.modules = modules;
+            this.loader = loader;
+        }
+
+        // The Java type of a class that a module of the application exports: it has the name of the class, in the
+        // package that is the directory of the module that declares it, whichever module it was imported from. Null for
+        // any other value, and for a class without a mapping.
+        @Nullable Class<?> javaType(Value type) {
+            if (type.isHostObject() || !type.canInstantiate() || !type.isMetaObject()) {
+                return null;
+            }
+            SourceSection declared = type.getSourceLocation();
+            String module = declared == null ? null : declared.getSource().getPath();
+            // a class of the main module itself has no package, and so no Java type
+            if (module == null || module.equals(MODULE) || !module.startsWith("/")) {
+                return null;
+            }
+            Class<?> known = mapped().get(module.substring(1, module.lastIndexOf('/') + 1).replace('/', '.') + type.getMetaSimpleName());
+            return known != null && exports(type.getContext().eval(modules.importSource(module)).getMember("default"), type) ? known : null;
+        }
+
+        private static boolean exports(Value namespace, Value type) {
+            return namespace.getMemberKeys().stream().anyMatch(name -> type.equals(namespace.getMember(name)));
+        }
+
+        private Map<String, Class<?>> mapped() {
+            Map<String, Class<?>> known = mapped;
+            if (known == null) {
+                known = new HashMap<>();
+                for (BeanDefinitionReference<?> reference : new DefaultBeanDefinitionsProvider().provide(loader)) {
+                    if (JsClassMapping.class.isAssignableFrom(reference.getBeanType())) {
+                        List<Argument<?>> types = reference.load().getTypeArguments(TargetTypeMapping.class);
+                        if (!types.isEmpty()) {
+                            known.put(types.get(0).getType().getName(), types.get(0).getType());
+                        }
+                    }
+                }
+                mapped = known;
+            }
+            return known;
+        }
     }
 }

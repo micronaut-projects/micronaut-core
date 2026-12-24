@@ -87,6 +87,26 @@ final class JsPlatformInstaller {
     }
 
     /**
+     * Installs what a module of the application calls that needs no event loop: an event loop has it, and so has the
+     * context of {@code main.ts}, which may import such a module.
+     *
+     * @param target The context to install it into
+     */
+    static void installShared(Context target) {
+        // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
+        target.eval("js", GLOBAL_THIS + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
+            + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); "
+            // it is the class of the annotation where Java takes one, and answers what TypeScript may ask a class
+            + "annotation.getName = () => type; annotation.getSimpleName = () => type.substring(Math.max(type.lastIndexOf('.'), type.lastIndexOf('$')) + 1); } };");
+        // What the module node:async_hooks keeps a store with, see JsAsyncStorage
+        Value global = target.getBindings("js");
+        global.putMember(STORE_KEY_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.key());
+        global.putMember(STORE_RUN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.run(arguments[0], arguments[1], arguments[2]));
+        global.putMember(STORE_GET_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.get(arguments[0]));
+        global.putMember(RUN_IN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.runIn(arguments[0], arguments[1]));
+    }
+
+    /**
      * Installs what an event loop offers a context beyond the language: its timers, runtime helpers, and the web APIs
      * the engine leaves to whoever embeds it. A timer runs its callback on the loop's thread, in the context the
      * callback belongs to.
@@ -103,11 +123,7 @@ final class JsPlatformInstaller {
         Value global = target.getBindings("js");
         timers.install(global);
         Value modulePatcher = modules.isPatchable() && isPrimary ? target.eval(JsScript.MODULE_PATCHES.source()) : null;
-        // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
-        target.eval("js", GLOBAL_THIS + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
-            + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); "
-            // it is the class of the annotation where Java takes one, and answers what TypeScript may ask a class
-            + "annotation.getName = () => type; annotation.getSimpleName = () => type.substring(Math.max(type.lastIndexOf('.'), type.lastIndexOf('$')) + 1); } };");
+        installShared(target);
         // What a class extends in place of a Java class, which JavaScript cannot extend: the build writes the call
         // into the module. A constructor with a prototype of its own, which creates an ordinary object and takes no
         // part in creating the Java object: that one exists before any JavaScript object does.
@@ -167,11 +183,6 @@ final class JsPlatformInstaller {
         global.putMember(RESUME_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.resume(arguments[0]));
         target.eval("js", GLOBAL_THIS + VALUE_FUNCTION + " = (value) => value;");
         global.putMember(TURNS_FUNCTION, target.eval(JsScript.KEPT_CONTEXT.source()).execute(global.getMember(RESUME_FUNCTION)));
-        // What the module node:async_hooks keeps a store with, see JsAsyncStorage
-        global.putMember(STORE_KEY_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.key());
-        global.putMember(STORE_RUN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.run(arguments[0], arguments[1], arguments[2]));
-        global.putMember(STORE_GET_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.get(arguments[0]));
-        global.putMember(RUN_IN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.runIn(arguments[0], arguments[1]));
         // What the module micronaut calls where a schema refuses what a parameter marked @Checked was given
         global.putMember(CHECK_FAILED_FUNCTION, (ProxyExecutable) arguments -> {
             throw JsConversions.refused(arguments[0], arguments[1], arguments[2]);

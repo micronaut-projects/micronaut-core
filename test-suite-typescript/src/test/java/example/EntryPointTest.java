@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -71,11 +73,12 @@ class EntryPointTest {
         }
     }
 
-    @Test
-    void theMainOfAnApplicationRunsABeanAsACommandLineToolAndEndsWithItsStatus(@TempDir Path directory) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"greet", "greet-class"})
+    void theMainOfAnApplicationRunsABeanAsACommandLineToolAndEndsWithItsStatus(String command, @TempDir Path directory) throws Exception {
         Path log = directory.resolve("tool.log");
         Process tool = new ProcessBuilder(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
-            TypeScriptApplication.class.getName(), "greet", "Sam"))
+            TypeScriptApplication.class.getName(), command, "Sam"))
             .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue(tool.waitFor(60, TimeUnit.SECONDS), () -> read(log));
@@ -83,6 +86,23 @@ class EntryPointTest {
             // the bean answered how long the name is, which main.ts returned once it had closed its context
             assertEquals(3, tool.exitValue(), written);
             assertTrue(written.contains("Hello Sam"), written);
+            assertFalse(written.contains("main.ts starts the application"), written);
+        } finally {
+            tool.destroyForcibly();
+        }
+    }
+
+    @Test
+    void theMainOfAnApplicationNamesClassesThatHaveAJavaClassOrInterface(@TempDir Path directory) throws Exception {
+        Path log = directory.resolve("tool.log");
+        Process tool = new ProcessBuilder(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
+            TypeScriptApplication.class.getName(), "classes"))
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(tool.waitFor(60, TimeUnit.SECONDS), () -> read(log));
+            String written = read(log);
+            assertEquals(2, tool.exitValue(), written);
+            assertTrue(written.contains("Attention. "), written);
             assertFalse(written.contains("main.ts starts the application"), written);
         } finally {
             tool.destroyForcibly();
