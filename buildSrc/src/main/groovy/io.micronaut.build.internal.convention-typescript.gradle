@@ -7,14 +7,12 @@ import io.micronaut.build.internal.typescript.TypeScriptTools
 // .github/typescript/package-lock.json pins. With none of these, what needs the compiler is skipped.
 def tools = TypeScriptTools.of(project)
 
-// What compiles the TypeScript sources and reads npm packages: the compiler this repository builds, and a JSON
-// mapper, which the compiler takes from the class path of the build that runs it.
+// What compiles the TypeScript sources and reads npm packages: the compiler this repository builds.
 configurations.create(TypeScriptExtension.COMPILER_CONFIGURATION) {
     canBeConsumed = false
 }
 dependencies {
     typescriptCompiler(project(":micronaut-inject-typescript"))
-    typescriptCompiler(libs.micronaut.serde.jackson)
     // the visitors of Micronaut Serialization, which write a serializer and a deserializer for a type that is data
     typescriptCompiler(libs.micronaut.serde.processor) {
         exclude(group: "io.micronaut")

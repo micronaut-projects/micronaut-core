@@ -16,9 +16,8 @@
 package io.micronaut.typescript.typings;
 
 import io.micronaut.core.annotation.Experimental;
-import io.micronaut.core.type.Argument;
-import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.typescript.compiler.api.JsonTree;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -97,7 +96,7 @@ public final class NodeTypings {
         if (manifest == null || !Files.isRegularFile(manifest)) {
             return true;
         }
-        JsonNode description = JsonMapper.createDefault().readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
+        JsonNode description = JsonTree.read(Files.readAllBytes(manifest));
         for (String kind : DEPENDENCIES) {
             JsonNode dependencies = description == null ? null : description.get(kind);
             if (dependencies != null && dependencies.isObject() && dependencies.get(NODE_TYPES) != null) {

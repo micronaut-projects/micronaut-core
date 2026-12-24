@@ -16,9 +16,7 @@
 package io.micronaut.typescript.compiler;
 
 import io.micronaut.core.annotation.Experimental;
-import io.micronaut.core.type.Argument;
 import io.micronaut.inject.utils.JsonWriter;
-import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
@@ -34,6 +32,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.compiler.api.JsonTree;
 import io.micronaut.typescript.compiler.api.TscApiClient;
 import org.jspecify.annotations.Nullable;
 
@@ -111,7 +110,7 @@ public final class TypeScriptModelFile {
      * @throws IOException If the file is not JSON
      */
     public static Map<String, Module> read(String file) throws IOException {
-        JsonNode node = Mapper.INSTANCE.readValue(file.getBytes(StandardCharsets.UTF_8), Argument.of(JsonNode.class));
+        JsonNode node = JsonTree.read(file.getBytes(StandardCharsets.UTF_8));
         Map<String, Module> modules = new LinkedHashMap<>();
         if (node == null || !(node.getValue() instanceof Map<?, ?> map) || !(map.get("version") instanceof Number version) || version.intValue() != VERSION) {
             return modules;
@@ -406,12 +405,5 @@ public final class TypeScriptModelFile {
 
     private static boolean flag(Map<?, ?> map, String name) {
         return Boolean.TRUE.equals(map.get(name));
-    }
-
-    /**
-     * The mapper is looked up on first use, so a missing implementation fails the read that needed it.
-     */
-    private static final class Mapper {
-        static final JsonMapper INSTANCE = JsonMapper.createDefault();
     }
 }

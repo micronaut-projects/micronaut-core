@@ -17,9 +17,7 @@ package io.micronaut.typescript.compiler.api;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Experimental;
-import io.micronaut.core.type.Argument;
 import io.micronaut.inject.utils.JsonWriter;
-import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
 
@@ -246,7 +244,7 @@ public final class TscApiClient implements AutoCloseable {
     public JsonNode request(String method, @Nullable Object params) {
         byte[] payload = requestBinary(method, params);
         try {
-            JsonNode node = Mapper.INSTANCE.readValue(payload, Argument.of(JsonNode.class));
+            JsonNode node = JsonTree.read(payload);
             return node != null ? node : JsonNode.nullNode();
         } catch (IOException e) {
             throw new TscApiException(method, "The response is not JSON: " + e.getMessage(), e);
@@ -521,13 +519,6 @@ public final class TscApiClient implements AutoCloseable {
             executor.setRemoveOnCancelPolicy(true);
             return executor;
         }
-    }
-
-    /**
-     * The mapper is looked up on first use, so a missing implementation fails the request that needed it.
-     */
-    private static final class Mapper {
-        static final JsonMapper INSTANCE = JsonMapper.createDefault();
     }
 
     /**

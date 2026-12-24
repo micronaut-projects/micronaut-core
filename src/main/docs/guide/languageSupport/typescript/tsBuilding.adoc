@@ -11,7 +11,6 @@ Because the compiler's internal protocol changes between releases, the compile t
 The compile tool entry point is `io.micronaut.typescript.tool.TypeScriptCompile`. Run it with the following on its classpath:
 
 * `micronaut-inject-typescript` — Micronaut's TypeScript compiler driver, annotation processors, and visitors.
-* `micronaut-serde-jackson` — The JSON mapper used to decode compiler responses.
 * Any additional Micronaut annotation processors your application requires (such as `micronaut-serde-processor` for `@Serdeable` data classes or processors from other Micronaut modules).
 
 Each CLI option takes a value immediately following it. Multi-entry path arguments use the platform classpath separator (`:` on Unix, `;` on Windows).

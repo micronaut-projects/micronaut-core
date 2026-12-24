@@ -16,9 +16,8 @@
 package io.micronaut.typescript.tool;
 
 import io.micronaut.core.annotation.Experimental;
-import io.micronaut.core.type.Argument;
-import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.typescript.compiler.api.JsonTree;
 import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
@@ -1159,7 +1158,7 @@ public final class NpmPackages {
         if (!Files.isRegularFile(manifest)) {
             return null;
         }
-        return Mapper.INSTANCE.readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
+        return JsonTree.read(Files.readAllBytes(manifest));
     }
 
     private static List<String> dependencies(JsonNode description) {
@@ -1402,12 +1401,5 @@ public final class NpmPackages {
 
     private static @Nullable String text(@Nullable JsonNode node) {
         return node != null && node.isString() ? node.getStringValue() : null;
-    }
-
-    /**
-     * The mapper of the descriptions of the packages, looked up once.
-     */
-    private static final class Mapper {
-        static final JsonMapper INSTANCE = JsonMapper.createDefault();
     }
 }
