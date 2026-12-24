@@ -27,7 +27,8 @@ dependencies {
     // where the application has Reactor, the propagated context goes through that of Reactor
     compileOnly(libs.managed.reactor)
     api(libs.managed.graal.polyglot)
-    // GraalJS: the language, and the Truffle runtime it runs on
+    // GraalJS: the language, and the Truffle runtime it runs on. org.graalvm.polyglot:js only leads to this one, and both
+    // are files of the same name, which the distribution of an application cannot have twice
     runtimeOnly(libs.managed.graal.js) {
         artifact {
             type = "pom"

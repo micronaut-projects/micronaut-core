@@ -133,7 +133,7 @@ managed-polyglot-tools = { module = 'org.graalvm.polyglot:tools', version.ref = 
 # GraalJS and the polyglot API it runs with, for TypeScript, and the tools an application adds to debug it and to count
 # the lines it ran: the version of GraalVM
 managed-graal-polyglot = { module = "org.graalvm.polyglot:polyglot", version.ref = "managed-graal" }
-managed-graal-js = { module = "org.graalvm.polyglot:js", version.ref = "managed-graal" }
+managed-graal-js = { module = "org.graalvm.js:js", version.ref = "managed-graal" }
 managed-graal-inspect = { module = "org.graalvm.polyglot:inspect", version.ref = "managed-graal" }
 managed-graal-coverage-tool = { module = "org.graalvm.tools:coverage-tool", version.ref = "managed-graal" }
 boms-netty = { module = "io.netty:netty-bom", version.ref = "managed-netty" }
