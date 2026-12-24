@@ -80,7 +80,7 @@ swagger = "2.2.56"
 zacsweers-kotlin-compile-testing = "0.14.0"
 errorprone-gradle-plugin = "5.2.0"
 errorprone-no-reflection = "1.0.3"
-nullaway = "0.14.3"
+nullaway = "0.14.4"
 error_prone_core = "2.52.0"
 jackson2 = "2.23.1"
 
