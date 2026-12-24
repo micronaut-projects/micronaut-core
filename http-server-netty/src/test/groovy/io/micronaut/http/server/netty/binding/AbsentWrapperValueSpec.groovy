@@ -42,6 +42,7 @@ import io.micronaut.http.bind.binders.PathVariableAnnotationBinder
 import io.micronaut.http.bind.binders.QueryValueArgumentBinder
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.cookie.Cookie
+import io.micronaut.http.form.FormData
 import io.micronaut.http.server.netty.AbstractMicronautSpec
 import io.micronaut.http.uri.UriMatchTemplate
 import jakarta.inject.Singleton
@@ -98,15 +99,16 @@ class AbsentWrapperValueSpec extends AbstractMicronautSpec {
         e.status == HttpStatus.BAD_REQUEST
 
         where:
-        source          | absent                    | present
-        'query value'   | query('/box')             | query('/box?max=20')
-        'unnamed value' | query('/box-unannotated') | query('/box-unannotated?max=20')
-        'header'        | query('/box-header')      | query('/box-header').header('X-Max', '20')
-        'cookie'        | query('/box-cookie')      | query('/box-cookie').cookie(Cookie.of('max', '20'))
-        'text body'     | text('')                  | text('20')
-        'JSON property' | json([other: 1])          | json([max: 20])
-        'form field'    | form([other: '1'])        | form([max: '20'])
-        'part'          | part([other: '1'])        | part([max: '20'])
+        source             | absent                    | present
+        'query value'      | query('/box')             | query('/box?max=20')
+        'unnamed value'    | query('/box-unannotated') | query('/box-unannotated?max=20')
+        'header'           | query('/box-header')      | query('/box-header').header('X-Max', '20')
+        'cookie'           | query('/box-cookie')      | query('/box-cookie').cookie(Cookie.of('max', '20'))
+        'text body'        | text('')                  | text('20')
+        'JSON property'    | json([other: 1])          | json([max: 20])
+        'form field'       | form([other: '1'])        | form([max: '20'])
+        'part'             | part([other: '1'])        | part([max: '20'])
+        'part of FormData' | formData([other: '1'])    | formData([max: '20'])
     }
 
     @Unroll
@@ -365,6 +367,10 @@ class AbsentWrapperValueSpec extends AbstractMicronautSpec {
         HttpRequest.POST('/absent-wrapper/box-part', body).contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE)
     }
 
+    private static formData(Map<String, ?> body) {
+        HttpRequest.POST('/absent-wrapper/box-form-data', body).contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE)
+    }
+
     static class CustomQueryBinder extends QueryValueArgumentBinder<Object> {
 
         CustomQueryBinder() {
@@ -508,6 +514,12 @@ class AbsentWrapperValueSpec extends AbstractMicronautSpec {
         @Post('/box-part')
         @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
         String boxPart(@Part('max') Box<Integer> max) {
+            max.toString()
+        }
+
+        @Post('/box-form-data')
+        @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+        String boxFormData(FormData form, @Part('max') Box<Integer> max) {
             max.toString()
         }
 
