@@ -198,6 +198,118 @@ export abstract class MyBean extends Parent implements Described {
         context.close()
     }
 
+    void "the nested types in the signatures of a Java class that is extended are named as Java names them"() {
+        given:
+        java('''
+package repositories;
+
+import java.util.Map;
+
+public interface Remote {
+    interface ToIntFunction<T> extends java.util.function.ToIntFunction<T> {
+    }
+
+    interface Function<T, R> extends java.util.function.Function<T, R> {
+    }
+}
+''', '''
+package repositories;
+
+import java.util.List;
+
+public abstract class AbstractBase<ID, T> {
+    public int sum(Remote.ToIntFunction<? super T> extractor) {
+        return all().stream().mapToInt(extractor).sum();
+    }
+
+    public <R> List<R> map(Remote.Function<? super T, ? extends R> mapper, Listener<? super T> listener) {
+        all().forEach(listener::heard);
+        return all().stream().<R>map(mapper).toList();
+    }
+
+    public void addListener(Listener<? super T> listener) {
+        all().forEach(listener::heard);
+    }
+
+    protected abstract List<? extends T> all();
+
+    public interface Listener<E> {
+        void heard(E entity);
+    }
+}
+''', '''
+package repositories;
+
+public abstract class AbstractNamed<T, ID> extends AbstractBase<ID, T> {
+    public abstract int count();
+}
+''')
+        ApplicationContext context = contextOf(STUB + '''
+import { List } from "java:java.util";
+import { AbstractBase, AbstractNamed, Remote } from "java:repositories";
+import type { JavaList } from "micronaut";
+
+export class Book {
+    constructor(private readonly name: string) {
+    }
+
+    title(): string {
+        return this.name;
+    }
+}
+
+@Stub
+@Singleton
+export abstract class BookRepository extends AbstractNamed<Book, string> {
+    protected override all(): JavaList<Book> {
+        return List.of(new Book("one"), new Book("three"));
+    }
+}
+
+@Singleton
+export class Loud extends AbstractNamed<Book, string> {
+    protected override all(): JavaList<Book> {
+        return List.of(new Book("two"));
+    }
+
+    override count(): int {
+        return 1;
+    }
+
+    override sum(extractor: Remote.ToIntFunction<Book>): int {
+        return super.sum(extractor) * 2;
+    }
+
+    override addListener(listener: AbstractBase.Listener<Book>): void {
+        super.addListener(listener);
+    }
+}
+''')
+        context.registerSingleton(new io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor())
+        def loader = context.classLoader
+        def heard = []
+        def length = { it.title().length() }.asType(loader.loadClass('repositories.Remote$ToIntFunction'))
+        def title = { it.title() }.asType(loader.loadClass('repositories.Remote$Function'))
+        def listener = { heard << it.title() }.asType(loader.loadClass('repositories.AbstractBase$Listener'))
+        def books = getBean(context, "app.BookRepository")
+        def loud = getBean(context, "app.Loud")
+
+        expect:
+        books.count() == 10
+        books.sum(length) == 8
+        books.map(title, listener) == ["one", "three"]
+        loud.sum(length) == 6
+
+        when:
+        loud.addListener(listener)
+
+        then:
+        heard == ["one", "three", "two"]
+
+        cleanup:
+        context.close()
+    }
+
     void "fields and methods of an introduction are injected, and an executable method is called without reflection"() {
         given:
         String source = STUB + '''

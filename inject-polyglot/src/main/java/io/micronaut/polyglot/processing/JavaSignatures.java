@@ -603,7 +603,7 @@ public final class JavaSignatures {
         }
         String javaTypeName = javaTypeName(t);
         if (!t.getTypeArguments().isEmpty() || !javaTypeName.equals(t.getName()) || !JavaTypeNames.isPlain(javaTypeName)) {
-            return JavaTypeNames.of(javaTypeName);
+            return JavaTypeNames.ofSource(javaTypeName);
         }
         return TypeDef.of(t);
     }
@@ -801,7 +801,7 @@ public final class JavaSignatures {
         if (t instanceof GenericPlaceholderElement placeholder) {
             return javaClassType(resolvedOrFirstBound(placeholder));
         }
-        return JavaTypeNames.of(javaTypeName(t));
+        return JavaTypeNames.ofSource(javaTypeName(t));
     }
 
     // Whether Sourcegen can be given the element itself, which it takes the names of the types from

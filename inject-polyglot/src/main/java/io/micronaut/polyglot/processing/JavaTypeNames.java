@@ -60,8 +60,24 @@ public final class JavaTypeNames {
      * @return The type that Sourcegen is given for it, in a source that {@link #generator()} writes
      */
     public static ClassTypeDef of(String name) {
-        return isPlain(name) ? ClassTypeDef.of(name)
-            : ClassTypeDef.of(PACKAGE + '.' + STAND_IN + HexFormat.of().formatHex(name.replace('$', '.').getBytes(StandardCharsets.UTF_8)));
+        return ofSource(canonical(name));
+    }
+
+    /**
+     * @param name The name that Java source refers to a class by, see {@link JavaSignatures#javaTypeName}: a dollar
+     *     sign is part of the name, as it is of a type that is generated for a nested class of a guest language
+     * @return The type that Sourcegen is given for it, in a source that {@link #generator()} writes
+     */
+    public static ClassTypeDef ofSource(String name) {
+        return ClassTypeDef.of(isPlain(name) ? name
+            : PACKAGE + '.' + STAND_IN + HexFormat.of().formatHex(name.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    // The name as Java source has it, where a dot separates a nested class. A dollar sign at an end of a name or beside
+    // another separates nothing: such a name is left as it is.
+    private static String canonical(String name) {
+        String canonical = name.replace('$', '.');
+        return canonical.endsWith(".") || canonical.contains("..") ? name : canonical;
     }
 
     /**
@@ -69,7 +85,7 @@ public final class JavaTypeNames {
      * @return Whether Sourcegen can tell the package from the class
      */
     static boolean isPlain(String name) {
-        String canonical = name.replace('$', '.');
+        String canonical = canonical(name);
         int start = 0;
         while (start < canonical.length() && Character.isLowerCase(canonical.codePointAt(start))) {
             int dot = canonical.indexOf('.', start);
@@ -79,11 +95,7 @@ public final class JavaTypeNames {
             start = dot + 1;
         }
         for (String simpleName : canonical.substring(start).split("\\.", -1)) {
-            if (simpleName.isEmpty()) {
-                // a dollar sign that is part of a name and separates nothing: which it is cannot be told either
-                return true;
-            }
-            if (!Character.isUpperCase(simpleName.codePointAt(0))) {
+            if (simpleName.isEmpty() || !Character.isUpperCase(simpleName.codePointAt(0))) {
                 return false;
             }
         }

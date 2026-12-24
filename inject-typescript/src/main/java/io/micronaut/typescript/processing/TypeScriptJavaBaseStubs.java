@@ -233,8 +233,9 @@ final class TypeScriptJavaBaseStubs {
             if (method.getReturnType().isVoid()) {
                 return call;
             }
-            // what a method returns that is given a type without its arguments is erased too
-            return (erased ? call.cast(returns) : call).returning();
+            // what a method returns that is given a type without its arguments is erased too. The type variables of the
+            // method are named: a cast is written without the method in scope, as the bounds of its variables are
+            return (erased ? call.cast(JavaSignatures.typeVariableReferencesAsClassNames(returns)) : call).returning();
         });
     }
 

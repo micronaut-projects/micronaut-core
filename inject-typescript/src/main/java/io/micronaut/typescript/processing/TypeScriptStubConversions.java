@@ -234,6 +234,6 @@ final class TypeScriptStubConversions {
         if (type instanceof GenericPlaceholderElement placeholder) {
             return literalType(JavaSignatures.resolvedOrFirstBound(placeholder));
         }
-        return JavaTypeNames.of(JavaSignatures.javaTypeName(type));
+        return JavaTypeNames.ofSource(JavaSignatures.javaTypeName(type));
     }
 }
