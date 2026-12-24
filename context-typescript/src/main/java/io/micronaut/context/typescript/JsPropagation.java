@@ -75,8 +75,11 @@ final class JsPropagation {
         }
         // bound by one call and unbound by a later one, as a coroutine that is resumed is given its context
         PropagatedContext.Scope bound = ThreadBoundPropagation.bind(context == null ? PropagatedContext.empty() : context);
+        JsEventLoop loop = JsEventLoop.current();
+        // the loop lets go of it for a function that the engine failed in, which does not come to do so
+        Runnable letGo = loop == null ? bound::close : loop.waitingCalls().bound(context, bound);
         return ignored -> {
-            bound.close();
+            letGo.run();
             return null;
         };
     }

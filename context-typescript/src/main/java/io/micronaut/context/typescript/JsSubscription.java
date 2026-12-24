@@ -54,6 +54,16 @@ final class JsSubscription<T> implements Subscription {
     // whether the loop was told of a step it computes, which it is told the end of once
     private boolean counted;
     private boolean done;
+    // the step that is waited for, which fails where the engine did
+    private final JsWaitingCalls.Call step = new JsWaitingCalls.Call(context) {
+        @Override
+        void failed(Throwable failure) {
+            onLoop(() -> {
+                uncount();
+                fail(failure);
+            });
+        }
+    };
 
     JsSubscription(JsEventLoop loop, Value result, @Nullable Value iterator, PolyglotValueConverter<T> converter, Subscriber<? super T> subscriber) {
         this.loop = loop;
@@ -152,17 +162,19 @@ final class JsSubscription<T> implements Subscription {
         try {
             iterator.invokeMember("next").invokeMember("then",
                 (ProxyExecutable) arguments -> {
-                    Value step = arguments[0];
+                    Value given = arguments[0];
+                    loop.waitingCalls().remove(step);
                     // not inside this promise job: the subscriber may ask for the next item at once
                     onLoop(() -> {
                         // before the item is handed over: the next step, which that may begin, is counted anew
                         uncount();
-                        next(step);
+                        next(given);
                     });
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
                     Throwable failure = JsEventLoop.rejection(arguments.length > 0 ? arguments[0] : null);
+                    loop.waitingCalls().remove(step);
                     onLoop(() -> {
                         uncount();
                         fail(failure);
@@ -172,6 +184,7 @@ final class JsSubscription<T> implements Subscription {
             // the loop computes an item until the step settles, in a task of its own
             counted = true;
             loop.began();
+            loop.waitingCalls().add(step);
         } catch (Exception e) {
             fail(e);
         }
@@ -244,6 +257,7 @@ final class JsSubscription<T> implements Subscription {
     private void uncount() {
         if (counted) {
             counted = false;
+            loop.waitingCalls().remove(step);
             loop.finished();
         }
     }

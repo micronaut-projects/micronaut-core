@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.util.ArrayUtils;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -43,6 +44,8 @@ final class JsTimers {
     private final ScheduledExecutorService executor;
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
     private int lastTimer;
+    // the immediates that have not run
+    private int immediates;
 
     /**
      * @param loop The loop
@@ -74,13 +77,21 @@ final class JsTimers {
         timers.clear();
     }
 
+    /**
+     * @return Whether a callback is yet to run
+     */
+    boolean pending() {
+        return immediates > 0 || !timers.isEmpty();
+    }
+
     private Object start(Value[] arguments, boolean repeat) {
         Value callback = callback(arguments, repeat ? "setInterval" : "setTimeout");
         long delay = delay(arguments.length > 1 ? arguments[1] : null);
         Object[] callbackArguments = arguments.length > 2 ? Arrays.copyOfRange(arguments, 2, arguments.length) : ArrayUtils.EMPTY_OBJECT_ARRAY;
         int id = nextId();
         // the callback runs with the propagated context of the call that started the timer
-        Runnable run = JsPropagation.carry(JsPropagation.current(), () -> {
+        PropagatedContext context = JsPropagation.current();
+        Runnable run = JsPropagation.carry(context, () -> {
             if (!repeat) {
                 timers.remove(id);
             }
@@ -92,7 +103,7 @@ final class JsTimers {
             loop.runAfterTask();
             // the handler that is told of it may clear this timer, as any before its callback starts
             if (timers.containsKey(id)) {
-                loop.guarded(run);
+                loop.guarded(run, context);
             }
         };
         timers.put(id, repeat
@@ -124,10 +135,12 @@ final class JsTimers {
         Value callback = callback(arguments, "setImmediate");
         Object[] callbackArguments = arguments.length > 1 ? Arrays.copyOfRange(arguments, 1, arguments.length) : ArrayUtils.EMPTY_OBJECT_ARRAY;
         loop.execute(() -> {
+            immediates--;
             // queued while the task ran, and so before what the task left behind as it ended
             loop.runAfterTask();
             callback.executeVoid(callbackArguments);
         });
+        immediates++;
         return null;
     }
 

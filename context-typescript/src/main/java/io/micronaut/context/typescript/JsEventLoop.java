@@ -165,6 +165,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final JsLoopInterop interop;
     private final AtomicReference<@Nullable JsEventLoopGroup> group = new AtomicReference<>();
     private final JsTimers timers;
+    private final JsWaitingCalls waitingCalls = new JsWaitingCalls(this);
     // what is told of a failure nothing awaits, until the application says what is
     private volatile Consumer<Throwable> uncaughtErrorHandler = // NOSONAR a function, replaced whole: the volatile write publishes it
         error -> LOG.error("A timer, an immediate callback or another task of JavaScript failed, and nothing awaited it", error);
@@ -547,7 +548,16 @@ public final class JsEventLoop implements AutoCloseable {
      */
     void resume(@Nullable PropagatedContext context, Runnable task) {
         Runnable carried = JsPropagation.carry(context, task);
-        dispatch(() -> guarded(carried));
+        dispatch(() -> guarded(carried, context));
+    }
+
+    // As queue(Runnable), for what a loop that has closed has no use for
+    void queueUnlessClosed(Runnable task) {
+        try {
+            queue(task);
+        } catch (RejectedExecutionException e) {
+            // nothing runs any more
+        }
     }
 
     // Queues a task behind what the loop is doing, a wait included: the watch of blocked loops asks with it whether
@@ -632,7 +642,8 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The value, completed on the loop's thread
      */
     public <T extends @Nullable Object> CompletableFuture<T> submit(Supplier<T> task) {
-        Submitted<T> submitted = new Submitted<>(PropagatedContext.wrapCurrent(task), new CompletableFuture<>());
+        PropagatedContext context = JsPropagation.current();
+        Submitted<T> submitted = new Submitted<>(this, context, context == null ? task : context.wrap(task), new CompletableFuture<>());
         dispatch(submitted);
         return submitted.result();
     }
@@ -964,21 +975,28 @@ public final class JsEventLoop implements AutoCloseable {
             began();
         } else if (result.canInvokeMember("then")) {
             // a thenable that is no promise may call back more than once: what began is finished by the first call
-            boolean[] settled = new boolean[1];
+            Awaited<T> settled = new Awaited<>(this, future, carried);
             result.invokeMember("then",
                 (ProxyExecutable) arguments -> {
                     Value value = arguments.length > 0 ? arguments[0] : context.asValue(null);
+                    settled.calledBack = true;
+                    waitingCalls.remove(settled);
                     // not inside this promise job: what waits for the future may call JavaScript again
                     resumeOrFail(future, carried, () -> finishing(settled, () -> complete(future, value, converter)));
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
                     Throwable failure = rejection(arguments.length > 0 ? arguments[0] : null);
+                    settled.calledBack = true;
+                    waitingCalls.remove(settled);
                     resumeOrFail(future, carried, () -> finishing(settled, () -> future.completeExceptionally(failure)));
                     return null;
                 });
             // the promise settles in a task of its own, after this one
             began();
+            if (!settled.calledBack) {
+                waitingCalls.add(settled);
+            }
         } else {
             complete(future, result, converter);
         }
@@ -1051,12 +1069,12 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     // As finishing(Runnable), for what may be ended more than once: only the first time counts
-    private void finishing(boolean[] ended, Runnable end) {
-        if (ended[0]) {
+    private void finishing(Awaited<?> awaited, Runnable end) {
+        if (awaited.ended) {
             end.run();
             return;
         }
-        ended[0] = true;
+        awaited.ended = true;
         finishing(end);
     }
 
@@ -1184,12 +1202,30 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     void guarded(Runnable task) {
+        guarded(task, null);
+    }
+
+    // With the propagated context the task runs with, or null where it has none
+    void guarded(Runnable task, @Nullable PropagatedContext context) {
+        int bound = waitingCalls.bound();
         try {
             task.run();
         } catch (Exception e) {
+            waitingCalls.failed(e, context, bound);
             // A scheduled task that throws is never run again, and nothing else would report the failure
             uncaughtErrorHandler.accept(e);
+        } finally {
+            waitingCalls.taskEnded();
         }
+    }
+
+    JsWaitingCalls waitingCalls() {
+        return waitingCalls;
+    }
+
+    // Whether the loop has begun nothing but so many calls that wait for a promise, and no callback of a timer is to run
+    boolean awaitsNothingBut(int calls) {
+        return unfinished.getPlain() <= calls && !timers.pending();
     }
 
     // Micronaut is about to create the object of a bean whose class extends a Java class: its Java object exists
@@ -1376,23 +1412,55 @@ public final class JsEventLoop implements AutoCloseable {
      * A computation that was handed to a loop, with what waits for its value. A loop that closes before it came to
      * the computation refuses it, so that nobody waits for a value that never comes.
      *
+     * @param loop The loop
+     * @param context The propagated context it runs with, or {@code null} for none
      * @param task The computation
      * @param result Its value
      * @param <T> The type of the value
      */
-    record Submitted<T>(Supplier<T> task, CompletableFuture<T> result) implements Runnable {
+    record Submitted<T>(JsEventLoop loop, @Nullable PropagatedContext context, Supplier<T> task, CompletableFuture<T> result) implements Runnable {
 
         @Override
         public void run() {
+            int bound = loop.waitingCalls.bound();
             try {
                 result.complete(task.get());
             } catch (Throwable e) {
+                loop.waitingCalls.failed(e, context, bound);
                 result.completeExceptionally(e);
+            } finally {
+                loop.waitingCalls.taskEnded();
             }
         }
 
         void refuse(String reason) {
             result.completeExceptionally(new RejectedExecutionException(reason));
+        }
+    }
+
+    /**
+     * What a call of Java that waits for a promise is given.
+     *
+     * @param <T> The type of the value
+     */
+    private static final class Awaited<T> extends JsWaitingCalls.Call {
+        private final JsEventLoop loop;
+        private final CompletableFuture<@Nullable T> future;
+        private final @Nullable PropagatedContext context;
+        // whether the promise called back, and whether the loop was told that the call has ended
+        private boolean calledBack;
+        private boolean ended;
+
+        Awaited(JsEventLoop loop, CompletableFuture<@Nullable T> future, @Nullable PropagatedContext context) {
+            super(context);
+            this.loop = loop;
+            this.future = future;
+            this.context = context;
+        }
+
+        @Override
+        void failed(Throwable failure) {
+            loop.resumeOrFail(future, context, () -> loop.finishing(this, () -> future.completeExceptionally(failure)));
         }
     }
 }
