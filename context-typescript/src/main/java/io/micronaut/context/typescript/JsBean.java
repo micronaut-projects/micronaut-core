@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.aop.Intercepted;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
@@ -662,6 +663,7 @@ public final class JsBean {
         if (ofLoop != null && standsFor instanceof BeanCreatedEventListener<?> && boundGroup.get() == null) {
             bindListener(ofLoop);
         }
+        bindRegistered();
         JsEventLoopGroup bound = boundGroup.get();
         if (standsFor != null && (elsewhere(loop) || bound != null && loop.group() != bound)) {
             // also a bean of another application context, as a test that starts one is given: its loops are others
@@ -1261,8 +1263,38 @@ public final class JsBean {
         }
     }
 
+    // Gives a bean its loops as it is first called, where its context tells no listener of the beans it creates
+    private boolean bindRegistered() {
+        Object standsFor = holder;
+        if (standsFor == null || initializing || classOnly || objectOnly || boundGroup.get() != null) {
+            return false;
+        }
+        JsRuntime.Registered registered = JsRuntime.registered(standsFor);
+        if (registered == null) {
+            return false;
+        }
+        boolean bound = false;
+        synchronized (this) {
+            if (boundGroup.get() == null) {
+                if (standsFor instanceof Intercepted) {
+                    advised(standsFor, registered.definition().getExecutableMethods());
+                }
+                bind(registered.group());
+                bound = true;
+            }
+        }
+        if (bound) {
+            // waits for the loops, any of which may be binding the bean too: not while it holds the lock
+            created(true);
+        }
+        return true;
+    }
+
     JsEventLoopGroup group() {
         JsEventLoopGroup group = boundGroup.get();
+        if (group == null && bindRegistered()) {
+            group = boundGroup.get();
+        }
         if (group == null) {
             // An object Java created outside an application context, as an introspection creates the builder of a
             // class. A bean has its loops before anyone calls it. Created on an event loop, the object is one of

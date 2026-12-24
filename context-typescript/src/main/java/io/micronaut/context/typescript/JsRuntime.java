@@ -28,6 +28,7 @@ import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import io.micronaut.scheduling.TaskExecutors;
@@ -264,6 +265,25 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     }
 
     /**
+     * Finds the application that has a bean which nobody gave its event loops: a context that is built without bean
+     * events, as one that only reads configuration may be, tells no listener of the beans it creates.
+     *
+     * @param holder The Java object of the bean
+     * @return The application and the definition of the bean, or null where no running application has it as a bean
+     */
+    static @Nullable Registered registered(Object holder) {
+        for (JsRuntime runtime : RUNNING) {
+            Registered registered = runtime.context.findBeanRegistration(holder)
+                .map(registration -> new Registered(runtime.group, registration.getBeanDefinition()))
+                .orElse(null);
+            if (registered != null) {
+                return registered;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Tells the applications of this JVM that Micronaut has injected an object of a class the configuration is bound
      * to, for the Java type the build generates: the first time, when no event loop has a copy of it yet, and each
      * time the configuration changes. The copies the event loops have are then brought up to date.
@@ -397,5 +417,14 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             }
             return data;
         }
+    }
+
+    /**
+     * A bean of a running application.
+     *
+     * @param group The event loops of the application
+     * @param definition The definition of the bean
+     */
+    record Registered(JsEventLoopGroup group, BeanDefinition<Object> definition) {
     }
 }
