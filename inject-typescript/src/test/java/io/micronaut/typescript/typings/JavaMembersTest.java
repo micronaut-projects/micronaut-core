@@ -72,6 +72,28 @@ class JavaMembersTest {
     }
 
     @Test
+    void whatMayBeNullInsideATypeIsReadAsTheTypeSays() {
+        String declared = declarationOf("NullsInside");
+
+        assertTrue(declared.contains("field: (string | null)[] | null;"), declared);
+        assertTrue(declared.contains("later(id: string): JavaFuture<string | null>;"), declared);
+        assertTrue(declared.contains("laterOf(): JavaFuture<T | null>;"), declared);
+        assertTrue(declared.contains("list(): JavaList<string> | null;"), declared);
+        assertTrue(declared.contains("deep(): JavaMap<string, JavaList<string | null>>;"), declared);
+        assertTrue(declared.contains("bound(): JavaList<string | null>;"), declared);
+        assertTrue(declared.contains("array(): string[] | null;"), declared);
+        assertTrue(declared.contains("elements(): (string | null)[];"), declared);
+        assertTrue(declared.contains("inner(): NullsInside.Inner<string | null>;"), declared);
+        assertTrue(declared.contains("innerOfOne(): NullsInside.Inner<int>;"), declared);
+        assertTrue(declared.contains("inners(): JavaList<NullsInside.Inner<string> | null>;"), declared);
+        assertTrue(declared.contains("ReadonlyMap<string | null, int> | { readonly [key: string]: int }"), declared);
+        assertTrue(declared.contains("ReadonlySet<string | null>"), declared);
+        assertTrue(declared.contains("JavaList<JavaList<string | null>>"), declared);
+        assertTrue(declared.contains("(arg0: string) => string | null"), declared);
+        assertTrue(declared.contains("all(...values: (string | null)[]): void;"), declared);
+    }
+
+    @Test
     void anOverrideThatNamesItsParameterOtherwiseIsTheOverloadItOverrides() {
         String declared = declarationOf("Renamed");
 

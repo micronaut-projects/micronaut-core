@@ -95,7 +95,7 @@ final class JavaModuleWriter {
         Signature signature = field.findAttribute(Attributes.signature())
             .map(attribute -> attribute.asTypeSignature())
             .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
-        return types.type(signature, scope) + (JavaNullability.isNullable(field) ? JavaApiModel.OR_NULL : "");
+        return types.type(signature, scope, JavaNullability.inside(field)) + (JavaNullability.isNullable(field) ? JavaApiModel.OR_NULL : "");
     }
 
     private String finish() {
@@ -552,7 +552,7 @@ final class JavaModuleWriter {
             boolean isStatic = method.flags().has(AccessFlag.STATIC);
             MethodSignature signature = JavaApiModel.signature(method);
             JavaApiModel.Scope methodScope = (isStatic ? JavaApiModel.Scope.EMPTY : scope).with(signature.typeParameters());
-            String returns = types.type(signature.result(), methodScope);
+            String returns = types.type(signature.result(), methodScope, JavaNullability.inside(method, TypeAnnotation.TargetType.METHOD_RETURN, -1));
             if (JavaNullability.isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returns.equals("void") && !returns.equals(JavaApiModel.ANY)) {
                 returns = returns + JavaApiModel.OR_NULL;
             }

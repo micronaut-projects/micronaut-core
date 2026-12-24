@@ -71,6 +71,28 @@ final class JavaNullability {
             || declarationAnnotations(field).anyMatch(JavaNullability::isNullable);
     }
 
+    /**
+     * @param method A method
+     * @param target {@link TypeAnnotation.TargetType#METHOD_RETURN} or {@link TypeAnnotation.TargetType#METHOD_FORMAL_PARAMETER}
+     * @param parameter The index of the parameter, -1 for what the method returns
+     * @return What may be null inside its type
+     */
+    static Inside inside(MethodModel method, TypeAnnotation.TargetType target, int parameter) {
+        return Inside.of(typeAnnotations(method).filter(annotation -> {
+            TypeAnnotation.TargetInfo info = annotation.targetInfo();
+            return info.targetType() == target
+                && (!(info instanceof TypeAnnotation.FormalParameterTarget formal) || formal.formalParameterIndex() == parameter);
+        }));
+    }
+
+    /**
+     * @param field A field
+     * @return What may be null inside its type
+     */
+    static Inside inside(FieldModel field) {
+        return Inside.of(typeAnnotations(field).filter(annotation -> annotation.targetInfo().targetType() == TypeAnnotation.TargetType.FIELD));
+    }
+
     private static boolean isNullable(Annotation annotation) {
         return annotation.className().stringValue().endsWith(NULLABLE);
     }
@@ -85,5 +107,81 @@ final class JavaNullability {
         return Stream.concat(
             element.findAttribute(Attributes.runtimeVisibleAnnotations()).map(a -> a.annotations()).orElse(List.of()).stream(),
             element.findAttribute(Attributes.runtimeInvisibleAnnotations()).map(a -> a.annotations()).orElse(List.of()).stream());
+    }
+
+    /**
+     * What may be null inside a type: the {@code String} of {@code CompletionStage<@Nullable String>}, or of
+     * {@code @Nullable String[]}. It is asked for a part of the type, step by step, as the type is read.
+     *
+     * @param paths Where the annotations are, from the part that this is of
+     */
+    record Inside(List<List<TypeAnnotation.TypePathComponent>> paths) {
+
+        /** Nothing is null. */
+        static final Inside NOTHING = new Inside(List.of());
+
+        private static Inside of(Stream<TypeAnnotation> annotations) {
+            return of(annotations.filter(annotation -> isNullable(annotation.annotation())).map(TypeAnnotation::targetPath).toList());
+        }
+
+        private static Inside of(List<List<TypeAnnotation.TypePathComponent>> paths) {
+            return paths.isEmpty() ? NOTHING : new Inside(paths);
+        }
+
+        /**
+         * @return Whether the part itself may be null
+         */
+        boolean itself() {
+            return paths.stream().anyMatch(List::isEmpty);
+        }
+
+        /**
+         * What may be null inside an inner class, which is reached through the classes it is an inner class of:
+         * {@code Outer<@Nullable String>.Inner<Integer>} says nothing of the argument of {@code Inner}.
+         *
+         * @param depth Of how many classes, one inside the other, the class is an inner one
+         * @return What may be null inside of it, itself among it
+         */
+        Inside ofInner(int depth) {
+            if (paths.isEmpty()) {
+                return this;
+            }
+            return of(paths.stream()
+                .filter(path -> path.stream().takeWhile(step -> step.typePathKind() == TypeAnnotation.TypePathComponent.Kind.INNER_TYPE).count() == depth)
+                .map(path -> path.subList(depth, path.size()))
+                .toList());
+        }
+
+        /**
+         * @param index The index of a type argument
+         * @return What may be null inside of it
+         */
+        Inside argument(int index) {
+            return step(TypeAnnotation.TypePathComponent.Kind.TYPE_ARGUMENT, index);
+        }
+
+        /**
+         * @return What may be null inside the bound of a wildcard
+         */
+        Inside bound() {
+            return step(TypeAnnotation.TypePathComponent.Kind.WILDCARD, 0);
+        }
+
+        /**
+         * @return What may be null inside what an array holds
+         */
+        Inside component() {
+            return step(TypeAnnotation.TypePathComponent.Kind.ARRAY, 0);
+        }
+
+        private Inside step(TypeAnnotation.TypePathComponent.Kind kind, int index) {
+            if (paths.isEmpty()) {
+                return this;
+            }
+            return of(paths.stream()
+                .filter(path -> !path.isEmpty() && path.getFirst().typePathKind() == kind && path.getFirst().typeArgumentIndex() == index)
+                .map(path -> path.subList(1, path.size()))
+                .toList());
+        }
     }
 }

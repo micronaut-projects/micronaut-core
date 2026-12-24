@@ -24,6 +24,7 @@ import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodSignature;
 import java.lang.classfile.Signature;
 import java.lang.classfile.TypeAnnotation;
+import java.lang.classfile.attribute.InnerClassInfo;
 import java.lang.classfile.attribute.MethodParameterInfo;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
@@ -111,13 +112,14 @@ final class JavaTypeRenderer {
     // of the interface it returns, and a function where that interface is functional, which an abstract method only
     // is given, since a class writes no other
     @Nullable String alsoReturned(MethodModel method, Signature result, String returns, JavaApiModel.Scope scope) {
-        String required = requiredReturn(result, scope);
+        JavaNullability.Inside nullable = JavaNullability.inside(method, TypeAnnotation.TargetType.METHOD_RETURN, -1);
+        String required = requiredReturn(result, scope, nullable);
         JavaApiModel.ParameterKind resultKind = model.kind(result);
         boolean functional = resultKind == JavaApiModel.ParameterKind.FUNCTIONAL || resultKind == JavaApiModel.ParameterKind.FUNCTION;
         if (!functional || !method.flags().has(AccessFlag.ABSTRACT) || method.flags().has(AccessFlag.STATIC) || returns.equals(JavaApiModel.ANY)) {
             return required;
         }
-        String function = functionType((Signature.ClassTypeSig) result, scope);
+        String function = functionType((Signature.ClassTypeSig) result, scope, nullable);
         if (function == null) {
             return required;
         }
@@ -139,13 +141,14 @@ final class JavaTypeRenderer {
         List<String> parameters = new ArrayList<>();
         for (int i = 0; i < arguments.size(); i++) {
             String parameterName = names.size() == arguments.size() && !names.get(i).isEmpty() ? JavaApiModel.parameterName(names.get(i)) : "arg" + i;
-            String parameterType = type(arguments.get(i), scope);
+            JavaNullability.Inside nullable = JavaNullability.inside(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i);
+            String parameterType = type(arguments.get(i), scope, nullable);
             boolean rest = varargs && i == arguments.size() - 1 && arguments.get(i) instanceof Signature.ArrayTypeSig;
             JavaApiModel.ParameterKind kind = model.kind(arguments.get(i));
             if ((kind == JavaApiModel.ParameterKind.FUNCTION || kind == JavaApiModel.ParameterKind.FUNCTIONAL)
                 && arguments.get(i) instanceof Signature.ClassTypeSig functional) {
                 boolean refused = functionRefused != null && functionRefused[i];
-                String function = refused ? null : functionType(functional, scope);
+                String function = refused ? null : functionType(functional, scope, nullable);
                 if (parameterType.equals(JavaApiModel.ANY)) {
                     // a functional interface of the JDK has no declaration of its own: it is a function or nothing
                     if (refused) {
@@ -161,12 +164,12 @@ final class JavaTypeRenderer {
             if (!rest && functionDepth == 0 && arguments.get(i) instanceof Signature.ClassTypeSig collection) {
                 // where Java takes a collection, TypeScript hands over its own, which the run time copies; a function
                 // is handed one by Java, which is always Java's
-                String own = ownCollection(collection, scope);
+                String own = ownCollection(collection, scope, nullable);
                 if (own != null) {
                     parameterType = parameterType + " | " + own;
                 }
             }
-            String required = rest || functionDepth > 0 || parameterType.equals(JavaApiModel.ANY) ? null : requiredReturn(arguments.get(i), scope);
+            String required = rest || functionDepth > 0 || parameterType.equals(JavaApiModel.ANY) ? null : requiredReturn(arguments.get(i), scope, nullable);
             if (required != null) {
                 // what implements the Required type of an interface is one, with the default methods, to Java, where
                 // TypeScript calls the method; a method Java calls, of a function or one TypeScript writes, is given one
@@ -212,6 +215,16 @@ final class JavaTypeRenderer {
     }
 
     String type(Signature signature, JavaApiModel.Scope scope) {
+        return type(signature, scope, JavaNullability.Inside.NOTHING);
+    }
+
+    /**
+     * @param signature A type
+     * @param scope What its type variables stand for
+     * @param nullable What may be null inside the type; whether the type itself may be is for the caller to add
+     * @return The type in TypeScript
+     */
+    String type(Signature signature, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         return switch (signature) {
             case Signature.BaseTypeSig base -> switch (base.baseType()) {
                 case 'B', 'S', 'I' -> helper("int");
@@ -223,12 +236,42 @@ final class JavaTypeRenderer {
             };
             case Signature.TypeVarSig variable -> scope.variables().getOrDefault(variable.identifier(), JavaApiModel.ANY);
             case Signature.ArrayTypeSig array -> array.componentSignature() instanceof Signature.BaseTypeSig component && component.baseType() == 'B'
-                ? helper("bytes") : arrayOf(type(array.componentSignature(), scope));
-            case Signature.ClassTypeSig classType -> classType(classType, scope);
+                ? helper("bytes") : arrayOf(part(array.componentSignature(), scope, nullable.component()));
+            case Signature.ClassTypeSig classType -> classType(classType, scope, nullable);
         };
     }
 
+    // Of how many classes, one inside the other, a class is an inner one: a nested class that is static is of none
+    private int innerDepth(Signature.ClassTypeSig type) {
+        int depth = 0;
+        String name = JavaApiModel.binaryName(type);
+        while (name.indexOf('$') > 0) {
+            String current = name;
+            ClassModel classModel = model.classModel(current);
+            InnerClassInfo inner = classModel == null ? null : classModel.findAttribute(Attributes.innerClasses())
+                .flatMap(attribute -> attribute.classes().stream().filter(entry -> entry.innerClass().asInternalName().replace('/', '.').equals(current)).findFirst())
+                .orElse(null);
+            if (inner == null || inner.has(AccessFlag.STATIC) || inner.outerClass().isEmpty()) {
+                break;
+            }
+            depth++;
+            name = inner.outerClass().get().asInternalName().replace('/', '.');
+        }
+        return depth;
+    }
+
+    // A type inside another, which may be null there
+    private String part(Signature signature, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
+        String type = type(signature, scope, nullable);
+        boolean itself = signature instanceof Signature.ClassTypeSig classType ? nullable.ofInner(innerDepth(classType)).itself() : nullable.itself();
+        return !itself || type.equals(JavaApiModel.ANY) || type.endsWith(JavaApiModel.OR_NULL) ? type : type + JavaApiModel.OR_NULL;
+    }
+
     String classType(Signature.ClassTypeSig type, JavaApiModel.Scope scope) {
+        return classType(type, scope, JavaNullability.Inside.NOTHING);
+    }
+
+    private String classType(Signature.ClassTypeSig type, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         String name = JavaApiModel.binaryName(type);
         String simple = JavaApiModel.SIMPLE_TYPES.get(name);
         if (simple != null) {
@@ -236,20 +279,28 @@ final class JavaTypeRenderer {
         }
         JavaApiModel.HelperType helperType = JavaApiModel.HELPER_TYPES.get(name);
         if (helperType != null) {
-            return helper(helperType.name()) + typeArguments(type.typeArgs(), helperType.typeArguments(), scope);
+            return helper(helperType.name()) + typeArguments(type.typeArgs(), helperType.typeArguments(), scope, nullable);
         }
         ClassModel classModel = model.classModel(name);
         if (classModel == null || JavaApiModel.isAnnotation(classModel)) {
             return JavaApiModel.ANY;
         }
-        return reference(name) + typeArguments(type.typeArgs(), JavaApiModel.typeParametersOf(classModel).size(), scope);
+        return reference(name) + typeArguments(type.typeArgs(), JavaApiModel.typeParametersOf(classModel).size(), scope, nullable.ofInner(innerDepth(type)));
     }
 
     String typeArgument(Signature.TypeArg argument, JavaApiModel.Scope scope) {
+        return typeArgument(argument, scope, JavaNullability.Inside.NOTHING);
+    }
+
+    private String typeArgument(Signature.TypeArg argument, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         return switch (argument) {
             case Signature.TypeArg.Unbounded ignored -> JavaApiModel.ANY;
-            case Signature.TypeArg.Bounded bounded -> type(bounded.boundType(), scope);
+            case Signature.TypeArg.Bounded bounded -> part(bounded.boundType(), scope, inBound(bounded, nullable));
         };
+    }
+
+    private static JavaNullability.Inside inBound(Signature.TypeArg.Bounded argument, JavaNullability.Inside nullable) {
+        return argument.wildcardIndicator() == Signature.TypeArg.Bounded.WildcardIndicator.NONE ? nullable : nullable.bound();
     }
 
     static String arrayOf(String component) {
@@ -261,7 +312,7 @@ final class JavaTypeRenderer {
     }
 
     // The Required type of the interface a method returns or takes, which what implements it may stand in for
-    private @Nullable String requiredReturn(Signature result, JavaApiModel.Scope scope) {
+    private @Nullable String requiredReturn(Signature result, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         if (!(result instanceof Signature.ClassTypeSig type)) {
             return null;
         }
@@ -270,11 +321,11 @@ final class JavaTypeRenderer {
         if (classModel == null || !model.hasRequiredType(name)) {
             return null;
         }
-        return reference(name) + "." + model.requiredName(name) + typeArguments(type.typeArgs(), JavaApiModel.typeParametersOf(classModel).size(), scope);
+        return reference(name) + "." + model.requiredName(name) + typeArguments(type.typeArgs(), JavaApiModel.typeParametersOf(classModel).size(), scope, nullable);
     }
 
     /** The function a functional interface stands for, or null if it cannot be written as one. */
-    private @Nullable String functionType(Signature.ClassTypeSig type, JavaApiModel.Scope scope) {
+    private @Nullable String functionType(Signature.ClassTypeSig type, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         String name = JavaApiModel.binaryName(type);
         List<Signature.TypeArg> arguments = type.typeArgs();
         String shape = JavaApiModel.JDK_FUNCTIONS.get(name);
@@ -282,13 +333,13 @@ final class JavaTypeRenderer {
             int arrow = shape.indexOf('>');
             List<String> parameters = new ArrayList<>();
             for (int i = 0; i < arrow; i += 2) {
-                parameters.add("arg" + parameters.size() + ": " + functionTypeArgument(arguments, shape.charAt(i) - '0', scope));
+                parameters.add("arg" + parameters.size() + ": " + functionTypeArgument(arguments, shape.charAt(i) - '0', scope, nullable));
             }
             String result = shape.substring(arrow + 1);
             String returns = switch (result) {
                 case "void", "boolean" -> result;
                 case "int" -> helper("int");
-                default -> later(functionTypeArgument(arguments, result.charAt(0) - '0', scope));
+                default -> later(functionTypeArgument(arguments, result.charAt(0) - '0', scope, nullable));
             };
             return "(" + String.join(", ", parameters) + ") => " + returns;
         }
@@ -306,7 +357,7 @@ final class JavaTypeRenderer {
         Map<String, String> variables = new LinkedHashMap<>();
         List<Signature.TypeParam> parameters = JavaApiModel.typeParametersOf(classModel);
         for (int i = 0; i < parameters.size(); i++) {
-            variables.put(parameters.get(i).identifier(), i < arguments.size() ? typeArgument(arguments.get(i), scope) : JavaApiModel.ANY);
+            variables.put(parameters.get(i).identifier(), i < arguments.size() ? typeArgument(arguments.get(i), scope, nullable.argument(i)) : JavaApiModel.ANY);
         }
         // an interface it extends declares the method in the type variables of its own
         for (Signature.ClassTypeSig extended : single.path()) {
@@ -328,7 +379,7 @@ final class JavaTypeRenderer {
             if (model.isPublic(name)) {
                 model.putFunction(name, new JavaApiTypings.FunctionType(method.methodTypeSymbol().parameterCount()));
             }
-            String returned = later(type(signature.result(), functionScope));
+            String returned = later(type(signature.result(), functionScope, JavaNullability.inside(method, TypeAnnotation.TargetType.METHOD_RETURN, -1)));
             if (JavaNullability.isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returned.equals("void") && !returned.equals(JavaApiModel.ANY)) {
                 returned = returned + JavaApiModel.OR_NULL;
             }
@@ -344,17 +395,17 @@ final class JavaTypeRenderer {
         return returned.startsWith(future) ? "PromiseLike<" + returned.substring(future.length()) : returned;
     }
 
-    private String functionTypeArgument(List<Signature.TypeArg> arguments, int index, JavaApiModel.Scope scope) {
-        return index < arguments.size() ? typeArgument(arguments.get(index), scope) : JavaApiModel.ANY;
+    private String functionTypeArgument(List<Signature.TypeArg> arguments, int index, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
+        return index < arguments.size() ? typeArgument(arguments.get(index), scope, nullable.argument(index)) : JavaApiModel.ANY;
     }
 
-    private String typeArguments(List<Signature.TypeArg> arguments, int expected, JavaApiModel.Scope scope) {
+    private String typeArguments(List<Signature.TypeArg> arguments, int expected, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         if (expected == 0) {
             return "";
         }
         List<String> rendered = new ArrayList<>();
         for (int i = 0; i < expected; i++) {
-            rendered.add(i < arguments.size() ? typeArgument(arguments.get(i), scope) : JavaApiModel.ANY);
+            rendered.add(i < arguments.size() ? typeArgument(arguments.get(i), scope, nullable.argument(i)) : JavaApiModel.ANY);
         }
         return "<" + String.join(", ", rendered) + ">";
     }
@@ -382,16 +433,17 @@ final class JavaTypeRenderer {
     }
 
     // The collection of JavaScript that a parameter of a collection of Java also takes, or null for another type
-    private @Nullable String ownCollection(Signature.ClassTypeSig collection, JavaApiModel.Scope scope) {
+    private @Nullable String ownCollection(Signature.ClassTypeSig collection, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         List<Signature.TypeArg> arguments = collection.typeArgs();
         return switch (JavaApiModel.binaryName(collection)) {
-            case "java.util.List", "java.util.Collection" -> "readonly " + arrayOf(ownElement(arguments, 0, scope));
-            case "java.util.Set" -> "ReadonlySet<" + ownElement(arguments, 0, scope) + ">";
+            case "java.util.List", "java.util.Collection" -> "readonly " + arrayOf(ownElement(arguments, 0, scope, nullable.argument(0)));
+            case "java.util.Set" -> "ReadonlySet<" + ownElement(arguments, 0, scope, nullable.argument(0)) + ">";
             case "java.util.Map" -> {
-                String keys = ownElement(arguments, 0, scope);
-                String values = ownElement(arguments, 1, scope);
+                String keys = ownElement(arguments, 0, scope, nullable.argument(0));
+                String values = ownElement(arguments, 1, scope, nullable.argument(1));
                 // an object of string keys is a map too
-                yield "ReadonlyMap<" + keys + ", " + values + ">" + (keys.equals("string") ? " | { readonly [key: string]: " + values + " }" : "");
+                boolean named = !arguments.isEmpty() && typeArgument(arguments.get(0), scope).equals("string");
+                yield "ReadonlyMap<" + keys + ", " + values + ">" + (named ? " | { readonly [key: string]: " + values + " }" : "");
             }
             default -> null;
         };
@@ -399,13 +451,13 @@ final class JavaTypeRenderer {
 
     // What a collection of JavaScript holds where Java takes it: the run time copies what is in it too, so that a
     // collection in it may be one of JavaScript as well
-    private String ownElement(List<Signature.TypeArg> arguments, int index, JavaApiModel.Scope scope) {
+    private String ownElement(List<Signature.TypeArg> arguments, int index, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         if (index >= arguments.size()) {
             return JavaApiModel.ANY;
         }
-        String element = typeArgument(arguments.get(index), scope);
+        String element = typeArgument(arguments.get(index), scope, nullable);
         String own = arguments.get(index) instanceof Signature.TypeArg.Bounded bounded && bounded.boundType() instanceof Signature.ClassTypeSig collection
-            ? ownCollection(collection, scope) : null;
+            ? ownCollection(collection, scope, inBound(bounded, nullable)) : null;
         return own == null ? element : element + " | " + own;
     }
 
