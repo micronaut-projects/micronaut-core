@@ -75,7 +75,7 @@ final class JsPlatformInstaller {
             (ProxyExecutable) arguments -> JsEventLoop.isAwaitable(arguments[0]),
             (ProxyExecutable) arguments -> loop.awaitableToPromise(arguments[0]),
             (ProxyExecutable) arguments -> JsEventLoop.isPublisher(arguments[0]),
-            (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(loop, JsEventLoop.publisherOf(arguments[0])),
+            (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(loop, JsEventLoop.publisherOf(arguments[0]), loop.viewOf(arguments[0])),
             (ProxyExecutable) arguments -> arguments[0].isHostObject()
                 && (arguments[0].asHostObject() instanceof JsDataObject || arguments[0].asHostObject() instanceof JsBeanHolder),
             (ProxyExecutable) arguments -> loop.standsFor(arguments[0].asHostObject()),
@@ -154,7 +154,7 @@ final class JsPlatformInstaller {
             Value awaited = arguments[0];
             Object host = awaited.isHostObject() ? awaited.asHostObject() : null;
             if (isPrimary && host != null && !(host instanceof CompletionStage<?>) && Publishers.isConvertibleToPublisher(host)) {
-                return loop.toPromise(JsEventLoop.publisherOf(awaited));
+                return loop.awaitableToPromise(awaited);
             }
             return awaited;
         });

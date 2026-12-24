@@ -25,11 +25,15 @@ import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
@@ -99,6 +103,8 @@ final class TypeScriptResultViews {
         List<BlockingCall> calls = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         List<ClassElement> supertypes = javaSupertypes(element);
+        // before the calls below are numbered, since the methods of a view are numbered as it is made
+        Set<String> viewed = viewedNames(element, supertypes, provided, blockingCalls, views);
         List<MethodElement> blockingMethods = new ArrayList<>();
         for (ClassElement declared : supertypes) {
             for (MethodElement method : JavaObjectMethods.blocking(declared)) {
@@ -117,9 +123,37 @@ final class TypeScriptResultViews {
                 }
             }
         }
+        // those of a name of which one hands out data in turn, as findAll(Pageable) beside findAll(): which of them a call
+        // goes to is told from its arguments, and so is the view of what it returns
+        for (ClassElement declared : supertypes) {
+            for (MethodElement method : TypeScriptStubGenerator.dataMethods(declared)) {
+                if (viewed.contains(method.getName()) && seen.add(erasedSignature(method))) {
+                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, true, false));
+                }
+            }
+        }
         blockingCalls.addAll(calls);
         viewResults(calls, blockingCalls, views);
         return calls;
+    }
+
+    // The names of the methods that the framework implements and that the class has from Java, of which one hands out data in
+    // turn. What a method returns that the class declares is viewed by its name, see declaredResults.
+    private static Set<String> viewedNames(ClassElement element, List<ClassElement> supertypes, Set<String> provided, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        Set<String> names = new HashSet<>();
+        for (ClassElement declared : supertypes) {
+            for (MethodElement method : TypeScriptStubGenerator.dataMethods(declared)) {
+                if (provided.contains(method.getName()) && declaredResult(method, blockingCalls, views) != null) {
+                    names.add(method.getName());
+                }
+            }
+        }
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (method instanceof TypeScriptMethodElement) {
+                names.remove(method.getName());
+            }
+        }
+        return names;
     }
 
     // The name of a method and the types of its parameters, where an array is told from what it holds
@@ -155,17 +189,66 @@ final class TypeScriptResultViews {
     private static void viewResults(List<BlockingCall> calls, List<BlockingCall> blockingCalls, List<ResultView> views) {
         for (int i = 0; i < calls.size(); i++) {
             BlockingCall call = calls.get(i);
-            ClassElement returned = TypeScriptStubGenerator.bound(call.method().getGenericReturnType());
-            // what a container holds: the value of a map, and not its key
-            ClassElement item = returned.isArray() || !TypeScriptStubGenerator.isContainer(returned) ? null
-                : returned.getTypeArguments().values().stream().reduce((first, last) -> last).map(TypeScriptStubGenerator::bound).orElse(null);
-            int view = resultView(item == null ? returned : item, blockingCalls, views);
-            if (view >= 0) {
-                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view, item != null, call.single());
+            DeclaredResult result = declaredResult(call.method(), blockingCalls, views);
+            if (result != null) {
+                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), result.view(), result.items(), call.single());
                 calls.set(i, viewed);
                 blockingCalls.set(call.number(), viewed);
             }
         }
+    }
+
+    // What the methods the class declares return, by their names, where Java runs them and that hands out data in turn: a page
+    // of a method the framework implements for a repository, or that advice runs around. It may be in a promise. Which methods are advised is not known before
+    // the Java type of the class is written: the run time asks for the view of those that Java runs.
+    static Map<String, DeclaredResult> declaredResults(TypeScriptClassElement element, Set<String> provided, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        Map<String, @Nullable DeclaredResult> results = new LinkedHashMap<>();
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (!(method instanceof TypeScriptMethodElement) || method.isPrivate() || method.isAbstract() && !provided.contains(method.getName())) {
+                continue;
+            }
+            DeclaredResult result = declaredResult(method, blockingCalls, views);
+            if (results.containsKey(method.getName()) && !Objects.equals(results.get(method.getName()), result)) {
+                // two methods of a name that return different types: nothing tells which one was called
+                result = null;
+            }
+            results.put(method.getName(), result);
+        }
+        results.values().removeIf(Objects::isNull);
+        return results;
+    }
+
+    // The view of what a method returns or, where it returns a stage, a publisher or a container, of what that holds; null
+    // where TypeScript is handed the value as it is
+    private static @Nullable DeclaredResult declaredResult(MethodElement method, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        ClassElement returned = given(TypeScriptStubGenerator.bound(method.getGenericReturnType()));
+        ClassElement item = itemOf(returned);
+        int view = resultView(item == null ? returned : item, blockingCalls, views);
+        return view < 0 ? null : new DeclaredResult(view, item != null);
+    }
+
+    // What a stage or a publisher of any reactive type gives, and any other type as it is. JavaScript is handed the stage
+    // or the publisher itself, which it awaits or iterates, and a view of what that gives.
+    private static ClassElement given(ClassElement returned) {
+        ClassElement item;
+        if (returned.isAssignable(TypeScriptStubGenerator.COMPLETION_STAGE)) {
+            item = returned.getFirstTypeArgument().orElse(null);
+        } else if (returned.isAssignable(TypeScriptStubGenerator.PUBLISHER)) {
+            // a type of its own may be generic in more than its items, or not at all
+            Map<String, ClassElement> arguments = returned.getTypeArguments(TypeScriptStubGenerator.PUBLISHER);
+            item = arguments.isEmpty() ? returned.getFirstTypeArgument().orElse(null) : arguments.values().iterator().next();
+        } else if (returned.getName().startsWith("io.reactivex.") || returned.isAssignable("java.util.concurrent.Flow$Publisher")) {
+            item = returned.getFirstTypeArgument().orElse(null);
+        } else {
+            return returned;
+        }
+        return item == null ? ClassElement.of(Object.class) : given(TypeScriptStubGenerator.bound(item));
+    }
+
+    // What a container holds: the value of a map, and not its key
+    private static @Nullable ClassElement itemOf(ClassElement returned) {
+        return returned.isArray() || !TypeScriptStubGenerator.isContainer(returned) ? null
+            : returned.getTypeArguments().values().stream().reduce((first, last) -> last).map(TypeScriptStubGenerator::bound).orElse(null);
     }
 
     // The number of the view of what a method returns, or -1 where TypeScript is handed the value as it is: data and
@@ -247,6 +330,15 @@ final class TypeScriptResultViews {
         }
         List<MethodElement> methods = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract());
         return methods.size() == 1 && methods.get(0).getGenericReturnType().isAssignable(CompletionStage.class);
+    }
+
+    /**
+     * What a method of the class returns.
+     *
+     * @param view The number of the view of it
+     * @param items Whether the view is of what is held by the list, the set, the map or the optional that the method returns
+     */
+    record DeclaredResult(int view, boolean items) {
     }
 
     /**

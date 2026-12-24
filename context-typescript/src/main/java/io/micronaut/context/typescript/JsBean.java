@@ -113,6 +113,8 @@ public final class JsBean {
     // how the results of methods that Java runs are copied, by the name of the method, where the class declares a
     // collection of JavaScript
     Map<String, String> resultPlans = Map.of();
+    // the views of what methods that Java runs return, by the name of the method, where it hands out data in turn
+    final Map<String, ResultView> resultViews = new HashMap<>();
     // the Java object of a class that extends a Java class, and the names of the methods of that class
     @Nullable Object javaObject;
     String[] javaMethods = StringUtils.EMPTY_STRING_ARRAY;
@@ -309,6 +311,21 @@ public final class JsBean {
             plans.put(namesAndPlans[i], namesAndPlans[i + 1]);
         }
         this.resultPlans = plans;
+        return this;
+    }
+
+    /**
+     * Says that a method the class declares returns a Java object which hands out data in turn, or a promise of one, as a
+     * method of a repository returns a page. Where Java runs the method, for the framework implements it or advice runs
+     * around it, TypeScript is given a view of that object.
+     *
+     * @param method The name of the method
+     * @param view The number {@link JsBlockingCalls#blockingView} of the generated type knows the returned type by
+     * @param items Whether the view is of what is held by the list, the set, the map or the optional that is returned
+     * @return This bean
+     */
+    public JsBean viewing(String method, int view, boolean items) {
+        resultViews.put(method, new ResultView(view, items));
         return this;
     }
 
@@ -1269,5 +1286,19 @@ public final class JsBean {
 
     static RuntimeException rethrow(CompletionException e) {
         return JsBeanArguments.rethrow(e);
+    }
+
+    /**
+     * The view of what a method returns.
+     *
+     * @param view The number of the view
+     * @param items Whether it is of what the returned object holds
+     */
+    record ResultView(int view, boolean items) {
+
+        // What is handed to JavaScript for what Java returned: a description of the view, which the loop makes it of
+        @Nullable Object of(JsBlockingCalls calls, @Nullable Object returned) {
+            return returned == null ? null : JsBlockingMethods.viewedResult(calls, view, items, returned);
+        }
     }
 }

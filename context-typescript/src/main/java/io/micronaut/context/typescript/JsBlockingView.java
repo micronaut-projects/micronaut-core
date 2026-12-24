@@ -153,7 +153,12 @@ sealed class JsBlockingView implements ProxyObject permits JsIterableView {
 
     @Override
     public boolean hasMember(String key) {
-        return methods.methods().containsKey(key) || methods.directMethods().containsKey(key) || host().hasMember(key);
+        return describes(key) || host().hasMember(key);
+    }
+
+    // Whether the build describes the method, so that the view and not the engine calls it
+    boolean describes(String name) {
+        return methods.methods().containsKey(name) || methods.directMethods().containsKey(name);
     }
 
     @Override

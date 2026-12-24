@@ -45,6 +45,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -151,6 +152,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final @Nullable IdentityHashMap<JsBean, Value> isolatedBeans;
     private final Value promiseFactory;
     private final Value followedLater;
+    // What JavaScript is given for what the stages and publishers it was handed give, for as long as it holds them
+    private final Map<Object, Function<Object, Object>> viewedResults = new WeakHashMap<>();
     private final Value asyncIterator;
     private final Value asyncIterable;
     private final Value objectOf;
@@ -801,6 +804,11 @@ public final class JsEventLoop implements AutoCloseable {
 
     // With how the value is copied where the promise is declared to be of a collection of JavaScript, or null
     Value toPromise(CompletionStage<?> stage, @Nullable String plan) {
+        return toPromise(stage, plan, null);
+    }
+
+    // With what JavaScript is given for the value, or null where that is the value
+    Value toPromise(CompletionStage<?> stage, @Nullable String plan, @Nullable Function<Object, Object> viewed) {
         requireEventLoop();
         PropagatedContext carried = JsPropagation.current();
         return promiseFactory.execute((ProxyExecutable) arguments -> {
@@ -808,7 +816,7 @@ public final class JsEventLoop implements AutoCloseable {
             Value reject = arguments[1];
             stage.whenComplete((value, failure) -> resumeUnlessClosed(carried, () -> finishing(() -> {
                 if (failure == null) {
-                    settle(resolve, reject, value, plan);
+                    settle(resolve, reject, viewed == null || value == null ? value : viewed.apply(value), plan);
                 } else {
                     // The Java exception itself, as a call that fails without a stage in between throws it
                     reject.executeVoid(JsConversions.toJs(this, unwrap(failure)));
@@ -847,10 +855,14 @@ public final class JsEventLoop implements AutoCloseable {
      * @return A promise that settles on the loop's thread
      */
     public Value toPromise(Publisher<?> publisher) {
+        return toPromise(publisher, null);
+    }
+
+    private Value toPromise(Publisher<?> publisher, @Nullable Function<Object, Object> viewed) {
         requireEventLoop();
         PropagatedContext carried = JsPropagation.current();
         return promiseFactory.execute((ProxyExecutable) arguments -> {
-            new JsFirstItemSubscriber(this, carried, arguments[0], arguments[1]).subscribeTo(publisher);
+            new JsFirstItemSubscriber(this, carried, viewed, arguments[0], arguments[1]).subscribeTo(publisher);
             return null;
         });
     }
@@ -1174,7 +1186,11 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     static boolean isPublisher(Value value) {
-        return value.isHostObject() && value.asHostObject() != null && PUBLISHER.get(value.asHostObject().getClass());
+        return value.isHostObject() && value.asHostObject() != null && isPublisher((Object) value.asHostObject());
+    }
+
+    static boolean isPublisher(Object value) {
+        return PUBLISHER.get(value.getClass());
     }
 
     static boolean isAwaitable(Value value) {
@@ -1189,9 +1205,22 @@ public final class JsEventLoop implements AutoCloseable {
         return Publishers.convertToPublisher(ConversionService.SHARED, value.asHostObject());
     }
 
+    // What JavaScript is given for what a stage or a publisher gives, or null where that is the value itself. Whoever
+    // takes a value asks, and the publisher is not mapped: Reactor finds the context of a subscriber only where it is subscribed itself.
+    @Nullable Function<Object, Object> viewOf(Value later) {
+        return viewedResults.get(later.asHostObject());
+    }
+
+    // Hands JavaScript a stage or a publisher, of whose value or items it is given a view
+    Object view(JsViewedResult viewed) {
+        requireEventLoop();
+        viewedResults.put(viewed.later(), viewed.viewed());
+        return viewed.later();
+    }
+
     Value awaitableToPromise(Value value) {
         Object host = value.asHostObject();
-        return host instanceof CompletionStage<?> stage ? toPromise(stage) : toPromise(publisherOf(value));
+        return host instanceof CompletionStage<?> stage ? toPromise(stage, null, viewOf(value)) : toPromise(publisherOf(value), viewOf(value));
     }
 
     private static <T> void complete(CompletableFuture<@Nullable T> future, Value value, PolyglotValueConverter<T> converter) {

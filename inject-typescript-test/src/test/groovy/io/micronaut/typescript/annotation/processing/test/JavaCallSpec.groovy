@@ -20,13 +20,17 @@ import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.type.Argument
 import io.micronaut.typescript.annotation.processing.test.fixture.Carried
+import io.micronaut.typescript.annotation.processing.test.fixture.CarriedAroundInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Desk
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
+import io.micronaut.typescript.annotation.processing.test.fixture.PagingInterceptor
+import io.micronaut.typescript.annotation.processing.test.fixture.Slice
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 import io.micronaut.typescript.annotation.processing.test.fixture.Till
 import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
 import io.micronaut.typescript.compiler.TypeScriptCompilationException
+import reactor.core.publisher.Flux
 
 import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
@@ -76,6 +80,11 @@ export class Library {
         return `${next.getNumber()} ${next.first() instanceof Book} ${next.first().label()}`;
     }
 
+    async later(): Promise<string> {
+        const slice = await this.store.laterSlice();
+        return `${slice.first() instanceof Book} ${slice.getContent().get(0).label()}`;
+    }
+
     given(): string {
         return this.store.slice().describe(new Book("Emma", 474));
     }
@@ -91,6 +100,9 @@ export class Library {
 
         and: "so is what an object returns that the returned object returned"
         library.further() == "1 true Dune (412)"
+
+        and: "and what a stage gives that a method returned"
+        library.later().toCompletableFuture().get(10, TimeUnit.SECONDS) == "true Dune (412)"
 
         and: "an object of TypeScript that it is given is the Java type of its class"
         library.given() == "app.Book true"
@@ -511,6 +523,110 @@ export class Reader {
         reader.label() == "none"
         PropagatedContext.getOrEmpty().plus(new Carried("acme")).propagate({ reader.label() } as Supplier) == "acme"
         reader.label() == "none"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a Java object that a method of the class returns hands data over, where the framework implements it or advice runs around it"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { type AsyncPages, CarriedAround, Paging, type ReactivePages, type Slice } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList, JavaPublisher, int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+}
+
+export interface Books extends AsyncPages<Book>, ReactivePages<Book> {
+}
+
+@Paging
+export abstract class Books {
+    abstract save(book: Book): void;
+    abstract page(): Slice<Book>;
+    abstract laterPage(): Promise<Slice<Book>>;
+    abstract pages(): Slice<Book>[];
+    abstract javaPages(): JavaList<Slice<Book>>;
+    abstract laterPages(): Promise<Slice<Book>[]>;
+    abstract nothing(): Promise<Slice<Book> | null>;
+    abstract fluxPages(): JavaPublisher<Slice<Book>>;
+}
+
+@Singleton
+export class Shop {
+    constructor(private readonly books: Books) {
+    }
+
+    @CarriedAround("advice")
+    async advised(): Promise<Slice<Book>> {
+        return this.books.laterPage();
+    }
+
+    handedOn(): JavaPublisher<Slice<Book>> {
+        return this.books.fluxPages();
+    }
+}
+
+@Singleton
+export class Library {
+    constructor(private readonly books: Books, private readonly shop: Shop) {
+    }
+
+    async labels(): Promise<string> {
+        this.books.save(new Book("Dune", 412));
+        const slices = [this.books.page(), await this.books.laterPage(), this.books.pages()[0], this.books.javaPages().get(0),
+            (await this.books.laterPages())[0], await this.shop.advised()];
+        return slices.map((slice) => `${slice.getNumber()} ${slice.first() instanceof Book} ${slice.getContent().get(0).label()}`).join(", ")
+            + `, ${await this.books.nothing()}`;
+    }
+
+    async inherited(): Promise<string> {
+        const slice = await this.books.findAll(9);
+        const all = await this.books.findAll();
+        return `${slice.getNumber()} ${slice.first() instanceof Book} ${slice.getContent().get(0).label()}, ${all.size()} ${all.get(0).label()}`;
+    }
+
+    async published(): Promise<string> {
+        const slices = [(await this.books.monoPage())!, (await this.books.monoPages())!.get(0)];
+        for await (const slice of this.books.fluxPages()) {
+            slices.push(slice);
+        }
+        for await (const slice of this.books.monoPage()) {
+            slices.push(slice);
+        }
+        for await (const slice of this.shop.handedOn()) {
+            slices.push(slice);
+        }
+        const book = await this.books.monoBook();
+        return slices.map((slice) => `${slice.getNumber()} ${slice.first() instanceof Book} ${slice.getContent().get(0).label()}`).join(", ")
+            + `, ${book instanceof Book}`;
+    }
+}
+''')
+        context.registerSingleton(new PagingInterceptor())
+        context.registerSingleton(new CarriedAroundInterceptor())
+        def library = getBean(context, "app.Library")
+
+        expect: "each is a view of the object, whose items are objects of the TypeScript class"
+        library.labels().toCompletableFuture().get(10, TimeUnit.SECONDS) == "1 true Dune (412), 2 true Dune (412), 3 true Dune (412), 3 true Dune (412), 4 true Dune (412), 2 true Dune (412), null"
+
+        and: "so is what the method of an interface of Java gives later, beside one of the same name that gives a list"
+        library.inherited().toCompletableFuture().get(10, TimeUnit.SECONDS) == "9 true Dune (412), 1 Dune (412)"
+
+        and: "so is what a publisher gives, awaited or iterated, and a publisher of data gives the data as before"
+        library.published().toCompletableFuture().get(10, TimeUnit.SECONDS) == "5 true Dune (412), 8 true Dune (412), 6 true Dune (412), 7 true Dune (412), 5 true Dune (412), 6 true Dune (412), 7 true Dune (412), true"
+
+        and: "Java that the class hands the publisher on to gets the object the publisher gives"
+        Flux.from(getBean(context, "app.Shop").handedOn()).blockFirst() instanceof Slice
 
         cleanup:
         context?.close()

@@ -29,6 +29,7 @@ import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * The Java half of {@code for await (const item of publisher)}: each {@code next()} of the JavaScript iterator
@@ -42,6 +43,7 @@ final class JsPublisherIterator implements Subscriber<Object> {
 
     private final JsEventLoop loop;
     private final Publisher<Object> publisher;
+    private final @Nullable Function<Object, Object> viewed;
     // the signals of the publisher, which run on the loop in the order they were given
     private final JsOrderedTasks signals;
     // the calls of next() that no item has answered yet
@@ -51,19 +53,21 @@ final class JsPublisherIterator implements Subscriber<Object> {
     private boolean subscribed;
     private boolean done;
 
-    private JsPublisherIterator(JsEventLoop loop, Publisher<Object> publisher) {
+    private JsPublisherIterator(JsEventLoop loop, Publisher<Object> publisher, @Nullable Function<Object, Object> viewed) {
         this.loop = loop;
         this.publisher = publisher;
+        this.viewed = viewed;
         this.signals = new JsOrderedTasks(loop);
     }
 
     /**
      * @param loop The loop whose JavaScript iterates
      * @param publisher The publisher. It is subscribed to when the first item is asked for.
+     * @param viewed What JavaScript is given for an item, or null where that is the item
      * @return An object with {@code request(onItem, onDone, onError)} and {@code cancel()} for the iterator
      */
-    static ProxyObject subscribe(JsEventLoop loop, Publisher<Object> publisher) {
-        JsPublisherIterator iterator = new JsPublisherIterator(loop, publisher);
+    static ProxyObject subscribe(JsEventLoop loop, Publisher<Object> publisher, @Nullable Function<Object, Object> viewed) {
+        JsPublisherIterator iterator = new JsPublisherIterator(loop, publisher, viewed);
         return ProxyObject.fromMap(Map.of(
             "request", (ProxyExecutable) arguments -> {
                 iterator.request(new Demand(arguments[0], arguments[1], arguments[2], JsPropagation.current()));
@@ -160,7 +164,7 @@ final class JsPublisherIterator implements Subscriber<Object> {
             }
             Object converted;
             try {
-                converted = JsConversions.dataToJs(loop, item);
+                converted = JsConversions.dataToJs(loop, viewed == null ? item : viewed.apply(item));
             } catch (RuntimeException e) {
                 // an item this loop cannot be handed, such as an object of a class that another loop created: the
                 // iteration fails with it, and nothing more is asked of the publisher

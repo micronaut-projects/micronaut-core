@@ -283,7 +283,7 @@ final class JsBeanLifecycle {
             }
             return advised.computeIfAbsent(name, ignored -> {
                 Value method = host.getMember(name);
-                return method != null && method.canExecute() ? advice(loop, method, overloads, bean.resultPlans.get(name)) : given -> null;
+                return method != null && method.canExecute() ? advice(bean, loop, name, method, overloads, standsFor) : given -> null;
             });
         });
         bean.hold(loop, instance);
@@ -371,12 +371,13 @@ final class JsBeanLifecycle {
         bean.advisedMethods.forEach((name, overloads) -> {
             Value method = host.getMember(name);
             if (method != null && method.canExecute() && loop.inherits(instance, name)) {
-                instance.putMember(name, advice(loop, method, overloads, bean.resultPlans.get(name)));
+                instance.putMember(name, advice(bean, loop, name, method, overloads, advice));
             }
         });
     }
 
-    private static ProxyExecutable advice(JsEventLoop loop, Value method, List<Argument<?>[]> overloads, @Nullable String plan) {
+    private static ProxyExecutable advice(JsBean bean, JsEventLoop loop, String name, Value method, List<Argument<?>[]> overloads, Object advised) {
+        String plan = bean.resultPlans.get(name);
         return given -> {
             Value result;
             try {
@@ -387,8 +388,15 @@ final class JsBeanLifecycle {
                 }
                 throw e;
             }
-            return result.isHostObject() ? JsConversions.resultToJs(loop, result.asHostObject(), plan) : result;
+            return result.isHostObject() ? JsConversions.resultToJs(loop, viewed(bean, name, advised, result.asHostObject()), plan) : result;
         };
+    }
+
+    // What a method that Java runs returned, or the description of the view that TypeScript is given of it. The generated
+    // type, which the Java object is of, makes that of the methods of the declared type.
+    private static @Nullable Object viewed(JsBean bean, String name, Object owner, @Nullable Object returned) {
+        JsBean.ResultView view = bean.resultViews.get(name);
+        return view != null && owner instanceof JsBlockingCalls calls ? view.of(calls, returned) : returned;
     }
 
     private static void wireProvided(JsBean bean, JsEventLoop loop, Value instance) {
@@ -399,11 +407,11 @@ final class JsBeanLifecycle {
         // what Java implements is called there, and the data it returns comes back as TypeScript declares it
         Value host = loop.context().asValue(implemented);
         JsBlockingMethods blocking = bean.blockingProvided;
-        Set<String> blockingNames = blocking == null ? Set.of() : blocking.methods().keySet();
         JsBlockingView view = blocking == null ? null : new JsBlockingView(loop, blocking);
         for (String name : bean.providedMethods) {
-            if (view != null && blockingNames.contains(name)) {
-                // a method that blocks runs on a thread that may, and answers with the promise it is declared to return
+            if (view != null && view.describes(name)) {
+                // a method that blocks runs on a thread that may, and answers with the promise it is declared to return; one
+                // that does not is called here, and what it returns is viewed as that of the overload it goes to
                 instance.putMember(name, view.getMember(name));
                 continue;
             }
@@ -411,14 +419,14 @@ final class JsBeanLifecycle {
             int number = Arrays.asList(bean.convertedMethods).indexOf(name);
             if (number >= 0 && implemented instanceof JsProvidedCalls calls) {
                 // what is given is copied on the loop, so that the implementation may read it on any thread
-                instance.putMember(name, (ProxyExecutable) given -> JsConversions.resultToJs(loop, providedCall(calls, number, given), plan));
+                instance.putMember(name, (ProxyExecutable) given -> JsConversions.resultToJs(loop, viewed(bean, name, implemented, providedCall(calls, number, given)), plan));
                 continue;
             }
             Value method = host.getMember(name);
             if (method != null && method.canExecute()) {
                 instance.putMember(name, (ProxyExecutable) given -> {
                     Value result = method.execute((Object[]) given);
-                    return result.isHostObject() ? JsConversions.resultToJs(loop, result.asHostObject(), plan) : result;
+                    return result.isHostObject() ? JsConversions.resultToJs(loop, viewed(bean, name, implemented, result.asHostObject()), plan) : result;
                 });
             }
         }

@@ -226,7 +226,7 @@ class JsEventLoopWaitTest {
         List<String> items = new CopyOnWriteArrayList<>();
         // what for await asks of the publisher: two calls of next()
         waits.submit(() -> {
-            Value iterator = waits.context().asValue(JsPublisherIterator.subscribe(waits, publisher));
+            Value iterator = waits.context().asValue(JsPublisherIterator.subscribe(waits, publisher, null));
             Value record = waits.context().eval("js", "(record) => [(item) => record('item ' + item), () => record('done'), (e) => record('failed ' + e)]")
                 .execute((ProxyExecutable) arguments -> items.add(arguments[0].asString()));
             for (int i = 0; i < 2; i++) {

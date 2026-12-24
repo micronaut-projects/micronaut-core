@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionStage;
 
 /**
  * A Java object and the methods of it that block. Given to a TypeScript class in place of the object, it shows those
@@ -134,6 +135,36 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         }
         throw new IllegalArgumentException("A blocking method is given Java objects and values copied out of JavaScript, or a function where it declares a functional interface: ["
             + argument + "] cannot be passed as [" + type.getName() + "]");
+    }
+
+    // A copy of what holds Java objects with the description of the view of each in its place. What is neither a
+    // collection, a map, an optional nor a publisher, an iterable of its own for example, is handed over as it is.
+    static Object viewedItems(JsBlockingCalls calls, int view, Object result) {
+        if (result instanceof Optional<?> optional) {
+            return optional.map(item -> calls.blockingView(view, item));
+        }
+        if (result instanceof Map<?, ?> map) {
+            Map<@Nullable Object, @Nullable Object> copy = new LinkedHashMap<>();
+            map.forEach((key, item) -> copy.put(key, item == null ? null : calls.blockingView(view, item)));
+            return copy;
+        }
+        if (result instanceof Collection<?> collection) {
+            Collection<@Nullable Object> copy = result instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(collection.size());
+            for (Object item : collection) {
+                copy.add(item == null ? null : calls.blockingView(view, item));
+            }
+            return copy;
+        }
+        return result;
+    }
+
+    // The description of the view of what a method returned: of the object itself or of what it holds. What a
+    // stage or a publisher gives is viewed as it arrives.
+    static Object viewedResult(JsBlockingCalls calls, int view, boolean items, Object result) {
+        if (result instanceof CompletionStage<?> || JsEventLoop.isPublisher(result)) {
+            return new JsViewedResult(result, item -> viewedResult(calls, view, items, item));
+        }
+        return items ? viewedItems(calls, view, result) : calls.blockingView(view, result);
     }
 
     /**
@@ -337,35 +368,11 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             return () -> {
                 Object result = calls.blockingCall(number, target, given);
                 if (single && result instanceof Publisher<?> publisher) {
-                    return new JsSinglePublisher<>(publisher);
+                    result = new JsSinglePublisher<>(publisher);
                 }
                 // the description of a view is all Java: the loop makes the view of it as it hands it over
-                if (result == null || view < 0) {
-                    return result;
-                }
-                return items ? viewedItems(view, result) : calls.blockingView(view, result);
+                return result == null || view < 0 ? result : viewedResult(calls, view, items, result);
             };
-        }
-
-        // A copy of what holds Java objects with the description of the view of each in its place. What is neither a
-        // collection, a map nor an optional, an iterable of its own for example, is handed over as it is.
-        private Object viewedItems(int view, Object result) {
-            if (result instanceof Optional<?> optional) {
-                return optional.map(item -> calls.blockingView(view, item));
-            }
-            if (result instanceof Map<?, ?> map) {
-                Map<@Nullable Object, @Nullable Object> copy = new LinkedHashMap<>();
-                map.forEach((key, item) -> copy.put(key, item == null ? null : calls.blockingView(view, item)));
-                return copy;
-            }
-            if (result instanceof Collection<?> collection) {
-                Collection<@Nullable Object> copy = result instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(collection.size());
-                for (Object item : collection) {
-                    copy.add(item == null ? null : calls.blockingView(view, item));
-                }
-                return copy;
-            }
-            return result;
         }
 
         // Whether an argument is what the parameter declares, and not only something the engine makes that of: it makes any

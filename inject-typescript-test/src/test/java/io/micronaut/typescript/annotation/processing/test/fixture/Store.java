@@ -73,6 +73,10 @@ public class Store<T> {
         return new Slice<>(items, 0);
     }
 
+    public CompletionStage<Slice<T>> laterSlice() {
+        return CompletableFuture.supplyAsync(this::slice);
+    }
+
     public Found<T> search() {
         List<Found.Hit<T>> hits = new ArrayList<>();
         for (T item : all()) {

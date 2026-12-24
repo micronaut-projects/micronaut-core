@@ -26,6 +26,7 @@ import org.reactivestreams.Subscription;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 /**
  * Settles a promise with the first item of a publisher: one item is requested and the subscription is cancelled when
@@ -38,6 +39,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
     private final JsEventLoop loop;
     // the propagated context of the call that awaits, which continues with it
     private final @Nullable PropagatedContext context;
+    private final @Nullable Function<Object, Object> viewed;
     private final Value resolve;
     private final Value reject;
     private final AtomicBoolean settled = new AtomicBoolean();
@@ -49,12 +51,14 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
      *
      * @param loop The loop
      * @param context The propagated context of the call that awaits
+     * @param viewed What JavaScript is given for the item, or null where that is the item
      * @param resolve What resolves the promise
      * @param reject What rejects it
      */
-    JsFirstItemSubscriber(JsEventLoop loop, @Nullable PropagatedContext context, Value resolve, Value reject) {
+    JsFirstItemSubscriber(JsEventLoop loop, @Nullable PropagatedContext context, @Nullable Function<Object, Object> viewed, Value resolve, Value reject) {
         this.loop = loop;
         this.context = context;
+        this.viewed = viewed;
         this.resolve = resolve;
         this.reject = reject;
     }
@@ -93,7 +97,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
             if (current != null) {
                 current.cancel();
             }
-            settle(() -> loop.settle(resolve, reject, item));
+            settle(() -> loop.settle(resolve, reject, viewed == null ? item : viewed.apply(item)));
         }
     }
 

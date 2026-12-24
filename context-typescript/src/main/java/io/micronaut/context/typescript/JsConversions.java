@@ -534,6 +534,9 @@ public final class JsConversions {
      * @return The value for JavaScript
      */
     public static @Nullable Object dataToJs(JsEventLoop loop, @Nullable Object value) {
+        if (value instanceof JsViewedResult viewed) {
+            return loop.view(viewed);
+        }
         if (value instanceof JsError || isData(value)) {
             return toJs(loop, value);
         }
@@ -567,6 +570,10 @@ public final class JsConversions {
      * @return What TypeScript declares
      */
     static @Nullable Object resultToJs(JsEventLoop loop, @Nullable Object value, @Nullable String plan) {
+        if (value instanceof JsViewedResult viewed) {
+            return plan != null && plan.startsWith("P(") && viewed.later() instanceof CompletionStage<?> stage
+                ? loop.toPromise(stage, plan.substring(2, plan.length() - 1), viewed.viewed()) : loop.view(viewed);
+        }
         if (plan == null || value == null) {
             return dataToJs(loop, value);
         }
@@ -711,6 +718,9 @@ public final class JsConversions {
         }
         if (value instanceof JsBeanHolder holder) {
             return holder.micronautJsBean().on(loop);
+        }
+        if (value instanceof JsBlockingMethods viewed) {
+            return loop.blockingView(viewed);
         }
         if (value instanceof Optional<?> optional) {
             return optional.map(present -> copyToJs(loop, present));
