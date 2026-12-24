@@ -43,6 +43,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -237,16 +238,20 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         Throwable cause = failure instanceof ChannelOutputShutdownException ? failure.getCause() : null;
         writeFailure = cause == null ? failure : cause;
         if (isAwaitingResponse(state)) {
-            writeFailureTimeLimit = context.executor().schedule(() -> {
+            writeFailureTimeLimit = schedule(context, () -> {
                 Throwable unanswered = writeFailure;
                 if (unanswered != null && isAwaitingResponse(state)) {
                     state.exceptionCaught(context, unanswered);
                 }
-            }, WRITE_FAILURE_TIME_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
+            }, WRITE_FAILURE_TIME_LIMIT_MILLIS);
         } else if (state instanceof UnbufferedContent content) {
             content.readAhead();
         }
         return true;
+    }
+
+    private static ScheduledFuture<?> schedule(ChannelHandlerContext ctx, Runnable task, long delayMillis) {
+        return ctx.executor().schedule(task, delayMillis, TimeUnit.MILLISECONDS);
     }
 
     private static boolean isAwaitingResponse(ReaderState<?> state) {
@@ -492,7 +497,7 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         private void devolveToStreaming(ChannelHandlerContext ctx) {
             assert ctx.executor().inEventLoop();
 
-            UnbufferedContent unbufferedContent = new UnbufferedContent(listener, response, ctx);
+            UnbufferedContent unbufferedContent = new UnbufferedContent(listener, ctx);
             transitionToState(ctx, this, unbufferedContent);
             // only now: if the Content-Length already exceeds the limit, this discards the body,
             // which needs the streaming state to be current
@@ -518,11 +523,6 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      */
     private final class UnbufferedContent extends ReaderState<HttpContent> implements BufferConsumer.Upstream {
         private final ResponseListener listener;
-        /**
-         * Whether the length of the body is known, and the buffer can take all of it. Decided
-         * before the consumer gets the response, whose headers it may change.
-         */
-        private final boolean fitsBuffer;
         private final ChannelHandlerContext streamingContext;
         private final StreamingNettyByteBody.SharedBuffer streaming;
         private final boolean wasAutoRead;
@@ -530,9 +530,8 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         @Nullable
         private ScheduledFuture<?> pauseLimit;
 
-        UnbufferedContent(ResponseListener listener, HttpResponse response, ChannelHandlerContext ctx) {
+        UnbufferedContent(ResponseListener listener, ChannelHandlerContext ctx) {
             this.listener = listener;
-            fitsBuffer = fitsBuffer(response, listener.sizeLimits());
             streaming = new NettyByteBodyFactory(ctx.channel()).createStreamingBuffer(listener.sizeLimits(), this);
             streamingContext = ctx;
             wasAutoRead = ctx.channel().config().isAutoRead();
@@ -598,21 +597,12 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
          * @return Whether to read although the consumer does not ask for more
          */
         private boolean isReadAhead() {
-            return writeFailure != null && fitsBuffer;
-        }
-
-        private static boolean fitsBuffer(HttpResponse response, BodySizeLimits limits) {
-            // a body that is decompressed has no Content-Length anymore
-            String contentLength = response.headers().get(HttpHeaderNames.CONTENT_LENGTH);
-            if (contentLength == null) {
+            if (writeFailure == null) {
                 return false;
             }
-            try {
-                long length = Long.parseLong(contentLength);
-                return length >= 0 && length <= limits.maxBufferSize();
-            } catch (NumberFormatException e) {
-                return false;
-            }
+            // from the Content-Length, which a body that is decompressed does not have anymore
+            OptionalLong length = streaming.getExpectedLength();
+            return length.isPresent() && length.getAsLong() <= listener.sizeLimits().maxBufferSize();
         }
 
         /**
@@ -634,11 +624,11 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
          */
         private void limitPause() {
             if (writeFailure != null && pauseLimit == null) {
-                pauseLimit = streamingContext.executor().schedule(() -> {
+                pauseLimit = schedule(streamingContext, () -> {
                     if (state == this && !isReading()) {
                         exceptionCaught(streamingContext, io.netty.handler.timeout.ReadTimeoutException.INSTANCE);
                     }
-                }, WRITE_FAILURE_PAUSE_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
+                }, WRITE_FAILURE_PAUSE_LIMIT_MILLIS);
             }
         }
 
@@ -771,7 +761,7 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         DiscardingContent(ChannelHandlerContext ctx, ResponseListener listener, StreamingNettyByteBody.SharedBuffer streaming) {
             this.listener = listener;
             this.streaming = streaming;
-            this.timeLimit = ctx.executor().schedule(this::discardLimitReached, DISCARD_TIME_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
+            this.timeLimit = schedule(ctx, this::discardLimitReached, DISCARD_TIME_LIMIT_MILLIS);
         }
 
         @Override
