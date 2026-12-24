@@ -100,6 +100,26 @@ class TimeLimitSpec extends Specification {
         thrown(TimeLimitExceededException)
     }
 
+    void "a method that returns a #type and throws after its limit ran out of time, and one that throws before does not"() {
+        given:
+        Calls calls = context.getBean(Calls)
+
+        when:
+        Throwable late = failure(call(calls, 200))
+        Throwable inTime = failure(call(calls, 0))
+
+        then:
+        late instanceof TimeLimitExceededException
+        late.suppressed*.message == ["thrown"]
+        inTime instanceof IllegalArgumentException
+        inTime.message == "thrown"
+
+        where:
+        type        | call
+        "stage"     | { Calls bean, long millis -> bean.throwsAfter(millis) }
+        "publisher" | { Calls bean, long millis -> Mono.from(bean.throwsAfterPublisher(millis)).toFuture() }
+    }
+
     void "a failure of the method is the failure"() {
         given:
         Calls calls = context.getBean(Calls)
@@ -405,6 +425,18 @@ class TimeLimitSpec extends Specification {
         Publisher<String> returnsLatePublisher() {
             Thread.sleep(400)
             Mono.just("late")
+        }
+
+        @TimeLimit("100ms")
+        CompletableFuture<String> throwsAfter(long millis) {
+            Thread.sleep(millis)
+            throw new IllegalArgumentException("thrown")
+        }
+
+        @TimeLimit("100ms")
+        Publisher<String> throwsAfterPublisher(long millis) {
+            Thread.sleep(millis)
+            throw new IllegalArgumentException("thrown")
         }
 
         @TimeLimit("5s")

@@ -104,13 +104,23 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
                 case PUBLISHER -> {
                     // the time the method takes to return counts; the rest runs from the subscription
                     long start = System.nanoTime();
-                    Publisher<?> publisher = attempt.interceptResultAsPublisher(this);
+                    Publisher<?> publisher;
+                    try {
+                        publisher = attempt.interceptResultAsPublisher(this);
+                    } catch (Exception e) {
+                        throw failure(e, plan, start);
+                    }
                     long left = plan.nanos() - (System.nanoTime() - start);
                     return interceptedMethod.handleResult(left <= 0 ? Flux.error(exceeded(plan)) : limited(publisher, plan, left));
                 }
                 case COMPLETION_STAGE -> {
                     long start = System.nanoTime();
-                    CompletionStage<?> stage = attempt.interceptResultAsCompletionStage(this);
+                    CompletionStage<?> stage;
+                    try {
+                        stage = attempt.interceptResultAsCompletionStage(this);
+                    } catch (Exception e) {
+                        throw failure(e, plan, start);
+                    }
                     return interceptedMethod.handleResult(limited(stage, plan, plan.nanos() - (System.nanoTime() - start)));
                 }
                 case SYNCHRONOUS -> throw new IllegalStateException("@TimeLimit of " + plan.user()
@@ -196,6 +206,17 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
             }
         });
         return result;
+    }
+
+    // How a call ends whose method threw in place of returning a result: out of time where that took the whole time, as it
+    // does where the method returns too late, and with what the method threw otherwise.
+    private static Exception failure(Exception thrown, Plan plan, long start) {
+        if (System.nanoTime() - start < plan.nanos()) {
+            return thrown;
+        }
+        TimeLimitExceededException exceeded = exceeded(plan);
+        exceeded.addSuppressed(thrown);
+        return exceeded;
     }
 
     private static TimeLimitExceededException exceeded(Plan plan) {
