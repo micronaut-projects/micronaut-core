@@ -368,7 +368,8 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
             }
         } else if (body instanceof OutgoingBody.Streamed streamed) {
             channel.writeAndFlush(nettyRequest, requestWritePromise(channel, writeTracker, writeMark));
-            if (!plan.expectContinue()) {
+            // read again: a head that failed to write at once stopped the upload, which closed the body
+            if (upload instanceof Upload.Streaming) {
                 uploadStarted(uploadListener);
                 streamed.writer().startWriting();
             }
@@ -396,6 +397,12 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
             && !(upload instanceof Upload.Streaming streaming && streaming.writer().isBodyFailed())
             && poolHandle.responseHandler.outputShutdown(e)) {
             // the connection takes no more of the body, but may still hold the response
+            return;
+        }
+        if (e instanceof ClosedChannelException && !poolHandle.http2 && !poolHandle.channel().isActive() && response instanceof Response.Awaiting) {
+            // the connection was closed while it was read, which fails the exchange right after this
+            poolHandle.taint();
+            stopUpload();
             return;
         }
         poolHandle.taint();

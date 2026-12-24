@@ -12,12 +12,17 @@ import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.exceptions.ResponseClosedException
 import io.netty.channel.Channel
+import io.netty.channel.FixedRecvByteBufAllocator
+import io.netty.channel.socket.ChannelOutputShutdownEvent
 import io.netty.handler.ssl.JdkSslContext
 import io.netty.handler.ssl.SslContextBuilder
 import io.netty.handler.ssl.SslProvider
 import io.netty.handler.ssl.util.SelfSignedCertificate
 import org.reactivestreams.Publisher
+import org.reactivestreams.Subscription
+import reactor.core.publisher.BaseSubscriber
 import reactor.core.publisher.Flux
+import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
@@ -25,6 +30,7 @@ import spock.lang.Specification
 import javax.net.ssl.SSLContext
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -40,15 +46,17 @@ class EarlyResponseSpec extends Specification {
     private static final int BODY_SIZE = 32 * 1024 * 1024
     private static final String TOO_LARGE = "HTTP/1.1 413 Content Too Large\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nlarge"
 
+    private static final Map<String, Object> CONFIGURATION = [
+        'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+        'micronaut.http.client.read-timeout'                       : '20s',
+        'micronaut.http.client.expect-continue-timeout'            : '20s',
+    ]
+
     @Shared
     SSLContext serverSslContext = createServerSslContext()
 
     @AutoCleanup
-    ApplicationContext ctx = ApplicationContext.run([
-        'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
-        'micronaut.http.client.read-timeout'                       : '20s',
-        'micronaut.http.client.expect-continue-timeout'            : '20s',
-    ])
+    ApplicationContext ctx = ApplicationContext.run(CONFIGURATION)
     ConnectionRecorder connections = new ConnectionRecorder()
     StreamingHttpClient client
     CountDownLatch uploadCancelled = new CountDownLatch(1)
@@ -130,6 +138,66 @@ class EarlyResponseSpec extends Specification {
         tls << [false, true]
     }
 
+    void "a response body larger than the buffer limit is delivered to a consumer that takes one chunk at a time (tls: #tls)"() {
+        given:
+        String first = 'f' * 1000
+        String rest = 'r' * 130_000
+        CountDownLatch streaming = new CountDownLatch(1)
+        ctx.close()
+        ctx = ApplicationContext.run(CONFIGURATION + [
+            'micronaut.http.client.max-content-length'       : 100_000,
+            // the client's side of the connection takes the whole response. Linux allows this much by default
+            'micronaut.http.client.channel-options.so-rcvbuf': 200 * 1024,
+        ])
+        setup()
+        // so that only reading ahead exceeds the limit, not a single large read
+        connections.readSize = 8192
+        start(tls) { Socket socket ->
+            write(socket, "HTTP/1.1 200 OK\r\nContent-Length: ${first.length() + rest.length()}\r\nContent-Type: text/plain\r\n\r\n$first")
+            // what is there when the response arrives is read at once, the rest as it is consumed
+            streaming.await(10, TimeUnit.SECONDS)
+            closeWhileTheClientWrites(socket, rest)
+        }
+
+        when:
+        def received = new CompletableFuture<String>()
+        client.dataStream(request(tls, 'buffered')).subscribe(new BaseSubscriber<ByteBuffer<?>>() {
+            final StringBuilder text = new StringBuilder()
+
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                requestLater()
+            }
+
+            @Override
+            protected void hookOnNext(ByteBuffer<?> chunk) {
+                text.append(chunk.toString(StandardCharsets.UTF_8))
+                streaming.countDown()
+                requestLater()
+            }
+
+            @Override
+            protected void hookOnComplete() {
+                received.complete(text.toString())
+            }
+
+            @Override
+            protected void hookOnError(Throwable e) {
+                received.completeExceptionally(e)
+            }
+
+            private void requestLater() {
+                Schedulers.parallel().schedule({ request(1) }, 50, TimeUnit.MILLISECONDS)
+            }
+        })
+
+        then:
+        received.get(20, TimeUnit.SECONDS) == first + rest
+
+        where:
+        tls << [false, true]
+    }
+
     void "a response to the body sent after 100 Continue is delivered (tls: #tls, body: #body)"() {
         given:
         start(tls) { Socket socket ->
@@ -160,9 +228,7 @@ class EarlyResponseSpec extends Specification {
 
         then:
         HttpClientException e = thrown()
-        !(e instanceof HttpClientResponseException)
-        !(e instanceof ResponseClosedException)
-        e.cause instanceof IOException
+        isFailedWrite(e, tls)
         connections.awaitClosed(0)
 
         where:
@@ -213,9 +279,7 @@ class EarlyResponseSpec extends Specification {
 
         then:
         HttpClientException e = thrown()
-        !(e instanceof HttpClientResponseException)
-        !(e instanceof ResponseClosedException)
-        e.cause instanceof IOException
+        isFailedWrite(e, tls)
         connections.awaitClosed(0)
 
         where:
@@ -235,6 +299,37 @@ class EarlyResponseSpec extends Specification {
         HttpClientException e = thrown()
         !(e instanceof HttpClientResponseException)
         connections.awaitClosed(0)
+    }
+
+    void "a request without a response ends soon after the output of the connection was shut down"() {
+        given: "a failure that the writes of the request do not report, and a server that stays connected"
+        CountDownLatch done = new CountDownLatch(1)
+        start(false) { Socket socket ->
+            Channel channel = connections.last()
+            channel.eventLoop().execute { channel.pipeline().fireUserEventTriggered(ChannelOutputShutdownEvent.INSTANCE) }
+            done.await(20, TimeUnit.SECONDS)
+        }
+
+        when: "the read timeout is much longer"
+        long started = System.nanoTime()
+        client.toBlocking().exchange(HttpRequest.GET(uri(false)), String)
+
+        then:
+        thrown(ResponseClosedException)
+        TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 15
+        connections.awaitClosed(0)
+
+        cleanup:
+        done.countDown()
+    }
+
+    /**
+     * With TLS, the client may read the {@code close_notify} of the server while it encrypts, and
+     * no write is pending that could fail.
+     */
+    private static boolean isFailedWrite(HttpClientException e, boolean tls) {
+        return !(e instanceof HttpClientResponseException)
+            && (e instanceof ResponseClosedException ? tls : e.cause instanceof IOException)
     }
 
     private URI uri(boolean tls) {
@@ -268,6 +363,8 @@ class EarlyResponseSpec extends Specification {
         assert blocked.await(10, TimeUnit.SECONDS)
         try {
             write(socket, response)
+            // let the response arrive, a reset drops what was not sent yet
+            Thread.sleep(50)
             socket.close()
             // let the reset arrive
             Thread.sleep(50)
@@ -284,13 +381,13 @@ class EarlyResponseSpec extends Specification {
     private void start(boolean tls, Closure<?> onRequest) {
         Thread.startDaemon("early-response-server") {
             while (!serverSocket.closed) {
-                try {
-                    Socket plain = serverSocket.accept()
+                try (Socket plain = serverSocket.accept()) {
                     accepted.incrementAndGet()
                     plain.soTimeout = 20_000
-                    Socket socket = tls ? serverSslContext.socketFactory.createSocket(plain, null, true) : plain
-                    readHead(socket.inputStream)
-                    onRequest.call(socket)
+                    try (Socket socket = tls ? serverSslContext.socketFactory.createSocket(plain, null, true) : plain) {
+                        readHead(socket.inputStream)
+                        onRequest.call(socket)
+                    }
                 } catch (IOException ignored) {
                     // closed by the test or the client
                 }
@@ -318,11 +415,15 @@ class EarlyResponseSpec extends Specification {
 
     private static final class ConnectionRecorder implements NettyClientCustomizer {
         private final List<Channel> channels = Collections.synchronizedList(new ArrayList<Channel>())
+        volatile int readSize
 
         @Override
         NettyClientCustomizer specializeForChannel(Channel channel, ChannelRole role) {
             if (role == ChannelRole.CONNECTION) {
                 channels.add(channel)
+                if (readSize != 0) {
+                    channel.config().recvByteBufAllocator = new FixedRecvByteBufAllocator(readSize)
+                }
             }
             return this
         }

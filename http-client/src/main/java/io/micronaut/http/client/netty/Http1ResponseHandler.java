@@ -76,6 +76,17 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      * connection at once. The limit is for a failure that leaves the peer connected.
      */
     private static final long WRITE_FAILURE_TIME_LIMIT_MILLIS = 1000;
+    /**
+     * The room left in the buffer of the body for further reads, see
+     * {@link UnbufferedContent#isReadAhead()}. A consumer that takes data during a read causes
+     * another one, and each delivers up to 64KB by default, and what was held back of a TLS record.
+     */
+    private static final long READ_AHEAD_MIN_ROOM = 256L * 1024;
+    /**
+     * After a write failed, the consumer of the response body may pause the reads for at most this
+     * long, like with the default read timeout, but also if that is disabled.
+     */
+    private static final long WRITE_FAILURE_PAUSE_LIMIT_MILLIS = 10_000;
 
     private ReaderState<?> state;
     @Nullable
@@ -239,7 +250,7 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
                 }
             }, WRITE_FAILURE_TIME_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
         } else if (state instanceof UnbufferedContent content) {
-            content.disregardBackpressure0();
+            content.readAhead();
         }
         return true;
     }
@@ -400,8 +411,9 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
          * @param cause        The failure
          */
         void fail(ChannelHandlerContext ctx, ReaderState<?> currentState, Throwable cause) {
-            // the connection ended without a response after a write failed: the write failed first
-            Throwable failure = writeFailure == null ? cause : writeFailure;
+            // the connection ended without a response after a write failed: the write failed first.
+            // Unless nothing of the request was written, which allows to send it again
+            Throwable failure = writeFailure == null || cause instanceof UnprocessedRequestException ? cause : writeFailure;
             transitionToState(ctx, currentState, Idle.INSTANCE);
             listener.fail(ctx, failure);
             listener.finish(ctx);
@@ -499,9 +511,6 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
                 }
             }
             complete(new StreamingNettyByteBody(unbufferedContent.streaming));
-            if (writeFailure != null) {
-                unbufferedContent.disregardBackpressure0();
-            }
         }
 
         private void complete(CloseableByteBody body) {
@@ -519,6 +528,8 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         private final StreamingNettyByteBody.SharedBuffer streaming;
         private final boolean wasAutoRead;
         private long demand;
+        @Nullable
+        private ScheduledFuture<?> pauseLimit;
 
         UnbufferedContent(ResponseListener listener, ChannelHandlerContext ctx) {
             this.listener = listener;
@@ -531,6 +542,7 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         @Override
         void leave(ChannelHandlerContext ctx) {
             ctx.channel().config().setAutoRead(wasAutoRead);
+            cancelPauseLimit();
         }
 
         void add(ReadBuffer buf) {
@@ -561,17 +573,82 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
 
         @Override
         void channelReadComplete(ChannelHandlerContext ctx) {
-            if (demand > 0) {
+            if (isReading()) {
                 ctx.read();
+            } else {
+                limitPause();
+            }
+        }
+
+        /**
+         * @return Whether more data is read: the consumer asks for it, or it is read ahead
+         */
+        private boolean isReading() {
+            return demand > 0 || isReadAhead();
+        }
+
+        /**
+         * After a write failed, the rest of the body is read without waiting for the consumer,
+         * because NIO keeps selecting a connection for the write that failed until it is closed.
+         * The body must still not fail because of that: what the consumer did not take yet counts
+         * towards the buffer limit, so there must be ample room for further reads. Otherwise, the
+         * consumer controls the reads as usual. With NIO, the event loop is then busy while it
+         * waits for the consumer, see {@link #limitPause()}. That takes a response of which more
+         * arrived than the buffer limit has room for.
+         *
+         * @return Whether to read although the consumer does not ask for more
+         */
+        private boolean isReadAhead() {
+            if (writeFailure == null) {
+                return false;
+            }
+            long limit = listener.sizeLimits().maxBufferSize();
+            long unconsumed = -demand;
+            return unconsumed <= limit - Math.max(READ_AHEAD_MIN_ROOM, limit / 2);
+        }
+
+        /**
+         * A write failed while the body is received: start to {@link #isReadAhead() read ahead}.
+         */
+        void readAhead() {
+            if (demand <= 0) {
+                if (isReadAhead()) {
+                    readAndFlush();
+                } else {
+                    limitPause();
+                }
+            }
+        }
+
+        /**
+         * The reads are paused after a write failed: don't keep the event loop busy for a consumer
+         * that never asks for more.
+         */
+        private void limitPause() {
+            if (writeFailure != null && pauseLimit == null) {
+                pauseLimit = streamingContext.executor().schedule(() -> {
+                    if (state == this && !isReading()) {
+                        exceptionCaught(streamingContext, io.netty.handler.timeout.ReadTimeoutException.INSTANCE);
+                    }
+                }, WRITE_FAILURE_PAUSE_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
+            }
+        }
+
+        private void cancelPauseLimit() {
+            ScheduledFuture<?> limit = pauseLimit;
+            if (limit != null) {
+                pauseLimit = null;
+                limit.cancel(false);
             }
         }
 
         @Override
         void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            // no read is pending while the consumer does not ask for more
+            boolean readPaused = !isReading();
             transitionToState(ctx, this, Idle.INSTANCE);
             Throwable failure = bodyFailure(cause);
-            // no read is pending while the consumer does not ask for more
-            listener.bodyFailed(ctx, failure, demand <= 0);
+            listener.bodyFailed(ctx, failure, readPaused);
             streaming.error(failure);
             listener.finish(ctx);
         }
@@ -608,6 +685,7 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
                 return;
             }
 
+            boolean wasReading = isReading();
             long oldDemand = demand;
             long newDemand = oldDemand + bytesConsumed;
             if (newDemand < oldDemand) {
@@ -615,7 +693,8 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
                 newDemand = Long.MAX_VALUE;
             }
             this.demand = newDemand;
-            if (oldDemand <= 0 && newDemand > 0) {
+            if (!wasReading && isReading()) {
+                cancelPauseLimit();
                 readAndFlush();
             }
         }
@@ -646,11 +725,6 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
             }
         }
 
-        /**
-         * Read the rest of the body without waiting for its consumer. Also used after a write
-         * failed: only what arrived before is left to read, and NIO keeps selecting a connection
-         * for the write that failed until it is closed.
-         */
         private void disregardBackpressure0() {
             long oldDemand = demand;
             demand = Long.MAX_VALUE;

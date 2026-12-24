@@ -5,7 +5,10 @@ import io.micronaut.core.io.buffer.ReadBuffer
 import io.micronaut.http.body.AvailableByteBody
 import io.micronaut.http.body.CloseableByteBody
 import io.micronaut.http.body.InternalByteBody
+import io.micronaut.http.body.stream.BodySizeLimits
 import io.micronaut.http.body.stream.BufferConsumer
+import io.micronaut.http.client.exceptions.ReadTimeoutException
+import io.micronaut.http.client.exceptions.UnprocessedRequestException
 import io.micronaut.http.netty.body.StreamingNettyByteBody
 import io.netty.buffer.Unpooled
 import io.netty.channel.ChannelHandlerContext
@@ -595,6 +598,23 @@ class Http1ResponseHandlerSpec extends Specification {
         [end, interim] << [['close', 'reset', 'time limit'], [false, true]].combinations()
     }
 
+    def "a request that was not written at all fails as unprocessed after a failed write"() {
+        given:
+        def listener = new WriteFailureListener()
+        def channel = new EmbeddedChannel(new Http1ResponseHandler(listener))
+        def unprocessed = new UnprocessedRequestException(UnprocessedRequestException.Reason.CLOSED_BEFORE_WRITE, "not written", null)
+
+        when:
+        channel.pipeline().fireExceptionCaught(new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe")))
+        channel.pipeline().fireExceptionCaught(unprocessed)
+        then:
+        listener.failure.is(unprocessed)
+        listener.finished
+
+        cleanup:
+        channel.checkException()
+    }
+
     def "a failed write fails the response at once if the listener does not wait for it"() {
         given:
         def failure = new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe"))
@@ -644,6 +664,131 @@ class Http1ResponseHandlerSpec extends Specification {
         then:
         listener.finished
         InternalByteBody.bufferFlow(listener.body).tryCompleteValue().toString(StandardCharsets.UTF_8) == "foobar"
+
+        cleanup:
+        channel.checkException()
+
+        where:
+        before << [true, false]
+    }
+
+    def "after a failed write the response body is only read ahead within the buffer limit"() {
+        given:
+        int piece = 128 * 1024
+        def listener = new WriteFailureListener(limits: new BodySizeLimits(Long.MAX_VALUE, 4 * piece))
+        def reads = new ReadCounter()
+        def channel = new EmbeddedChannel(reads, new Http1ResponseHandler(listener))
+        channel.pipeline().fireExceptionCaught(new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe")))
+        channel.writeInbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new DefaultHttpHeaders()
+                .add(HttpHeaderNames.CONTENT_LENGTH, 10 * piece)))
+        long received = 0
+        def failure = null
+        def upstream = ((StreamingNettyByteBody) listener.body).primary(new BufferConsumer() {
+            @Override
+            void add(ReadBuffer buf) {
+                received += buf.readable()
+                buf.close()
+            }
+
+            @Override
+            void complete() {
+            }
+
+            @Override
+            void error(Throwable e) {
+                failure = e
+            }
+        })
+
+        when: "the consumer takes nothing"
+        int sent = 0
+        int readsBefore = 0
+        while (reads.reads > readsBefore && sent < 10) {
+            readsBefore = reads.reads
+            channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[piece])))
+            sent++
+        }
+        then: "half of the limit is left for further reads"
+        sent == 3
+        failure == null
+
+        when: "it takes one piece at a time"
+        readsBefore = reads.reads
+        upstream.onBytesConsumed(piece)
+        then:
+        reads.reads == readsBefore + 1
+
+        when:
+        channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[piece])))
+        then:
+        reads.reads == readsBefore + 1
+        failure == null
+
+        when:
+        for (int i = 0; i < 5; i++) {
+            upstream.onBytesConsumed(piece)
+            channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[piece])))
+        }
+        upstream.onBytesConsumed(piece)
+        channel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(new byte[piece])))
+        then:
+        failure == null
+        listener.finished
+        received == 10 * piece
+
+        cleanup:
+        channel.checkException()
+    }
+
+    def "after a failed write the consumer cannot pause the reads forever (write fails first: #before)"() {
+        given:
+        def piece = new byte[64 * 1024]
+        def listener = new WriteFailureListener(limits: new BodySizeLimits(Long.MAX_VALUE, 2 * piece.length))
+        def channel = new EmbeddedChannel(new Http1ResponseHandler(listener))
+        def writeFailure = new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe"))
+        if (before) {
+            channel.pipeline().fireExceptionCaught(writeFailure)
+        }
+        channel.writeInbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new DefaultHttpHeaders()
+                .add(HttpHeaderNames.CONTENT_LENGTH, 10 * piece.length)))
+        def failure = null
+        def upstream = ((StreamingNettyByteBody) listener.body).primary(new BufferConsumer() {
+            @Override
+            void add(ReadBuffer buf) {
+                buf.close()
+            }
+
+            @Override
+            void complete() {
+            }
+
+            @Override
+            void error(Throwable e) {
+                failure = e
+            }
+        })
+        channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(piece)))
+        if (!before) {
+            channel.pipeline().fireExceptionCaught(writeFailure)
+        }
+
+        when: "the consumer asks for more in time, and pauses again"
+        channel.advanceTimeBy(9, TimeUnit.SECONDS)
+        channel.runScheduledPendingTasks()
+        upstream.onBytesConsumed(piece.length + 1)
+        channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(piece)))
+        channel.advanceTimeBy(9, TimeUnit.SECONDS)
+        channel.runScheduledPendingTasks()
+        then:
+        failure == null
+        !listener.finished
+
+        when:
+        channel.advanceTimeBy(2, TimeUnit.SECONDS)
+        channel.runScheduledPendingTasks()
+        then:
+        failure.is(ReadTimeoutException.BODY_TIMEOUT_EXCEPTION)
+        listener.finished
 
         cleanup:
         channel.checkException()
@@ -734,6 +879,12 @@ class Http1ResponseHandlerSpec extends Specification {
         boolean waitForResponse = true
         int outputShutdowns
         Throwable failure
+        BodySizeLimits limits = BodySizeLimits.UNLIMITED
+
+        @Override
+        BodySizeLimits sizeLimits() {
+            return limits
+        }
 
         @Override
         boolean outputShutdown() {

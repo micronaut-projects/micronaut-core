@@ -25,6 +25,7 @@ import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.LoadBalancer;
+import io.micronaut.http.client.exceptions.ResponseClosedException;
 import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
@@ -34,6 +35,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.socket.ChannelOutputShutdownException;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpContent;
 import io.netty.handler.codec.http.DefaultHttpRequest;
@@ -62,6 +64,7 @@ import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -484,6 +487,53 @@ class ClientExchangeOrderingTest {
         assertFinished(attempt, false, LoadBalancer.Outcome.SUCCESS);
         Assertions.assertEquals(1, payload.refCnt());
         payload.release();
+    }
+
+    @Test
+    void aStreamedBodyIsNotStartedWhenTheHeadFailsAtOnceAndTheResponseIsStillRead() {
+        channel.pipeline().addFirst(new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                ReferenceCountUtil.release(msg);
+                promise.setFailure(new ChannelOutputShutdownException("Channel output shutdown", new IOException("Broken pipe")));
+            }
+        });
+        TestPublisher publisher = new TestPublisher();
+        Attempt attempt = start(put(), streamed(publisher), false);
+
+        Assertions.assertEquals(0, attempt.completions.get(), () -> "Failed: " + attempt.failure.get());
+        Assertions.assertTrue(publisher.cancelled.get());
+        respond("early");
+        attempt.assertResponse("early");
+        assertFinished(attempt, true, LoadBalancer.Outcome.SUCCESS);
+        channel.checkException();
+    }
+
+    @Test
+    void aStreamedBodyWrittenToAClosedConnectionFailsLikeTheConnection() {
+        channel.pipeline().addFirst(new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                if (msg instanceof HttpContent) {
+                    // closed, but the handlers are only told after this
+                    ReferenceCountUtil.release(msg);
+                    ctx.channel().close();
+                    promise.setFailure(new ClosedChannelException());
+                } else {
+                    ctx.write(msg, promise);
+                }
+            }
+        });
+        TestPublisher publisher = new TestPublisher();
+        Attempt attempt = start(put(), streamed(publisher), false);
+        publisher.emit("one");
+        channel.runPendingTasks();
+
+        Assertions.assertEquals(1, attempt.completions.get());
+        Assertions.assertInstanceOf(ResponseClosedException.class, attempt.failure.get());
+        Assertions.assertTrue(publisher.cancelled.get());
+        assertFinished(attempt, true, LoadBalancer.Outcome.RESET);
+        written();
     }
 
     private void assertFinished(Attempt attempt, boolean tainted, LoadBalancer.Outcome... outcome) {

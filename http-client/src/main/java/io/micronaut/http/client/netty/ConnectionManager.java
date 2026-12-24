@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client.netty;
 
+import io.micronaut.http.client.exceptions.ResponseClosedException;
 import io.micronaut.http.netty.compression.NettyZlibCodecFactory;
 import io.micronaut.http.client.netty.websocket.NettyWebSocketClientHandler;
 import io.micronaut.context.BeanProvider;
@@ -3179,6 +3180,12 @@ public class ConnectionManager {
                         // a write failed: no other request can use the connection. This closes it
                         // unless a request is running, which may still get its response
                         windDownConnection();
+                        // the request learns of the failure from its own writes, but not of that
+                        // of a part of them which the TLS handler wrote
+                        TransportWriteTracker tracker = writeTracker(channel);
+                        Throwable failure = tracker == null ? null : tracker.lastWriteFailure();
+                        responseHandler.outputShutdown(failure != null ? failure :
+                            new ResponseClosedException("Connection closed while the request was written, before the response was received", false));
                     }
                     // A body without Content-Length or chunked encoding ends with the connection,
                     // and only the close_notify tells a complete body from one that was cut off
