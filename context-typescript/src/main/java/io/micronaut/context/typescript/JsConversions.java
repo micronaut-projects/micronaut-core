@@ -20,10 +20,12 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.convert.ConversionService;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyArray;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -471,6 +473,16 @@ public final class JsConversions {
      */
     public static @Nullable Value at(Value[] arguments, int index) {
         return index < arguments.length ? arguments[index] : null;
+    }
+
+    /**
+     * @param arguments The arguments of a call, as JavaScript gave them
+     * @param index The place of the rest parameter of the method
+     * @return The arguments that the rest parameter takes, as an array
+     */
+    public static Value rest(Value[] arguments, int index) {
+        Object[] taken = index < arguments.length ? Arrays.copyOfRange(arguments, index, arguments.length, Object[].class) : new Object[0];
+        return Value.asValue(ProxyArray.fromArray(taken));
     }
 
     // What a Java method that declares no type is handed a copy of: an array, a Map, and an object of no class.

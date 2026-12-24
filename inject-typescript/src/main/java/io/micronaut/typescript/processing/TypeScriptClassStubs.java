@@ -178,7 +178,7 @@ final class TypeScriptClassStubs {
         }
         // the methods of the class, and of the classes it extends, that are left to the framework to implement
         Set<String> provided = new LinkedHashSet<>();
-        // Those of them that are given data, or a list or a map. The engine would hand the implementation a view of
+        // Those of them that are given data, or a list or a map, or that have a rest parameter. The engine would hand the implementation a view of
         // a JavaScript array or map, which is good on the event loop alone; the generated type calls these itself,
         // with each argument copied to Java as its type says.
         Map<String, MethodElement> converted = new LinkedHashMap<>();
@@ -467,10 +467,12 @@ final class TypeScriptClassStubs {
                     MethodElement method = convertedMethods.get(number);
                     List<ExpressionDef> ofMethod = converters.get(number);
                     ParameterElement[] methodParameters = method.getParameters();
+                    boolean rest = TypeScriptMethodElement.hasRest(method);
                     List<ExpressionDef> arguments = new ArrayList<>();
                     for (int i = 0; i < methodParameters.length; i++) {
                         ClassElement type = methodParameters[i].getGenericType();
-                        ExpressionDef given = TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic("at", TypeScriptStubGenerator.VALUE, parameters.get(1), ExpressionDef.constant(i));
+                        ExpressionDef given = TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic(rest && i == methodParameters.length - 1 ? "rest" : "at",
+                            TypeScriptStubGenerator.VALUE, parameters.get(1), ExpressionDef.constant(i));
                         if (type.isPrimitive() && !type.isArray()) {
                             arguments.add(TypeScriptStubConversions.primitive(given, type));
                         } else {
@@ -686,7 +688,7 @@ final class TypeScriptClassStubs {
                 return true;
             }
         }
-        return false;
+        return TypeScriptMethodElement.hasRest(method);
     }
 
     // The constructor of a test passes the run time to the constructor of the test it extends, and nothing else:

@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The views JavaScript is given of Java objects, whose blocking methods return promises, and whose methods that take or
@@ -295,6 +296,7 @@ final class TypeScriptResultViews {
         // the generated type calls the methods that have a number, and is not asked where a view has none of them
         ExpressionDef view = calls.stream().anyMatch(call -> call.number() >= 0) ? JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, holder)
             : JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency);
+        Set<String> named = new HashSet<>();
         for (BlockingCall call : calls) {
             if (call.number() < 0) {
                 view = view.invoke("returning", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.method().getName()));
@@ -309,8 +311,23 @@ final class TypeScriptResultViews {
             view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
             ParameterElement[] given = call.method().getParameters();
             for (int i = 0; i < given.length && !call.direct(); i++) {
-                if (returnsLater(given[i].getGenericType())) {
+                ClassElement type = given[i].getGenericType();
+                if (returnsLater(call.method().isVarArgs() && i == given.length - 1 ? type.fromArray() : type)) {
                     view = view.invoke("later", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(i));
+                }
+            }
+            if (call.method().isVarArgs()) {
+                view = view.invoke("varargs", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()));
+                if (call.direct() && named.add(call.method().getName())) {
+                    for (MethodElement other : others(call.method(), calls)) {
+                        List<ExpressionDef> elsewhere = new ArrayList<>();
+                        elsewhere.add(ExpressionDef.constant(other.getName()));
+                        elsewhere.add(ExpressionDef.constant(other.isVarArgs()));
+                        for (ParameterElement parameter : other.getParameters()) {
+                            elsewhere.add(TypeScriptStubConversions.classLiteral(parameter.getGenericType()));
+                        }
+                        view = view.invoke("elsewhere", JS_BLOCKING_BUILDER, elsewhere);
+                    }
                 }
             }
             if (call.view() >= 0) {
@@ -321,6 +338,15 @@ final class TypeScriptResultViews {
             }
         }
         return view.invoke("build", JS_BLOCKING_METHODS);
+    }
+
+    // The public methods of the name of another that the generated type does not call, of types it can name
+    private static List<MethodElement> others(MethodElement method, List<BlockingCall> calls) {
+        Set<String> called = new HashSet<>();
+        calls.stream().filter(call -> call.number() >= 0).forEach(call -> called.add(erasedSignature(call.method())));
+        return method.getOwningType().getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(method.getName())).stream()
+            .filter(other -> other.isPublic() && !called.contains(erasedSignature(other)))
+            .filter(other -> Stream.of(other.getParameters()).allMatch(parameter -> parameter.getType().isPrimitive() || parameter.getType().isPublic())).toList();
     }
 
     // Whether a type is a functional interface whose method returns a stage, by its type arguments too: a supplier of one

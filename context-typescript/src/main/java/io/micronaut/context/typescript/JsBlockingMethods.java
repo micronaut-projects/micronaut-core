@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyArray;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
@@ -29,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -52,6 +54,8 @@ import java.util.concurrent.CompletionStage;
 @Experimental
 @UsedByGeneratedCode
 public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<String, Method> directMethods, Set<String> returning) {
+    // The primitive types that a number of JavaScript is, from the narrowest to the widest
+    private static final List<Class<?>> NUMBERS = List.of(int.class, long.class, float.class, double.class);
 
     /**
      * @param target The Java object
@@ -137,6 +141,24 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             + argument + "] cannot be passed as [" + type.getName() + "]");
     }
 
+    // Whether a method that takes some types is to be chosen before one that takes others, for the same arguments
+    private static boolean isMoreSpecific(List<Class<?>> types, List<Class<?>> others) {
+        if (types.size() != others.size() || types.equals(others)) {
+            return false;
+        }
+        for (int i = 0; i < types.size(); i++) {
+            Class<?> type = types.get(i);
+            Class<?> otherType = others.get(i);
+            // a primitive type has no supertype: Java gives it to an Object where nothing else takes it, and a number to a
+            // wider type
+            boolean widens = type.isPrimitive() && otherType == Object.class || NUMBERS.contains(type) && NUMBERS.indexOf(type) < NUMBERS.indexOf(otherType);
+            if (!otherType.isAssignableFrom(type) && !widens) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // A copy of what holds Java objects with the description of the view of each in its place. What is neither a
     // collection, a map, an optional nor a publisher, an iterable of its own for example, is handed over as it is.
     static Object viewedItems(JsBlockingCalls calls, int view, Object result) {
@@ -175,6 +197,9 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
      * The blocking methods of a name are tried before those that do not block.
      */
     public static final class Builder {
+        // The number of a method that the generated type does not call
+        private static final int ELSEWHERE = -1;
+
         private final Object target;
         private final JsBlockingCalls calls;
         private final Map<String, List<Overload>> overloads = new LinkedHashMap<>();
@@ -243,7 +268,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder viewed(int number, int view) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, false, candidate.single, candidate.later) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, false, candidate.single, candidate.later, candidate.varargs) : candidate);
                 }
             }
             return this;
@@ -260,7 +285,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder viewedItems(int number, int view) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, true, candidate.single, candidate.later) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, true, candidate.single, candidate.later, candidate.varargs) : candidate);
                 }
             }
             return this;
@@ -282,7 +307,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     }
                     Set<Integer> later = new LinkedHashSet<>(candidate.later);
                     later.add(parameter);
-                    return new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, candidate.single, later);
+                    return new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, candidate.single, later, candidate.varargs);
                 });
             }
             return this;
@@ -298,9 +323,38 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder single(int number) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, true, candidate.later) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, true, candidate.later, candidate.varargs) : candidate);
                 }
             }
+            return this;
+        }
+
+        /**
+         * Says that a method takes varargs: TypeScript gives what they take one by one, and the method has them as an array.
+         *
+         * @param number The number of the method
+         * @return This builder
+         */
+        public Builder varargs(int number) {
+            for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
+                for (List<Overload> candidates : named.values()) {
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, candidate.single, candidate.later, true) : candidate);
+                }
+            }
+            return this;
+        }
+
+        /**
+         * Adds a method that the generated type does not call, of the name of one that does not block and takes varargs. A
+         * call that Java would make of this method, and not of the one with varargs, is left to the engine.
+         *
+         * @param name The name of the method
+         * @param varargs Whether it takes varargs itself
+         * @param parameterTypes The types the method declares for its parameters
+         * @return This builder
+         */
+        public Builder elsewhere(String name, boolean varargs, Class<?>... parameterTypes) {
+            direct.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Overload(ELSEWHERE, List.of(parameterTypes), -1, false, false, Set.of(), varargs));
             return this;
         }
 
@@ -317,22 +371,11 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
 
         private Prepared prepare(String name, List<Overload> declared, Value[] arguments, boolean leavesLoop) {
             RuntimeException refused = null;
-            // A class of JavaScript is a class to Java before it is anything else: the engine would also hand it
-            // over as an object of any interface, an Argument for example, which it is not
-            List<Overload> candidates = new ArrayList<>(declared.size());
-            for (Overload candidate : declared) {
-                if (takesClasses(candidate, arguments)) {
-                    candidates.add(candidate);
-                }
-            }
-            for (Overload candidate : declared) {
-                if (!candidates.contains(candidate)) {
-                    candidates.add(candidate);
-                }
-            }
-            Callable<?> misfit = null;
+            Set<Overload> candidates = candidates(declared, arguments);
+            Prepared misfit = null;
             for (Overload candidate : candidates) {
-                if (candidate.parameterTypes.size() != arguments.length) {
+                List<Class<?>> types = candidate.typesOf(arguments.length);
+                if (types == null) {
                     continue;
                 }
                 try {
@@ -340,31 +383,74 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     boolean fits = true;
                     for (int i = 0; i < converted.length; i++) {
                         // what stays on the loop may be anything GraalJS converts, a view of a JavaScript object included
-                        Class<?> type = candidate.parameterTypes.get(i);
+                        Class<?> type = types.get(i);
                         @Nullable Object viewed = arguments[i].isProxyObject() && arguments[i].asProxyObject() instanceof JsBlockingView view ? view.target() : null;
                         if (type.isInstance(viewed)) {
                             // a view of a Java object goes back to Java as the object
                             converted[i] = viewed;
                         } else {
-                            JsFunctions.Converted<?> argument = JsFunctions.converted(arguments[i], type, leavesLoop && !candidate.later.contains(i));
+                            JsFunctions.Converted<?> argument = JsFunctions.converted(arguments[i], type, leavesLoop && !candidate.isLater(i));
                             converted[i] = leavesLoop ? argument(arguments[i], argument.value(), type) : argument.value();
                             fits &= argument.fits() && isFitting(arguments[i], viewed, type);
                         }
                     }
-                    Callable<?> call = call(candidate, converted);
-                    if (fits) {
-                        return new Prepared(call, true);
+                    if (candidate.number == ELSEWHERE) {
+                        if (fits) {
+                            // no method is prepared, which leaves the call to the engine
+                            misfit = null;
+                            break;
+                        }
+                        continue;
                     }
-                    misfit = misfit == null ? call : misfit;
+                    Callable<?> call = call(candidate, candidate.declared(converted));
+                    if (fits) {
+                        return new Prepared(call, true, candidate.ranked(arguments.length));
+                    }
+                    if (misfit == null) {
+                        misfit = new Prepared(call, false, candidate.ranked(arguments.length));
+                    }
                 } catch (ClassCastException | IllegalArgumentException | NullPointerException e) {
                     refused = refused == null ? e : refused;
                 }
             }
             if (misfit != null) {
-                return new Prepared(misfit, false);
+                return misfit;
             }
             throw new IllegalArgumentException("No method [" + name + "] of [" + target.getClass().getName() + "] takes the "
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
+        }
+
+        // The methods in the order they are tried. As Java does, one that takes the arguments as they are goes before one with
+        // varargs. Among each of these, a class of JavaScript is a class to Java before it is anything else: the engine would
+        // also hand it over as an object of any interface, an Argument for example, which it is not.
+        private static Set<Overload> candidates(List<Overload> declared, Value[] arguments) {
+            List<Overload> fixed = new ArrayList<>(declared.stream().filter(candidate -> !candidate.varargs && candidate.number != ELSEWHERE).toList());
+            declared.stream().filter(candidate -> !candidate.varargs && candidate.number == ELSEWHERE).forEach(fixed::add);
+            List<Overload> varargs = varargs(declared, arguments.length);
+            Set<Overload> candidates = new LinkedHashSet<>();
+            fixed.stream().filter(candidate -> takesClasses(candidate, arguments, false)).forEach(candidates::add);
+            fixed.stream().filter(candidate -> takesClasses(candidate, arguments, true)).forEach(candidates::add);
+            varargs.stream().filter(candidate -> takesClasses(candidate, arguments, false)).forEach(candidates::add);
+            candidates.addAll(fixed);
+            candidates.addAll(varargs);
+            return candidates;
+        }
+
+        // The methods with varargs that take as many arguments, the one with the more specific types for them first
+        private static List<Overload> varargs(List<Overload> declared, int arguments) {
+            List<Overload> ordered = new ArrayList<>();
+            for (Overload candidate : declared) {
+                if (!candidate.varargs || candidate.typesOf(arguments) == null) {
+                    continue;
+                }
+                List<Class<?>> types = candidate.ranked(arguments);
+                int place = 0;
+                while (place < ordered.size() && !isMoreSpecific(types, ordered.get(place).ranked(arguments))) {
+                    place++;
+                }
+                ordered.add(place, candidate);
+            }
+            return ordered;
         }
 
         private Callable<?> call(Overload overload, @Nullable Object[] arguments) {
@@ -393,43 +479,74 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             return !argument.isHostObject() || type.isInstance(argument.asHostObject());
         }
 
-        // Whether a method declares a class wherever it is given a class of JavaScript, and is given one
-        private static boolean takesClasses(Overload candidate, Value[] arguments) {
+        // Whether a method is given a class, and declares one wherever it is, or also a type that a Java class has
+        private static boolean takesClasses(Overload candidate, Value[] arguments, boolean orSupertype) {
+            List<Class<?>> types = candidate.typesOf(arguments.length);
+            if (types == null) {
+                return false;
+            }
             boolean any = false;
-            for (int i = 0; i < arguments.length && i < candidate.parameterTypes.size(); i++) {
+            for (int i = 0; i < arguments.length; i++) {
                 Value argument = arguments[i];
                 // a class of JavaScript, or a Java type that TypeScript imported
-                boolean isClass = argument.isHostObject() ? argument.asHostObject() instanceof Class<?>
-                    : argument.canInstantiate() && argument.hasMember("prototype");
-                if (isClass) {
-                    if (candidate.parameterTypes.get(i) != Class.class) {
+                boolean isJavaClass = argument.isHostObject() && argument.asHostObject() instanceof Class<?>;
+                if (isJavaClass || !argument.isHostObject() && argument.canInstantiate() && argument.hasMember("prototype")) {
+                    if (types.get(i) != Class.class && !(orSupertype && isJavaClass && types.get(i).isAssignableFrom(Class.class))) {
                         return false;
                     }
                     any = true;
                 }
             }
-            return any && candidate.parameterTypes.size() == arguments.length;
+            return any;
         }
 
-        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean items, boolean single, Set<Integer> later) {
+        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean items, boolean single, Set<Integer> later,
+                                boolean varargs) {
 
             Overload(int number, List<Class<?>> parameterTypes) {
-                this(number, parameterTypes, -1, false, false, Set.of());
+                this(number, parameterTypes, -1, false, false, Set.of(), false);
+            }
+
+            // The type of each argument of a call, or null where the method does not take as many: varargs take any number
+            @Nullable List<Class<?>> typesOf(int arguments) {
+                if (!varargs) {
+                    return parameterTypes.size() == arguments ? parameterTypes : null;
+                }
+                int fixed = parameterTypes.size() - 1;
+                if (arguments < fixed) {
+                    return null;
+                }
+                List<Class<?>> types = new ArrayList<>(parameterTypes.subList(0, fixed));
+                types.addAll(Collections.nCopies(arguments - fixed, parameterTypes.get(fixed).getComponentType()));
+                return types;
+            }
+
+            // Whether an argument is a function that returns a stage: the varargs are declared by one parameter
+            boolean isLater(int argument) {
+                return later.contains(varargs ? Math.min(argument, parameterTypes.size() - 1) : argument);
+            }
+
+            // The arguments of a call as the method declares them: the last is an array of what the varargs take
+            @Nullable Object[] declared(@Nullable Object[] converted) {
+                if (!varargs) {
+                    return converted;
+                }
+                int fixed = parameterTypes.size() - 1;
+                @Nullable Object[] declared = Arrays.copyOf(converted, fixed + 1);
+                @Nullable Object[] taken = Arrays.copyOfRange(converted, fixed, converted.length);
+                Class<?> type = parameterTypes.get(fixed);
+                declared[fixed] = type.getComponentType().isPrimitive() ? Value.asValue(ProxyArray.fromArray(taken)).as(type)
+                    : Arrays.copyOf(taken, taken.length, type.asSubclass(Object[].class));
+                return declared;
             }
 
             boolean isMoreSpecificThan(Overload other) {
-                if (parameterTypes.size() != other.parameterTypes.size() || parameterTypes.equals(other.parameterTypes)) {
-                    return false;
-                }
-                for (int i = 0; i < parameterTypes.size(); i++) {
-                    Class<?> type = parameterTypes.get(i);
-                    Class<?> otherType = other.parameterTypes.get(i);
-                    // a primitive type has no supertype, and Java gives it to an Object where nothing else takes it
-                    if (!otherType.isAssignableFrom(type) && !(type.isPrimitive() && otherType == Object.class)) {
-                        return false;
-                    }
-                }
-                return true;
+                return isMoreSpecific(parameterTypes, other.parameterTypes);
+            }
+
+            // The types that tell which of two methods with varargs is the more specific, none for one without
+            List<Class<?>> ranked(int arguments) {
+                return varargs ? Objects.requireNonNull(typesOf(arguments + 1)) : List.of();
             }
         }
     }
@@ -454,7 +571,23 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
      *
      * @param call The call
      * @param fits Whether the arguments are what the method declares, and not only something the engine makes that of
+     * @param varargs Where the method takes them as varargs, the types it takes: of each argument, and of one more, which
+     *     tells what the varargs are where the call gives none
      */
-    public record Prepared(Callable<?> call, boolean fits) {
+    public record Prepared(Callable<?> call, boolean fits, List<Class<?>> varargs) {
+
+        /**
+         * @param call The call
+         * @param fits Whether the arguments are what the method declares, and not only something the engine makes that of
+         */
+        public Prepared(Callable<?> call, boolean fits) {
+            this(call, fits, List.of());
+        }
+
+        // Whether Java chooses this method, where the arguments fit both: one that takes them as they are goes before
+        // one with varargs, and of those the one with the more specific types
+        boolean goesBefore(Prepared other) {
+            return varargs.isEmpty() ? !other.varargs.isEmpty() : !other.varargs.isEmpty() && isMoreSpecific(varargs, other.varargs);
+        }
     }
 }

@@ -80,13 +80,14 @@ sealed class JsBlockingView implements ProxyObject permits JsIterableView {
 
     // A name that has methods that block and others that do not, as a repository has that extends one interface of
     // each kind. The build knows all methods of such a name. The engine is not asked for another: it might call one
-    // that blocks here on the loop. One that the arguments fit comes before one they do not, whether it blocks or not.
+    // that blocks here on the loop. One that the arguments fit comes before one they do not, whether it blocks or not,
+    // and one that takes them as they are before one with varargs, of which the more specific comes first.
     private @Nullable Object overloaded(JsBlockingMethods.Method blocking, JsBlockingMethods.Method direct, Value[] arguments) {
         JsBlockingMethods.Prepared blocked = null;
         IllegalArgumentException refused = null;
         try {
             blocked = blocking.prepare(arguments);
-            if (blocked.fits()) {
+            if (blocked.fits() && blocked.varargs().isEmpty()) {
                 return loop.blocking(blocked.call());
             }
         } catch (IllegalArgumentException e) {
@@ -101,7 +102,7 @@ sealed class JsBlockingView implements ProxyObject permits JsIterableView {
                 throw refused;
             }
         }
-        if (blocked != null && (other == null || !other.fits())) {
+        if (blocked != null && (other == null || !other.fits() || blocked.fits() && !other.goesBefore(blocked))) {
             return loop.blocking(blocked.call());
         }
         return JsConversions.dataToJs(loop, call(Objects.requireNonNull(other).call()));
