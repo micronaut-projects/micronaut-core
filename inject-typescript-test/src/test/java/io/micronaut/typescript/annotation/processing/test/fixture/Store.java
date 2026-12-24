@@ -73,6 +73,68 @@ public class Store<T> {
         return new Slice<>(items, 0);
     }
 
+    public Found<T> search() {
+        List<Found.Hit<T>> hits = new ArrayList<>();
+        for (T item : all()) {
+            int place = hits.size();
+            hits.add(new Found.Hit<>() {
+                @Override
+                public T entity() {
+                    return item;
+                }
+
+                @Override
+                public int place() {
+                    return place;
+                }
+            });
+        }
+        return () -> hits;
+    }
+
+    public Optional<Found.Hit<T>> best() {
+        return search().hits().stream().findFirst();
+    }
+
+    public Map<String, Found.Hit<T>> byPlace() {
+        Map<String, Found.Hit<T>> hits = new LinkedHashMap<>();
+        search().forEach(hit -> hits.put("p" + hit.place(), hit));
+        return hits;
+    }
+
+    /**
+     * @param hits What a search found
+     * @return The classes of the objects, as Java has them
+     */
+    public String classes(List<Found.Hit<T>> hits) {
+        StringBuilder names = new StringBuilder();
+        for (Found.Hit<T> hit : hits) {
+            names.append(hit.entity().getClass().getSimpleName()).append(hit.place());
+        }
+        return names.toString();
+    }
+
+    /**
+     * @param held Objects by name
+     * @param untyped A collection of objects, of which the type does not say so
+     * @return The classes of the objects, as Java has them
+     */
+    public String classes(Map<String, T> held, Object untyped) {
+        StringBuilder names = new StringBuilder();
+        for (T item : held.values()) {
+            names.append(item.getClass().getSimpleName());
+        }
+        for (Object item : (Iterable<?>) untyped) {
+            names.append(item.getClass().getSimpleName());
+        }
+        return names.toString();
+    }
+
+    @Blocking
+    public Found<T> searchAll() {
+        return search();
+    }
+
     public synchronized int size() {
         return items.size();
     }

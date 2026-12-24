@@ -99,6 +99,107 @@ export class Library {
         context?.close()
     }
 
+    void "a Java object that is iterated hands data over in a loop, as its iterator does"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Found, Store } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+}
+
+@Singleton
+export class Library {
+    constructor(private readonly store: Store<Book>) {
+    }
+
+    fill(): void {
+        this.store.save(new Book("Dune", 412));
+        this.store.save(new Book("Emma", 474));
+    }
+
+    looped(): string {
+        const labels: string[] = [];
+        for (const hit of this.store.search()) {
+            labels.push(`${hit.place()} ${hit.entity() instanceof Book} ${hit.entity().label()}`);
+        }
+        return labels.join(", ");
+    }
+
+    async waited(): Promise<string> {
+        const labels: string[] = [];
+        for (const hit of await this.store.searchAll()) {
+            labels.push(hit.entity().label());
+        }
+        return labels.join(", ");
+    }
+
+    spread(): string {
+        const [first, ...others] = this.store.search();
+        const all = Array.from(this.store.search(), (hit) => hit.entity().title);
+        return `${first.entity().label()}, ${others.length}, ${all}, ${this.store.search().iterator().next().entity().title}`;
+    }
+
+    ended(): string {
+        for (const hit of this.store.search()) {
+            return hit.entity().title;
+        }
+        return "none";
+    }
+
+    held(): string {
+        const hits = this.store.search().hits();
+        const best = this.store.best().get();
+        const second = this.store.byPlace().get("p1")!;
+        return [...hits, best, second].map(hit => `${hit.entity() instanceof Book} ${hit.entity().title}`).join(", ");
+    }
+
+    returned(): string {
+        const hits = this.store.search().hits();
+        return `${this.store.classes(hits)} ${this.store.classes([...hits])} ${this.store.classes(this.store.numbered(), this.store.all())}`;
+    }
+
+    found(): Found.Hit<Book>[] {
+        return [...this.store.search()];
+    }
+
+    best(): Found.Hit<Book> {
+        return this.store.best().get();
+    }
+}
+''', [:])
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Store, context.classLoader.loadClass("app.Book")), { new Store() } as Supplier)
+            .singleton(true).build())
+        def library = getBean(context, "app.Library")
+        library.fill()
+
+        expect:
+        library.looped() == "0 true Dune (412), 1 true Emma (474)"
+        library.waited().toCompletableFuture().get(20, TimeUnit.SECONDS) == "Dune (412), Emma (474)"
+        library.spread() == "Dune (412), 1, Dune,Emma, Dune"
+        library.ended() == "Dune"
+
+        and: "so does what a list, an optional or a map holds"
+        library.held() == "true Dune, true Emma, true Dune, true Emma"
+
+        and: "Java is given back the objects it handed out"
+        library.returned() == "Book0Book1 Book0Book1 BookBookBookBook"
+        library.found()*.entity()*.title == ["Dune", "Emma"]
+        library.best().entity().title == "Dune"
+
+        cleanup:
+        context?.close()
+    }
+
     void "a collection of data that a Java method returned goes back to Java as the Java beans"() {
         given:
         ApplicationContext context = buildContext('''\

@@ -55,7 +55,7 @@ final class TypeScriptResultViews {
         List<BlockingCall> calls = new ArrayList<>();
         List<MethodElement> blockingMethods = JavaObjectMethods.blocking(dependency);
         for (MethodElement method : blockingMethods) {
-            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, -1, false));
+            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, false));
         }
         // A method marked as giving one result returns a publisher whose type does not say so: it is called through
         // the generated type as well, so that TypeScript is handed what it can await
@@ -65,18 +65,18 @@ final class TypeScriptResultViews {
         // arrives as the Java type of its class and what is returned goes back as a JavaScript object
         for (MethodElement method : TypeScriptStubGenerator.dataMethods(dependency)) {
             if (!blockingMethods.contains(method)) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1,
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true,
                     singleMethods.remove(method)));
             }
         }
         for (MethodElement method : singleMethods) {
             if (!blockingMethods.contains(method)) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, true));
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, true));
             }
         }
         for (MethodElement method : JavaObjectMethods.besideBlocking(dependency, blockingMethods)) {
             if (calls.stream().noneMatch(call -> call.method().equals(method))) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false));
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, false));
             }
         }
         blockingCalls.addAll(calls);
@@ -85,7 +85,7 @@ final class TypeScriptResultViews {
         // the view hands TypeScript the object of its loop. Such a name has no number.
         Set<String> called = calls.stream().map(call -> call.method().getName()).collect(Collectors.toSet());
         JavaObjectMethods.returningObjects(dependency, TypeScriptStubGenerator::isContainer, called).forEach(method ->
-            calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false)));
+            calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, false)));
         return calls;
     }
 
@@ -104,7 +104,7 @@ final class TypeScriptResultViews {
             for (MethodElement method : JavaObjectMethods.blocking(declared)) {
                 if (!method.isStatic() && provided.contains(method.getName()) && seen.add(erasedSignature(method))) {
                     blockingMethods.add(method);
-                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, false, -1, false));
+                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, false, false));
                 }
             }
         }
@@ -113,7 +113,7 @@ final class TypeScriptResultViews {
             List<MethodElement> single = JavaObjectMethods.single(declared);
             for (MethodElement method : JavaObjectMethods.besideBlocking(declared, blockingMethods)) {
                 if (seen.add(erasedSignature(method))) {
-                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, true, -1, single.contains(method)));
+                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, true, single.contains(method)));
                 }
             }
         }
@@ -155,9 +155,13 @@ final class TypeScriptResultViews {
     private static void viewResults(List<BlockingCall> calls, List<BlockingCall> blockingCalls, List<ResultView> views) {
         for (int i = 0; i < calls.size(); i++) {
             BlockingCall call = calls.get(i);
-            int view = resultView(call.method().getGenericReturnType(), blockingCalls, views);
+            ClassElement returned = TypeScriptStubGenerator.bound(call.method().getGenericReturnType());
+            // what a container holds: the value of a map, and not its key
+            ClassElement item = returned.isArray() || !TypeScriptStubGenerator.isContainer(returned) ? null
+                : returned.getTypeArguments().values().stream().reduce((first, last) -> last).map(TypeScriptStubGenerator::bound).orElse(null);
+            int view = resultView(item == null ? returned : item, blockingCalls, views);
             if (view >= 0) {
-                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view, call.single());
+                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view, item != null, call.single());
                 calls.set(i, viewed);
                 blockingCalls.set(call.number(), viewed);
             }
@@ -227,7 +231,7 @@ final class TypeScriptResultViews {
                 }
             }
             if (call.view() >= 0) {
-                view = view.invoke("viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
+                view = view.invoke(call.items() ? "viewedItems" : "viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
             }
             if (call.single()) {
                 view = view.invoke("single", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()));
@@ -256,9 +260,14 @@ final class TypeScriptResultViews {
      *     the generated type for the data it is given or returns
      * @param view The number of the view TypeScript is given of what the method returns, or -1 where it is handed
      *     the value
+     * @param items Whether the view is of what is held by the list, the set, the map or the optional that the method returns
      * @param single Whether the method returns a publisher that is marked as giving one result
      */
-    record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, int view, boolean single) {
+    record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, int view, boolean items, boolean single) {
+
+        BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, boolean single) {
+            this(number, field, fieldType, method, direct, -1, false, single);
+        }
     }
 
     /**

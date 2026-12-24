@@ -23,11 +23,13 @@ import org.reactivestreams.Publisher;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
@@ -201,7 +203,24 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder viewed(int number, int view) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, candidate.single, candidate.later) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, false, candidate.single, candidate.later) : candidate);
+                }
+            }
+            return this;
+        }
+
+        /**
+         * Says that what a method returns is a list, a set, a map or an optional of Java objects which hand out data in
+         * turn, so that TypeScript is given a view of each and not the objects themselves.
+         *
+         * @param number The number of the method
+         * @param view The number {@link JsBlockingCalls#blockingView} knows the type of what is held by
+         * @return This builder
+         */
+        public Builder viewedItems(int number, int view) {
+            for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
+                for (List<Overload> candidates : named.values()) {
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, true, candidate.single, candidate.later) : candidate);
                 }
             }
             return this;
@@ -223,7 +242,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     }
                     Set<Integer> later = new LinkedHashSet<>(candidate.later);
                     later.add(parameter);
-                    return new Overload(number, candidate.parameterTypes, candidate.view, candidate.single, later);
+                    return new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, candidate.single, later);
                 });
             }
             return this;
@@ -239,7 +258,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder single(int number) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, true, candidate.later) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, candidate.items, true, candidate.later) : candidate);
                 }
             }
             return this;
@@ -311,6 +330,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         private Callable<?> call(Overload overload, @Nullable Object[] arguments) {
             int number = overload.number;
             int view = overload.view;
+            boolean items = overload.items;
             boolean single = overload.single;
             // a list that may hold null
             List<@Nullable Object> given = Collections.unmodifiableList(Arrays.asList(arguments));
@@ -320,8 +340,32 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     return new JsSinglePublisher<>(publisher);
                 }
                 // the description of a view is all Java: the loop makes the view of it as it hands it over
-                return result == null || view < 0 ? result : calls.blockingView(view, result);
+                if (result == null || view < 0) {
+                    return result;
+                }
+                return items ? viewedItems(view, result) : calls.blockingView(view, result);
             };
+        }
+
+        // A copy of what holds Java objects with the description of the view of each in its place. What is neither a
+        // collection, a map nor an optional, an iterable of its own for example, is handed over as it is.
+        private Object viewedItems(int view, Object result) {
+            if (result instanceof Optional<?> optional) {
+                return optional.map(item -> calls.blockingView(view, item));
+            }
+            if (result instanceof Map<?, ?> map) {
+                Map<@Nullable Object, @Nullable Object> copy = new LinkedHashMap<>();
+                map.forEach((key, item) -> copy.put(key, item == null ? null : calls.blockingView(view, item)));
+                return copy;
+            }
+            if (result instanceof Collection<?> collection) {
+                Collection<@Nullable Object> copy = result instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(collection.size());
+                for (Object item : collection) {
+                    copy.add(item == null ? null : calls.blockingView(view, item));
+                }
+                return copy;
+            }
+            return result;
         }
 
         // Whether an argument is what the parameter declares, and not only something the engine makes that of: it makes any
@@ -351,10 +395,10 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             return any && candidate.parameterTypes.size() == arguments.length;
         }
 
-        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean single, Set<Integer> later) {
+        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean items, boolean single, Set<Integer> later) {
 
             Overload(int number, List<Class<?>> parameterTypes) {
-                this(number, parameterTypes, -1, false, Set.of());
+                this(number, parameterTypes, -1, false, false, Set.of());
             }
         }
     }

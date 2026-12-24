@@ -922,7 +922,8 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The view, for this loop
      */
     public Object blockingView(JsBlockingMethods methods) {
-        return new JsBlockingView(this, methods);
+        // an iterator that blocks gives a promise of itself, and is not what a loop of JavaScript takes
+        return methods.target() instanceof Iterable<?> && !methods.methods().containsKey("iterator") ? new JsIterableView(this, methods) : new JsBlockingView(this, methods);
     }
 
     /**

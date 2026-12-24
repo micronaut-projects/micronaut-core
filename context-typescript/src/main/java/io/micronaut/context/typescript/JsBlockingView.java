@@ -32,7 +32,7 @@ import java.util.Objects;
  * back on the loop. Any other member is the member of the Java object.
  */
 @Internal
-final class JsBlockingView implements ProxyObject {
+sealed class JsBlockingView implements ProxyObject permits JsIterableView {
 
     private final JsEventLoop loop;
     private final JsBlockingMethods methods;
@@ -42,6 +42,14 @@ final class JsBlockingView implements ProxyObject {
     JsBlockingView(JsEventLoop loop, JsBlockingMethods methods) {
         this.loop = loop;
         this.methods = methods;
+    }
+
+    /**
+     * @param value What Java was given back
+     * @return The Java object where it is a view of one, and the value as it is otherwise
+     */
+    static @Nullable Object javaObject(@Nullable Object value) {
+        return value instanceof JsBlockingView view ? view.target() : value;
     }
 
     @Override

@@ -176,6 +176,20 @@ final class TypeScriptStubGenerator {
         return TypeScriptDataStubs.lostFields(environment, element);
     }
 
+    // The type a type variable stands for where the use of the type that declares it says which, as the variable of
+    // Iterator does in the type that Iterable<Hit<Book>>.iterator() returns. A variable that is free stays one.
+    static ClassElement bound(ClassElement type) {
+        ClassElement bound = type;
+        for (int i = 0; i < 8 && bound instanceof GenericPlaceholderElement placeholder; i++) {
+            ClassElement resolved = placeholder.getResolved().orElse(null);
+            if (resolved == null) {
+                break;
+            }
+            bound = resolved;
+        }
+        return bound;
+    }
+
     // Whether a value of the type is, or holds, what JavaScript has an object of its own for: data, which is copied,
     // and an object of a class or an interface of the application, which stands for a JavaScript object
     static boolean mentionsData(ClassElement type, int depth) {
@@ -210,7 +224,7 @@ final class TypeScriptStubGenerator {
             if (!method.isPublic()) {
                 continue;
             }
-            boolean data = mentionsData(method.getGenericReturnType(), 0);
+            boolean data = mentionsData(bound(method.getGenericReturnType()), 0);
             for (ParameterElement parameter : method.getParameters()) {
                 data |= mentionsData(parameter.getGenericType(), 0);
             }

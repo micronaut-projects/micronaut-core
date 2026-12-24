@@ -112,13 +112,15 @@ final class JsHostAccess {
         // A collection of JavaScript is copied where a Java method takes a collection, with what it holds converted as
         // where it takes an Object: an array, or what can be iterated, as a list or a set, and a Map or a plain object
         // as a map. The
-        // engine would hand over a view, good on this thread only, which a Set and a Map are not even that.
+        // engine would hand over a view, good on this thread only, which a Set and a Map are not even that. A collection
+        // of Java that TypeScript was handed with its data as objects of JavaScript goes back with the Java objects.
         for (Class<?> listed : List.of(List.class, Collection.class, Iterable.class)) {
-            builder.targetTypeMapping(Value.class, (Class<Object>) listed, JsHostAccess::isIterated, value -> JsConversions.listOf(JsConversions.ANY).convert(value));
+            builder.targetTypeMapping(Value.class, (Class<Object>) listed, value -> isIterated(value) || JsConversions.isHeldForJs(value, listed),
+                value -> value.isHostObject() ? JsConversions.ANY.convert(value) : JsConversions.listOf(JsConversions.ANY).convert(value));
         }
-        builder.targetTypeMapping(Value.class, Set.class, JsHostAccess::isIterated, value -> JsConversions.setOf(JsConversions.ANY).convert(value));
+        builder.targetTypeMapping(Value.class, Set.class, value -> isIterated(value) || JsConversions.isHeldForJs(value, Set.class), value -> JsConversions.setOf(JsConversions.ANY).convert(value));
         builder.targetTypeMapping(Value.class, Map.class,
-            value -> !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && !value.hasArrayElements() && JsConversions.isCopiedUntyped(value)),
+            value -> JsConversions.isHeldForJs(value, Map.class) || !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && !value.hasArrayElements() && JsConversions.isCopiedUntyped(value)),
             value -> JsConversions.mapOf(JsConversions.ANY, JsConversions.ANY).convert(value));
         // A number that a float cannot hold exactly, as 0.1, is the nearest one where no overload takes a double
         builder.targetTypeMapping(Double.class, Float.class, null, Double::floatValue, HostAccess.TargetMappingPrecedence.LOWEST);
@@ -196,6 +198,9 @@ final class JsHostAccess {
     private static ObjectPlan objectPlan(List<JsClassMapping<?>> classes, Value value) {
         // a string, a number, a boolean and null have no members; a Java object, a view of one and a function are
         // handed over as they are
+        if (JsConversions.isHeldForJs(value, Object.class)) {
+            return ObjectPlan.COPY;
+        }
         if (!value.hasMembers() || value.isHostObject() || value.isProxyObject() || value.canExecute()) {
             return ObjectPlan.NONE;
         }

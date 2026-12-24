@@ -100,7 +100,8 @@ public final class JsConversions {
                 return host;
             }
         }
-        return null;
+        // the Java object that TypeScript was given a view of
+        return value.isProxyObject() && value.asProxyObject() instanceof JsBlockingView view && type.isInstance(view.target()) ? view.target() : null;
     }
 
     /**
@@ -362,7 +363,7 @@ public final class JsConversions {
                 }
                 // a map of Java that TypeScript was handed with its data as objects of JavaScript
                 Map<@Nullable K, @Nullable V> copy = new LinkedHashMap<>();
-                given.forEach((key, held) -> copy.put((K) key, held instanceof Value object ? values.convert(object) : (V) held));
+                given.forEach((key, held) -> copy.put((K) key, held instanceof Value object ? values.convert(object) : (V) JsBlockingView.javaObject(held)));
                 return copy;
             }
             if (value.hasHashEntries()) {
@@ -408,7 +409,7 @@ public final class JsConversions {
             // a Java collection that passed through JavaScript. Where TypeScript was handed it with its data as
             // objects of JavaScript, those are converted as the elements of an array are
             for (Object element : host) {
-                copy.add(element instanceof Value object ? elements.convert(object) : (T) element);
+                copy.add(element instanceof Value object ? elements.convert(object) : (T) JsBlockingView.javaObject(element));
             }
         } else if (value.hasArrayElements()) {
             long size = value.getArraySize();
@@ -515,6 +516,10 @@ public final class JsConversions {
             // the object of a bean on this loop, or the one object that Java was handed in its place
             return holder.micronautJsBean().on(loop);
         }
+        if (value instanceof JsBlockingMethods viewed) {
+            // a Java object that hands out data in turn: TypeScript is given a view of it that converts the data
+            return loop.blockingView(viewed);
+        }
         return value instanceof JsDataObject data ? loop.dataObject(data) : value;
     }
 
@@ -529,12 +534,8 @@ public final class JsConversions {
      * @return The value for JavaScript
      */
     public static @Nullable Object dataToJs(JsEventLoop loop, @Nullable Object value) {
-        if (value instanceof JsDataObject || value instanceof JsError || value instanceof JsBeanHolder || value instanceof JsEnum) {
+        if (value instanceof JsError || isData(value)) {
             return toJs(loop, value);
-        }
-        if (value instanceof JsBlockingMethods viewed) {
-            // a Java object that hands out data in turn: TypeScript is given a view of it that converts the data
-            return loop.blockingView(viewed);
         }
         if (value instanceof Optional<?> optional) {
             return optional.isPresent() && isData(optional.get()) ? Optional.ofNullable(toJs(loop, optional.get())) : value;
@@ -575,10 +576,25 @@ public final class JsConversions {
         return copyToJs(loop, value, plan);
     }
 
+    /**
+     * @param value A value of JavaScript
+     * @param type What Java takes
+     * @return Whether it is a collection or a map of Java of that type that holds what stands for Java objects in
+     *     JavaScript, and which Java is given a copy of that holds the Java objects
+     */
+    static boolean isHeldForJs(Value value, Class<?> type) {
+        if (!value.isHostObject()) {
+            return false;
+        }
+        Object host = value.asHostObject();
+        return type.isInstance(host) && (host instanceof Collection<?> collection && holdsValues(collection)
+            || host instanceof Map<?, ?> map && holdsValues(map.values()));
+    }
+
     // Whether a collection of Java holds objects of JavaScript, as one does that TypeScript was handed with its data
     private static boolean holdsValues(Collection<?> held) {
         for (Object element : held) {
-            if (element instanceof Value) {
+            if (element instanceof Value || element instanceof JsBlockingView) {
                 return true;
             }
         }
@@ -586,7 +602,7 @@ public final class JsConversions {
     }
 
     private static boolean isData(@Nullable Object value) {
-        return value instanceof JsDataObject || value instanceof JsBeanHolder || value instanceof JsEnum;
+        return value instanceof JsDataObject || value instanceof JsBeanHolder || value instanceof JsEnum || value instanceof JsBlockingMethods;
     }
 
     private static boolean holdsData(Collection<?> values) {
