@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -80,7 +81,10 @@ final class TypeScriptResultViews {
         // A method that is given or returns data is called through the generated type too, on the loop: the
         // build knows the types a generic method only declares as type variables, so a JavaScript object
         // arrives as the Java type of its class and what is returned goes back as a JavaScript object
-        for (MethodElement method : TypeScriptStubGenerator.dataMethods(dependency)) {
+        Set<MethodElement> converted = new LinkedHashSet<>(TypeScriptStubGenerator.dataMethods(dependency));
+        // so is one that is given a collection of numbers that are no Integer, which the class of the collection hides
+        converted.addAll(JavaObjectMethods.givenNumbers(dependency));
+        for (MethodElement method : converted) {
             if (!blockingMethods.contains(method)) {
                 calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true,
                     singleMethods.remove(method)));
@@ -362,7 +366,7 @@ final class TypeScriptResultViews {
                 }
             }
             for (int i = 0; i < given.length; i++) {
-                if (TypeScriptStubConversions.holdsEnum(given[i].getGenericType(), 0)) {
+                if (TypeScriptStubConversions.holdsDeclared(given[i].getGenericType(), 0)) {
                     view = view.invoke("given", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(i), conversions.converter(given[i].getGenericType(), 0));
                 }
             }

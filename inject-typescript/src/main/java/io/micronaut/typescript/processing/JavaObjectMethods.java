@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -80,6 +81,24 @@ final class JavaObjectMethods {
         List<MethodElement> methods = new ArrayList<>();
         for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && names.contains(method.getName()) && !blocking.contains(method)) {
+                methods.add(method);
+            }
+        }
+        return methods;
+    }
+
+    /**
+     * @param type A Java type
+     * @return Its methods with a parameter that holds numbers of another type than the one a whole number of
+     *     JavaScript becomes by itself, or constants of an enum of TypeScript
+     */
+    static List<MethodElement> givenNumbers(ClassElement type) {
+        if (isNoJavaObject(type) || TypeScriptStubGenerator.isContainer(type)) {
+            return List.of();
+        }
+        List<MethodElement> methods = new ArrayList<>();
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (method.isPublic() && Arrays.stream(method.getParameters()).anyMatch(parameter -> TypeScriptStubConversions.holdsDeclared(parameter.getGenericType(), 0))) {
                 methods.add(method);
             }
         }

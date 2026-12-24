@@ -60,6 +60,8 @@ final class TypeScriptStubConversions {
     private static final Set<String> MAPS = Set.of("java.util.Map", "java.util.LinkedHashMap", "java.util.HashMap", "java.util.AbstractMap",
         "java.util.SequencedMap");
 
+    private static final Set<String> NUMBERS = Set.of("java.lang.Double", "java.lang.Float", "java.lang.Long", "java.lang.Short", "java.lang.Byte");
+
     private final Predicate<ClassElement> handedOver;
 
     /**
@@ -186,13 +188,15 @@ final class TypeScriptStubConversions {
             && declared.getNativeType().isEnum();
     }
 
-    // Whether a Java collection or a map that one of JavaScript is copied into holds constants of an enum
-    // of TypeScript: the class of the collection does not say so, and the value of the member would be left in it
-    static boolean holdsEnum(ClassElement type, int depth) {
+    // Whether a Java collection or a map that one of JavaScript is copied into holds what a value is not made by itself,
+    // as the class of the collection does not say so: a constant of an enum of TypeScript, for which the value of the member
+    // would be left in it, or a number that is no Integer, which a whole number of JavaScript becomes
+    static boolean holdsDeclared(ClassElement type, int depth) {
         if (depth > 8 || !isJavaType(type) || !(LISTS.contains(type.getName()) || SETS.contains(type.getName()) || MAPS.contains(type.getName()))) {
             return false;
         }
-        return type.getTypeArguments().values().stream().anyMatch(argument -> isEnumType(argument) || holdsEnum(argument, depth + 1));
+        return type.getTypeArguments().values().stream().anyMatch(argument -> isEnumType(argument)
+            || isJavaType(argument) && NUMBERS.contains(argument.getName()) || holdsDeclared(argument, depth + 1));
     }
 
     static boolean isJavaType(ClassElement type) {

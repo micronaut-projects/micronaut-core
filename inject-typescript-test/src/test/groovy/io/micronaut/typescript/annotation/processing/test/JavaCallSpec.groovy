@@ -1683,6 +1683,80 @@ export class Panel {
         context.close()
     }
 
+    void "whole numbers are given to a Java object as the numbers its collections hold"() {
+        given:
+        java('''
+package scales;
+
+import io.micronaut.core.annotation.Blocking;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+public interface Scale {
+    @Blocking
+    String doubles(List<Double> values);
+
+    String longs(Map<String, Long> values);
+
+    @Blocking
+    String integers(Iterable<Integer> values);
+
+    static String sum(List<Double> values) {
+        double sum = 0;
+        for (Double value : values) {
+            sum += value;
+        }
+        return String.valueOf(sum);
+    }
+
+    class Exact implements Scale {
+        @Override
+        public String doubles(List<Double> values) {
+            return Scale.sum(values);
+        }
+
+        @Override
+        public String longs(Map<String, Long> values) {
+            return values.entrySet().stream().map(entry -> entry.getKey() + entry.getValue().longValue()).collect(Collectors.joining());
+        }
+
+        @Override
+        public String integers(Iterable<Integer> values) {
+            int sum = 0;
+            for (Integer value : values) {
+                sum += value;
+            }
+            return String.valueOf(sum);
+        }
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Parameter, Prototype } from "java:io.micronaut.context.annotation";
+import { DoubleStream } from "java:java.util.stream";
+import { Scale } from "java:scales";
+
+@Prototype
+export class Weights {
+    constructor(@Parameter private readonly scale: Scale) {
+    }
+
+    async ask(): Promise<string> {
+        return [await this.scale.doubles([1, 2.5, 5]), this.scale.longs(new Map([["a", 7]])), await this.scale.integers([1, 2]),
+            Scale.sum(DoubleStream.of(1, 5, 10).boxed().toList())].join();
+    }
+}
+''')
+        def scale = context.classLoader.loadClass('scales.Scale$Exact').getDeclaredConstructor().newInstance()
+
+        expect:
+        context.createBean(context.classLoader.loadClass("app.Weights"), [scale: scale]).ask().toCompletableFuture().get(10, TimeUnit.SECONDS) == "8.5,a7,3,16.0"
+
+        cleanup:
+        context.close()
+    }
+
     void "a method that a public class has from one that is not public is called on it"() {
         given:
         java('''
