@@ -93,6 +93,22 @@ class JavaMembersTest {
     }
 
     @Test
+    void anOverloadThatTakesASubtypeComesBeforeTheOneThatTakesItsSupertype() {
+        String declared = declarationOf("Specific");
+
+        assertOrder(declared, "static made(value: long): int;", "static made(value: any): string;");
+        assertOrder(declared, "each(values: JavaList<string>", "each(values: JavaCollection<string>");
+        // the compiler would give every argument to an overload whose type is not declared
+        assertOrder(declared, "any(values: JavaCollection<string>", "any(values: any): int;");
+        assertOrder(declared, "find(first: TextFirst", "find(any: any): string;");
+        assertOrder(declared, "find(upper: Upper", "find(any: any): string;");
+    }
+
+    private static void assertOrder(String declared, String first, String second) {
+        assertTrue(declared.contains(first) && declared.indexOf(first) < declared.indexOf(second), declared);
+    }
+
+    @Test
     void aBoundImportedByAnotherNameIsKept() {
         String declared = declarationOf("BoundElsewhere");
 

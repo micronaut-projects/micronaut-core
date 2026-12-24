@@ -168,8 +168,8 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
     }
 
     /**
-     * Collects the blocking methods of a Java object. Overloads of a name are tried in the order they were added: the
-     * first that takes as many arguments as were given, and whose types the arguments are, or convert to where they are
+     * Collects the blocking methods of a Java object. Overloads of a name are tried in the order they were added, but
+     * for one that takes subtypes of what another takes, which is tried before it as Java chooses it: the first that takes as many arguments as were given, and whose types the arguments are, or convert to where they are
      * no Java objects, is called. One that takes a function by an interface with another number of parameters, or a Java
      * object as an interface it does not implement, is called where no other takes the arguments.
      * The blocking methods of a name are tried before those that do not block.
@@ -193,7 +193,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
          * @return This builder
          */
         public Builder method(String name, int number, Class<?>... parameterTypes) {
-            overloads.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Overload(number, List.of(parameterTypes)));
+            add(overloads.computeIfAbsent(name, ignored -> new ArrayList<>()), new Overload(number, List.of(parameterTypes)));
             return this;
         }
 
@@ -206,8 +206,17 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
          * @return This builder
          */
         public Builder direct(String name, int number, Class<?>... parameterTypes) {
-            direct.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Overload(number, List.of(parameterTypes)));
+            add(direct.computeIfAbsent(name, ignored -> new ArrayList<>()), new Overload(number, List.of(parameterTypes)));
             return this;
+        }
+
+        // Adds an overload before the first that takes supertypes of what it takes, which an argument for it fits as well
+        private static void add(List<Overload> candidates, Overload added) {
+            int place = 0;
+            while (place < candidates.size() && !added.isMoreSpecificThan(candidates.get(place))) {
+                place++;
+            }
+            candidates.add(place, added);
         }
 
         /**
@@ -406,6 +415,21 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
 
             Overload(int number, List<Class<?>> parameterTypes) {
                 this(number, parameterTypes, -1, false, false, Set.of());
+            }
+
+            boolean isMoreSpecificThan(Overload other) {
+                if (parameterTypes.size() != other.parameterTypes.size() || parameterTypes.equals(other.parameterTypes)) {
+                    return false;
+                }
+                for (int i = 0; i < parameterTypes.size(); i++) {
+                    Class<?> type = parameterTypes.get(i);
+                    Class<?> otherType = other.parameterTypes.get(i);
+                    // a primitive type has no supertype, and Java gives it to an Object where nothing else takes it
+                    if (!otherType.isAssignableFrom(type) && !(type.isPrimitive() && otherType == Object.class)) {
+                        return false;
+                    }
+                }
+                return true;
             }
         }
     }

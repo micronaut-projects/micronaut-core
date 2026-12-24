@@ -24,6 +24,7 @@ import io.micronaut.typescript.annotation.processing.test.fixture.CarriedAroundI
 import io.micronaut.typescript.annotation.processing.test.fixture.Desk
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
+import io.micronaut.typescript.annotation.processing.test.fixture.Finder
 import io.micronaut.typescript.annotation.processing.test.fixture.PagingInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Slice
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
@@ -1342,6 +1343,43 @@ export class Reader {
 
         expect: "an object and a Map are copied to the map, and a function is the functional interface"
         reader.read() as List == ["map {size=3}", "map {size=4}", "function size!", "map 2", "check true"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "of two overloads, the one that takes a subtype of what the other takes is called with one, in any order"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Finder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Finding {
+    constructor(private readonly finder: Finder) {}
+
+    async find(): Promise<string> {
+        // each result is of the type that the overload returns
+        const page: number = await this.finder.find(new Finder.Paged(3));
+        const sorted: string = await this.finder.find(new Finder.Order());
+        return page + " " + sorted;
+    }
+
+    async kinds(): Promise<string> {
+        const kinds: string[] = [];
+        for (const value of [new Finder.Order(), true, "text", 5]) {
+            kinds.push(await this.finder.kind(value));
+        }
+        return kinds.join(" ");
+    }
+}
+''')
+        context.registerSingleton(new Finder())
+        def finding = getBean(context, "app.Finding")
+
+        expect:
+        finding.find().toCompletableFuture().get(10, TimeUnit.SECONDS) == "3 sorted"
+        finding.kinds().toCompletableFuture().get(10, TimeUnit.SECONDS) == "object object text number"
 
         cleanup:
         context?.close()

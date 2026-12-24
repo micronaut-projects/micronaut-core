@@ -37,12 +37,20 @@ final class JavaOverloads {
      *     its dots
      */
     static String types(String parameters) {
+        return String.join(", ", typesOf(parameters));
+    }
+
+    /**
+     * @param parameters The parameters of an overload as they are declared
+     * @return The type of each
+     */
+    static List<String> typesOf(String parameters) {
         List<String> types = new ArrayList<>();
         for (String parameter : split(parameters)) {
             String type = NAME.matcher(parameter).replaceFirst("");
             types.add(parameter.strip().startsWith("...") ? "..." + type : type);
         }
-        return String.join(", ", types);
+        return types;
     }
 
     // the parameters, at the commas that are not inside a type: a function type has commas of its own

@@ -29,9 +29,12 @@ import java.lang.classfile.MethodSignature;
 import java.lang.classfile.Signature;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -361,6 +364,66 @@ final class JavaApiModel {
             && isSubtype(candidate.declaringType(), existing.declaringType(), new TreeSet<>());
     }
 
+    // The members in their order, but for an overload that takes subtypes of what another takes, which comes before it: the
+    // compiler takes the first that fits, and Java the most specific
+    List<Member> mostSpecificFirst(Collection<Member> members) {
+        List<Member> ordered = new ArrayList<>(members.size());
+        for (Member member : members) {
+            int place = 0;
+            while (place < ordered.size() && !takesSubtypes(member, ordered.get(place))) {
+                place++;
+            }
+            ordered.add(place, member);
+        }
+        return ordered;
+    }
+
+    private boolean takesSubtypes(Member member, Member other) {
+        if (member.isStatic() != other.isStatic() || !member.name().equals(other.name()) || member.overrideKey().equals(other.overrideKey())) {
+            return false;
+        }
+        List<ClassDesc> types = member.erasedParameters();
+        List<ClassDesc> otherTypes = other.erasedParameters();
+        List<String> declared = JavaOverloads.typesOf(member.parameters());
+        if (types.size() != otherTypes.size() || declared.size() != types.size()) {
+            return false;
+        }
+        for (int i = 0; i < types.size(); i++) {
+            // a type that is not declared is any, which would take what is meant for the other
+            if (!types.get(i).equals(otherTypes.get(i)) && (declared.get(i).equals(ANY) || !isAssignable(types.get(i), otherTypes.get(i)))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether what is of one type may be given where Java takes the other, a primitive type where it takes any object
+    private boolean isAssignable(ClassDesc type, ClassDesc supertype) {
+        if (type.equals(supertype) || supertype.equals(ConstantDescs.CD_Object)) {
+            return true;
+        }
+        if (type.isArray()) {
+            return supertype.isArray() && !type.componentType().isPrimitive() && isAssignable(type.componentType(), supertype.componentType());
+        }
+        return type.isClassOrInterface() && supertype.isClassOrInterface() && extendsType(binaryName(type), binaryName(supertype), new TreeSet<>());
+    }
+
+    // As isSubtype, by way of the classes of the JDK as well
+    private boolean extendsType(String type, String supertype, Set<String> visited) {
+        if (type.equals(supertype)) {
+            return true;
+        }
+        ClassModel declared = classes.get(type);
+        ClassModel found = declared == null ? jdkModel(type) : declared;
+        return found != null && visited.add(type)
+            && supertypes(found).stream().anyMatch(next -> extendsType(binaryName(next), supertype, visited));
+    }
+
+    private static String binaryName(ClassDesc type) {
+        String descriptor = type.descriptorString();
+        return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+    }
+
     boolean isSubtype(String type, String supertype, Set<String> visited) {
         if (type.equals(supertype)) {
             return true;
@@ -552,6 +615,11 @@ final class JavaApiModel {
 
         Member asPublic() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, blocking, isAbstract, overrideKey, false, alsoReturned);
+        }
+
+        // The types of the parameters without their type arguments, which the key it overrides by names
+        List<ClassDesc> erasedParameters() {
+            return MethodTypeDesc.ofDescriptor(overrideKey.substring(overrideKey.indexOf('(')) + "V").parameterList();
         }
 
         String key() {

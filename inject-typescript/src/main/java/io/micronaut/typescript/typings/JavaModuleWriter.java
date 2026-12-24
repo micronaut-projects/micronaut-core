@@ -280,7 +280,7 @@ final class JavaModuleWriter {
             body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(fieldType(field, JavaApiModel.Scope.EMPTY)).append(";\n");
             model.incrementMembers();
         }
-        for (JavaApiModel.Member member : methods) {
+        for (JavaApiModel.Member member : model.mostSpecificFirst(methods)) {
             line(inner, member.documentation());
             body.append(inner).append(prefix).append(member.render().substring(STATIC_PREFIX.length())).append('\n');
             model.incrementMembers();
@@ -430,7 +430,7 @@ final class JavaModuleWriter {
         if (isEnum) {
             body.append(inner).append("name(): string;\n").append(inner).append("ordinal(): ").append(types.helper("int")).append(";\n");
         }
-        for (JavaApiModel.Member member : declared.values()) {
+        for (JavaApiModel.Member member : model.mostSpecificFirst(declared.values())) {
             line(inner, member.documentation());
             body.append(inner).append(member.render()).append('\n');
             model.incrementMembers();
