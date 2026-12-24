@@ -40,6 +40,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * The bulkheads when a reload in development brings another generation of a class.
@@ -169,6 +170,31 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
         named.names == ["a", "b"] as Set
         !send(made[1], interceptor).done
         failure(send(made[1], interceptor)).message.contains("[b]")
+    }
+
+    void "a bean whose first call comes while a like one is added keeps its bulkhead"() {
+        given: "two beans of one class without a qualifier, both in the context"
+        List<BeanExecutableMethod<Bulkhead>> made = siblings()
+        BeanContext beanContext = Stub(BeanContext) {
+            getBeanDefinitions(Made) >> { made*.definition() }
+        }
+
+        NamedBulkheads named = new NamedBulkheads(ConversionService.SHARED, beanContext)
+        BulkheadInterceptor interceptor = new BulkheadInterceptor(ConversionService.SHARED, executor, executor, named, null)
+
+        and: "a first call that has the lock as soon as the change lets go of it"
+        CompletableFuture<String> first = null
+        OvertakenLock lock = new OvertakenLock({ first = send(made[0], interceptor) })
+        NamedBulkheads.getDeclaredField("lock").with { it.accessible = true; it.set(named, lock) }
+
+        when:
+        named.onChange(new ExecutableMethodChange<Bulkhead>([made[1]], [], [made[1]], false))
+
+        then: "the first one holds the only place of its own bulkhead"
+        !first.done
+        failure(send(made[0], interceptor)).message.contains("[a]")
+        named.names == ["a", "b"] as Set
+        !send(made[1], interceptor).done
     }
 
     void "a bean from before a reload goes by the one of the methods of a factory that is declared as its own is"() {
@@ -474,6 +500,27 @@ class Argument {
         @Bulkhead(name = "made", maxConcurrent = "1", maxWait = "30s")
         Made patient() {
             new Made()
+        }
+    }
+
+    /**
+     * A lock that something else has once, the first time that it is free again.
+     */
+    private static class OvertakenLock extends ReentrantLock {
+        private Closure<?> overtaking
+
+        OvertakenLock(Closure<?> overtaking) {
+            this.overtaking = overtaking
+        }
+
+        @Override
+        void unlock() {
+            super.unlock()
+            Closure<?> now = heldByCurrentThread ? null : overtaking
+            if (now != null) {
+                overtaking = null
+                now()
+            }
         }
     }
 }

@@ -123,9 +123,9 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     public <B> void process(BeanDefinition<B> beanDefinition, ExecutableMethod<B, ?> method) {
         if (watch == null) {
             List<BeanExecutableMethod<Bulkhead>> added = List.of(new BeanExecutableMethod<>(beanDefinition, method));
-            List<ExecutableMethod<?, ?>> others = others(added);
             lock.lock();
             try {
+                List<ExecutableMethod<?, ?>> others = others(added);
                 added.forEach(one -> add(one, List.of(), others));
                 readAgain();
             } finally {
@@ -149,9 +149,9 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      */
     @Override
     public void onChange(ExecutableMethodChange<Bulkhead> change) {
-        List<ExecutableMethod<?, ?>> others = others(change.added());
         lock.lock();
         try {
+            List<ExecutableMethod<?, ?>> others = others(change.added());
             for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
                 forget(gone.definition(), gone.method(), declaration -> declaration.likeness(gone.method()) == SAME_ANNOTATION);
             }
@@ -166,31 +166,27 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     }
 
     /**
-     * The methods of the beans that the context has beside those that are added, for {@code Declaration.isOfOther}. The context is
-     * asked before the {@link #lock()} is taken, as a bean that it creates can make a call that waits for the lock.
+     * The methods of the beans that the context has beside those that are added, for {@code Declaration.isOfOther}. They
+     * matter only where a call told of a method, which is looked at under the {@link #lock()} that the change is made
+     * under, so that no first call of a method comes between. The lock is let go while the context is asked, as a bean
+     * that it creates can make a call that waits for it: what is told meanwhile is of a bean that the context answers with.
      */
     private List<ExecutableMethod<?, ?>> others(Collection<BeanExecutableMethod<Bulkhead>> added) {
-        List<ExecutableMethod<?, ?>> others = new ArrayList<>();
-        if (beanContext != null && hasTold()) {
+        if (beanContext == null || declared.stream().noneMatch(declaration -> declaration.definition == null)) {
+            return List.of();
+        }
+        lock.unlock();
+        try {
             Set<BeanDefinition<?>> definitions = new HashSet<>();
             for (BeanExecutableMethod<Bulkhead> method : added) {
                 definitions.addAll(beanContext.getBeanDefinitions(method.method().getDeclaringType()));
             }
             added.forEach(method -> definitions.remove(method.definition()));
+            List<ExecutableMethod<?, ?>> others = new ArrayList<>();
             definitions.forEach(definition -> others.addAll(definition.getExecutableMethods()));
-        }
-        return others;
-    }
-
-    /**
-     * @return Whether a call told of a method that the watch did not
-     */
-    private boolean hasTold() {
-        lock.lock();
-        try {
-            return declared.stream().anyMatch(declaration -> declaration.definition == null);
+            return others;
         } finally {
-            lock.unlock();
+            lock.lock();
         }
     }
 
