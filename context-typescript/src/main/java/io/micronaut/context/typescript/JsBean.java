@@ -513,6 +513,22 @@ public final class JsBean {
         return this;
     }
 
+    /**
+     * Keeps what other threads call in one worker context of an executor, as {@link #onOneLoop()} keeps it on one
+     * event loop: for a test that is marked to run on an executor. The test may block there, waiting for Java that
+     * calls TypeScript, which an event loop then serves.
+     *
+     * @param executor The name of the executor. Where the application has none of that name, the bean is kept on the
+     *     first event loop.
+     * @return This bean
+     */
+    @SuppressWarnings("resource") // the contexts are the run time's, which closes them
+    public JsBean onOneWorker(String executor) {
+        JsWorkers.Pool workers = group().workers(executor);
+        this.home.set(workers == null ? group().first() : workers.ofTests());
+        return this;
+    }
+
     // The loop that runs a call made by a thread that is no event loop. A call that is given an object of one loop,
     // which JavaScript created there, runs on that loop: the object cannot go to another.
     @SuppressWarnings("resource") // the loops are the run time's, which closes them

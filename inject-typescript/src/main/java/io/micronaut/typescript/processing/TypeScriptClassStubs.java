@@ -247,9 +247,9 @@ final class TypeScriptClassStubs {
                 }
                 // JUnit creates the object of a test, so it is bound here to the event loops no context will give it
                 ExpressionDef bean = test
-                    ? TypeScriptStubGenerator.JS_BEAN.instantiate(parameters.get(injected).invoke("group", JS_EVENT_LOOP_GROUP),
-                        ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), TypeScriptStubGenerator.OBJECT_ARRAY.instantiate(dependencies))
-                        .invoke("onOneLoop", TypeScriptStubGenerator.JS_BEAN)
+                    ? TypeScriptExecutors.test(TypeScriptStubGenerator.JS_BEAN.instantiate(parameters.get(injected).invoke("group", JS_EVENT_LOOP_GROUP),
+                        ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), TypeScriptStubGenerator.OBJECT_ARRAY.instantiate(dependencies)),
+                        TypeScriptStubGenerator.JS_BEAN, declared, environment.types(), environment.java().getElements())
                     : TypeScriptStubGenerator.JS_BEAN.instantiate(
                         ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), TypeScriptStubGenerator.OBJECT_ARRAY.instantiate(dependencies));
                 if (!provided.isEmpty()) {
@@ -573,11 +573,11 @@ final class TypeScriptClassStubs {
                     return TypeScriptStubCalls.call(method, bean, parameters, described, isStatic ? TypeScriptExecutors.isCreator(method) : environment.isFactory(declared));
                 };
                 if (testStatic) {
-                    // on the loop the objects of the test are on, so that both see the static fields of the class
+                    // where the objects of the test are, so that both see the static fields of the class
                     builder.addMethod(definition.buildStatic(parameters -> body.apply(
-                        parameters.get(declaredParameters).invoke("group", JS_EVENT_LOOP_GROUP)
-                            .invoke("statics", TypeScriptStubGenerator.JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
-                            .invoke("onOneLoop", TypeScriptStubGenerator.JS_BEAN),
+                        TypeScriptExecutors.test(parameters.get(declaredParameters).invoke("group", JS_EVENT_LOOP_GROUP)
+                            .invoke("statics", TypeScriptStubGenerator.JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName)),
+                            TypeScriptStubGenerator.JS_BEAN, declared, environment.types(), environment.java().getElements()),
                         parameters.subList(0, declaredParameters))));
                 } else if (isStatic) {
                     builder.addMethod(definition.buildStatic(parameters -> body.apply(

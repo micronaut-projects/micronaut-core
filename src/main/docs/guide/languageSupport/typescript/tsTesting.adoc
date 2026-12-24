@@ -99,6 +99,10 @@ snippet::example.GreeterTest[tags="test", indent=0, language="typescript"]
 
 * **Dependency injection and async tests**: Inject dependencies via the constructor or <<tsDecorators, injected fields>>. Test methods returning a `Promise` are awaited automatically.
 * **Lifecycle hooks**: Place `@BeforeAll` and `@AfterAll` on `static` methods (which may also be `async`). All tests in an application run on the same event loop, so state stored in static fields is visible across test methods.
+* **Tests that block**: A test method runs on an event loop, so a direct call that waits for Java which in turn calls a TypeScript bean, as a blocking test client does, can wait for the event loop it occupies. Annotate the test class with ann:scheduling.annotation.ExecuteOn[], and the whole test runs in a worker context of that executor instead, where it may block:
+
+snippet::example.BlockingToolTest[tags="test", indent=0, language="typescript"]
+
 * **Manual application contexts**: A test can start and close its own `ApplicationContext.run(...)` or builder, just like in Java. TypeScript beans inside that manually created context run on its event loops, and the test receives Java proxy references that dispatch calls there. Do not close the `ApplicationContext` that the test itself is executing inside—closing it deadlocks waiting for the test's own event loop.
 * **JUnit parameters and test features**: `@ParameterizedTest` with its sources, `@RepeatedTest`, `TestInfo`, and Micronaut Test parameter injection work just as in Java:
 

@@ -31,6 +31,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
@@ -190,6 +191,7 @@ final class JsWorkers implements AutoCloseable {
         private final Executor executor;
         private final List<JsEventLoop> workers = new CopyOnWriteArrayList<>();
         private final AtomicInteger next = new AtomicInteger();
+        private final AtomicReference<@Nullable JsEventLoop> ofTests = new AtomicReference<>();
 
         private Pool(String name, Executor executor) {
             this.name = name;
@@ -256,6 +258,30 @@ final class JsWorkers implements AutoCloseable {
             executorOf(worker).leave();
         }
 
+        /**
+         * Gives the worker that the tests marked to run on the executor run in, which is one, as they run on one
+         * event loop otherwise: what a test leaves in a static field, the next one finds. It is none of those that
+         * other calls are given, so that no call waits for a test that itself waits for the call.
+         *
+         * @return The worker, to hand tasks to
+         * @throws IllegalStateException If the application has closed its contexts
+         */
+        JsEventLoop ofTests() {
+            creating.lock();
+            try {
+                requireOpen();
+                JsEventLoop worker = ofTests.get();
+                if (worker == null) {
+                    worker = start("worker of the tests of the executor [" + name + "]");
+                    ofTests.set(worker);
+                    leave(worker);
+                }
+                return worker;
+            } finally {
+                creating.unlock();
+            }
+        }
+
         // Creates a worker, which the calling thread has entered, unless the executor has as many as it may have
         private @Nullable JsEventLoop create() {
             creating.lock();
@@ -264,26 +290,32 @@ final class JsWorkers implements AutoCloseable {
                 if (workers.size() >= most) {
                     return null;
                 }
-                JsWorkerExecutor entered = newExecutor();
-                entered.enter();
-                boolean created = false;
-                try {
-                    JsEventLoop worker = JsEventLoop.worker(engine, entered, modules, hostAccess, group.size() + numbers.getAndIncrement(),
-                        blockingExecutor, "worker " + workers.size() + " of the executor [" + name + "]");
-                    entered.worker(worker);
-                    group.adopt(worker);
-                    workers.add(worker);
-                    started.add(worker);
-                    created = true;
-                    return worker;
-                } finally {
-                    if (!created) {
-                        // whatever was thrown, an Error too: the thread is in no worker and holds nothing
-                        entered.leave();
-                    }
-                }
+                JsEventLoop worker = start("worker " + workers.size() + " of the executor [" + name + "]");
+                workers.add(worker);
+                return worker;
             } finally {
                 creating.unlock();
+            }
+        }
+
+        // Creates a worker, which the calling thread has entered. To be called with the lock that creates workers.
+        private JsEventLoop start(String description) {
+            JsWorkerExecutor entered = newExecutor();
+            entered.enter();
+            boolean created = false;
+            try {
+                JsEventLoop worker = JsEventLoop.worker(engine, entered, modules, hostAccess, group.size() + numbers.getAndIncrement(),
+                    blockingExecutor, description);
+                entered.worker(worker);
+                group.adopt(worker);
+                started.add(worker);
+                created = true;
+                return worker;
+            } finally {
+                if (!created) {
+                    // whatever was thrown, an Error too: the thread is in no worker and holds nothing
+                    entered.leave();
+                }
             }
         }
 

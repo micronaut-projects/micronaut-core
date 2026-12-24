@@ -78,6 +78,26 @@ final class TypeScriptExecutors {
     }
 
     /**
+     * Keeps what JUnit calls of a test in one JavaScript context: the first event loop, or a worker context of the
+     * executor the test is marked to run on. A test has one object, so where only some of its methods are marked,
+     * all of them run in that worker.
+     *
+     * @param bean What creates the run-time object of the test, or of its static methods
+     * @param beanType The type of the run-time object
+     * @param declared The class of the test
+     * @param types The classes of the compilation by their Java names, for the methods the class inherits
+     * @param elements The Java types of the compilation, for a name that is a constant of one
+     * @return The expression
+     */
+    static ExpressionDef test(ExpressionDef bean, ClassTypeDef beanType, @Nullable Type declared, Map<String, Type> types, Elements elements) {
+        String executor = declared == null ? null : executor(declared.annotations(), types, elements);
+        if (executor == null) {
+            executor = methods(declared, types, elements).keySet().stream().findFirst().orElse(null);
+        }
+        return executor == null ? bean.invoke("onOneLoop", beanType) : bean.invoke("onOneWorker", beanType, ExpressionDef.constant(executor));
+    }
+
+    /**
      * @param declared A class
      * @param types The classes of the compilation by their Java names
      * @param elements The Java types of the compilation
