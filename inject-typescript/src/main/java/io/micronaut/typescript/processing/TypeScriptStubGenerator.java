@@ -36,6 +36,7 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
+import java.lang.annotation.ElementType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -293,14 +294,14 @@ final class TypeScriptStubGenerator {
         // definition is the one written for the TypeScript class, so the Java processor leaves this type alone.
         boolean reflected = environment.isReflectedInterface(element.getNativeType());
         if (reflected) {
-            builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
-            element.getNativeType().annotations().forEach(annotation -> builder.addAnnotation(annotations.annotation(annotation)));
+            builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of(TypeScriptAnnotationStubs.VETOED)).build());
+            annotations.reflected(element.getNativeType().annotations(), ElementType.TYPE).forEach(builder::addAnnotation);
         }
         for (MethodElement method : declaredMethods(element)) {
             if (!method.isStatic() || reflected) {
                 MethodDef.MethodDefBuilder signature = TypeScriptStubCalls.signature(method, reflected, annotations, Modifier.PUBLIC, method.isStatic() ? Modifier.STATIC : Modifier.ABSTRACT);
                 if (reflected && method.getNativeType() instanceof Method declared) {
-                    declared.annotations().forEach(annotation -> signature.addAnnotation(annotations.annotation(annotation)));
+                    annotations.reflected(declared.annotations(), ElementType.METHOD).forEach(signature::addAnnotation);
                 }
                 builder.addMethod(method.isStatic() ? classStubs.staticMethod(element, method, signature) : signature.build());
             }

@@ -44,3 +44,5 @@ By default, an abstract TypeScript class compiles to an abstract Java class that
 . The class carries `@AllowsReflection` from `java:io.micronaut.core.annotation`, either directly or as a meta-annotation (for example, `@AiService` in Micronaut LangChain4j 2.4+ includes it automatically).
 
 All source annotations on the class, its methods, and its parameters are preserved on the generated Java interface. A `static` method becomes a `static` method of the interface that runs in TypeScript, which is how such a framework is given a supplier. If the class declares any fields, constructor parameters, or other concrete methods, it remains an abstract Java class.
+
+Any other class marked `@AllowsReflection`, such as a bean that implements an interface of the library, stays a Java class and also has the annotations of the source, on the class, its methods, and their parameters. Use the hint when a library reads its own annotations from the class of an object you give it. Only annotations with `RUNTIME` retention are copied, since reflection finds no others. Data classes don't have the annotations of their source, whether they are marked or not.

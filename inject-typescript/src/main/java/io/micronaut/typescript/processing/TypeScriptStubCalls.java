@@ -36,6 +36,7 @@ import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
+import java.lang.annotation.ElementType;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -301,7 +302,7 @@ final class TypeScriptStubCalls {
             TypeDef type = implemented != null && wildcards.contains(i) ? TypeScriptJavaWildcards.parameter(implemented, i) : JavaSignatures.sourceSignatureType(parameter.getGenericType());
             ParameterDef.ParameterDefBuilder written = ParameterDef.builder(JavaNames.variable(parameter.getName()), type);
             if (annotated && parameter.getNativeType() instanceof Parameter declared) {
-                declared.annotations().forEach(annotation -> written.addAnnotation(annotations.annotation(annotation)));
+                annotations.reflected(declared.annotations(), ElementType.PARAMETER).forEach(written::addAnnotation);
             }
             described.accept(parameter, written);
             definition.addParameter(written.build());

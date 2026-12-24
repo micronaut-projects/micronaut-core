@@ -44,6 +44,7 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
+import java.lang.annotation.ElementType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -116,8 +117,18 @@ final class TypeScriptClassStubs {
         Type declared = environment.types().get(element.getName());
         // JUnit and Micronaut Test read their annotations from the class of a test, which is this one
         boolean test = declared != null && environment.isTest(declared);
+        // What a framework reads by reflection has the annotations of the source (@AllowsReflection)
+        boolean reflected = declared != null && environment.isReflectedClass(declared);
+        if (declared != null && (test || reflected)) {
+            // The annotations that make the class a bean are among them. Its bean definition is the one written for
+            // the TypeScript class, so the Java processor is told to leave this class alone.
+            builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of(TypeScriptAnnotationStubs.VETOED)).build());
+        }
         if (declared != null && test) {
-            addTestAnnotations(builder, element, declared);
+            addTestAnnotations(builder, element, declared, reflected);
+        }
+        if (declared != null && reflected) {
+            annotations.reflected(declared.annotations(), ElementType.TYPE).forEach(builder::addAnnotation);
         }
         // A subclass passes the marker constructor on, so that only the constructor Micronaut calls creates the object
         boolean stubSuperclass = !element.holdsJavaScriptObject();
@@ -200,7 +211,7 @@ final class TypeScriptClassStubs {
         Set<String> blockingFields = new HashSet<>();
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
-            TypeScriptStubCalls.addParameters(definition, constructor, false, annotations);
+            TypeScriptStubCalls.addParameters(definition, constructor, reflected, annotations);
             ParameterElement[] constructorParameters = constructor.getParameters();
             // the constructor of a test takes the run time last, which the TypeScript constructor is not given
             int injected = test ? constructorParameters.length - 1 : constructorParameters.length;
@@ -307,14 +318,11 @@ final class TypeScriptClassStubs {
         if (!test && javaBase != null && !element.isAbstract() && declared != null && declared.exportName() != null) {
             TypeScriptJavaBaseStubs.addAdoptMethod(builder, element, modulePath, exportName, javaParameterTypes, javaParameterDefs, javaMethods, arities);
         }
-        addClassMethods(builder, element, declared, test, modulePath, exportName);
+        addClassMethods(builder, element, declared, test, reflected, modulePath, exportName);
         return builder.build();
     }
 
-    private void addTestAnnotations(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, Type declared) {
-        // The annotations that make the test a bean are among them. Its bean definition is the one written for
-        // the TypeScript class, so the Java processor is told to leave this class alone.
-        builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
+    private void addTestAnnotations(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, Type declared, boolean reflected) {
         if (environment.hasOneObjectForAllTests(declared)) {
             environment.visitorContext().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
                 + " Micronaut starts the application, whose event loop the object lives on. Keep what the tests share in a static field", element);
@@ -324,7 +332,7 @@ final class TypeScriptClassStubs {
                 + " an event loop of the context it was created with. Start a context of its own in the test", element);
         }
         for (Annotation annotation : declared.annotations()) {
-            if (environment.isReadFromTestClass(annotation.name())) {
+            if (!reflected && environment.isReadFromTestClass(annotation.name())) {
                 builder.addAnnotation(annotations.annotation(annotation));
             }
         }
@@ -520,7 +528,8 @@ final class TypeScriptClassStubs {
             }));
     }
 
-    private void addClassMethods(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, @Nullable Type declared, boolean test, String modulePath, String exportName) {
+    private void addClassMethods(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, @Nullable Type declared, boolean test, boolean reflected,
+                                 String modulePath, String exportName) {
         int converterFields = 0;
         for (MethodElement method : TypeScriptStubGenerator.declaredMethods(element)) {
             if (method.getNativeType() instanceof Method hook && TypeScriptProcessingEnvironment.isInjectionHook(hook)) {
@@ -529,7 +538,11 @@ final class TypeScriptClassStubs {
                 builder.addMethod(TypeScriptStubCalls.signature(method, annotations, Modifier.PUBLIC)
                     .build((aThis, parameters) -> aThis.field(TypeScriptStubGenerator.BEAN, TypeScriptStubGenerator.JS_BEAN).invoke("fieldsInjected", TypeDef.VOID)));
             } else if (method.isAbstract()) {
-                builder.addMethod(TypeScriptStubCalls.signature(method, annotations, Modifier.PUBLIC, Modifier.ABSTRACT).build());
+                MethodDef.MethodDefBuilder definition = TypeScriptStubCalls.signature(method, reflected, annotations, Modifier.PUBLIC, Modifier.ABSTRACT);
+                if (reflected && method.getNativeType() instanceof Method written) {
+                    annotations.reflected(written.annotations(), ElementType.METHOD).forEach(definition::addAnnotation);
+                }
+                builder.addMethod(definition.build());
             } else {
                 // A static method is called on the class each loop has, as a method is on the object each loop has
                 boolean isStatic = method.isStatic();
@@ -548,9 +561,11 @@ final class TypeScriptClassStubs {
                 } else {
                     described = null;
                 }
-                MethodDef.MethodDefBuilder definition = isStatic ? TypeScriptStubCalls.signature(method, annotations, Modifier.PUBLIC, Modifier.STATIC)
-                    : TypeScriptStubCalls.signature(method, annotations, Modifier.PUBLIC);
-                if (test && method.getNativeType() instanceof Method written) {
+                MethodDef.MethodDefBuilder definition = isStatic ? TypeScriptStubCalls.signature(method, reflected, annotations, Modifier.PUBLIC, Modifier.STATIC)
+                    : TypeScriptStubCalls.signature(method, reflected, annotations, Modifier.PUBLIC);
+                if (reflected && method.getNativeType() instanceof Method written) {
+                    annotations.reflected(written.annotations(), ElementType.METHOD).forEach(definition::addAnnotation);
+                } else if (test && method.getNativeType() instanceof Method written) {
                     for (Annotation annotation : written.annotations()) {
                         if (environment.isReadFromTestClass(annotation.name())) {
                             definition.addAnnotation(annotations.annotation(annotation));

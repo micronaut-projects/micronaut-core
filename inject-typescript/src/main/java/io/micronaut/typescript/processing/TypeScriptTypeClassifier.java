@@ -178,6 +178,15 @@ final class TypeScriptTypeClassifier {
 
     /**
      * @param type A type of the sources
+     * @return Whether its Java type is a class with the annotations of the source, which a framework reads by
+     *     reflection: a class marked {@code @AllowsReflection} that is neither data nor such an interface
+     */
+    boolean isReflectedClass(Type type) {
+        return type.isClass() && allowsReflection(type);
+    }
+
+    /**
+     * @param type A type of the sources
      * @return Whether it is a test JUnit runs: a method of it, or of a class it extends, is called by JUnit
      */
     boolean isTest(Type type) {

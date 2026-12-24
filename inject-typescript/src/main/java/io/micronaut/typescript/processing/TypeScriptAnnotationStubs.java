@@ -32,9 +32,13 @@ import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.TypeElement;
+import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +52,7 @@ import java.util.stream.Collectors;
 @Internal
 final class TypeScriptAnnotationStubs {
 
+    static final String VETOED = "io.micronaut.core.annotation.Vetoed";
     private static final String LIST = "java.util.List";
 
     private final TypeScriptProcessingEnvironment environment;
@@ -203,6 +208,41 @@ final class TypeScriptAnnotationStubs {
             }
         });
         return builder.build();
+    }
+
+    /**
+     * @param declared The annotations of a declaration of the sources
+     * @param target   What the Java declaration is that stands for it
+     * @return Those that a framework finds by reflection, as they are written on the Java declaration: the ones Java
+     *     keeps for the run time, as it does every annotation that is declared in TypeScript, and allows there. A
+     *     parameter of a constructor that declares a property may have an annotation of a field, which it does not.
+     */
+    List<AnnotationDef> reflected(List<Annotation> declared, ElementType target) {
+        return declared.stream().filter(annotation -> isReflected(annotation.name(), target)).map(this::annotation).toList();
+    }
+
+    private boolean isReflected(String annotationName, ElementType target) {
+        if (annotationName.equals(VETOED)) {
+            // the generated class has it already
+            return false;
+        }
+        Type declared = environment.types().get(annotationName);
+        if (declared != null) {
+            return declared.annotations().stream().filter(annotation -> annotation.name().equals(Target.class.getName()))
+                .allMatch(annotation -> isTarget(annotation.members().get("value"), target));
+        }
+        TypeElement type = environment.java().getElements().getTypeElement(annotationName.replace('$', '.'));
+        Retention retention = type == null ? null : type.getAnnotation(Retention.class);
+        if (retention == null || retention.value() != RetentionPolicy.RUNTIME) {
+            return false;
+        }
+        Target targets = type.getAnnotation(Target.class);
+        return targets == null || Arrays.asList(targets.value()).contains(target);
+    }
+
+    private static boolean isTarget(@Nullable Object value, ElementType target) {
+        return value instanceof List<?> list ? list.stream().anyMatch(item -> isTarget(item, target))
+            : value instanceof EnumValue constant && constant.constant().equals(target.name());
     }
 
     // Sourcegen writes a long in an annotation as an int, which a large one is not

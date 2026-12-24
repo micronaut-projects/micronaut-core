@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.annotation.processing.test
 
+import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Named
 
@@ -282,6 +283,119 @@ export class Desk {
         given[0]*.name() == ["SUPPORT", "BILLING"]
         given[0].every { team.isInstance(it) }
         ticket.isInstance(given[1])
+
+        cleanup:
+        context.close()
+    }
+
+    void "a bean that a framework reads by reflection has its annotations, and is one bean"() {
+        given:
+        java('''
+package events;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Events {
+    Event.Type[] value();
+}
+''', '''
+package events;
+
+public interface Event {
+    enum Type { INSERTED, UPDATED, REMOVED }
+}
+''', '''
+package events;
+
+public @interface Unkept {
+}
+''', '''
+package events;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.FIELD)
+public @interface Stored {
+}
+''')
+        ApplicationContext context = buildContext('''
+import { AllowsReflection } from "java:io.micronaut.core.annotation";
+import { Event, Events, Stored, Unkept } from "java:events";
+import { Named, Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Counter {
+    next(): string {
+        return "counted";
+    }
+}
+
+@Singleton
+@Named("listener")
+@AllowsReflection
+@Unkept
+@Events([Event.Type.INSERTED, Event.Type.REMOVED])
+export class Listener {
+    constructor(@Stored private readonly counter: Counter) {
+    }
+
+    // a text that looks like a name the build gives a type for a while
+    @Named("JavaTypeNamed0x4142")
+    text(): string {
+        return "text";
+    }
+
+    @Named("told")
+    told(@Named("event") event: string): string {
+        return `${event} ${this.counter.next()}`;
+    }
+
+    @Named("created")
+    static created(@Named("name") name: string): string {
+        return `created ${name}`;
+    }
+}
+
+@Singleton
+@Events([Event.Type.UPDATED])
+export class Plain {
+    @Named("told")
+    told(@Named("event") event: string): string {
+        return event;
+    }
+}
+''')
+        Class<?> listener = context.classLoader.loadClass("app.Listener")
+        Class<?> events = context.classLoader.loadClass("events.Events")
+        def told = listener.getMethod("told", String)
+
+        expect: "the annotations that Java keeps for the run time"
+        !listener.isInterface()
+        listener.getAnnotation(events).value()*.name() == ["INSERTED", "REMOVED"]
+        listener.getAnnotation(Named).value() == "listener"
+        told.getAnnotation(Named).value() == "told"
+        told.parameters[0].getAnnotation(Named).value() == "event"
+        listener.getMethod("created", String).getAnnotation(Named).value() == "created"
+        listener.getMethod("text").getAnnotation(Named).value() == "JavaTypeNamed0x4142"
+
+        and: "those that Java allows where they would be"
+        listener.constructors.every { it.parameters.every { it.annotations.length == 0 } }
+
+        and: "one bean, that runs in TypeScript"
+        context.getBeansOfType(listener).size() == 1
+        context.getBean(listener).told("insert") == "insert counted"
+        listener.getMethod("created", String).invoke(null, "it") == "created it"
+
+        and: "a class without the hint has none of them"
+        def plain = context.classLoader.loadClass("app.Plain")
+        plain.annotations.length == 0
+        plain.getMethod("told", String).annotations.length == 0
 
         cleanup:
         context.close()
