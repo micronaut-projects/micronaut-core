@@ -2616,7 +2616,9 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             }
         } else {
             String valString = resolvePropertyValueName(resolutionContext, parentAnnotationMetadata, argumentAnnotationMetadata, valueAnnVal);
-            ArgumentConversionContext conversionContext = wrapperType ? ConversionContext.of(argumentType) : ConversionContext.of(argument);
+            // only the optional types of the JDK are wrapped below, another wrapper type is the result of the conversion
+            boolean wrapped = argument.isOptional() || argumentJavaType == OptionalInt.class || argumentJavaType == OptionalLong.class || argumentJavaType == OptionalDouble.class;
+            ArgumentConversionContext conversionContext = wrapped ? ConversionContext.of(argumentType) : ConversionContext.of(argument);
             Optional value = resolveValue((ApplicationContext) context, conversionContext, valueAnnVal != null, valString);
             resolutionContext.valueResolved(
                 argument,

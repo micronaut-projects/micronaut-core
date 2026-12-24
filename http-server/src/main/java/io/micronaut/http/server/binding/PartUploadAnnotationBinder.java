@@ -156,7 +156,9 @@ public final class PartUploadAnnotationBinder<T> implements AnnotatedRequestArgu
                 boolean skipClose = false;
                 try {
                     Optional<T> converted = conversionService.convert(d, context);
-                    if (converted.isPresent() && converted.get() == d) {
+                    if (converted.isEmpty()) {
+                        ServerBodyAnnotationBinder.rejectUnconvertedField(context);
+                    } else if (converted.get() == d) {
                         skipClose = true;
                     }
                     return converted;
