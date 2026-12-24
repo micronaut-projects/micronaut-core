@@ -20,6 +20,12 @@ An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace
 
 Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
 
+=== Declarative clients no longer copy the body to the query (5.3.4)
+
+When a URI variable of a declarative client method was not set, for example because the argument for `{?verbose}` was `null`, all properties of the body were added to the query as well as sent in the body. Now only the value of an unset URI variable is taken from the body. A server that read the other properties from the query has to read them from the body, or the client has to declare them with ann:http.annotation.QueryValue[]. Methods that are sent without a body, such as `GET`, are not affected.
+
+If a URI variable has its own argument, and that argument is `null` or empty, the value of the body is no longer used in its place. An optional variable is omitted if the argument is `null`, while an empty string can be sent as an empty value, such as `?name=`. For a required path variable the call fails with an `IllegalArgumentException` if the body has a value for it. To use the value of the body, remove the argument.
+
 === HTTPS response bodies that end without a TLS `close_notify` fail (5.3.4)
 
 An HTTP/1.1 response that has neither a `Content-Length` nor chunked encoding ends when the server closes the connection. Over TLS, the server announces the end with a `close_notify` alert; without it, a complete body cannot be told apart from one that was cut off. The Netty HTTP client used to accept such a body as complete. It now fails with a api:http.client.exceptions.ResponseClosedException[]. Responses with a `Content-Length` or chunked encoding, HTTP/2 and HTTP/3 are not affected.

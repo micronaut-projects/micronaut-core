@@ -42,6 +42,12 @@ Mono<Pet> save(
 <1> The name parameter, included as part of the URI, and declared `@NotBlank`
 <2> The `pet` parameter, used to encode the body and declared `@Valid`
 
+If no parameter sets a URI variable, its value is taken from the property of the `@Body` object, or the entry of the `@Body` map, with the same name. The other properties are only sent in the body. This does not apply to a reactive body.
+
+If a parameter does declare the variable, but its value is `null` or empty and it has no default value, the body is not used in its place. For an optional variable such as `{?name}`, `null` omits the query parameter, while an empty string can be sent as an empty value, `?name=`. For a required variable such as `{name}`, the call fails with an `IllegalArgumentException` if the body has a value for it.
+
+For methods that are sent without a body, such as `GET`, the properties of the body may be added to the query if a URI variable is not set. Do not rely on this. To send a parameter in the query, annotate it with ann:http.annotation.QueryValue[], or list it in the URI template, for example `/pets{?name,age}`.
+
 The following table summarizes the parameter annotations and their purpose, and provides an example:
 
 .Parameter Binding Annotations
@@ -160,7 +166,7 @@ The argument is annotated with the following annotation:
 
 snippet::io.micronaut.docs.http.client.bind.annotation.Metadata[tags="clazz", indent=0, title="@Metadata Annotation"]
 
-Without any additional code, the client attempts to convert the metadata to a string and append it as a query parameter. In this case that isn't the desired effect, so a custom binder is needed.
+Without any additional code, the client treats the metadata as part of the body, which is not sent with a `GET` request. In this case that isn't the desired effect, so a custom binder is needed.
 
 The following binder handles arguments passed to clients that are annotated with the `@Metadata` annotation, and mutate the request to contain the desired headers. The implementation could be modified to accept more types of data other than `Map`.
 
@@ -174,7 +180,7 @@ In this example, see the following client:
 
 snippet::io.micronaut.docs.http.client.bind.type.MetadataClient[tags="clazz", indent=0, title="Client With Metadata Argument"]
 
-Without any additional code, the client attempts to convert the metadata to a string and append it as a query parameter. In this case that isn't the desired effect, so a custom binder is needed.
+Without any additional code, the client treats the metadata as part of the body, which is not sent with a `GET` request. In this case that isn't the desired effect, so a custom binder is needed.
 
 The following binder handles arguments passed to clients of type `Metadata` and mutate the request to contain the desired headers.
 
