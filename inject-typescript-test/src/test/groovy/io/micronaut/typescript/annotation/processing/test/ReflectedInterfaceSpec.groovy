@@ -18,6 +18,9 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Named
 
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -71,8 +74,13 @@ export abstract class Plain {
         given:
         def context = buildContext('''
 import { AllowsReflection } from "java:io.micronaut.core.annotation";
-import { Named } from "java:jakarta.inject";
+import { Named, Singleton } from "java:jakarta.inject";
 import { provided } from "micronaut";
+
+// an application that has a bean written in TypeScript runs it
+@Singleton
+export class Running {
+}
 
 @AllowsReflection
 export abstract class Agent {
@@ -163,6 +171,120 @@ export abstract class Agent {
         requires.beans()*.name == ["io.micronaut.core.convert.ConversionService"]
         requires.missing()*.name == ["io.micronaut.context.BeanContext"]
         requires.sdk() == Requires.Sdk.JAVA
+    }
+
+    void "what the framework returns for a method of the class is what TypeScript declares"() {
+        given:
+        def context = buildContext('''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { AllowsReflection } from "java:io.micronaut.core.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { provided } from "micronaut";
+
+export enum Team {
+    BILLING = "billing",
+    SUPPORT = "support"
+}
+
+@Introspected
+export class Ticket {
+    constructor(readonly title: string, readonly team: Team) {
+    }
+
+    label(): string {
+        return `${this.title} for ${this.team}`;
+    }
+}
+
+@AllowsReflection
+export abstract class Triage {
+    route(message: string): Team {
+        return provided();
+    }
+
+    later(message: string): Promise<Team> {
+        return provided();
+    }
+
+    list(teams: Team[]): Ticket[] {
+        return provided();
+    }
+
+    counts(): Map<string, number> {
+        return provided();
+    }
+
+    first(ticket: Ticket): Ticket | null {
+        return provided();
+    }
+
+    echo(message: string): string {
+        return provided();
+    }
+}
+
+@Singleton
+export class Desk {
+    @Inject
+    triage!: Triage;
+
+    constructor(private readonly given: Triage) {
+    }
+
+    async seen(): Promise<string[]> {
+        const seen: string[] = [];
+        for (const triage of [this.given, this.triage]) {
+            const tickets = triage.list([Team.SUPPORT, Team.BILLING]);
+            seen.push(
+                String(triage.route("refund") === Team.BILLING),
+                String(await triage.later("refund") === Team.BILLING),
+                String(tickets instanceof Array),
+                tickets.map(ticket => ticket.label()).join(),
+                String(triage.counts().get("open")),
+                triage.first(new Ticket("own", Team.SUPPORT))?.label() ?? "none",
+                triage.echo("hello"));
+        }
+        return seen;
+    }
+}
+''')
+        Class<?> triage = context.classLoader.loadClass("app.Triage")
+        Class<?> team = context.classLoader.loadClass("app.Team")
+        Class<?> ticket = context.classLoader.loadClass("app.Ticket")
+        def billing = team.enumConstants.find { it.name() == "BILLING" }
+        List<Object> given = []
+        def handler = { proxy, method, arguments ->
+            switch (method.name) {
+                case "route": return billing
+                case "later": return CompletableFuture.completedFuture(billing)
+                case "list":
+                    given << arguments[0]
+                    return arguments[0].collect { ticket.getConstructor(String, team).newInstance("t", it) }
+                case "counts": return [open: 2d]
+                case "first":
+                    given << arguments[0]
+                    return arguments[0]
+                case "echo": return arguments[0]
+                case "hashCode": return 1
+                case "equals": return proxy.is(arguments[0])
+                default: return "triage"
+            }
+        } as InvocationHandler
+        context.registerSingleton((Class<Object>) triage, Proxy.newProxyInstance(context.classLoader, [triage] as Class<?>[], handler))
+
+        when:
+        def seen = getBean(context, "app.Desk").seen().toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        then: "through the constructor and through a field"
+        seen == ["true", "true", "true", "t for support,t for billing", "2", "own for support", "hello"] * 2
+
+        and: "and Java is given what the Java type declares"
+        given[0]*.name() == ["SUPPORT", "BILLING"]
+        given[0].every { team.isInstance(it) }
+        ticket.isInstance(given[1])
+
+        cleanup:
+        context.close()
     }
 
     void "a class that has state or a method of its own stays a class, whatever it is marked"() {

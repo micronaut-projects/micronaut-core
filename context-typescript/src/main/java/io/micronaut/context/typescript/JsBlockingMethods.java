@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
@@ -98,6 +99,17 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
      */
     public static Builder of(Object target, JsBlockingCalls calls) {
         return new Builder(target, calls);
+    }
+
+    /**
+     * Gives a TypeScript class an object of another whose methods a framework implements in Java, unless a class of
+     * TypeScript implements them after all.
+     *
+     * @param view The view of the object
+     * @return The view, or the object where it is a bean written in TypeScript, which JavaScript has its own object for
+     */
+    public static Object unlessBean(JsBlockingMethods view) {
+        return view.target() instanceof JsBeanHolder bean ? bean : view;
     }
 
     /**
@@ -205,6 +217,8 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         private final Map<String, List<Overload>> overloads = new LinkedHashMap<>();
         private final Map<String, List<Overload>> direct = new LinkedHashMap<>();
         private final Set<String> returning = new LinkedHashSet<>();
+        private final Map<Integer, String> plans = new LinkedHashMap<>();
+        private final Map<Integer, Map<Integer, PolyglotValueConverter<?>>> converters = new LinkedHashMap<>();
 
         private Builder(Object target, JsBlockingCalls calls) {
             this.target = target;
@@ -271,6 +285,33 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, false, candidate.single, candidate.later, candidate.varargs) : candidate);
                 }
             }
+            return this;
+        }
+
+        /**
+         * Says that a method is declared in TypeScript to return a collection of JavaScript, so that TypeScript is
+         * given a copy of that kind.
+         *
+         * @param number The number of the method
+         * @param plan How the result is copied, see {@link JsConversions#resultToJs}
+         * @return This builder
+         */
+        public Builder declared(int number, String plan) {
+            plans.put(number, plan);
+            return this;
+        }
+
+        /**
+         * Says how a parameter of a method is converted whose class does not tell what it holds, as a list of
+         * constants of an enum.
+         *
+         * @param number The number of the method
+         * @param parameter The place of the parameter
+         * @param converter Converts the argument
+         * @return This builder
+         */
+        public Builder given(int number, int parameter, PolyglotValueConverter<?> converter) {
+            converters.computeIfAbsent(number, ignored -> new LinkedHashMap<>()).put(parameter, converter);
             return this;
         }
 
@@ -389,7 +430,9 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                             // a view of a Java object goes back to Java as the object
                             converted[i] = viewed;
                         } else {
-                            JsFunctions.Converted<?> argument = JsFunctions.converted(arguments[i], type, leavesLoop && !candidate.isLater(i));
+                            PolyglotValueConverter<?> converter = converters.getOrDefault(candidate.number, Map.of()).get(i);
+                            JsFunctions.Converted<?> argument = converter != null && isCopiedOnce(arguments[i], type) ? new JsFunctions.Converted<>(converter.convert(arguments[i]), true)
+                                : JsFunctions.converted(arguments[i], type, leavesLoop && !candidate.isLater(i));
                             converted[i] = leavesLoop ? argument(arguments[i], argument.value(), type) : argument.value();
                             fits &= argument.fits() && isFitting(arguments[i], viewed, type);
                         }
@@ -458,6 +501,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             int view = overload.view;
             boolean items = overload.items;
             boolean single = overload.single;
+            String plan = plans.get(number);
             // a list that may hold null
             List<@Nullable Object> given = Collections.unmodifiableList(Arrays.asList(arguments));
             return () -> {
@@ -466,8 +510,18 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     result = new JsSinglePublisher<>(publisher);
                 }
                 // the description of a view is all Java: the loop makes the view of it as it hands it over
-                return result == null || view < 0 ? result : viewedResult(calls, view, items, result);
+                if (result == null || view < 0) {
+                    return result == null || plan == null ? result : new Declared(result, plan);
+                }
+                return viewedResult(calls, view, items, result);
             };
+        }
+
+        // Whether an argument is a collection of JavaScript that a parameter takes a copy of. It is read once: a generator gives
+        // what it has a single time. A Java object is given as it is.
+        private static boolean isCopiedOnce(Value argument, Class<?> type) {
+            return Iterable.class.isAssignableFrom(type) ? JsHostAccess.isIterated(argument)
+                : Map.class.isAssignableFrom(type) && JsHostAccess.isMapped(argument);
         }
 
         // Whether an argument is what the parameter declares, and not only something the engine makes that of: it makes any
@@ -549,6 +603,15 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                 return varargs ? Objects.requireNonNull(typesOf(arguments + 1)) : List.of();
             }
         }
+    }
+
+    /**
+     * What a method returned that is declared in TypeScript to return a collection of JavaScript.
+     *
+     * @param value What it returned
+     * @param plan How it is copied
+     */
+    record Declared(Object value, String plan) {
     }
 
     /**

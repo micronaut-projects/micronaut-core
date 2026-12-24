@@ -236,7 +236,7 @@ final class TypeScriptClassStubs {
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
-                    dependencies.set(position, TypeScriptResultViews.view(dependency, aThis, calls));
+                    dependencies.set(position, TypeScriptResultViews.dependency(constructorParameters[position].getType(), dependency, aThis, calls, conversions));
                 });
                 for (int i = 0; i < injected; i++) {
                     if (TypeScriptStubCalls.isDefaulted(constructorParameters[i])) {
@@ -261,7 +261,7 @@ final class TypeScriptClassStubs {
                         bean = bean.invoke("converted", TypeScriptStubGenerator.JS_BEAN, converted.keySet().stream().map(name -> (ExpressionDef) ExpressionDef.constant(name)).toList());
                     }
                     if (!providedBlocking.isEmpty()) {
-                        bean = bean.invoke("providedBlocking", TypeScriptStubGenerator.JS_BEAN, TypeScriptResultViews.view(aThis, aThis, providedBlocking));
+                        bean = bean.invoke("providedBlocking", TypeScriptStubGenerator.JS_BEAN, TypeScriptResultViews.view(aThis, aThis, providedBlocking, conversions));
                     }
                 }
                 if (!resultPlans.isEmpty()) {
@@ -397,7 +397,7 @@ final class TypeScriptClassStubs {
                         ExpressionDef value = aThis.field(field.javaName(), JavaSignatures.sourceSignatureType(field.type()));
                         List<TypeScriptResultViews.BlockingCall> calls = fieldViews.get(field);
                         named.add(ExpressionDef.constant(field.name()));
-                        named.add(calls != null ? TypeScriptResultViews.view(value, aThis, calls)
+                        named.add(calls != null ? TypeScriptResultViews.dependency(field.type(), value, aThis, calls, conversions)
                             : field.plan() != null || holdsObjects(field.type()) ? TypeScriptStubCalls.copied(value, field.plan()) : value);
                     }
                     return TypeScriptStubGenerator.OBJECT_ARRAY.instantiate(named).returning();
@@ -502,7 +502,7 @@ final class TypeScriptClassStubs {
         return TypeScriptStubConversions.literalType(type);
     }
 
-    private static void addBlockingViewMethod(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, List<TypeScriptResultViews.ResultView> resultViews) {
+    private void addBlockingViewMethod(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, List<TypeScriptResultViews.ResultView> resultViews) {
         // What a method returned, with the methods of the type the method declares: TypeScript is given a view
         // of the object, so that the data it hands out is converted as the data the bean itself hands out is
         builder.addMethod(MethodDef.builder("blockingView").addModifiers(Modifier.PUBLIC).returns(TypeScriptResultViews.JS_BLOCKING_METHODS)
@@ -512,7 +512,7 @@ final class TypeScriptClassStubs {
                 List<StatementDef> statements = new ArrayList<>();
                 for (int i = 0; i < resultViews.size(); i++) {
                     statements.add(parameters.get(0).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(i))
-                        .doIf(TypeScriptResultViews.view(parameters.get(1), aThis, resultViews.get(i).calls()).returning()));
+                        .doIf(TypeScriptResultViews.view(parameters.get(1), aThis, resultViews.get(i).calls(), conversions).returning()));
                 }
                 statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a view of " + element.getName())).doThrow());
                 return StatementDef.multi(statements);

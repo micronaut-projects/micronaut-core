@@ -177,6 +177,14 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         return type.kind() == TypeKind.INTERFACE && !isData() || environment.isConfigurationInterface(type);
     }
 
+    /**
+     * @return Whether a framework implements every method of the class in Java, from an interface it reads by
+     *     reflection: an object of it is a Java object, and none of JavaScript
+     */
+    boolean isImplementedInJava() {
+        return arrayDimensions == 0 && environment.isReflectedInterface(type);
+    }
+
     @Override
     public boolean isEnum() {
         return type.isEnum();

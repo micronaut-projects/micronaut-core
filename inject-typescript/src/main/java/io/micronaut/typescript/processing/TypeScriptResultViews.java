@@ -58,6 +58,18 @@ final class TypeScriptResultViews {
     // which numbers them. The field is the one of the generated type that keeps the object.
     static List<BlockingCall> viewCalls(ClassElement dependency, String field, List<BlockingCall> blockingCalls, List<ResultView> views) {
         List<BlockingCall> calls = new ArrayList<>();
+        if (isImplementedInJava(dependency)) {
+            // The class declares its methods in TypeScript, and says what they are given and return. None of them
+            // returns a promise that it does not declare, so all run where they are called.
+            for (MethodElement method : dependency.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+                if (method instanceof TypeScriptMethodElement && !method.isPrivate() && !TypeScriptMethodElement.hasRest(method) && isConverted(method)) {
+                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, false));
+                }
+            }
+            blockingCalls.addAll(calls);
+            viewResults(calls, blockingCalls, views);
+            return calls;
+        }
         List<MethodElement> blockingMethods = JavaObjectMethods.blocking(dependency);
         for (MethodElement method : blockingMethods) {
             calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, false));
@@ -92,6 +104,39 @@ final class TypeScriptResultViews {
         JavaObjectMethods.returningObjects(dependency, TypeScriptStubGenerator::isContainer, called).forEach(method ->
             calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, false)));
         return calls;
+    }
+
+    private static boolean isImplementedInJava(ClassElement dependency) {
+        return dependency instanceof TypeScriptClassElement declared && declared.isImplementedInJava();
+    }
+
+    // Whether what a method of a class of TypeScript is given or returns is another value in Java than in JavaScript
+    private static boolean isConverted(MethodElement method) {
+        if (resultPlan(method) != null || isConverted(TypeScriptStubGenerator.bound(method.getGenericReturnType()))) {
+            return true;
+        }
+        for (ParameterElement parameter : method.getParameters()) {
+            if (isConverted(parameter.getGenericType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isConverted(ClassElement type) {
+        return type instanceof TypeScriptClassElement || TypeScriptStubGenerator.isContainer(type) || TypeScriptStubGenerator.mentionsData(type, 0);
+    }
+
+    // How what Java returns is copied where a method of a class of TypeScript declares a collection of JavaScript
+    private static @Nullable String resultPlan(MethodElement method) {
+        return method instanceof TypeScriptMethodElement declared ? declared.getNativeType().returnType().resultPlan() : null;
+    }
+
+    // What JavaScript is given for the object of a dependency: the view of it, or the object itself where the class of
+    // TypeScript that the dependency names is implemented by another class of TypeScript after all
+    static ExpressionDef dependency(ClassElement declared, ExpressionDef dependency, ExpressionDef holder, List<BlockingCall> calls, TypeScriptStubConversions conversions) {
+        ExpressionDef view = view(dependency, holder, calls, conversions);
+        return isImplementedInJava(declared) ? JS_BLOCKING_METHODS.invokeStatic("unlessBean", TypeDef.OBJECT, view) : view;
     }
 
     // The blocking methods of Java that the framework implements for a class of TypeScript, as a repository has those
@@ -292,7 +337,7 @@ final class TypeScriptResultViews {
 
     // What JavaScript is given for a Java object: a view of it whose blocking methods return promises, and whose
     // methods that take or return data have it converted
-    static ExpressionDef view(ExpressionDef dependency, ExpressionDef holder, List<BlockingCall> calls) {
+    static ExpressionDef view(ExpressionDef dependency, ExpressionDef holder, List<BlockingCall> calls, TypeScriptStubConversions conversions) {
         // the generated type calls the methods that have a number, and is not asked where a view has none of them
         ExpressionDef view = calls.stream().anyMatch(call -> call.number() >= 0) ? JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, holder)
             : JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency);
@@ -316,6 +361,11 @@ final class TypeScriptResultViews {
                     view = view.invoke("later", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(i));
                 }
             }
+            for (int i = 0; i < given.length; i++) {
+                if (TypeScriptStubConversions.holdsEnum(given[i].getGenericType(), 0)) {
+                    view = view.invoke("given", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(i), conversions.converter(given[i].getGenericType(), 0));
+                }
+            }
             if (call.method().isVarArgs()) {
                 view = view.invoke("varargs", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()));
                 if (call.direct() && named.add(call.method().getName())) {
@@ -332,6 +382,10 @@ final class TypeScriptResultViews {
             }
             if (call.view() >= 0) {
                 view = view.invoke(call.items() ? "viewedItems" : "viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
+            }
+            String plan = resultPlan(call.method());
+            if (plan != null && call.view() < 0) {
+                view = view.invoke("declared", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(plan));
             }
             if (call.single()) {
                 view = view.invoke("single", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()));

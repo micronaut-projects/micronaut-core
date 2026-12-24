@@ -25,6 +25,7 @@ import io.micronaut.typescript.annotation.processing.test.fixture.Desk
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
 import io.micronaut.typescript.annotation.processing.test.fixture.Finder
+import io.micronaut.typescript.annotation.processing.test.fixture.Judge
 import io.micronaut.typescript.annotation.processing.test.fixture.PagingInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Slice
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
@@ -1593,6 +1594,93 @@ export class Clerk {
 
         cleanup:
         context?.close()
+    }
+
+    void "a list of an enum is given to a Java object as a list of the constants"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Parameter, Prototype } from "java:io.micronaut.context.annotation";
+import { Judge } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+export enum Team {
+    BILLING = "billing",
+    SUPPORT = "support"
+}
+
+@Prototype
+export class Panel {
+    constructor(@Parameter private readonly judge: Judge<Team>) {
+    }
+
+    ask(): string {
+        return this.judge.judge(Team.BILLING, [Team.SUPPORT, Team.BILLING]);
+    }
+}
+''')
+        Judge judge = { subject, others -> "${subject.name()} among ${others*.name().join(' and ')}".toString() } as Judge
+
+        expect:
+        context.createBean(context.classLoader.loadClass("app.Panel"), [judge: judge]).ask() == "BILLING among SUPPORT and BILLING"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a generator of an enum is read once where a Java object takes what can be iterated"() {
+        given:
+        java('''
+package panels;
+
+import java.util.Map;
+
+public class Jury<T> {
+    public String hear(Iterable<T> teams) {
+        StringBuilder heard = new StringBuilder();
+        for (T team : teams) {
+            heard.append(((Enum<?>) team).name()).append(' ');
+        }
+        return heard.toString().trim();
+    }
+
+    public String count(Map<String, T> teams) {
+        StringBuilder counted = new StringBuilder();
+        teams.forEach((name, team) -> counted.append(name).append('=').append(((Enum<?>) team).name()).append(' '));
+        return counted.toString().trim();
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Parameter, Prototype } from "java:io.micronaut.context.annotation";
+import { Jury } from "java:panels";
+
+export enum Team {
+    BILLING = "billing",
+    SUPPORT = "support"
+}
+
+function *teams(): Generator<Team> {
+    yield Team.SUPPORT;
+    yield Team.BILLING;
+}
+
+@Prototype
+export class Panel {
+    constructor(@Parameter private readonly jury: Jury<Team>) {
+    }
+
+    ask(): string {
+        // the type of the parameter asks for more than a generator has, and Java needs no more than its items
+        return [this.jury.hear(teams() as any), this.jury.hear(new Set([Team.BILLING])), this.jury.count(new Map([["a", Team.SUPPORT]]))].join();
+    }
+}
+''')
+        def jury = context.classLoader.loadClass("panels.Jury").getDeclaredConstructor().newInstance()
+
+        expect:
+        context.createBean(context.classLoader.loadClass("app.Panel"), [jury: jury]).ask() == "SUPPORT BILLING,BILLING,a=SUPPORT"
+
+        cleanup:
+        context.close()
     }
 
     void "a method that a public class has from one that is not public is called on it"() {

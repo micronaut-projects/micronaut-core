@@ -186,6 +186,15 @@ final class TypeScriptStubConversions {
             && declared.getNativeType().isEnum();
     }
 
+    // Whether a Java collection or a map that one of JavaScript is copied into holds constants of an enum
+    // of TypeScript: the class of the collection does not say so, and the value of the member would be left in it
+    static boolean holdsEnum(ClassElement type, int depth) {
+        if (depth > 8 || !isJavaType(type) || !(LISTS.contains(type.getName()) || SETS.contains(type.getName()) || MAPS.contains(type.getName()))) {
+            return false;
+        }
+        return type.getTypeArguments().values().stream().anyMatch(argument -> isEnumType(argument) || holdsEnum(argument, depth + 1));
+    }
+
     static boolean isJavaType(ClassElement type) {
         return !(type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray());
     }

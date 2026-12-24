@@ -115,7 +115,7 @@ final class JsHostAccess {
         }
         builder.targetTypeMapping(Value.class, Set.class, value -> isIterated(value) || JsConversions.isHeldForJs(value, Set.class), value -> JsConversions.setOf(JsConversions.ANY).convert(value));
         builder.targetTypeMapping(Value.class, Map.class,
-            value -> JsConversions.isHeldForJs(value, Map.class) || !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && !value.hasArrayElements() && JsConversions.isCopiedUntyped(value)),
+            value -> JsConversions.isHeldForJs(value, Map.class) || isMapped(value),
             value -> JsConversions.mapOf(JsConversions.ANY, JsConversions.ANY).convert(value));
         // A number that a float cannot hold exactly, as 0.1, is the nearest one where no overload takes a double
         builder.targetTypeMapping(Double.class, Float.class, null, Double::floatValue, HostAccess.TargetMappingPrecedence.LOWEST);
@@ -185,8 +185,13 @@ final class JsHostAccess {
         return value.hasMembers() && !value.isHostObject() && !value.isProxyObject() && !value.canExecute() && !value.hasArrayElements();
     }
 
+    // A Map of JavaScript, or a plain object
+    static boolean isMapped(Value value) {
+        return !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && !value.hasArrayElements() && JsConversions.isCopiedUntyped(value));
+    }
+
     // An array of JavaScript, or what it can iterate that is no string, no Map and no object of Java
-    private static boolean isIterated(Value value) {
+    static boolean isIterated(Value value) {
         return !value.isHostObject() && !value.isProxyObject() && !value.isString() && (value.hasArrayElements() || value.hasIterator() && !value.hasHashEntries());
     }
 

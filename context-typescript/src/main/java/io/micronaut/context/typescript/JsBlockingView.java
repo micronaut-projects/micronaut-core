@@ -120,7 +120,9 @@ sealed class JsBlockingView implements ProxyObject permits JsIterableView {
             }
             return returned(host().getMember(name), arguments);
         }
-        return JsConversions.dataToJs(loop, call(prepared.call()));
+        Object result = call(prepared.call());
+        return result instanceof JsBlockingMethods.Declared declared ? JsConversions.resultToJs(loop, declared.value(), declared.plan())
+            : JsConversions.dataToJs(loop, result);
     }
 
     private @Nullable Object returned(Value method, Value[] arguments) {
