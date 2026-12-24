@@ -146,7 +146,100 @@ export class Caller {
         context.close()
     }
 
-    @PendingFeature(reason = "the declarations do not accept a promise or an async generator for a Mono, a Flux or a CompletableFuture that a Java interface returns")
+    void "an async method implements a method that returns a future or a publisher of one result"() {
+        given:
+        java('''
+package reactive;
+
+import io.micronaut.core.async.annotation.SingleResult;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import org.reactivestreams.Publisher;
+
+public interface AsyncFinder<T> {
+    @SingleResult
+    Publisher<String> find(T id);
+
+    @SingleResult
+    Publisher<String> fail(String id);
+
+    CompletableFuture<String> findFuture(String id);
+
+    CompletionStage<String> findStage(String id);
+
+    interface Named extends AsyncFinder<String> {
+        @Override
+        Publisher<String> find(String id);
+
+        default String name() {
+            return "named";
+        }
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import type { AsyncFinder } from "java:reactive";
+
+@Singleton
+export class Finder implements AsyncFinder.Required<string> {
+    async find(id: string): Promise<string | null> {
+        return id === "none" ? null : id;
+    }
+
+    async fail(id: string): Promise<string> {
+        throw new Error(`no ${id}`);
+    }
+
+    async findFuture(id: string): Promise<string> {
+        return id;
+    }
+
+    async findStage(id: string): Promise<string> {
+        return id;
+    }
+}
+
+@Singleton
+export class NamedFinder implements AsyncFinder.Named.Required {
+    async find(id: string): Promise<string> {
+        return id;
+    }
+
+    async fail(id: string): Promise<string> {
+        return id;
+    }
+
+    async findFuture(id: string): Promise<string> {
+        return id;
+    }
+
+    async findStage(id: string): Promise<string> {
+        return id;
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect:
+        Flux.from(finder.find("x")).collectList().block() == ["x"]
+        Flux.from(finder.find("none")).collectList().block() == []
+        finder.findFuture("f").get(10, TimeUnit.SECONDS) == "f"
+        await(finder.findStage("s")) == "s"
+        Mono.from(getBean(context, "app.NamedFinder").find("y")).block() == "y"
+
+        when:
+        Mono.from(finder.fail("x")).block()
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains("no x")
+
+        cleanup:
+        context.close()
+    }
+
+    @PendingFeature(reason = "the declarations do not accept a promise or an async generator for a Mono or a Flux that a Java interface returns")
     void "a class implements methods that return publishers and futures with async methods and generators"() {
         given:
         java(FINDER)

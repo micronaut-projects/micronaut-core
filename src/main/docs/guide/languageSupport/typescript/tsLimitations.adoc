@@ -13,8 +13,7 @@ TypeScript support in Micronaut is under active development. The sections below 
 
 == Async and reactive types
 
-* **`CompletionStage` interface methods**: Implementing a Java interface method that returns `CompletionStage` requires returning a `JavaFuture` rather than using an `async` method.
-* **`Mono`, `Flux`, and `CompletableFuture` interface methods**: Implementing a Java interface method that returns `Mono`, `Flux`, or `CompletableFuture` requires returning that type directly; `async` methods and async generators are not accepted.
+* **`Mono` and `Flux` interface methods**: Implementing a Java interface method that returns `Mono` or `Flux` requires returning that type directly; `async` methods and async generators are not accepted.
 * **Reactor operators and context**: Reactor operators are not declared—a `Mono` or `Flux` returned by Java is exposed as a `Publisher` (consumed with `for await`), so the Reactor context described in <<reactorContextPropagation, Reactor context propagation>> cannot be written from TypeScript.
 * **Propagated context in callbacks and packages**: `async` functions restore their propagated context after each `await`, whereas callbacks passed to `.then()` on a shared promise and code inside npm packages run with the context of the executing task (see <<tsAsync, Promises and Blocking Calls>>).
 * **Synchronous retries**: A non-`async` `@Retryable` method—as well as `RetryOperations.execute`—sleeps on its event loop between attempts. `async` methods do not block the loop.

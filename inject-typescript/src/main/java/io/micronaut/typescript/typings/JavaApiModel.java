@@ -75,6 +75,7 @@ final class JavaApiModel {
     static final String LIST_TYPE = "java.util.List";
     static final String SET_TYPE = "java.util.Set";
     static final String MAP_TYPE = "java.util.Map";
+    static final String PUBLISHER = "org.reactivestreams.Publisher";
     static final String TS_STRING = "string";
     static final String TS_NUMBER = "number";
     static final Set<String> MEMBER_ANNOTATIONS = Set.of(
@@ -95,7 +96,7 @@ final class JavaApiModel {
         Map.entry("java.util.Optional", new HelperType("JavaOptional", 1)),
         Map.entry("java.util.concurrent.CompletionStage", new HelperType("JavaFuture", 1)),
         Map.entry("java.util.concurrent.CompletableFuture", new HelperType("JavaFuture", 1)),
-        Map.entry("org.reactivestreams.Publisher", new HelperType("JavaPublisher", 1)),
+        Map.entry(PUBLISHER, new HelperType("JavaPublisher", 1)),
         // Reactor: the members of the two are kept from JavaScript, which awaits a Mono and iterates a Flux
         Map.entry("reactor.core.publisher.Mono", new HelperType("JavaSinglePublisher", 1)),
         Map.entry("reactor.core.publisher.Flux", new HelperType("JavaPublisher", 1))
@@ -105,6 +106,9 @@ final class JavaApiModel {
     static final Set<String> COLLECTIONS = Set.of("java.lang.Iterable", COLLECTION_TYPE, LIST_TYPE, SET_TYPE, MAP_TYPE);
     // what a method returns that what implements it may return as the collection of TypeScript
     static final Set<String> COLLECTION_RETURNS = Set.of(LIST_TYPE, COLLECTION_TYPE, SET_TYPE, MAP_TYPE);
+    // what a method returns that an async method may implement: Java is handed a stage or a publisher of the promise
+    static final Set<String> FUTURE_RETURNS = Set.of("java.util.concurrent.CompletionStage", "java.util.concurrent.CompletableFuture");
+    static final String FUTURE_OF = "JavaFuture<";
 
     static final String FUNCTION = "java.util.function.Function";
 
@@ -293,8 +297,9 @@ final class JavaApiModel {
 
     /**
      * Whether an interface has the type a TypeScript class implements in place of it: the interface, or one it
-     * extends, gives a method a body, or a method without one returns a collection, an interface that has the type
-     * or a functional interface, any of which what implements the method may return in place of what Java declares.
+     * extends, gives a method a body, or a method without one returns a collection, an interface that has the type,
+     * a functional interface, a future or a publisher of one result, for any of which what implements the method may
+     * return something else than what Java declares.
      */
     boolean hasRequired(String name) {
         Boolean known = required.get(name);
@@ -314,7 +319,8 @@ final class JavaApiModel {
                 if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)
                     && signature(method).result() instanceof Signature.ClassTypeSig result) {
                     String returned = binaryName(result);
-                    has = COLLECTION_RETURNS.contains(returned) || hasRequiredType(returned) || kind(result) == ParameterKind.FUNCTIONAL || kind(result) == ParameterKind.FUNCTION;
+                    has = COLLECTION_RETURNS.contains(returned) || hasRequiredType(returned) || kind(result) == ParameterKind.FUNCTIONAL || kind(result) == ParameterKind.FUNCTION
+                        || FUTURE_RETURNS.contains(returned) || PUBLISHER.equals(returned) && isMarked(method, SINGLE_RESULT);
                 }
             }
             for (Iterator<Signature.ClassTypeSig> supertypes = supertypes(model).iterator(); !has && supertypes.hasNext();) {
@@ -586,7 +592,8 @@ final class JavaApiModel {
         // What a class that implements the method may return: an array where Java returns a list or a collection, a Set
         // or a Map of JavaScript where it returns one, which the generated type copies, and what implements the
         // Required type of an interface where Java returns the interface, whose default methods Java calls, and a
-        // function where Java returns a functional interface, which the run time makes the interface of
+        // function where Java returns a functional interface, which the run time makes the interface of. Where Java
+        // returns a future or a publisher of one result, the method may be async
         Member implementable() {
             String own = alsoReturned != null ? alsoReturned : returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
                 case LIST_TYPE, COLLECTION_TYPE -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
@@ -595,8 +602,28 @@ final class JavaApiModel {
                 case MAP_TYPE -> returns.startsWith("JavaMap<") ? "Map<" + returns.substring(returns.indexOf('<') + 1) : null;
                 default -> null;
             };
-            return own == null ? this : new Member(declaringType, name, isStatic, typeParameters, parameters, returns + " | " + own, returnClass, documentation,
+            String promised = promised();
+            return own == null && promised == null ? this : new Member(declaringType, name, isStatic, typeParameters, parameters,
+                returns + (own == null ? "" : " | " + own) + (promised == null ? "" : " | " + promised), returnClass, documentation,
                 blocking, isAbstract, overrideKey, isProtected, alsoReturned);
+        }
+
+        // The promise an async method returns, or null if the run time does not make one what Java declares. PromiseLike
+        // is a type no Java package has, where a package such as Netty's declares a Promise of its own
+        private @Nullable String promised() {
+            String declared = returns.endsWith(OR_NULL) ? returns.substring(0, returns.length() - OR_NULL.length()) : returns;
+            if (returnClass == null || !declared.endsWith(">")) {
+                return null;
+            }
+            if (FUTURE_RETURNS.contains(returnClass) && declared.startsWith(FUTURE_OF)) {
+                return "PromiseLike<" + declared.substring(FUTURE_OF.length());
+            }
+            if (returnClass.equals(PUBLISHER) && declared.startsWith(SINGLE_PUBLISHER_OF)) {
+                String item = declared.substring(SINGLE_PUBLISHER_OF.length(), declared.length() - 1);
+                // a promise of null is a publisher that completes without an item
+                return "PromiseLike<" + (item.equals(ANY) || item.endsWith(OR_NULL) ? item : item + OR_NULL) + ">";
+            }
+            return null;
         }
 
         private static String elementArray(String element) {

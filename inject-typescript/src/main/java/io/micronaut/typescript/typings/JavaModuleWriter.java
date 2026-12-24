@@ -502,9 +502,10 @@ final class JavaModuleWriter {
      * methods the class has to write, and none of those the interface or one it extends gives a body. It is
      * declared beside the interface as {@code Interface.Required}, or {@code Interface.Required$} where the
      * interface has a nested type named {@code Required}. An interface without default methods has
-     * none, since a class implements it as it is, unless a method returns a collection or an interface that has
-     * the type: what implements it may return the collection of TypeScript, or what implements the type of the
-     * interface it returns, which only the type it implements in place of the interface says.
+     * none, since a class implements it as it is, unless a method returns a collection, a future, a publisher of one
+     * result or an interface that has the type: what implements it may return the collection of TypeScript, be
+     * {@code async}, or return what implements the type of the interface it returns, which only the type it
+     * implements in place of the interface says.
      */
     private void writeRequired(ClassModel classModel, String name, String simpleName, String typeParameters,
                                List<JavaApiModel.Member> own, List<JavaApiModel.Member> inherited, String indent) {
@@ -515,11 +516,19 @@ final class JavaModuleWriter {
         model.implementedBy(classModel, new TreeSet<>(), implemented);
         // what every object has, which an interface may declare again without a body
         implemented.addAll(JavaApiModel.OBJECT_METHODS);
+        // a method that overrides one marked as giving one result gives one result too
+        Set<String> single = new TreeSet<>();
+        for (JavaApiModel.Member member : inherited) {
+            if (member.returns().startsWith(JavaApiModel.SINGLE_PUBLISHER_OF)) {
+                single.add(member.key());
+            }
+        }
         Map<String, JavaApiModel.Member> required = new LinkedHashMap<>();
         for (List<JavaApiModel.Member> members : List.of(own, inherited)) {
             for (JavaApiModel.Member member : members) {
                 if (!member.isStatic() && member.isAbstract() && !implemented.contains(member.overrideKey())) {
-                    required.putIfAbsent(member.overrideKey(), member);
+                    required.putIfAbsent(member.overrideKey(), member.returns().startsWith(JavaApiModel.PUBLISHER_OF) && single.contains(member.key())
+                        ? types.single(member) : member);
                 }
             }
         }
