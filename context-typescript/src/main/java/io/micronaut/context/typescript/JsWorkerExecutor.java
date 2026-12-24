@@ -62,6 +62,8 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
     private final Supplier<ScheduledExecutorService> timers;
     // held by the thread that is in the context
     private final ReentrantLock entered = new ReentrantLock();
+    // what that thread was in each time it entered, which only it reads and writes
+    private final List<@Nullable JsEventLoop> callers = new ArrayList<>(1);
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
     // held to take a task and to shut down, so that a task is taken before the shutdown or refused
     private final Object accepting = new Object();
@@ -107,8 +109,13 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
             entered.unlock();
             return false;
         }
-        JsEventLoop.entered(worker.get());
+        entered();
         return true;
+    }
+
+    private void entered() {
+        callers.add(JsEventLoop.current());
+        JsEventLoop.entered(worker.get());
     }
 
     /**
@@ -124,7 +131,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
         if (!shutdown || !entered.tryLock(timeout, unit)) {
             return false;
         }
-        JsEventLoop.entered(worker.get());
+        entered();
         return true;
     }
 
@@ -141,7 +148,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
             entered.unlock();
             return false;
         }
-        JsEventLoop.entered(worker.get());
+        entered();
         return true;
     }
 
@@ -149,7 +156,9 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
      * Leaves the worker. What was given to it meanwhile is run by a thread of the executor.
      */
     void leave() {
-        JsEventLoop.entered(null);
+        // what the thread was in is what it goes back to: the event loop that closes another application, for one
+        JsEventLoop caller = callers.remove(callers.size() - 1);
+        JsEventLoop.left(callers.isEmpty() ? worker.get() : null, caller);
         entered.unlock();
         ask();
     }

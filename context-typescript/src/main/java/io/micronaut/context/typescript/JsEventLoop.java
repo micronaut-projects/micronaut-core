@@ -382,17 +382,36 @@ public final class JsEventLoop implements AutoCloseable {
         }
     }
 
-    // Says which worker the calling thread is in, or that it has left the one it was in
+    /**
+     * Says that the calling thread is in a worker. It can be the thread of an event loop of another application, or in
+     * a worker of one, which {@link #left(JsEventLoop, JsEventLoop)} is told.
+     *
+     * @param worker The worker, or {@code null} where the thread is about to create it
+     */
     static void entered(@Nullable JsEventLoop worker) {
         if (worker == null) {
-            JsEventLoop left = CURRENT.get();
-            if (left != null) {
-                left.thread = null;
-            }
             CURRENT.remove();
         } else {
             CURRENT.set(worker);
             worker.thread = Thread.currentThread();
+        }
+    }
+
+    /**
+     * Says that the calling thread has left a worker.
+     *
+     * @param worker The worker that no thread is in any more, or {@code null} if the thread entered it more than once
+     *     and is still in it, or if it was not created
+     * @param caller What the thread was in before, or {@code null} for nothing
+     */
+    static void left(@Nullable JsEventLoop worker, @Nullable JsEventLoop caller) {
+        if (worker != null) {
+            worker.thread = null;
+        }
+        if (caller == null) {
+            CURRENT.remove();
+        } else {
+            CURRENT.set(caller);
         }
     }
 

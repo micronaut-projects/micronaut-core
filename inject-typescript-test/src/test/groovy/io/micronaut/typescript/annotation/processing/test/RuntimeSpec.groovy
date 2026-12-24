@@ -17,6 +17,7 @@ package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.http.netty.channel.EventLoopGroupRegistry
+import io.micronaut.context.typescript.JsEventLoop
 import io.micronaut.typescript.annotation.processing.test.fixture.Creations
 import io.netty.util.concurrent.EventExecutor
 import io.micronaut.typescript.annotation.processing.test.fixture.LedgerInterceptor
@@ -535,6 +536,65 @@ export class ColdArchive extends Archive {
 
         cleanup:
         workers.close()
+    }
+
+    void "a thread that leaves a worker context is again in what it was in"() {
+        given: "two applications"
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { TaskExecutors } from "java:io.micronaut.scheduling";
+import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
+import type { Supplier } from "java:java.util.function";
+
+@Singleton
+export class Reports {
+    @ExecuteOn(TaskExecutors.IO)
+    slow(work: Supplier<string>): string {
+        return `(${work.get()})`;
+    }
+
+    quick(): string {
+        return "quick";
+    }
+}
+'''
+        Map<String, Object> properties = ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1, "micronaut.typescript.workers": 1]
+        ApplicationContext one = buildContext(source, properties, true)
+        ApplicationContext other = buildContext(source, properties, true)
+        def reports = getBean(one, "app.Reports")
+        def others = getBean(other, "app.Reports")
+        JsEventLoop loop = eventLoops(one).first()
+
+        when: "an event loop of one calls a method of the other that runs in a worker"
+        List<Object> called = loop.submit { [others.slow { "called" }, JsEventLoop.current().is(loop), reports.quick()] }.get(20, TimeUnit.SECONDS)
+
+        then:
+        called == ["(called)", true, "quick"]
+
+        when: "a worker of one calls the other, which calls the first again"
+        ExecutorService io = one.getBean(ExecutorService, Qualifiers.byName("io"))
+        List<Object> nested = io.submit({
+            [reports.slow { others.slow { reports.slow { "nested" } } + reports.slow { "again" } }, JsEventLoop.current()]
+        } as Callable).get(20, TimeUnit.SECONDS)
+
+        then:
+        nested == ["(((nested))(again))", null]
+
+        and: "another thread finds the worker free"
+        io.submit({ reports.slow { "free" } } as Callable).get(20, TimeUnit.SECONDS) == "(free)"
+
+        when: "an event loop of one closes the other"
+        List<Object> closed = loop.submit {
+            other.close()
+            [JsEventLoop.current().is(loop), reports.quick(), reports.slow { "own" }]
+        }.get(20, TimeUnit.SECONDS)
+
+        then:
+        closed == [true, "quick", "(own)"]
+
+        cleanup:
+        other.close()
+        one.close()
     }
 
     void "a method is marked to run on an executor by the method it overrides, and by an annotation that carries the mark"() {
