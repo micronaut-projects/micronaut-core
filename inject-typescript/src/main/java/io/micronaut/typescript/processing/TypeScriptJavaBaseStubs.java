@@ -15,6 +15,8 @@
  */
 package io.micronaut.typescript.processing;
 
+import io.micronaut.context.event.BeanCreatedEvent;
+import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
@@ -51,6 +53,7 @@ final class TypeScriptJavaBaseStubs {
     private static final Map<String, String> PRIMITIVES = Map.of("java.lang.Byte", "byte", "java.lang.Short", "short", "java.lang.Integer", "int",
         "java.lang.Long", "long", "java.lang.Float", "float", "java.lang.Double", "double");
     private static final String SUPER_PREFIX = "micronautSuper$";
+    private static final String ON_CREATED = "onCreated";
     // how the name of an inherited method is told the number of parameters of an overload: one that takes varargs,
     // and one that does not (JsBean.extending reads them)
     private static final String VARARGS_ARITY = "/";
@@ -62,6 +65,8 @@ final class TypeScriptJavaBaseStubs {
     static void addBridges(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, ClassElement javaBase,
                            Set<String> javaMethods, Map<String, Set<String>> arities) {
         Set<String> bridged = new HashSet<>();
+        boolean toldByJava = element.directJavaBase() != null && javaBase.isAssignable(BeanCreatedEventListener.class)
+            && TypeScriptStubGenerator.declaredMethods(element).stream().noneMatch(method -> method.getName().equals(ON_CREATED));
         for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
             if (method.isStatic() || method.isAbstract() || !(method.isPublic() || method.isProtected()) || SourceVersion.isKeyword(method.getName())
                 || method.getDeclaringType().getName().equals(Object.class.getName())
@@ -73,7 +78,12 @@ final class TypeScriptJavaBaseStubs {
             arities.computeIfAbsent(method.getName(), ignored -> new LinkedHashSet<>())
                 .add((method.isVarArgs() ? VARARGS_ARITY : FIXED_ARITY) + method.getParameters().length);
             if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
-                builder.addMethod(superBridge(new JavaMethod(element.environment, method, TypeScriptClassElement.typeArguments(javaBase, method))));
+                JavaMethod inherited = new JavaMethod(element.environment, method, TypeScriptClassElement.typeArguments(javaBase, method));
+                builder.addMethod(superBridge(inherited));
+                if (toldByJava && !method.isFinal() && method.getName().equals(ON_CREATED) && method.getParameters().length == 1
+                    && method.getParameters()[0].getType().getName().equals(BeanCreatedEvent.class.getName())) {
+                    builder.addMethod(listener(inherited));
+                }
             }
         }
     }
@@ -202,6 +212,14 @@ final class TypeScriptJavaBaseStubs {
             // what a method returns that is given a type without its arguments is erased too
             return (erased ? call.cast(returns) : call).returning();
         });
+    }
+
+    // The method of the Java class that is told of the beans that are created. It may call what TypeScript overrides, on
+    // an object that nobody but the event says the event loops of
+    private static MethodDef listener(JavaMethod inherited) {
+        return TypeScriptStubCalls.javaSignature(inherited).build((aThis, parameters) -> StatementDef.multi(
+            aThis.field(TypeScriptStubGenerator.BEAN, TypeScriptStubGenerator.JS_BEAN).invoke("listening", TypeDef.VOID, parameters.get(0)),
+            aThis.superRef().invoke(ON_CREATED, JavaSignatures.sourceSignatureType(inherited.returned()), parameters).returning()));
     }
 
     private static TypeDef withoutArguments(ClassElement type) {

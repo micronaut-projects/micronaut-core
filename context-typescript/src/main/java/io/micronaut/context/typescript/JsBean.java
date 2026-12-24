@@ -1227,9 +1227,22 @@ public final class JsBean {
 
     private JsEventLoopGroup group(Object[] arguments) {
         if (boundGroup.get() == null && arguments.length == 1 && JsBeanArguments.unwrapCopied(arguments[0]) instanceof BeanCreatedEvent<?> event) {
-            bindListener(event.getSource().getBean(JsRuntime.class).group());
+            listening(event);
         }
         return group();
+    }
+
+    /**
+     * Gives a listener for beans that are created its event loops, before the Java class it extends handles the event:
+     * what that class calls may be a method of the JavaScript object.
+     *
+     * @param event The event the listener is told of
+     */
+    @UsedByGeneratedCode
+    public void listening(BeanCreatedEvent<?> event) {
+        if (boundGroup.get() == null) {
+            bindListener(event.getSource().getBean(JsRuntime.class).group());
+        }
     }
 
     // A listener for beans that are created is told of no other such listener, so nobody gave it its loops as it was

@@ -103,6 +103,65 @@ export class Tuner implements BeanCreatedEventListener<Motor> {
         seen == ["stopped"]
     }
 
+    void "a listener for created beans whose Java class is told of them runs the methods written in TypeScript"() {
+        given:
+        java('''
+package pools;
+
+import io.micronaut.context.event.BeanCreatedEvent;
+import io.micronaut.context.event.BeanCreatedEventListener;
+import jakarta.inject.Singleton;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+@Singleton
+public class Pool {
+    public static final List<String> SEEN = new CopyOnWriteArrayList<>();
+
+    public abstract static class Initializer implements BeanCreatedEventListener<Pool> {
+        public abstract void initialize(String name);
+
+        @Override
+        public Pool onCreated(BeanCreatedEvent<Pool> event) {
+            initialize("pool");
+            return event.getBean();
+        }
+    }
+}
+''')
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Pool } from "java:pools";
+
+@Singleton
+export class Greeter {
+    greet(name: string): string {
+        return `hello ${name}`;
+    }
+}
+
+@Singleton
+export class PoolListener extends Pool.Initializer {
+    constructor(private readonly greeter: Greeter) {
+        super();
+    }
+
+    initialize(name: string): void {
+        Pool.SEEN.add(this.greeter.greet(name));
+    }
+}
+''')
+
+        when:
+        Object pool = getBean(context, "pools.Pool")
+
+        then:
+        pool.class.getField("SEEN").get(null) == ["hello pool"]
+
+        cleanup:
+        context.close()
+    }
+
     void "a listener for created beans that is created and never told of one is destroyed"() {
         given:
         ApplicationContext context = buildContext('''\
