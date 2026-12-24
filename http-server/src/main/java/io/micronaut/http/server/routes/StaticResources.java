@@ -93,8 +93,10 @@ public sealed interface StaticResources extends ResourceHandler permits DefaultS
     }
 
     /**
-     * The files under a directory of the file system. Symbolic links that lead outside the
-     * directory are not followed.
+     * The files under a directory of the file system. The directory and everything under
+     * it must only be writable by trusted users. Symbolic links that lead outside the directory are
+     * refused when a file is looked up, but this does not protect against someone who changes its
+     * content while the server is running.
      *
      * @param base The directory
      * @return The static resources

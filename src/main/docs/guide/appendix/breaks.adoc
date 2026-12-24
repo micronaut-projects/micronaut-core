@@ -1,6 +1,10 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== The JDK HTTP client applies `ssl.key.alias` (5.3.4)
+
+The JDK HTTP client used to ignore `ssl.key.alias` and let the JDK pick a key of the key store. It now authenticates with the key of the configured alias only, like the Netty client. If the key store has no private key with that alias, creating the client fails with an api:http.ssl.SslConfigurationException[]. Correct or remove an alias that does not match. The key of a PEM file has the alias `key`.
+
 === The Netty HTTP client closes idle pooled connections after 60 seconds (5.3.4)
 
 `micronaut.http.client.connection-pool-idle-timeout` now defaults to 60 seconds. Previously there was no default, and an idle connection stayed in the pool until the server closed it. Set it to `0s` to restore that. The constant `HttpClientConfiguration.DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS` changes from 0 to 60.

@@ -42,4 +42,19 @@ class FileSystemResourceLoaderSpec extends Specification {
         "file:src/test/resources" | "../resources/foo/bar.txt"  | true               | true
         "file:src/test/resources" | "../../../build.gradle.kts" | false              | true
     }
+
+    void "test a name the file system does not allow resolves to no resource with base #base"() {
+        given:
+        DefaultFileSystemResourceLoader loader = base == null ? new DefaultFileSystemResourceLoader() : new DefaultFileSystemResourceLoader(base)
+        // no file system allows a NUL character
+        String resource = "foo/bar\0.txt"
+
+        expect:
+        loader.getResource(resource).isEmpty()
+        loader.getResourceAsStream(resource).isEmpty()
+        loader.getResources(resource).findAny().isEmpty()
+
+        where:
+        base << [null, "src/test/resources", "does/not/exist"]
+    }
 }
