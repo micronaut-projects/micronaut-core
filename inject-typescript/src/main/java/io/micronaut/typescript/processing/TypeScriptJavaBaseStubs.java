@@ -152,13 +152,15 @@ final class TypeScriptJavaBaseStubs {
                 case NUMBER -> number ? ExpressionDef.constant(numberOf(argument.text())).cast(TypeDef.primitive(primitive)) : ExpressionDef.constant(numberOf(argument.text()));
                 case PARAMETER -> {
                     ExpressionDef handedOn = ExpressionDef.nullValue();
+                    boolean erased = false;
                     for (int index = 0; index < own.length && index < parameters.size(); index++) {
                         if (own[index].getName().equals(argument.text())) {
                             ClassElement given = own[index].getType();
+                            erased = mayDifferInAny(target, own[index].getGenericType());
                             handedOn = number && given.isPrimitive() && !given.getName().equals(primitive) ? parameters.get(index).cast(TypeDef.primitive(primitive)) : parameters.get(index);
                         }
                     }
-                    yield handedOn;
+                    yield erased ? handedOn.cast(withoutArguments(target)) : handedOn;
                 }
                 default -> target.isPrimitive() && target.getArrayDimensions() == 0
                     ? target.getName().equals("boolean") ? ExpressionDef.constant(false) : ExpressionDef.constant(0).cast(TypeDef.primitive(target.getName()))
@@ -166,6 +168,27 @@ final class TypeScriptJavaBaseStubs {
             });
         }
         return arguments;
+    }
+
+    // Whether a type is the one Java takes but for a type argument that is any in TypeScript, an Object to Java:
+    // List<Provider<Request<any>>> is no List<Provider<Request<?>>>, so Java is handed the list without its arguments
+    private static boolean mayDifferInAny(ClassElement target, ClassElement given) {
+        return namesObject(given) && agrees(target, given);
+    }
+
+    private static boolean agrees(ClassElement target, ClassElement given) {
+        if (!target.getName().equals(given.getName()) || target.getArrayDimensions() != given.getArrayDimensions()) {
+            return false;
+        }
+        Map<String, ClassElement> arguments = given.getTypeArguments();
+        return target.getTypeArguments().entrySet().stream().allMatch(entry -> {
+            ClassElement argument = arguments.get(entry.getKey());
+            return argument != null && (JavaSignatures.isObjectType(argument) || agrees(entry.getValue(), argument));
+        });
+    }
+
+    private static boolean namesObject(ClassElement type) {
+        return type.getTypeArguments().values().stream().anyMatch(argument -> JavaSignatures.isObjectType(argument) || namesObject(argument));
     }
 
     // What JsBean.extending is given: the Java object, the names of the methods of the Java class, and where a name

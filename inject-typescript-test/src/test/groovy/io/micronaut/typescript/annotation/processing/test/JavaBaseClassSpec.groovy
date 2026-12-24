@@ -339,6 +339,59 @@ export class Named extends Labelled {
         context.close()
     }
 
+    void "the constructor of the Java class takes a list whose type arguments have a wildcard inside"() {
+        given:
+        java('''
+package challenge;
+
+import io.micronaut.http.HttpRequest;
+import jakarta.inject.Singleton;
+import java.util.List;
+
+public abstract class Handler {
+    private final List<Challenge<HttpRequest<?>>> challenges;
+
+    protected Handler(List<Challenge<HttpRequest<?>>> challenges) {
+        this.challenges = challenges;
+    }
+
+    public String names() {
+        return String.join(",", challenges.stream().map(Challenge::name).toList());
+    }
+
+    public interface Challenge<T> {
+        String name();
+    }
+
+    @Singleton
+    public static class Basic implements Challenge<HttpRequest<?>> {
+        @Override
+        public String name() {
+            return "basic";
+        }
+    }
+}
+''')
+        ApplicationContext context = buildContext('''\
+import { HttpRequest } from "java:io.micronaut.http";
+import { Singleton } from "java:jakarta.inject";
+import { Handler } from "java:challenge";
+
+@Singleton
+export class MyHandler extends Handler {
+    constructor(challenges: Handler.Challenge<HttpRequest<any>>[]) {
+        super(challenges);
+    }
+}
+''', [:], true)
+
+        expect:
+        getBean(context, "app.MyHandler").names() == "basic"
+
+        cleanup:
+        context.close()
+    }
+
     void "data a method of the Java class returns arrives as an object of its TypeScript class"() {
         given:
         ApplicationContext context = buildContext('''\
