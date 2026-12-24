@@ -184,6 +184,48 @@ export class Caller {
         context?.close()
     }
 
+    void "a class of TypeScript is its Java type where a Java method takes any object"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { ArrayList, Objects } from "java:java.util";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Named, Singleton } from "java:jakarta.inject";
+
+@Introspected
+export class Parcel {
+    constructor(readonly label: string) {
+    }
+}
+
+@Singleton
+export class Sender {
+    named(): string {
+        const listed = new ArrayList<unknown>();
+        listed.add(Parcel);
+        listed.add([Sender]);
+        return [Objects.toString(Parcel), Objects.toString(Sender), Objects.toString(Named), listed.toString()].join("; ");
+    }
+
+    // a class without a Java type and a function stay what they are
+    others(): string {
+        class Local {
+        }
+        class Extended extends Parcel {
+        }
+        return `${Objects.toString(Extended).includes("class Extended")} ${Objects.toString(Local).includes("class Local")} ${Objects.toString(() => 1).includes("=> 1")}`;
+    }
+}
+''', [:])
+        def sender = getBean(context, "app.Sender")
+
+        expect:
+        sender.named() == "class app.Parcel; class app.Sender; interface jakarta.inject.Named; [class app.Parcel, [class app.Sender]]"
+        sender.others() == "true true true"
+
+        cleanup:
+        context?.close()
+    }
+
     void "a class of TypeScript is its Java type where a Java method takes a class"() {
         given: "a class that asks the client for a body of a data class"
         ApplicationContext context = buildContext('''

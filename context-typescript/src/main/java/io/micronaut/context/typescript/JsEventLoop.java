@@ -157,6 +157,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value asyncIterator;
     private final Value asyncIterable;
     private final Value objectOf;
+    private final Value prototypeOf;
     private final Value instanceOf;
     private final Value propertyDefinition;
     private final Value arrayFactory;
@@ -210,6 +211,7 @@ public final class JsEventLoop implements AutoCloseable {
             this.asyncIterator = values.getMember("asyncIterator");
             this.asyncIterable = values.getMember("asyncIterable");
             this.objectOf = values.getMember("objectOf");
+            this.prototypeOf = values.getMember("prototypeOf");
             this.instanceOf = values.getMember("instanceOf");
             this.propertyDefinition = values.getMember("define");
             this.arrayFactory = values.getMember("array");
@@ -805,6 +807,10 @@ public final class JsEventLoop implements AutoCloseable {
 
     Value objectOf(Value prototype) {
         return objectOf.execute(prototype);
+    }
+
+    Value prototypeOf(Value object) {
+        return prototypeOf.execute(object);
     }
 
     Value classMappings() {

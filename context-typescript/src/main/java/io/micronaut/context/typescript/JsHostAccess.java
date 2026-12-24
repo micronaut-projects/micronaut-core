@@ -80,6 +80,8 @@ final class JsHostAccess {
         // Where a Java method declares no more than Object, a generic one for example, or the body of a response:
         // - an object of a data class is the Java type of that class, and not a view of the JavaScript object: what
         //   crosses is a copy, here as everywhere;
+        // - a class that has a Java type, and an annotation, is that type, as where a Java method takes a class: a
+        //   library takes a class or an object as one parameter, new CommandLine(Command);
         // - what an async generator returns is a publisher, as it is where a method of a class returns it:
         //   HttpResponse.ok(lines());
         // - what has no class is a copy: a plain object and a Map as a map, a Uint8Array as a byte[], any other array
@@ -91,6 +93,7 @@ final class JsHostAccess {
         // turned away by its first question.
         builder.targetTypeMapping(Value.class, Object.class, value -> objectPlan(classes, value) != ObjectPlan.NONE, value -> switch (objectPlan(classes, value)) {
             case DATA -> Objects.requireNonNull(classMapping(classes, value)).convert(value);
+            case CLASS -> classOf(classes, value);
             case PUBLISHER -> JsFunctions.iterated(Objects.requireNonNull(JsEventLoop.current()), value);
             case COPY -> JsConversions.ANY.convert(value);
             case NONE -> value;
@@ -99,11 +102,7 @@ final class JsHostAccess {
         // body: client.exchange(request, Person); and an annotation is its Java type, as annotation metadata is asked
         // for the value of one: metadata.stringValue(Named). One mapping again, for the same reason.
         builder.targetTypeMapping(Value.class, Class.class,
-            value -> !value.isHostObject() && (javaType(classes, value) != null || annotationType(value) != null),
-            value -> {
-                Class<?> known = javaType(classes, value);
-                return known != null ? known : annotationType(value);
-            });
+            value -> classOf(classes, value) != null, value -> classOf(classes, value));
         // A collection of JavaScript is copied where a Java method takes a collection, with what it holds converted as
         // where it takes an Object: an array, or what can be iterated, as a list or a set, and a Map or a plain object
         // as a map. The
@@ -196,13 +195,16 @@ final class JsHostAccess {
     }
 
     private static ObjectPlan objectPlan(List<JsClassMapping<?>> classes, Value value) {
-        // a string, a number, a boolean and null have no members; a Java object, a view of one and a function are
-        // handed over as they are
+        // a string, a number, a boolean and null have no members; a Java object, a view of one and a function that is
+        // no class of the application are handed over as they are
         if (JsConversions.isHeldForJs(value, Object.class)) {
             return ObjectPlan.COPY;
         }
-        if (!value.hasMembers() || value.isHostObject() || value.isProxyObject() || value.canExecute()) {
+        if (!value.hasMembers() || value.isHostObject() || value.isProxyObject()) {
             return ObjectPlan.NONE;
+        }
+        if (value.canExecute() || value.canInstantiate()) {
+            return classOf(classes, value) != null && !isUnknownSubclass(classes, value) ? ObjectPlan.CLASS : ObjectPlan.NONE;
         }
         if (!classes.isEmpty() && !value.hasArrayElements() && classMapping(classes, value) != null) {
             return ObjectPlan.DATA;
@@ -218,6 +220,28 @@ final class JsHostAccess {
     private static boolean isAsyncIterable(Value value) {
         JsEventLoop loop = JsEventLoop.current();
         return loop != null && !value.isHostObject() && value.hasMembers() && loop.isAsyncIterable(value);
+    }
+
+    // The Java type of a class of JavaScript or of an annotation, or null for any other value
+    private static @Nullable Class<?> classOf(List<JsClassMapping<?>> classes, Value value) {
+        if (value.isHostObject()) {
+            return null;
+        }
+        Class<?> known = javaType(classes, value);
+        return known != null ? known : annotationType(value);
+    }
+
+    // Whether a class has no Java type of its own, but extends one that has: a class a function declares, for example.
+    // An object of its superclass is of the same Java type.
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
+    private static boolean isUnknownSubclass(List<JsClassMapping<?>> classes, Value type) {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null || !type.canInstantiate() || !type.hasMember(PROTOTYPE)) {
+            return false;
+        }
+        Value object = loop.objectOf(type.getMember(PROTOTYPE));
+        JsClassMapping<?> known = classMapping(classes, object);
+        return known != null && known == classMapping(classes, loop.objectOf(loop.prototypeOf(type.getMember(PROTOTYPE))));
     }
 
     // The Java type of an annotation, which is a function to JavaScript that knows it. Null for any other value, and
@@ -291,6 +315,6 @@ final class JsHostAccess {
 
     // What a value of JavaScript becomes where Java declares no more than Object
     private enum ObjectPlan {
-        DATA, PUBLISHER, COPY, NONE
+        DATA, CLASS, PUBLISHER, COPY, NONE
     }
 }
