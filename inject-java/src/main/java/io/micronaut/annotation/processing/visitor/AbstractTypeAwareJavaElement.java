@@ -105,7 +105,9 @@ public abstract class AbstractTypeAwareJavaElement extends AbstractJavaElement {
     }
 
     protected final boolean canBeMarkedWithNonNull(ClassElement classElement) {
-        return !classElement.isVoid()
+        // a type variable may stand for a class of another language, which says itself what may be null
+        return classElement instanceof AbstractJavaElement
+            && !classElement.isVoid()
             && !classElement.isPrimitive()
             && hasNullMarked()
             && !classElement.isNullable();

@@ -357,7 +357,7 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
 
         String docComment = visitorContext.getElements().getDocComment(executableElement);
         ClassElement returnClassElement = newClassElement(getNativeType(), returnType, genericInfo, findReturnDoc(docComment));
-        if (returnClassElement instanceof AbstractJavaElement && canBeMarkedWithNonNull(returnClassElement)) {
+        if (canBeMarkedWithNonNull(returnClassElement)) {
             markTypeAsNonNull(returnClassElement);
         }
         return returnClassElement;

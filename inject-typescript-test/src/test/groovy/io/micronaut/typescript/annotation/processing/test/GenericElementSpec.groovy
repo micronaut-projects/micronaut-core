@@ -19,8 +19,11 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.ElementQuery
+import io.micronaut.inject.ast.FieldElement
 import io.micronaut.inject.ast.GenericPlaceholderElement
 import io.micronaut.inject.ast.MethodElement
+import io.micronaut.inject.ast.PropertyElement
+import org.jspecify.annotations.NonNull
 import spock.lang.PendingFeature
 
 import java.util.function.Supplier
@@ -443,5 +446,57 @@ export class Second<T extends First<any>> {
     }
 }
 ''', "First") { ClassElement first -> first.findMethod("second").get().returnType.name } == "app.Second"
+    }
+
+    void "the members of a Java type of a package marked as not null have the TypeScript types it is used with"() {
+        expect:
+        buildClassElement("app", '''
+import type { Page } from "java:io.micronaut.typescript.annotation.processing.test.fixture.nullmarked";
+
+export enum Genre {
+    Novel, Poetry
+}
+
+export class Book {
+    constructor(readonly title: string) {
+    }
+}
+
+export class Catalog {
+    books(): Page<Book> {
+        throw new Error("not called");
+    }
+
+    genres(): Page<Genre> {
+        throw new Error("not called");
+    }
+
+    first(): Book | null {
+        return null;
+    }
+}
+''', "Catalog") { ClassElement catalog ->
+            [books: "app.Book", genres: "app.Genre"].each { method, name ->
+                ClassElement page = catalog.findMethod(method).get().genericReturnType
+                ClassElement entry = page.beanProperties.find { it.name == "entries" }.genericType.firstTypeArgument.get()
+                Map<String, PropertyElement> properties = entry.beanProperties.collectEntries { [it.name, it] }
+                Map<String, FieldElement> fields = entry.fields.collectEntries { [it.name, it] }
+
+                assert properties.node.genericType.name == name
+                assert properties.node.nonNull
+                assert properties.previous.genericType.name == name
+                assert properties.previous.nullable
+                assert properties.others.genericType.name == name
+                assert properties.others.genericType.array
+                assert properties.cursor.genericType.nonNull
+                assert fields.node.genericType.name == name
+                assert fields.node.nonNull
+                assert fields.others.genericType.array
+                // nothing is put on the class where it is used
+                assert !catalog.findMethod(method).get().genericReturnType.firstTypeArgument.get().hasAnnotation(NonNull)
+            }
+            assert catalog.findMethod("first").get().returnType.nullable
+            true
+        }
     }
 }
