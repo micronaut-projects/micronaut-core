@@ -222,6 +222,93 @@ export class Plain {
         book.note == null
     }
 
+    void "objects that never change are equal to Java if they hold the same"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Introspected
+export class Id {
+    constructor(readonly value: int, readonly tags: string[], readonly bytes: Uint8Array, private readonly region: string | null) {}
+
+    static hashCode(): int { return 7; }
+
+    static toString(): string { return "Id"; }
+}
+
+@Introspected
+export class NamedId extends Id {
+    constructor(value: int, readonly name: string) { super(value, [], new Uint8Array(), null); }
+}
+
+@Introspected
+export class CountedId extends Id {
+    count: int = 0;
+    constructor(value: int) { super(value, [], new Uint8Array(), null); }
+}
+
+@Introspected
+export class Draft {
+    constructor(public title: string) {}
+}
+
+@Introspected
+export class Code {
+    constructor(readonly text: string) {}
+
+    equals(other: unknown): boolean { return (other as Code).text.toLowerCase() === this.text.toLowerCase(); }
+
+    hashCode(): int { return this.text.length; }
+}
+
+@Singleton
+export class Ids {
+    id(value: int, tag: string, region: string | null): Id { return new Id(value, [tag], new Uint8Array([1, 2]), region); }
+
+    named(name: string): NamedId { return new NamedId(1, name); }
+
+    counted(): CountedId { return new CountedId(1); }
+
+    draft(): Draft { return new Draft("a"); }
+
+    code(text: string): Code { return new Code(text); }
+}
+''')
+        def ids = context.getBean(context.classLoader.loadClass("app.Ids"))
+
+        expect: "each call copies another object"
+        !ids.id(1, "a", "eu").is(ids.id(1, "a", "eu"))
+        ids.id(1, "a", "eu").equals(ids.id(1, "a", "eu"))
+        ids.id(1, "a", "eu").hashCode() == ids.id(1, "a", "eu").hashCode()
+        [(ids.id(1, "a", null)): "kept"].get(ids.id(1, "a", null)) == "kept"
+
+        and: "every field counts, one that the class keeps to itself too"
+        !ids.id(1, "a", "eu").equals(ids.id(2, "a", "eu"))
+        !ids.id(1, "a", "eu").equals(ids.id(1, "b", "eu"))
+        !ids.id(1, "a", "eu").equals(ids.id(1, "a", "us"))
+        !ids.id(1, "a", "eu").equals(null)
+        !ids.id(1, "a", "eu").equals("a")
+
+        and: "the class counts, with what it adds"
+        ids.named("a").equals(ids.named("a"))
+        !ids.named("a").equals(ids.named("b"))
+        !ids.named("a").equals(ids.counted())
+
+        and: "what changes is only equal to itself"
+        !ids.counted().equals(ids.counted())
+        ids.counted().with { it.equals(it) && it.hashCode() == System.identityHashCode(it) }
+        !ids.draft().equals(ids.draft())
+
+        and: "a class can say it itself"
+        ids.code("AB").equals(ids.code("ab"))
+        ids.code("AB").hashCode() == 2
+
+        cleanup:
+        context.close()
+    }
+
     void "the decorators of a field are the annotations of the property"() {
         when:
         BeanIntrospection introspection = buildBeanIntrospection("app", "Parcel", '''

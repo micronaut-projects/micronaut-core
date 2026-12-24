@@ -82,10 +82,11 @@ When Java instantiates a data class directly (during JSON deserialization, confi
 == Good to know
 
 * **Copies are independent:** Mutating a Java bean copy does not affect the original JavaScript object it was copied from.
+* **Equality:** Java compares the copies of a class whose fields are all `readonly` by value, as it does records, including what a list or an array in a field holds, so such an object can be the key of a cache or a `Map`. Objects of any other class are only equal to themselves, unless the class declares `equals(other: unknown): boolean` and `hashCode(): int`. TypeScript's `===` is not affected.
 * **`private` and `protected` fields:** Preserved across copies (without exposing them to Java) when their type is a primitive, enum, data class, or an array/`Map`/`Record` of those types. Other field types—and ECMAScript `#private` fields—are not copied and re-run their class initializers; the build warns unless the field is `readonly`.
 * **Inheritance:** Subclasses of a data class are copied as their concrete subclass.
 * **`Map` vs. `Record`:** Both map to `java.util.Map` in Java. Properties typed `Map` return to TypeScript as a `Map`, while `Record` properties return as plain objects. For generic type variables, maps originating from TypeScript preserve their original kind, while maps created in Java arrive as plain objects.
 * **Fresh instance per Java method call:** Each call from Java constructs a new JS object, so a method returning `this` returns a newly copied Java bean.
-* **Reserved method names:** Methods whose names clash with property getters/setters, `hashCode`, or Java-incompatible `toString`/`equals` signatures are omitted from the generated Java type with a build warning.
+* **Reserved method names:** Methods whose names clash with property getters/setters, and `toString`, `equals`, or `hashCode` methods whose signatures differ from the ones in Java, are omitted from the generated Java type with a build warning.
 * **Untyped/generic Java parameters:** Exported data classes passed to untyped Java parameters arrive as their generated Java beans; plain objects, arrays, and `Map`s are recursively copied to `java.util.Map` and `java.util.List`.
 * **Indirectly obtained Java beans:** When a data class arrives from an untyped Java return, a static Java method, or an HTTP client's `response.body()`, TypeScript receives the raw Java bean directly. You can read its properties (`response.body().title`) and call its methods, but it is **read-only** (assigning fields fails) and `instanceof` returns `false`.

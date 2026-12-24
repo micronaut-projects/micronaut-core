@@ -47,6 +47,7 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -165,6 +166,7 @@ final class TypeScriptDataStubs {
             }
         }
         addDataMethods(builder, element);
+        addEquality(builder, thisType, type, properties);
         Map<String, DataProperty> byName = new LinkedHashMap<>();
         properties.forEach(property -> byName.put(property.field().name(), property));
         builder.addMethod(MethodDef.constructor()
@@ -506,6 +508,57 @@ final class TypeScriptDataStubs {
         }
     }
 
+    // Every copy of an object is another object to Java, so an object that never changes is equal to one of its class that
+    // holds the same, as a record is: a cache or a map finds what it keeps for it. An object that changes is only equal to
+    // itself, since what holds it by its hash would lose it.
+    private void addEquality(ClassDef.ClassDefBuilder builder, ClassTypeDef thisType, Type type, List<DataProperty> properties) {
+        List<Type> chain = dataChain(environment, type);
+        for (Type declaring : chain) {
+            for (Method method : declaring.methods()) {
+                String declared = method.name() + "/" + method.parameters().size();
+                if (!method.isStatic() && (declared.equals("equals/1") || declared.equals("hashCode/0")) && environment.isDataMethod(declaring, method)) {
+                    // the class says itself what it is equal to
+                    return;
+                }
+            }
+        }
+        boolean unchanging = !properties.isEmpty() && isUnchanging(chain);
+        if (!unchanging && chain.stream().noneMatch(declaring -> isUnchanging(dataChain(environment, declaring)))) {
+            return;
+        }
+        ClassTypeDef arrays = ClassTypeDef.of(Arrays.class);
+        ClassTypeDef anyClass = ClassTypeDef.of(Class.class);
+        builder.addMethod(MethodDef.builder("equals").addModifiers(Modifier.PUBLIC).addAnnotation(Override.class).addParameter("other", TypeDef.OBJECT.makeNullable()).returns(TypeDef.Primitive.BOOLEAN)
+            .build((aThis, parameters) -> {
+                ExpressionDef other = parameters.get(0);
+                if (!unchanging) {
+                    // the class extends one whose objects never change, and its own do
+                    return aThis.equalsReferentially(other).returning();
+                }
+                return StatementDef.multi(
+                    other.isNull().doIf(ExpressionDef.falseValue().returning()),
+                    aThis.invoke("getClass", anyClass).notEqualsReferentially(other.invoke("getClass", anyClass)).doIf(ExpressionDef.falseValue().returning()),
+                    other.cast(thisType).newLocal("compared", compared ->
+                        arrays.invokeStatic("deepEquals", TypeDef.Primitive.BOOLEAN, held(aThis, properties), held(compared, properties)).returning()));
+            }));
+        builder.addMethod(MethodDef.builder("hashCode").addModifiers(Modifier.PUBLIC).addAnnotation(Override.class).returns(TypeDef.Primitive.INT)
+            .build((aThis, parameters) -> (unchanging ? arrays.invokeStatic("deepHashCode", TypeDef.Primitive.INT, held(aThis, properties))
+                : ClassTypeDef.of(System.class).invokeStatic("identityHashCode", TypeDef.Primitive.INT, aThis)).returning()));
+    }
+
+    private static ExpressionDef held(ExpressionDef object, List<DataProperty> properties) {
+        return TypeDef.array(TypeDef.OBJECT).instantiate(properties.stream()
+            .map(property -> object.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())).cast(TypeDef.OBJECT)).toList());
+    }
+
+    // Whether nothing assigns a field of an object once it is created. An error is what was thrown, and no value.
+    private boolean isUnchanging(List<Type> chain) {
+        return chain.stream().allMatch(declaring -> !environment.isException(declaring)
+            && declaring.methods().stream().noneMatch(TypeScriptProcessingEnvironment::isInjectionHook)
+            && declaring.fields().stream().allMatch(field -> field.isStatic() || field.readonly()))
+            && chain.stream().anyMatch(declaring -> declaring.fields().stream().anyMatch(field -> !field.isStatic()));
+    }
+
     // How a conversion starts, whatever the class: nothing is nothing, a Java object of the class that went to
     // JavaScript and comes back is the object it was, and an object of a class that extends this one is copied as
     // that class, the most derived first
@@ -550,15 +603,8 @@ final class TypeScriptDataStubs {
     // The properties of a data class, those of the first class of its chain first. They are read from the fields as
     // declared: the property elements cannot be asked while the Java types are still being written.
     private static List<DataProperty> dataProperties(TypeScriptProcessingEnvironment environment, TypeScriptClassElement element) {
-        List<Type> chain = new ArrayList<>();
-        Type current = element.getNativeType();
-        for (int depth = 0; current != null && environment.isData(current) && depth < 64; depth++) {
-            chain.add(0, current);
-            TypeReference superclass = current.superclass();
-            current = superclass == null ? null : environment.types().get(superclass.name());
-        }
         Map<String, DataProperty> properties = new LinkedHashMap<>();
-        for (Type declaring : chain) {
+        for (Type declaring : dataChain(environment, element.getNativeType())) {
             TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
             for (Field field : declaring.fields()) {
                 if (field.isStatic() || field.name().startsWith("#")) {
@@ -579,6 +625,18 @@ final class TypeScriptDataStubs {
             }
         }
         return List.copyOf(properties.values());
+    }
+
+    // The data classes that a class is made of, itself the last
+    private static List<Type> dataChain(TypeScriptProcessingEnvironment environment, Type type) {
+        List<Type> chain = new ArrayList<>();
+        Type current = type;
+        for (int depth = 0; current != null && environment.isData(current) && depth < 64; depth++) {
+            chain.add(0, current);
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : environment.types().get(superclass.name());
+        }
+        return chain;
     }
 
     // Whether the Java copy of an object keeps a field the class keeps to itself: one of a type a copy can hold,

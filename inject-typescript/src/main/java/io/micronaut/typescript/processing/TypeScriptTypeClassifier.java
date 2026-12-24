@@ -417,11 +417,18 @@ final class TypeScriptTypeClassifier {
         String name = method.name();
         int parameters = method.parameters().size();
         TypeReference returned = method.returnType();
+        if (method.isStatic() && OBJECT_SIGNATURES.contains(name + "/" + parameters)) {
+            // Java has no static method of the signature of one that every object has
+            return false;
+        }
         if (name.equals("toString") && parameters == 0) {
             return returned.name().equals(String.class.getName());
         }
         if (name.equals("equals") && parameters == 1) {
             return returned.name().equals("boolean") && !returned.nullable();
+        }
+        if (name.equals("hashCode") && parameters == 0) {
+            return returned.name().equals("int") && !returned.nullable();
         }
         if (OBJECT_METHODS.contains(name) || GENERATED_METHODS.contains(name) || isException(type) && THROWABLE_METHODS.contains(name)) {
             return false;
