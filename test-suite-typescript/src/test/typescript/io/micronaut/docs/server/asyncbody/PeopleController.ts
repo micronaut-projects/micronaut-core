@@ -17,6 +17,9 @@ export class PeopleController {
     @Post
     async save(body: AsyncRequestBody): Promise<HttpResponse<Person>> { // <1>
         const person = await body.body(Person); // <2>
+        if (person === null) {
+            return HttpResponse.badRequest();
+        }
         return HttpResponse.created(await this.store(person)); // <3>
     }
     // end::body[]

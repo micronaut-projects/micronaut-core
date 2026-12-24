@@ -20,6 +20,9 @@ export class BodyRoutes implements HttpRoutes.Required {
     routes(routes: HttpRouteBuilder): void {
         routes.POST("/async/items").body().handleAsync(async (request, pathVariables, body) => {
             const item = await body.body(Item); // <1>
+            if (item === null) {
+                return HttpResponse.badRequest();
+            }
             return HttpResponse.created(await this.items.saveAsync(item));
         });
 
