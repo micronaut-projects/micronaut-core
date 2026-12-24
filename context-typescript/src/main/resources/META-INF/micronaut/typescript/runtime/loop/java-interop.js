@@ -1,6 +1,7 @@
 // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked up.
-// There are two: one for a Java object that implements a functional interface, which JavaScript sees as a function
-// and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever
+// There are three: one for a Java object that implements a functional interface, which JavaScript sees as a function
+// and which some publishers of Reactor are, one for a Java object that is iterable and no list, as a publisher of
+// Reactor that is its own queue is, and one for any other. A `then` there makes a stage awaitable whichever
 // Java call returned it, and an async iterator makes a publisher the subject of `for await`. Both are getters that
 // answer undefined for any other Java object, so that only stages and publishers are awaitable or iterable. Objects
 // of JavaScript itself are not touched.

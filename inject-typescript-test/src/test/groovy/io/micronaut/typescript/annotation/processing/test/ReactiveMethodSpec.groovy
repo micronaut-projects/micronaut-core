@@ -320,6 +320,62 @@ export class Finder extends ReactiveBase {
         context.close()
     }
 
+    void "a publisher that is a collection of Java is iterated as a publisher"() {
+        given: "the publisher of such a sink is the queue that keeps what was emitted"
+        java('''
+package reactive;
+
+import jakarta.inject.Singleton;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
+
+@Singleton
+public class QueuedService {
+    public Flux<String> queued() {
+        Sinks.Many<String> sink = Sinks.many().unicast().onBackpressureBuffer();
+        sink.tryEmitNext("a");
+        sink.tryEmitNext("b");
+        sink.tryEmitComplete();
+        return sink.asFlux();
+    }
+
+    public java.util.Queue<String> plain() {
+        return new java.util.ArrayDeque<>(java.util.List.of("c", "d"));
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { QueuedService } from "java:reactive";
+
+@Singleton
+export class Reader {
+    constructor(private readonly service: QueuedService) {
+    }
+
+    async read(): Promise<string[]> {
+        const seen: string[] = [];
+        for await (const item of this.service.queued()) {
+            seen.push(item);
+        }
+        for (const item of this.service.plain()) {
+            seen.push(item);
+        }
+        return seen;
+    }
+}
+''')
+        def service = context.getBean(context.classLoader.loadClass("reactive.QueuedService"))
+
+        expect:
+        service.queued() instanceof Collection
+        await(getBean(context, "app.Reader").read()) == ["a", "b", "c", "d"]
+
+        cleanup:
+        context.close()
+    }
+
     @PendingFeature(reason = "the declarations do not accept a promise or an async generator for a Mono or a Flux that a Java interface returns")
     void "a class implements methods that return publishers and futures with async methods and generators"() {
         given:

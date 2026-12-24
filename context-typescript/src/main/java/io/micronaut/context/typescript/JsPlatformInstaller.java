@@ -29,6 +29,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -71,7 +72,7 @@ final class JsPlatformInstaller {
      */
     static void interoperate(JsEventLoop loop) {
         Value installed = loop.context().eval(JsScript.JAVA_INTEROP.source()).execute(
-            ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
+            ProxyArray.fromArray(new Object(), (Runnable) () -> { }, new ArrayDeque<>()),
             (ProxyExecutable) arguments -> JsEventLoop.isAwaitable(arguments[0]),
             (ProxyExecutable) arguments -> loop.awaitableToPromise(arguments[0]),
             (ProxyExecutable) arguments -> JsEventLoop.isPublisher(arguments[0]),
