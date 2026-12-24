@@ -265,7 +265,7 @@ final class JsLoopInterop {
         }
         // what the Java method returns comes back as TypeScript declares it: data as an object of its class
         ProxyExecutable converted = returned -> returned[0].isHostObject() ? JsConversions.dataToJs(loop, returned[0].asHostObject()) : returned[0];
-        tie.executeVoid(instance, java, ProxyArray.fromArray((Object[]) methods), JsBean.SUPER_PREFIX, converted);
+        tie.executeVoid(instance, java, ProxyArray.fromArray((Object[]) methods), JsBean.SUPER_PREFIX, JsBean.SUPER_VARARGS_PREFIX, converted);
     }
 
     Value classMappings() {

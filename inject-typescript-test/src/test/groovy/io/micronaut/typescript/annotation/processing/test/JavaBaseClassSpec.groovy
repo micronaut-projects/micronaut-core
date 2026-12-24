@@ -135,6 +135,52 @@ export class Joined extends Report<string> {
         context.close()
     }
 
+    void "a method of the Java class that takes varargs is found by its types where another overload takes as many arguments"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Crate } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Books extends Crate {
+    calls(): string[] {
+        const item = Crate.item("a");
+        return [
+            this.add(item),
+            this.add(item, Crate.item("b")),
+            this.add(),
+            this.add(Crate.items("c", "d")),
+            this.label("top", 7),
+            this.label("top", 7, 8),
+            this.label("top"),
+            this.label("top", item),
+            this.describe("one"),
+            this.describe("one", "two"),
+            this.describe(1),
+            this.describe(Crate.texts() as any),
+            this.firstOf(Crate.items("e", "f") as any).title(),
+            this.firstOf("g"),
+            this.last(item).title(),
+            this.last(Crate.items("h", "i") as any).title(),
+            this.pair("j", "k"),
+            this.pair("j", "k", "l"),
+            this.count(1),
+            this.count(1, 2)
+        ];
+    }
+}
+''')
+        def books = getBean(context, "app.Books")
+
+        expect: "as Java chooses, which takes the overload without varargs wherever it fits"
+        books.calls() as List == ["1 by one: a", "2 by one: a, b", "0 by one: ", "2 together: c, d", "top numbers [7]", "top numbers [7, 8]",
+                                  "top numbers []", "top item a", "any one", "2 texts", "number 1", "3 texts",
+                                  "e", "text g", "a", "2 items", "pair", "left and 2", "long 1", "ints 2"]
+
+        cleanup:
+        context.close()
+    }
+
     void "an object TypeScript creates with new gives a method of the Java class that takes varargs what a call passes beyond its fixed parameters"() {
         given:
         ApplicationContext context = buildContext('''\

@@ -22,6 +22,7 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.polyglot.processing.JavaTypeNames;
+import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ParameterDef;
@@ -267,14 +268,28 @@ final class TypeScriptStubCalls {
     static MethodDef.MethodDefBuilder javaSignature(JavaMethod implemented) {
         MethodElement method = implemented.method();
         MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(Modifier.PUBLIC)
-            .returns(JavaSignatures.sourceSignatureType(implemented.returned()));
+            .returns(inSignature(implemented, JavaSignatures.sourceSignatureType(implemented.returned())));
         typeVariables(implemented).forEach(definition::addTypeVariable);
         addThrown(definition, method);
         ParameterElement[] parameters = method.getParameters();
         for (int i = 0; i < parameters.length; i++) {
-            definition.addParameter(JavaNames.variable(parameters[i].getName()), TypeScriptJavaWildcards.parameter(implemented, i));
+            definition.addParameter(JavaNames.variable(parameters[i].getName()), inSignature(implemented, TypeScriptJavaWildcards.parameter(implemented, i)));
         }
         return definition;
+    }
+
+    // A type of the signature of a generic method. What writes the Java source looks inside an array for the type
+    // variables of the class alone, and writes one of the method as Object: there, the variables are named.
+    static TypeDef inSignature(JavaMethod method, TypeDef type) {
+        return method.method().getDeclaredTypeVariables().isEmpty() || !namesArray(type) ? type : JavaSignatures.typeVariableReferencesAsClassNames(type);
+    }
+
+    private static boolean namesArray(TypeDef type) {
+        return switch (type) {
+            case TypeDef.Array ignored -> true;
+            case ClassTypeDef.Parameterized parameterized -> parameterized.typeArguments().stream().anyMatch(TypeScriptStubCalls::namesArray);
+            default -> false;
+        };
     }
 
     // A method that implements a Java method declares the checked exceptions that one declares. TypeScript has no

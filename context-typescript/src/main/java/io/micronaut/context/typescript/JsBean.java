@@ -79,6 +79,12 @@ public final class JsBean {
      */
     public static final String SUPER_PREFIX = "micronautSuper$";
 
+    /**
+     * What the name of a second such method starts with, for a method of the Java class that takes varargs and has
+     * overloads that do not: it takes the array, and no other overload has its name.
+     */
+    static final String SUPER_VARARGS_PREFIX = "micronautSuperVarargs$";
+
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
     // how the build names the call of an accessor, as JavaScript names the function of one
     private static final String GETTER = "get ";

@@ -38,6 +38,7 @@ import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,6 +55,7 @@ final class TypeScriptJavaBaseStubs {
     private static final Map<String, String> PRIMITIVES = Map.of("java.lang.Byte", "byte", "java.lang.Short", "short", "java.lang.Integer", "int",
         "java.lang.Long", "long", "java.lang.Float", "float", "java.lang.Double", "double");
     private static final String SUPER_PREFIX = "micronautSuper$";
+    private static final String SUPER_VARARGS_PREFIX = "micronautSuperVarargs$";
     private static final String ON_CREATED = "onCreated";
     // how the name of an inherited method is told the number of parameters of an overload: one that takes varargs,
     // and one that does not (JsBean.extending reads them)
@@ -66,6 +68,7 @@ final class TypeScriptJavaBaseStubs {
     static void addBridges(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, ClassElement javaBase,
                            Set<String> javaMethods, Map<String, Set<String>> arities) {
         Set<String> bridged = new HashSet<>();
+        List<JavaMethod> bridges = new ArrayList<>();
         boolean toldByJava = element.directJavaBase() != null && javaBase.isAssignable(BeanCreatedEventListener.class)
             && TypeScriptStubGenerator.declaredMethods(element).stream().noneMatch(method -> method.getName().equals(ON_CREATED));
         for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
@@ -80,13 +83,75 @@ final class TypeScriptJavaBaseStubs {
                 .add((method.isVarArgs() ? VARARGS_ARITY : FIXED_ARITY) + method.getParameters().length);
             if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
                 JavaMethod inherited = new JavaMethod(element.environment, method, TypeScriptClassElement.typeArguments(javaBase, method));
-                builder.addMethod(superBridge(inherited));
+                bridges.add(inherited);
+                builder.addMethod(superBridge(SUPER_PREFIX, inherited, method.getParameters().length, false));
                 if (toldByJava && !method.isFinal() && method.getName().equals(ON_CREATED) && method.getParameters().length == 1
                     && method.getParameters()[0].getType().getName().equals(BeanCreatedEvent.class.getName())) {
                     builder.addMethod(listener(inherited));
                 }
             }
         }
+        addVarargsBridges(builder, bridges, bridged);
+    }
+
+    // JavaScript packs what a call gives an overload with varargs into an array, but not where another overload takes as
+    // many parameters as the call gives: which of the two is meant depends on the types, as for add(Component...) and
+    // add(Collection<Component>). A bridge that takes the arguments one by one leaves that to the choice of an overload.
+    // An array that JavaScript packed is a collection and an object as well, so a bridge that no other overload shares its
+    // name with takes it.
+    private static void addVarargsBridges(ClassDef.ClassDefBuilder builder, List<JavaMethod> bridges, Set<String> bridged) {
+        for (JavaMethod varargs : bridges) {
+            if (!varargs.method().isVarArgs()) {
+                continue;
+            }
+            int count = varargs.method().getParameters().length;
+            List<ParameterElement[]> overloads = bridges.stream().map(JavaMethod::method)
+                .filter(other -> !other.isVarArgs() && other.getName().equals(varargs.method().getName())).map(MethodElement::getParameters).toList();
+            if (!overloads.isEmpty()) {
+                builder.addMethod(superBridge(SUPER_VARARGS_PREFIX, varargs, count, false));
+            }
+            overloads.stream().map(parameters -> parameters.length).distinct().filter(given -> given >= count - 1).forEach(given -> {
+                List<ClassElement> types = spread(varargs, given);
+                if (overloads.stream().allMatch(parameters -> leaves(parameters, types)) && bridged.add(erasedSignature(varargs.method().getName(), types))) {
+                    builder.addMethod(superBridge(SUPER_PREFIX, varargs, given, true));
+                }
+            });
+        }
+    }
+
+    // The types of as many arguments of a method with varargs, as the class has them
+    private static List<ClassElement> spread(JavaMethod varargs, int count) {
+        int last = varargs.method().getParameters().length - 1;
+        List<ClassElement> types = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            types.add(i < last ? varargs.parameter(i) : varargs.parameter(last).fromArray());
+        }
+        return types;
+    }
+
+    // Whether an overload without varargs is still the one that is found for what it takes, as Java prefers it, next to a
+    // bridge that takes the arguments one by one: no call fits both, or each type of the overload is the more specific one
+    private static boolean leaves(ParameterElement[] overload, List<ClassElement> arguments) {
+        if (overload.length != arguments.size()) {
+            return true;
+        }
+        boolean preferred = true;
+        for (int i = 0; i < overload.length; i++) {
+            ClassElement taken = overload[i].getType();
+            ClassElement given = arguments.get(i);
+            // a number of JavaScript fits any type of number
+            boolean numbers = isNumber(taken) && isNumber(given);
+            boolean moreSpecific = !numbers && taken.isAssignable(given);
+            if (!moreSpecific && !numbers && !given.isAssignable(taken)) {
+                return true;
+            }
+            preferred &= moreSpecific;
+        }
+        return preferred;
+    }
+
+    private static boolean isNumber(ClassElement type) {
+        return !type.isArray() && (type.isPrimitive() ? !type.getName().equals("boolean") && !type.getName().equals("char") : type.isAssignable(Number.class));
     }
 
     static void addAdoptMethod(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, String modulePath, String exportName,
@@ -116,9 +181,13 @@ final class TypeScriptJavaBaseStubs {
     }
 
     static String erasedSignature(MethodElement method) {
-        StringBuilder signature = new StringBuilder(method.getName()).append('(');
-        for (ParameterElement parameter : method.getParameters()) {
-            signature.append(parameter.getType().getName()).append(parameter.getType().getArrayDimensions()).append(',');
+        return erasedSignature(method.getName(), Arrays.stream(method.getParameters()).map(ParameterElement::getType).toList());
+    }
+
+    private static String erasedSignature(String name, List<ClassElement> parameters) {
+        StringBuilder signature = new StringBuilder(name).append('(');
+        for (ClassElement parameter : parameters) {
+            signature.append(parameter.getName()).append(parameter.getArrayDimensions()).append(',');
         }
         return signature.append(')').toString();
     }
@@ -208,28 +277,47 @@ final class TypeScriptJavaBaseStubs {
         return named;
     }
 
-    // Calls a method of the Java class the generated type extends, as the Java class implements it
-    private static MethodDef superBridge(JavaMethod inherited) {
+    // Calls a method of the Java class the generated type extends, as the Java class implements it. One that is spread
+    // takes what its varargs are given one by one, as many as make the number of its parameters.
+    private static MethodDef superBridge(String prefix, JavaMethod inherited, int count, boolean spread) {
         MethodElement method = inherited.method();
         Set<Integer> erasedParameters = inherited.erasedParameters();
         ClassElement returned = method.getGenericReturnType();
         TypeDef returns = erasedParameters.contains(TypeScriptMethodElement.RETURN_TYPE) ? withoutArguments(returned)
-            : JavaSignatures.sourceSignatureType(inherited.returned());
-        MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
+            : TypeScriptStubCalls.inSignature(inherited, JavaSignatures.sourceSignatureType(inherited.returned()));
+        MethodDef.MethodDefBuilder definition = MethodDef.builder(prefix + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
         TypeScriptStubCalls.typeVariables(inherited).forEach(definition::addTypeVariable);
         ParameterElement[] declared = method.getParameters();
         boolean erased = erasedParameters.stream().anyMatch(index -> index >= 0);
-        for (int i = 0; i < declared.length; i++) {
+        int last = declared.length - 1;
+        for (int i = 0; i < count; i++) {
+            if (spread && i >= last) {
+                definition.addParameter("argument" + i, withoutArguments(inherited.parameter(last).fromArray()));
+                continue;
+            }
             ClassElement parameterType = declared[i].getGenericType();
             // a wildcard bounded by what the class passes as a type argument, as in Function<? super K, ? extends V>,
             // has no element of its own: the parameter is the type without its arguments
-            definition.addParameter("argument" + i, erasedParameters.contains(i) ? withoutArguments(parameterType) : JavaSignatures.sourceSignatureType(inherited.parameter(i)));
+            definition.addParameter("argument" + i, erasedParameters.contains(i) ? withoutArguments(parameterType)
+                : TypeScriptStubCalls.inSignature(inherited, JavaSignatures.sourceSignatureType(inherited.parameter(i))));
         }
         for (ClassElement thrown : method.getThrownTypes()) {
             definition.addThrows(JavaTypeNames.of(thrown.getName()));
         }
         return definition.build((aThis, parameters) -> {
-            ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), erased && !method.getReturnType().isVoid() ? TypeDef.OBJECT : returns, parameters);
+            List<ExpressionDef> arguments = new ArrayList<>(parameters);
+            if (spread) {
+                List<ExpressionDef> rest = arguments.subList(last, count);
+                ExpressionDef packed = withoutArguments(inherited.parameter(last).fromArray()).array().instantiate(List.copyOf(rest));
+                if (!erasedParameters.contains(last)) {
+                    // no array of List<T> or of T can be created, only cast to: given one without its arguments, Java would
+                    // take what the method returns to be erased
+                    packed = packed.cast(JavaSignatures.typeVariableReferencesAsClassNames(JavaSignatures.sourceSignatureType(inherited.parameter(last))));
+                }
+                rest.clear();
+                arguments.add(packed);
+            }
+            ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), erased && !method.getReturnType().isVoid() ? TypeDef.OBJECT : returns, arguments);
             if (method.getReturnType().isVoid()) {
                 return call;
             }
@@ -248,7 +336,7 @@ final class TypeScriptJavaBaseStubs {
     }
 
     private static TypeDef withoutArguments(ClassElement type) {
-        TypeDef erased = JavaTypeNames.of(type.getName());
+        TypeDef erased = type.isPrimitive() ? TypeDef.primitive(type.getName()) : JavaTypeNames.of(type.getName());
         return type.isArray() ? erased.array(type.getArrayDimensions()) : erased;
     }
 
