@@ -18,6 +18,7 @@ package io.micronaut.retry.intercept
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.aop.MethodInvocationContext
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.BeanContext
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.watch.BeanExecutableMethod
@@ -148,6 +149,28 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
         "without a qualifier" | false
     }
 
+    void "a bean that a call told of keeps its bulkhead when a like one is added that nothing but its bulkhead tells from it"() {
+        given: "two beans of one class without a qualifier, both in the context"
+        List<BeanExecutableMethod<Bulkhead>> made = siblings()
+        BeanContext beanContext = Stub(BeanContext) {
+            getBeanDefinitions(Made) >> { made*.definition() }
+        }
+        NamedBulkheads named = new NamedBulkheads(ConversionService.SHARED, beanContext)
+        BulkheadInterceptor interceptor = new BulkheadInterceptor(ConversionService.SHARED, executor, executor, named, null)
+
+        expect: "the first one holds its only place"
+        !send(made[0], interceptor).done
+
+        when:
+        named.onChange(new ExecutableMethodChange<Bulkhead>([made[1]], [], [made[1]], false))
+
+        then: "and still does"
+        failure(send(made[0], interceptor)).message.contains("[a]")
+        named.names == ["a", "b"] as Set
+        !send(made[1], interceptor).done
+        failure(send(made[1], interceptor)).message.contains("[b]")
+    }
+
     void "a bean from before a reload goes by the one of the methods of a factory that is declared as its own is"() {
         given: "the beans of a factory whose class a reload replaced"
         List<BeanExecutableMethod<Bulkhead>> before = factoryOf(narrow: 'maxConcurrent = "1"', wide: 'maxConcurrent = "2"')
@@ -241,6 +264,34 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
         reads.get() - before == 5
     }
 
+    void "a method whose number cannot be read any more is refused where another one has another name each time"() {
+        given:
+        int drawn = 0
+        String number = "1"
+        BeanExecutableMethod<Bulkhead> random = planned("random") { new BulkheadPlan("drawn-" + ++drawn, 1, 0) }
+        BeanExecutableMethod<Bulkhead> configured = planned("configured") {
+            if (number == "many") {
+                throw new IllegalStateException("maxConcurrent is [many]")
+            }
+            new BulkheadPlan("configured", 1, 0)
+        }
+        named.onChange(new ExecutableMethodChange<Bulkhead>([random, configured], [], [random, configured], true))
+
+        when: "it is so before the first call of the method"
+        number = "many"
+        named.plan(named.declaration(configured.method()))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "maxConcurrent is [many]"
+
+        when:
+        number = "1"
+
+        then:
+        named.plan(named.declaration(configured.method())).name() == "configured"
+    }
+
     void "a method that a call told of stays when another one of its name goes"() {
         given:
         ApplicationContext context = ApplicationContext.run('spec.name': 'BulkheadReloadSpec')
@@ -301,6 +352,56 @@ ${methods.collect { name, members -> """
         }
     }
 
+    /**
+     * What two methods of a factory make: of one class, and without a qualifier.
+     */
+    private List<BeanExecutableMethod<Bulkhead>> siblings() {
+        ApplicationContext context = buildContext("""
+package test;
+
+import io.micronaut.context.annotation.Factory;
+import io.micronaut.retry.annotation.Bulkhead;
+import jakarta.inject.Singleton;
+import $Made.canonicalName;
+
+@Factory
+class Siblings {
+    @Singleton
+    @Bulkhead(name = "a", maxConcurrent = "1")
+    Made one() {
+        return new Made();
+    }
+
+    @Singleton
+    @Bulkhead(name = "b", maxConcurrent = "1")
+    Made two() {
+        return new Made();
+    }
+}
+""")
+        contexts << context
+        context.getBeanDefinitions(Made)
+            .collect { definition -> new BeanExecutableMethod<Bulkhead>(definition, definition.executableMethods.find { it.methodName == "work" }) }
+            .sort { it.method().stringValue(Bulkhead, "name").get() }
+    }
+
+    /**
+     * A method of a class of its own whose plan is made anew each time.
+     */
+    private BeanExecutableMethod<Bulkhead> planned(String name, Closure<BulkheadPlan> plan) {
+        BeanExecutableMethod<Bulkhead> method = generation("name = \"$name\", maxConcurrent = \"1\"")
+        ExecutableMethod<Object, Object> planned = Stub(ExecutableMethod) {
+            getMethodName() >> name
+            getDeclaringType() >> method.method().declaringType
+            getArgumentTypes() >> method.method().argumentTypes
+            getReturnType() >> method.method().returnType
+            getAnnotationNamesByStereotype(_) >> []
+            getAnnotation(_) >> { Object type -> method.method().getAnnotation(Bulkhead) }
+            getCachedUnevaluatedValue(_, _) >> { plan() }
+        }
+        new BeanExecutableMethod<>(method.definition(), planned)
+    }
+
     private static BeanExecutableMethod<Bulkhead> madeBy(ApplicationContext context, String name) {
         BeanDefinition<Made> definition = context.getBeanDefinition(Made, Qualifiers.byName(name))
         new BeanExecutableMethod<>(definition, definition.executableMethods.find { it.methodName == "work" })
@@ -315,7 +416,7 @@ ${methods.collect { name, members -> """
         }
     }
 
-    private CompletableFuture<String> send(BeanExecutableMethod<Bulkhead> called) {
+    private CompletableFuture<String> send(BeanExecutableMethod<Bulkhead> called, BulkheadInterceptor interceptor = this.interceptor) {
         def bean = called.method().declaringType.getDeclaredConstructor().with { it.accessible = true; it.newInstance() }
         MethodInvocationContext<Object, Object> invocation = Stub(MethodInvocationContext) {
             hasStereotype(Bulkhead) >> true
