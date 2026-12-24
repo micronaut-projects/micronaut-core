@@ -16,6 +16,7 @@ Although Java decorators perform no work at runtime (the build reads them at com
 
 * Querying annotation metadata: `definition.intValue(Size, "min")`.
 * Referencing a custom TypeScript-declared annotation as a type argument and return value: `implements AnnotatedClientRequestBinder<typeof NameAuthorization>` with `getAnnotationType(): JavaClass<typeof NameAuthorization> { return NameAuthorization; }`.
+* Reading an annotation that Java passes to a method: its type is `AnnotationOf<typeof Adults>`, from the `micronaut` module, for an annotation declared in TypeScript as for an imported one. The members are methods, as in Java: `annotation.value()`. In `implements FilterFactory<AnnotationOf<typeof Adults>, Person>` it is the type argument too.
 * Applying meta-annotations (such as `@Bindable`) on a custom annotation by placing them on its member class.
 
 == Bean factories (`@Factory`)

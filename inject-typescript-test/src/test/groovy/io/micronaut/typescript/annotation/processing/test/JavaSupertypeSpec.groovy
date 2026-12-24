@@ -518,6 +518,90 @@ export class NamedBinder implements Marked<typeof Named> {
         context?.close()
     }
 
+    void "the members of an annotation that Java hands to TypeScript are read as Java reads them"() {
+        given:
+        java('''
+package filtering;
+
+import java.lang.annotation.Annotation;
+
+public interface FilterFactory<A extends Annotation, T> {
+    String create(A annotation, T of);
+}
+''', '''
+package filtering;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Limits {
+    int value();
+
+    String[] names() default {};
+
+    Class<?> type() default Object.class;
+
+    Level level() default Level.LOW;
+
+    enum Level { LOW, HIGH }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { FilterFactory, Limits } from "java:filtering";
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+import type { AnnotationOf, int } from "micronaut";
+
+export const Range = annotation<{ from: int; to?: int }>();
+export const Adults = annotation<{ value: string; tags?: string[]; range: typeof Range }>();
+
+@Singleton
+export class AdultsFactory implements FilterFactory<AnnotationOf<typeof Adults>, string> {
+    create(annotation: AnnotationOf<typeof Adults>, of: string): string {
+        const value: string = annotation.value();
+        const tags: string[] = [...annotation.tags()];
+        const from: int = annotation.range().from();
+        // @ts-expect-error the annotation declares no such member
+        annotation.missing;
+        return `${of} ${value.toUpperCase()} ${tags.join("+")} ${from} ${annotation.annotationType().getSimpleName()}`;
+    }
+}
+
+@Singleton
+export class LimitsFactory implements FilterFactory<AnnotationOf<typeof Limits>, string> {
+    create(annotation: AnnotationOf<typeof Limits>, of: string): string {
+        const value: int = annotation.value();
+        const names: string[] = Array.from(annotation.names());
+        const level: Limits.Level = annotation.level();
+        return `${of} ${value + 1} ${names.join("+")} ${annotation.type().getSimpleName()} ${level === Limits.Level.HIGH}`;
+    }
+}
+
+@Singleton
+@Adults({ value: "female", tags: ["a", "b"], range: Range({ from: 18 }) })
+@Limits({ value: 2, names: ["x", "y"], type: String, level: Limits.Level.HIGH })
+export class Marked {
+}
+''')
+        def marked = getBeanDefinition(context, "app.Marked")
+        def adults = getBean(context, "app.AdultsFactory")
+        def limits = getBean(context, "app.LimitsFactory")
+        Class<?> adultsType = context.classLoader.loadClass("app.Adults")
+        Class<?> limitsType = context.classLoader.loadClass("filtering.Limits")
+
+        expect:
+        adults.create(marked.synthesize(adultsType), "p") == "p FEMALE a+b 18 Adults"
+        limits.create(marked.synthesize(limitsType), "q") == "q 3 x+y String true"
+
+        and: "the interface is implemented for the annotation"
+        adults.class.genericInterfaces.any { it.typeName == "filtering.FilterFactory<app.Adults, java.lang.String>" }
+        limits.class.genericInterfaces.any { it.typeName == "filtering.FilterFactory<filtering.Limits, java.lang.String>" }
+
+        cleanup:
+        context.close()
+    }
+
     void "a method that returns an array of classes to Java does not return one class"() {
         given:
         java('''

@@ -208,6 +208,36 @@ declare module "micronaut" {
         & ((members: AnnotationMembers<M> | AnnotationMember<SoleAnnotationValue<M>>) => AppliedAnnotation<M>)
         & JavaClass;
 
+    // The members an annotation is written with: the type argument of one that TypeScript declares, and what the last
+    // signature of one of Java takes
+    type WrittenMembers<A> = A extends DeclaredAnnotation<infer M> ? M
+        : A extends (members: infer M) => unknown ? NonNullable<M> : {};
+
+    // What Java returns for a member. One that is an array of Java may be written as a single value of it.
+    type AnnotationMemberValue<V> = 0 extends 1 & V ? V
+        : [Extract<V, readonly unknown[]>] extends [never]
+            ? [JavaClass] extends [V] ? JavaClass
+            : [V] extends [DeclaredAnnotation<any>] ? AnnotationOf<V>
+            : [V] extends [(...args: any[]) => unknown] ? any
+            : V
+        : Extract<V, readonly unknown[]> extends readonly (infer E)[] ? ArrayLike<AnnotationMemberValue<E>> & Iterable<AnnotationMemberValue<E>> : never;
+
+    /**
+     * An annotation as Java hands it to TypeScript, whose members are read by calling them, as in Java. The type of
+     * the constant, `typeof Adults`, is what decorates a class, and has no members to read:
+     *
+     * ```
+     * export class AdultsFilterFactory implements FilterFactory<AnnotationOf<typeof Adults>, Person> {
+     *     create(annotation: AnnotationOf<typeof Adults>): Filter<Person> {
+     *         return Filters.equal("gender", annotation.value());
+     *     }
+     * }
+     * ```
+     */
+    export type AnnotationOf<A> = { annotationType(): JavaClass }
+        // a member that is left out has its default, so Java returns a value for each
+        & { readonly [K in keyof WrittenMembers<A>]-?: () => AnnotationMemberValue<Exclude<WrittenMembers<A>[K], undefined>> };
+
     /**
      * Declares an annotation from a class: its properties are the members, an initializer is the default of an
      * optional member, and the decorators of the class and of its properties are the annotations of the annotation

@@ -67,6 +67,8 @@ final class TscTypeReader {
     private static final String REQUIRED_SUFFIX = "." + JavaApiTypings.REQUIRED;
     private static final String REQUIRED_RENAMED_SUFFIX = "." + JavaApiTypings.REQUIRED_RENAMED;
 
+    private static final String ANNOTATION_OF = "AnnotationOf";
+
     /** The types of the helper module, as the Java types they stand for. */
     private static final Map<String, String> HELPER_TYPES = Map.ofEntries(
         Map.entry("int", "int"),
@@ -353,6 +355,10 @@ final class TscTypeReader {
         return switch (name.origin()) {
             case JAVA -> new TypeReference(javaType(name), arguments, false, false);
             case HELPER -> {
+                if (declaredName.equals(ANNOTATION_OF)) {
+                    // the annotation itself, whose type is that of the constant to a declaration of TypeScript
+                    yield arguments.isEmpty() ? null : arguments.get(0);
+                }
                 String java = HELPER_TYPES.get(declaredName);
                 yield java == null ? null : new TypeReference(java, arguments, false, false);
             }
