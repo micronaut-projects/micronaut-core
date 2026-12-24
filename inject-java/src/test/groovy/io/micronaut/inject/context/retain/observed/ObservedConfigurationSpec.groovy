@@ -23,6 +23,7 @@ import io.micronaut.context.reload.PolicyRetentionCriteria
 import io.micronaut.context.watch.ConfigurationChange
 import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Specification
+import spock.lang.Unroll
 
 /**
  * A retained bean is released by a change under the prefix of any configuration bean in its closure, which its
@@ -142,6 +143,122 @@ class ObservedConfigurationSpec extends Specification {
 
         cleanup:
         second?.close()
+    }
+
+    @Unroll
+    void "after #kept restart(s) that kept them, a change of #changed releases #released"() {
+        given: "contexts that adopt the beans, and never make the configuration beans they were made from"
+        ApplicationContext context = start(List.of(), PROPERTIES)
+        Map<String, Object> beans = beansOf(context)
+        kept.times {
+            context = start(stopRetaining(context, []), PROPERTIES)
+        }
+
+        when:
+        Collection<BeanRegistration<?>> retained = stopRetaining(context, [changed])
+        ApplicationContext last = start(retained, PROPERTIES + [(changed): '9'])
+        Map<String, Object> next = beansOf(last)
+
+        then:
+        next.findAll { name, bean -> !bean.is(beans[name]) }.keySet() == released as Set
+
+        cleanup:
+        last?.close()
+
+        where:
+        [kept, change] << [[1, 2], [
+            ['observed.client.timeout', ['unnamed', 'other']],
+            ['observed.client.pool.size', ['unnamed', 'other', 'pool']],
+            ['observed.servers.a.port', ['a']],
+            ['observed.unrelated.value', ['other']]
+        ]].combinations()
+        changed = change[0]
+        released = change[1]
+    }
+
+    @Unroll
+    void "after #kept restart(s), a change under configuration that the configuration of a bean received releases it"() {
+        given:
+        ApplicationContext context = start(List.of(), PROPERTIES)
+        Relay relay = context.getBean(Relay)
+        kept.times {
+            context = start(stopRetaining(context, []), PROPERTIES)
+        }
+
+        when:
+        Collection<BeanRegistration<?>> retained = stopRetaining(context, ['observed.client.timeout'])
+        ApplicationContext last = start(retained, PROPERTIES + ['observed.client.timeout': '9'])
+
+        then:
+        !last.getBean(Relay).is(relay)
+        last.getBean(Relay).timeout == 9
+
+        cleanup:
+        last?.close()
+
+        where:
+        kept << [0, 1, 2]
+    }
+
+    void "a bean made on an adopted one is released with it, by a change of what the adopted one was made from"() {
+        given: "a pool the second context adopts, and a session it makes on it"
+        ApplicationContext first = start(List.of(), PROPERTIES)
+        PoolUser pool = first.getBean(PoolUser)
+        ApplicationContext second = start(stopRetaining(first, []), PROPERTIES)
+        Session session = second.getBean(Session)
+
+        expect:
+        session.pool.is(pool)
+
+        when:
+        ApplicationContext third = start(stopRetaining(second, ['observed.client.pool.size']), PROPERTIES + ['observed.client.pool.size': '9'])
+
+        then:
+        third.getBean(PoolUser).size == 9
+        third.getBean(Session).pool.is(third.getBean(PoolUser))
+
+        cleanup:
+        third?.close()
+    }
+
+    void "a change of what only its holder was made from keeps a bean the holder holds, after a restart that kept both"() {
+        given:
+        ApplicationContext first = start(List.of(), PROPERTIES)
+        Session session = first.getBean(Session)
+        PoolUser pool = session.pool
+        ApplicationContext second = start(stopRetaining(first, []), PROPERTIES)
+
+        when:
+        ApplicationContext third = start(stopRetaining(second, ['observed.client.timeout']), PROPERTIES + ['observed.client.timeout': '9'])
+
+        then:
+        !third.getBean(Session).is(session)
+        third.getBean(Session).timeout == 9
+        third.getBean(PoolUser).is(pool)
+
+        cleanup:
+        third?.close()
+    }
+
+    void "a bean that listeners replaced is released by a change of its configuration after a restart that kept it"() {
+        given:
+        Map<String, Object> properties = PROPERTIES + ['observed.wrap-clients': 'true']
+        ApplicationContext first = start(List.of(), properties)
+
+        expect:
+        first.getBean(Client, Qualifiers.byName('unnamed')).name == 'wrapped unnamed'
+
+        when:
+        ApplicationContext second = start(stopRetaining(first, []), properties)
+        Collection<BeanRegistration<?>> retained = stopRetaining(second, ['observed.client.timeout'])
+        ApplicationContext third = start(retained, properties + ['observed.client.timeout': '9'])
+
+        then:
+        !retained*.bean.any { it instanceof Client }
+        third.getBean(Client, Qualifiers.byName('unnamed')).value == 9
+
+        cleanup:
+        third?.close()
     }
 
     void "a retained @EachBean member exposed with @Bean(typed) only as another type is adopted, not destroyed"() {

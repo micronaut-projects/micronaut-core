@@ -6095,6 +6095,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         // registered, and this context's listeners run on it once they are initialized, whether or not the previous
         // context's listeners replaced it
         BeanRegistration<T> adopted = BeanRegistration.of(this, original.getIdentifier(), definition, registration.getBean(), dependents, interceptorRegistrations);
+        if (adopted instanceof BeanDisposingRegistration<T> disposing && registration instanceof RetainedRegistration<T> retained) {
+            // this context may never bind the configuration the bean was made from, which a later change still releases it for
+            disposing.setAdoptedConfigurationPrefixes(retained.configurationPrefixes);
+        }
         boolean explicit = !(registration instanceof RetainedRegistration<?> retained) || retained.explicitSingleton;
         singletonScope.registerSingletonBean(adopted, definition.getDeclaredQualifier(), explicit);
         adoptedToWrap.add(adopted);
@@ -6185,6 +6189,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             // retained again as the listeners received it on the next restart
             disposing.setBeforeListeners(instance);
         }
+        if (registration instanceof BeanDisposingRegistration<T> disposing) {
+            disposing.setAdoptedConfigurationPrefixes(adoptedConfigurationPrefixesOf(adopted));
+        }
         singletonScope.registerSingletonBean(registration, definition.getDeclaredQualifier(), singletonScope.isExplicitRegistration(adopted));
         if (LOG_LIFECYCLE.isDebugEnabled()) {
             LOG_LIFECYCLE.debug("Wrapped adopted bean [{}] again as [{}]", instance, wrapped);
@@ -6195,9 +6202,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @SuppressWarnings("unchecked")
     private <T> RetainedRegistration<T> retainedRegistration(BeanRegistration<T> registration,
                                                              List<BeanDependencyGraph.BeanDependency> dependencies,
+                                                             Set<String> configurationPrefixes,
                                                              AtomicBoolean destroyed) {
         T beforeListeners = registration instanceof BeanDisposingRegistration<T> disposing ? (T) disposing.getBeforeListeners() : null;
-        return new RetainedRegistration<>(registration, dependencies, destroyed, beforeListeners, singletonScope.isExplicitRegistration(registration));
+        return new RetainedRegistration<>(registration, dependencies, configurationPrefixes, destroyed, beforeListeners, singletonScope.isExplicitRegistration(registration));
     }
 
     /**
@@ -6455,24 +6463,27 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     /**
      * A registration {@link #stopRetaining(Predicate)} returns: the original registration, so the
-     * adopting context keeps what it owned, and what the bean received, so that context's graph knows.
+     * adopting context keeps what it owned, and what the bean received, so that context's graph knows, with the
+     * prefixes of the configuration it was made from, which that context may never bind.
      *
      * @param <T> The bean type
      */
     private static final class RetainedRegistration<T> extends BeanRegistration<T> implements DependentBeanProvider {
         private final BeanRegistration<T> original;
         private final List<BeanDependencyGraph.BeanDependency> dependencies;
+        private final Set<String> configurationPrefixes;
         /**
          * Shared by the registrations of one instance, so a launcher destroying them all destroys it once.
          */
         private final AtomicBoolean destroyed;
         private final boolean explicitSingleton;
 
-        RetainedRegistration(BeanRegistration<T> original, List<BeanDependencyGraph.BeanDependency> dependencies, AtomicBoolean destroyed,
-                             @Nullable T beforeListeners, boolean explicitSingleton) {
+        RetainedRegistration(BeanRegistration<T> original, List<BeanDependencyGraph.BeanDependency> dependencies,
+                             Set<String> configurationPrefixes, AtomicBoolean destroyed, @Nullable T beforeListeners, boolean explicitSingleton) {
             super(original.identifier, original.beanDefinition, beforeListeners != null ? beforeListeners : original.bean);
             this.original = original;
             this.dependencies = dependencies;
+            this.configurationPrefixes = configurationPrefixes;
             this.destroyed = destroyed;
             this.explicitSingleton = explicitSingleton;
         }
@@ -7312,7 +7323,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 if (dependencyGraph != null) {
                     collectDependencies(registration, dependencies, Collections.newSetFromMap(new IdentityHashMap<>()));
                 }
-                retainedRegistrations.add(retainedRegistration(registration, List.copyOf(dependencies), destroyed));
+                retainedRegistrations.add(retainedRegistration(registration, List.copyOf(dependencies), configurationPrefixesOf(registration, criteria), destroyed));
                 if (LOG_LIFECYCLE.isDebugEnabled()) {
                     LOG_LIFECYCLE.debug("Retaining bean [{}] with identifier [{}] across the restart", registration.bean, registration.identifier);
                 }
@@ -7320,6 +7331,24 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         }
         retainedOnStop.addAll(retainedRegistrations);
         return beans.keySet();
+    }
+
+    /**
+     * The prefixes of the configuration a bean was made from: of the configuration beans of its closure, those that
+     * configuration received, and those the members of the closure adopted from a previous context were made from. They
+     * travel with the bean, since the context that adopts it makes none of that configuration unless something else asks
+     * for it, and would not know at its own stop what a change releases the bean for.
+     */
+    private Set<String> configurationPrefixesOf(BeanRegistration<?> registration, RetentionCriteria criteria) {
+        ClosureConfiguration configuration = new ClosureConfiguration(Set.of(), true);
+        Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        collectRetentionClosure(registration, configuration, new ArrayList<>(), visited);
+        carriedThroughConfiguration(configuration, criteria, visited);
+        return Set.copyOf(configuration.observed);
+    }
+
+    private static Set<String> adoptedConfigurationPrefixesOf(BeanRegistration<?> registration) {
+        return registration instanceof BeanDisposingRegistration<?> disposing ? disposing.getAdoptedConfigurationPrefixes() : Set.of();
     }
 
     /**
@@ -7412,6 +7441,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             return registration;
         }
         closure.add(registration);
+        configuration.observe(adoptedConfigurationPrefixesOf(registration));
         if (dependencyGraph == null) {
             return null;
         }
@@ -7723,13 +7753,34 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 return false;
             }
             if (observe) {
-                if (observed.isEmpty()) {
-                    observed = new LinkedHashSet<>();
-                }
-                observed.add(prefix);
+                observe(prefix);
                 leftOut.add(definition);
             }
             return leaveOut(definition);
+        }
+
+        /**
+         * Observes the prefixes of the configuration a member of the closure was made from in a previous context, but
+         * for those the criteria name.
+         *
+         * @param prefixes The prefixes
+         */
+        void observe(Set<String> prefixes) {
+            if (!observing) {
+                return;
+            }
+            for (String prefix : prefixes) {
+                if (!isCovered(prefix, invalidatedBy)) {
+                    observe(prefix);
+                }
+            }
+        }
+
+        private void observe(String prefix) {
+            if (observed.isEmpty()) {
+                observed = new LinkedHashSet<>();
+            }
+            observed.add(prefix);
         }
 
         private boolean leaveOut(BeanDefinition<?> definition) {
