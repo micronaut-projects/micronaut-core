@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Finds the methods of a TypeScript class that are marked to run on an executor, with {@code @ExecuteOn} on the
@@ -87,26 +88,29 @@ final class TypeScriptExecutors {
      * @param declared The class of the test
      * @param types The classes of the compilation by their Java names, for the methods the class inherits
      * @param elements The Java types of the compilation, for a name that is a constant of one
+     * @param testMethods Whether JUnit calls a method
      * @return The expression
      */
-    static ExpressionDef test(ExpressionDef bean, ClassTypeDef beanType, @Nullable Type declared, Map<String, Type> types, Elements elements) {
+    static ExpressionDef test(ExpressionDef bean, ClassTypeDef beanType, @Nullable Type declared, Map<String, Type> types, Elements elements,
+                              Predicate<Method> testMethods) {
         String executor = declared == null ? null : executor(declared.annotations(), types, elements);
         if (executor == null) {
             executor = methods(declared, types, elements).keySet().stream().findFirst().orElse(null);
         }
         if (executor == null) {
-            executor = ofStaticTestMethods(declared, types, elements);
+            executor = ofStaticTestMethods(declared, types, elements, testMethods);
         }
         return executor == null ? bean.invoke("onOneLoop", beanType) : bean.invoke("onOneWorker", beanType, ExpressionDef.constant(executor));
     }
 
     // The executor that a static method JUnit calls is marked with, such as one that runs before all tests
-    private static @Nullable String ofStaticTestMethods(@Nullable Type declared, Map<String, Type> types, Elements elements) {
+    private static @Nullable String ofStaticTestMethods(@Nullable Type declared, Map<String, Type> types, Elements elements,
+                                                        Predicate<Method> testMethods) {
         Set<String> visited = new HashSet<>();
         Type current = declared;
         while (current != null && visited.add(current.packageName() + "." + current.name())) {
             for (Method method : current.methods()) {
-                String executor = method.isStatic() && TypeScriptProcessingEnvironment.isTestMethod(method) ? executor(method.annotations(), types, elements) : null;
+                String executor = method.isStatic() && testMethods.test(method) ? executor(method.annotations(), types, elements) : null;
                 if (executor != null) {
                     return executor;
                 }

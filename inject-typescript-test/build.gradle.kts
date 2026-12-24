@@ -52,6 +52,10 @@ dependencies {
     testImplementation(projects.micronautHttpBrowserClient)
     // a message listener is written in TypeScript
     testImplementation(projects.micronautMessaging)
+    // a test written in TypeScript is a class of JUnit
+    testImplementation(libs.junit.jupiter.api)
+    // the annotations of JUnit, without which the Java compiler warns about each use, and leaves out what else it warns about
+    testRuntimeOnly(libs.apiguardian)
     // what a visitor that describes the application reads of a property, as the one of Micronaut OpenAPI does
     testImplementation(libs.swagger.annotations)
 }

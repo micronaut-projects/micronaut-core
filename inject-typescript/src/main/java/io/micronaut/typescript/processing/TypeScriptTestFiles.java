@@ -176,7 +176,7 @@ final class TypeScriptTestFiles {
         }
         TypeScriptAnnotationStubs annotations = new TypeScriptAnnotationStubs(environment);
         return configuring.get(0).annotations().stream()
-            .filter(annotation -> TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name()))
+            .filter(annotation -> environment.isReadFromTestClass(annotation.name()))
             .map(annotation -> annotation.name().equals(MICRONAUT_TEST) ? withoutTransaction(annotations.annotation(annotation)) : annotations.annotation(annotation))
             .toList();
     }

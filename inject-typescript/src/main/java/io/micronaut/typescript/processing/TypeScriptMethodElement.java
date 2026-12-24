@@ -342,7 +342,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
      *     method that runs after injection either, which is waited for where a thread can wait.
      */
     final boolean isAwaited() {
-        if (member.constructor() || !TypeScriptProcessingEnvironment.isTestMethod(member.method()) && !TypeScriptProcessingEnvironment.isAfterInjection(member.method())) {
+        if (member.constructor() || !environment.isTestMethod(member.method()) && !TypeScriptProcessingEnvironment.isAfterInjection(member.method())) {
             return false;
         }
         String returned = member.method().returnType().name();

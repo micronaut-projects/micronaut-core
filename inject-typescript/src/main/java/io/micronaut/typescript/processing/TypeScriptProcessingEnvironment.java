@@ -406,19 +406,36 @@ final class TypeScriptProcessingEnvironment {
 
     /**
      * @param method A method
-     * @return Whether JUnit calls it: it carries an annotation of JUnit, such as {@code @Test} or {@code @BeforeEach}
+     * @return Whether JUnit calls it: it carries an annotation of JUnit, such as {@code @Test} or {@code @BeforeEach},
+     *     or an annotation that carries one
      */
-    static boolean isTestMethod(Method method) {
-        return TypeScriptTypeClassifier.isTestMethod(method);
+    boolean isTestMethod(Method method) {
+        return classifier.isTestMethod(method);
     }
 
     /**
      * @param annotation The name of an annotation
      * @return Whether it is read from the Java class of a test and not from the annotation metadata: JUnit reads
-     *     its own, and Micronaut Test reads its own and the properties of a test
+     *     its own and those that carry one, and Micronaut Test reads its own and the properties of a test
      */
-    static boolean isReadFromTestClass(String annotation) {
-        return TypeScriptTypeClassifier.isReadFromTestClass(annotation);
+    boolean isReadFromTestClass(String annotation) {
+        return classifier.isReadFromTestClass(annotation);
+    }
+
+    /**
+     * @param test A test class
+     * @return Whether JUnit creates one object of it for all its tests, by an annotation of it or by one that carries it
+     */
+    boolean hasOneObjectForAllTests(Type test) {
+        return classifier.hasOneObjectForAllTests(test);
+    }
+
+    /**
+     * @param test A test class
+     * @return Whether its context is built again before each test, by an annotation of it or by one that carries it
+     */
+    boolean isContextRebuilt(Type test) {
+        return classifier.isContextRebuilt(test);
     }
 
     /**

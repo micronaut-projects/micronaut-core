@@ -33,7 +33,6 @@ import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
-import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
@@ -65,7 +64,6 @@ import java.util.function.Predicate;
 @Internal
 final class TypeScriptClassStubs {
 
-    private static final String TEST_INSTANCE = "org.junit.jupiter.api.TestInstance";
     private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsInjectedFields");
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsBeanHolder");
     private static final ClassTypeDef JS_EVENT_LOOP_GROUP = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsEventLoopGroup");
@@ -249,7 +247,7 @@ final class TypeScriptClassStubs {
                 ExpressionDef bean = test
                     ? TypeScriptExecutors.test(TypeScriptStubGenerator.JS_BEAN.instantiate(parameters.get(injected).invoke("group", JS_EVENT_LOOP_GROUP),
                         ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), TypeScriptStubGenerator.OBJECT_ARRAY.instantiate(dependencies)),
-                        TypeScriptStubGenerator.JS_BEAN, declared, environment.types(), environment.java().getElements())
+                        TypeScriptStubGenerator.JS_BEAN, declared, environment.types(), environment.java().getElements(), environment::isTestMethod)
                     : TypeScriptStubGenerator.JS_BEAN.instantiate(
                         ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), TypeScriptStubGenerator.OBJECT_ARRAY.instantiate(dependencies));
                 if (!provided.isEmpty()) {
@@ -316,16 +314,16 @@ final class TypeScriptClassStubs {
         // The annotations that make the test a bean are among them. Its bean definition is the one written for
         // the TypeScript class, so the Java processor is told to leave this class alone.
         builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
+        if (environment.hasOneObjectForAllTests(declared)) {
+            environment.visitorContext().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
+                + " Micronaut starts the application, whose event loop the object lives on. Keep what the tests share in a static field", element);
+        }
+        if (environment.isContextRebuilt(declared)) {
+            environment.visitorContext().fail("The test [" + element.getName() + "] cannot have its context built again before each test: the object of a test lives on"
+                + " an event loop of the context it was created with. Start a context of its own in the test", element);
+        }
         for (Annotation annotation : declared.annotations()) {
-            if (annotation.name().equals(TEST_INSTANCE) && annotation.members().get("value") instanceof EnumValue lifecycle && lifecycle.constant().equals("PER_CLASS")) {
-                environment.visitorContext().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
-                    + " Micronaut starts the application, whose event loop the object lives on. Keep what the tests share in a static field", element);
-            }
-            if (annotation.name().equals(TypeScriptTestFiles.MICRONAUT_TEST) && Boolean.TRUE.equals(annotation.members().get("rebuildContext"))) {
-                environment.visitorContext().fail("The test [" + element.getName() + "] cannot have its context built again before each test: the object of a test lives on"
-                    + " an event loop of the context it was created with. Start a context of its own in the test", element);
-            }
-            if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
+            if (environment.isReadFromTestClass(annotation.name())) {
                 builder.addAnnotation(annotations.annotation(annotation));
             }
         }
@@ -553,7 +551,7 @@ final class TypeScriptClassStubs {
                     : TypeScriptStubCalls.signature(method, annotations, Modifier.PUBLIC);
                 if (test && method.getNativeType() instanceof Method written) {
                     for (Annotation annotation : written.annotations()) {
-                        if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
+                        if (environment.isReadFromTestClass(annotation.name())) {
                             definition.addAnnotation(annotations.annotation(annotation));
                         }
                     }
@@ -561,7 +559,7 @@ final class TypeScriptClassStubs {
                 // JUnit calls a static method of a test, such as one that runs before all tests, when there is no
                 // object of the test. It is handed the run time of the application the tests run in, as the
                 // constructor of the test is, which Micronaut Test resolves as it resolves any bean.
-                boolean testStatic = isStatic && test && method.getNativeType() instanceof Method written && TypeScriptProcessingEnvironment.isTestMethod(written);
+                boolean testStatic = isStatic && test && method.getNativeType() instanceof Method written && environment.isTestMethod(written);
                 if (testStatic) {
                     definition.addParameter(TypeScriptProcessingEnvironment.TEST_RUNTIME.name(), TypeScriptStubGenerator.JS_RUNTIME);
                 }
@@ -593,7 +591,7 @@ final class TypeScriptClassStubs {
                     builder.addMethod(definition.buildStatic(parameters -> body.apply(
                         TypeScriptExecutors.test(parameters.get(declaredParameters).invoke("group", JS_EVENT_LOOP_GROUP)
                             .invoke("statics", TypeScriptStubGenerator.JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName)),
-                            TypeScriptStubGenerator.JS_BEAN, declared, environment.types(), environment.java().getElements()),
+                            TypeScriptStubGenerator.JS_BEAN, declared, environment.types(), environment.java().getElements(), environment::isTestMethod),
                         parameters.subList(0, declaredParameters))));
                 } else if (isStatic) {
                     builder.addMethod(definition.buildStatic(parameters -> body.apply(

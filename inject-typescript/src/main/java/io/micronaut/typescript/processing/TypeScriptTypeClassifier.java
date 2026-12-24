@@ -17,7 +17,9 @@ package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
@@ -32,7 +34,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Classifies TypeScript types, fields, and methods from their decorators and stereotypes before the generated Java
@@ -44,7 +50,12 @@ final class TypeScriptTypeClassifier {
     private static final String INJECT = "jakarta.inject.Inject";
     private static final String PROPERTY = "io.micronaut.context.annotation.Property";
     private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
-    private static final String JUNIT = "org.junit.jupiter.";
+    private static final String JUNIT = "org.junit.";
+    // those that JUnit calls a method for: the others of a test method carry one of them
+    private static final Set<String> TEST_METHODS = Stream.of("api.Test", "api.TestFactory", "api.TestTemplate", "api.BeforeAll", "api.BeforeEach", "api.AfterAll",
+        "api.AfterEach", "params.BeforeParameterizedClassInvocation", "params.AfterParameterizedClassInvocation").map("org.junit.jupiter."::concat).collect(Collectors.toUnmodifiableSet());
+    private static final String TEST_INSTANCE = "org.junit.jupiter.api.TestInstance";
+    private static final String REBUILD_CONTEXT = "rebuildContext";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     // a class the configuration is bound to keeps its values where the framework sets them, in Java
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
@@ -82,6 +93,9 @@ final class TypeScriptTypeClassifier {
     private final Set<String> shapes;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final Map<String, Boolean> data = new HashMap<>();
+    // whether an annotation, by its name, is one of JUnit or of JUnit Jupiter or carries one
+    private final Map<String, Boolean> ofJUnit = new HashMap<>();
+    private final Map<String, Boolean> ofTestMethods = new HashMap<>();
     // the methods @Bean names to run before destruction, by their names, with the types they are named for
     private @Nullable Map<String, Set<String>> namedBeforeDestruction;
 
@@ -160,7 +174,7 @@ final class TypeScriptTypeClassifier {
     boolean isTest(Type type) {
         Type current = type;
         for (int depth = 0; current != null && current.isClass() && depth < 64; depth++) {
-            if (current.methods().stream().anyMatch(TypeScriptTypeClassifier::isTestMethod)) {
+            if (current.methods().stream().anyMatch(this::isTestMethod)) {
                 return true;
             }
             TypeReference superclass = current.superclass();
@@ -171,20 +185,103 @@ final class TypeScriptTypeClassifier {
 
     /**
      * @param method A method
-     * @return Whether JUnit calls it: it carries an annotation of JUnit, such as {@code @Test} or {@code @BeforeEach}
+     * @return Whether JUnit calls it: it has an annotation that JUnit does so for, such as {@code @Test} or
+     *     {@code @BeforeEach}, or one that carries such an annotation, as {@code @ParameterizedTest} does
      */
-    static boolean isTestMethod(Method method) {
-        return method.annotations().stream().anyMatch(annotation -> annotation.name().startsWith(JUNIT));
+    boolean isTestMethod(Method method) {
+        return method.annotations().stream().anyMatch(annotation -> carries(annotation.name(), TEST_METHODS::contains, ofTestMethods));
     }
 
     /**
      * @param annotation The name of an annotation
      * @return Whether it is read from the Java class of a test and not from the annotation metadata: JUnit reads
-     *     its own, and Micronaut Test reads its own and the properties of a test
+     *     its own and those that carry one, and Micronaut Test reads its own and the properties of a test
      */
-    static boolean isReadFromTestClass(String annotation) {
-        return annotation.startsWith("org.junit.") || annotation.startsWith("io.micronaut.test.")
-            || annotation.equals(PROPERTY) || annotation.equals("io.micronaut.context.annotation.PropertySource");
+    boolean isReadFromTestClass(String annotation) {
+        return annotation.startsWith("io.micronaut.test.") || annotation.equals(PROPERTY)
+            || annotation.equals("io.micronaut.context.annotation.PropertySource") || carries(annotation, name -> name.startsWith(JUNIT), ofJUnit);
+    }
+
+    /**
+     * @param test A test class
+     * @return Whether JUnit creates one object of it for all its tests, by an annotation of it or by one that carries it
+     */
+    boolean hasOneObjectForAllTests(Type test) {
+        return lifecycle(test.annotations(), new HashSet<>()).filter("PER_CLASS"::equals).isPresent();
+    }
+
+    // The life cycle of the nearest annotation that says one, which is the one JUnit takes
+    private Optional<String> lifecycle(List<Annotation> annotations, Set<String> seen) {
+        for (Annotation annotation : annotations) {
+            if (annotation.name().equals(TEST_INSTANCE)) {
+                return annotation.members().get("value") instanceof EnumValue value ? Optional.of(value.constant()) : Optional.empty();
+            }
+        }
+        for (Annotation annotation : annotations) {
+            if (seen.add(annotation.name())) {
+                Type declared = types.get(annotation.name());
+                Optional<String> carried = declared != null ? lifecycle(declared.annotations(), seen)
+                    : java.getClassElement(annotation.name()).flatMap(type -> type.stringValue(TEST_INSTANCE));
+                if (carried.isPresent()) {
+                    return carried;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * @param test A test class
+     * @return Whether its context is built again before each test, by an annotation of it or by one that carries it
+     */
+    boolean isContextRebuilt(Type test) {
+        return isContextRebuilt(test.annotations(), new HashSet<>());
+    }
+
+    private boolean isContextRebuilt(List<Annotation> annotations, Set<String> seen) {
+        // an annotation is read where it is nearest: one that another carries does not count beside it
+        Set<String> nearer = new HashSet<>(seen);
+        annotations.forEach(annotation -> nearer.add(annotation.name()));
+        for (Annotation annotation : annotations) {
+            if (!seen.contains(annotation.name()) && isReadFromTestClass(annotation.name())) {
+                Type declared = types.get(annotation.name());
+                if ((ofMicronaut(annotation.name()) && Boolean.TRUE.equals(annotation.members().get(REBUILD_CONTEXT)))
+                    || declared != null && isContextRebuilt(declared.annotations(), nearer)
+                    || declared == null && java.getClassElement(annotation.name()).filter(type -> isContextRebuilt(type, nearer)).isPresent()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean isContextRebuilt(ClassElement annotation, Set<String> nearer) {
+        return Stream.concat(annotation.getAnnotationNames().stream(), annotation.getStereotypeAnnotationNames().stream())
+            .anyMatch(name -> !nearer.contains(name) && ofMicronaut(name) && annotation.isTrue(name, REBUILD_CONTEXT) && isReadFromTestClass(name));
+    }
+
+    // Micronaut Test has the setting, and so do the annotations of modules that start an application in their own way. That
+    // of another library is about a context of its own
+    private static boolean ofMicronaut(String annotation) {
+        return annotation.startsWith("io.micronaut.");
+    }
+
+    // Whether an annotation, or one it carries, itself or through others, is one of the named ones
+    private boolean carries(String annotation, Predicate<String> named, Map<String, Boolean> known) {
+        if (named.test(annotation)) {
+            return true;
+        }
+        Boolean carried = known.get(annotation);
+        if (carried == null) {
+            // an annotation that carries itself, through others, does not carry one for that
+            known.put(annotation, false);
+            Type declared = types.get(annotation);
+            carried = declared != null ? declared.annotations().stream().anyMatch(meta -> carries(meta.name(), named, known))
+                : java.getClassElement(annotation).filter(type -> Stream.concat(type.getAnnotationNames().stream(), type.getStereotypeAnnotationNames().stream())
+                    .anyMatch(named)).isPresent();
+            known.put(annotation, carried);
+        }
+        return carried;
     }
 
     /**

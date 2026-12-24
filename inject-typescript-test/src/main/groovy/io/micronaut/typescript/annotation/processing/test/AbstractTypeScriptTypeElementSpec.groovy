@@ -131,7 +131,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             .collect { Path.of(it) }
             .findAll {
                 String name = it.fileName.toString()
-                name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta.") || name.startsWith("jackson-annotations") || name.startsWith("swagger-annotations"))
+                name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta.") || name.startsWith("jackson-annotations") || name.startsWith("swagger-annotations") || name.startsWith("junit-jupiter-api"))
             }
     }
 
@@ -174,7 +174,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         typesDirectory = project.resolve(TYPES_PATH)
         List<byte[]> jdk = jdkClasses()
         jdk.addAll(fixtureClasses())
-        JavaApiTypings.Result declared = JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("com.fasterxml.jackson.annotation") || name.startsWith("io.swagger.v3.oas.annotations") || name.startsWith("java.") }, [:])
+        JavaApiTypings.Result declared = JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("com.fasterxml.jackson.annotation") || name.startsWith("io.swagger.v3.oas.annotations") || name.startsWith("org.junit.jupiter.") || name.startsWith("java.") }, [:])
         declared.writeTo(project.resolve(TYPES_PATH))
         functionTypes = declared.functions()
         // npm packages a specification imports are resolved where a project has them, for their declarations
