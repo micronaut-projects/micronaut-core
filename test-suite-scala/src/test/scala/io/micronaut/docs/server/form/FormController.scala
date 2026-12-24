@@ -32,9 +32,7 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 
-import java.io.IOException
 import java.io.InputStream
-import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.stream.Collectors
@@ -95,20 +93,15 @@ class FormController:
   @Post("/file-upload-streaming-publisher")
   @ExecuteOn(TaskExecutors.BLOCKING)
   def fileUploadStreamingPublisher(userId: Int, avatar: Publisher[StreamingFileUpload]): Publisher[String] =
-    val tmp = Files.createTempFile("upload", null) // <1>
-    Mono.from(avatar)
-      .flatMap(sfu => Mono.from(sfu.transferTo(tmp)))
-      .`then`(Mono.fromCallable(() =>
-        try
+    Mono.usingWhen(
+      Mono.fromCallable(() => Files.createTempFile("upload", null)), // <1>
+      (tmp: Path) => Mono.from(avatar)
+        .flatMap(sfu => Mono.from(sfu.transferTo(tmp)))
+        .`then`(Mono.fromCallable(() =>
           "Streamed avatar for user " + userId + ": " + Files.size(tmp) + " bytes" // <1>
-        catch
-          case e: IOException => throw new UncheckedIOException(e)
-      ))
-      .doOnTerminate(() =>
-        try Files.deleteIfExists(tmp) // <1>
-        catch
-          case e: IOException => throw new UncheckedIOException(e)
-      )
+        )),
+      (tmp: Path) => Mono.fromCallable(() => Files.deleteIfExists(tmp)) // <1>
+    )
   // end::PublisherStreamingFileUpload[]
 
   // tag::PublisherPublisherBytes[]

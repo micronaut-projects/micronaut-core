@@ -44,8 +44,8 @@ case class ValidatedReaderConfig(
 
 trait Engine
 
-// tag::injection[]
 @Requires(property = "spec.name", value = "ScalaLanguageSupportSpec")
+// tag::injection[]
 @Singleton
 class Garage(
     val engines: List[Engine],
