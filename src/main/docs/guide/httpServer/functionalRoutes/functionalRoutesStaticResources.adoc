@@ -6,7 +6,7 @@ snippet::io.micronaut.docs.server.functional.StaticResourceRoutes[tags="resource
 <2> Add filters and other route settings before `resources(...)`.
 <3> `StaticResources.classpath(base)` serves resources from the classpath, including jars. Here `/assets/css/site.css` maps to `functional-static/assets/css/site.css`.
 <4> Set `Cache-Control` for the resources. Otherwise, the server's file-response configuration applies.
-<5> `StaticResources.fileSystem(directory)` serves files from a directory without following symbolic links outside it.
+<5> `StaticResources.fileSystem(directory)` serves files from a directory. The directory and everything under it must only be writable by trusted users. Symbolic links that lead outside the directory are refused when a file is looked up, but this does not protect against someone who changes its content while the server is running.
 
 The prefix itself serves the index file, and paths beneath it serve individual resources. `GET` also registers `HEAD`. More specific controller or functional routes under the prefix take precedence.
 
