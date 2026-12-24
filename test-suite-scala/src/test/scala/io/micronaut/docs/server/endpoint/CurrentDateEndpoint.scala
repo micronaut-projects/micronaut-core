@@ -32,11 +32,6 @@ import io.micronaut.management.endpoint.annotation.Selector
 import io.micronaut.management.endpoint.annotation.Write
 // end::writeImport[]
 
-import jakarta.annotation.PostConstruct
-
-import java.util.Date
-import scala.compiletime.uninitialized
-
 // tag::endpointClassBegin[]
 @Endpoint(
   id = "date",
@@ -52,16 +47,12 @@ class CurrentDateEndpoint:
   // end::methodSummary[]
 
   // tag::currentDate[]
-  private var currentDateValue: Date = uninitialized
+  private var currentDateValue = java.util.Date()
   // end::currentDate[]
-
-  @PostConstruct
-  def init(): Unit =
-    currentDateValue = Date()
 
   // tag::simpleRead[]
   @Read
-  def currentDate(): Date = currentDateValue
+  def currentDate(): java.util.Date = currentDateValue
   // end::simpleRead[]
 
   // tag::readArg[]
@@ -73,7 +64,7 @@ class CurrentDateEndpoint:
   // tag::simpleWrite[]
   @Write
   def reset(): String =
-    currentDateValue = Date()
+    currentDateValue = java.util.Date()
 
     "Current date reset"
   // end::simpleWrite[]

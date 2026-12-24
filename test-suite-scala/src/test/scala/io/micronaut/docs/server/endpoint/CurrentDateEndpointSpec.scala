@@ -53,6 +53,7 @@ class CurrentDateEndpointSpec:
   def testWriteCustomDateEndpoint(): Unit =
     withClient() { client =>
       val original = Date.from(client.toBlocking.exchange("/date", classOf[Instant]).body())
+      while System.currentTimeMillis() <= original.getTime do Thread.sleep(1)
 
       val postResponse = client.toBlocking.exchange(
         HttpRequest.POST("/date", Map.empty[String, Object].asJava),
@@ -63,7 +64,7 @@ class CurrentDateEndpointSpec:
       assertEquals("Current date reset", postResponse.body())
 
       val reset = Date.from(client.toBlocking.exchange("/date", classOf[Instant]).body())
-      assertTrue(reset.getTime >= original.getTime)
+      assertTrue(reset.after(original))
     }
 
   @Test
