@@ -21,6 +21,7 @@ import reactor.core.publisher.Mono
 import reactor.util.context.Context
 import spock.lang.PendingFeature
 
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
@@ -234,6 +235,86 @@ export class NamedFinder implements AsyncFinder.Named.Required {
         then:
         def e = thrown(Exception)
         e.message.contains("no x")
+
+        cleanup:
+        context.close()
+    }
+
+    void "a class that extends a Java class makes the Mono and the Flux that its methods return"() {
+        given:
+        java('''
+package reactive;
+
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+public abstract class ReactiveBase {
+    public Mono<String> find(String id) {
+        return find(Mono.just(id));
+    }
+
+    public Mono<String> find(Mono<String> id) {
+        return Mono.error(new UnsupportedOperationException());
+    }
+
+    public abstract Flux<String> findAll();
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { ReactiveBase } from "java:reactive";
+import { Flux, Mono, Mono as ReactorMono } from "java:reactor.core.publisher";
+import type { JavaPublisher, JavaSinglePublisher } from "micronaut";
+
+@Singleton
+export class Finder extends ReactiveBase {
+    override find(id: string | JavaSinglePublisher<string>): JavaSinglePublisher<string> {
+        return Mono.fromCompletionStage(async () => {
+            const found = typeof id === "string" ? id : await id;
+            if (found === "none") {
+                throw new Error("no such id");
+            }
+            return `found ${found}`;
+        });
+    }
+
+    override findAll(): JavaPublisher<string> {
+        return Flux.just("a", "b");
+    }
+
+    async awaited(): Promise<string> {
+        return `${await Mono.just("c")}`;
+    }
+
+    async given(value: Mono<string>): Promise<string> {
+        return `given ${await value}`;
+    }
+
+    async renamed(value: ReactorMono<string> | null): Promise<string> {
+        return `renamed ${await value}`;
+    }
+
+    async returned(): Promise<string | null> {
+        return Mono.just("d");
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect:
+        finder.find("x").block(Duration.ofSeconds(10)) == "found x"
+        finder.findAll().collectList().block() == ["a", "b"]
+        await(finder.awaited()) == "c"
+        await(finder.returned()) == "d"
+        await(finder.given(Mono.just("e"))) == "given e"
+        await(finder.renamed(Mono.just("f"))) == "renamed f"
+
+        when:
+        finder.find("none").block(Duration.ofSeconds(10))
+
+        then:
+        def e = thrown(Exception)
+        e.message.contains("no such id")
 
         cleanup:
         context.close()

@@ -46,7 +46,8 @@ final class SinglePublisherAwaits {
 
     /** The function of the run time an operand goes through. */
     static final String FUNCTION = "__micronautSingle";
-    private static final String SINGLE_PUBLISHER = "JavaSinglePublisher";
+    // Mono is the type of Reactor where a source writes it, whatever name it imports it by
+    private static final Set<String> SINGLE_PUBLISHERS = Set.of("JavaSinglePublisher", "Mono");
     // the type in full, and an alias as the type it stands for
     private static final int NO_TRUNCATION = 1;
     private static final int IN_TYPE_ALIAS = 0x800000;
@@ -102,7 +103,7 @@ final class SinglePublisherAwaits {
                 Map<String, Object> request = new LinkedHashMap<>(session);
                 request.put("type", id.getLongValue());
                 request.put("flags", NO_TRUNCATION | IN_TYPE_ALIAS);
-                request.put("location", handles.get(i));
+                // without the location, for which it is printed by the name the source imports it by
                 requests.add(new TscApiClient.Request("typeToString", request));
                 asked.add(i);
             }
@@ -134,7 +135,8 @@ final class SinglePublisherAwaits {
                 int named = type.indexOf(").");
                 type = named < 0 ? type : type.substring(named + 2);
             }
-            if (type.equals(SINGLE_PUBLISHER) || type.startsWith(SINGLE_PUBLISHER + "<")) {
+            int arguments = type.indexOf('<');
+            if (SINGLE_PUBLISHERS.contains(arguments < 0 ? type : type.substring(0, arguments))) {
                 return true;
             }
         }

@@ -17,7 +17,6 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.async.publisher.Publishers;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -42,9 +41,9 @@ final class JsHostAccess {
     private static final String PROTOTYPE = "prototype";
     // Reactor gives its publishers a method named `then`, which takes another publisher. JavaScript takes any object
     // with a callable `then` for a promise and calls it with two functions, so that awaiting a Mono, or returning a
-    // Flux from an async function, fails on the number of arguments. The members of the two types are therefore kept
-    // from JavaScript, which awaits a Mono and iterates a Flux and leaves their operators to Java.
-    private static final List<String> OPAQUE_TYPES = List.of("reactor.core.publisher.Mono", "reactor.core.publisher.Flux");
+    // Flux from an async function, fails on the number of arguments. The method is therefore kept from JavaScript, which
+    // awaits a Mono and iterates a Flux.
+    private static final Set<String> THENABLE_TYPES = Set.of("reactor.core.publisher.Mono", "reactor.core.publisher.Flux");
 
     private JsHostAccess() {
     }
@@ -70,11 +69,7 @@ final class JsHostAccess {
     static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings, Collection<? extends JsFunctionTypes> functions) {
         HostAccess.Builder builder = HostAccess.newBuilder(HostAccess.ALL);
         JsFunctions.register(builder, functions);
-        for (Class<?> type : Publishers.getKnownReactiveTypes()) {
-            if (OPAQUE_TYPES.contains(type.getName())) {
-                builder.denyAccess(type);
-            }
-        }
+        builder.allowPublicAccess(member -> !member.getName().equals("then") || !THENABLE_TYPES.contains(member.getDeclaringClass().getName()));
         List<JsClassMapping<?>> classes = new ArrayList<>();
         for (TargetTypeMapping<?> mapping : mappings) {
             register(builder, mapping);
