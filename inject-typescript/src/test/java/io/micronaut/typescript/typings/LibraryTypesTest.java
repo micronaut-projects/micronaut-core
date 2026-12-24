@@ -27,6 +27,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,6 +63,23 @@ class LibraryTypesTest {
         // of a package that is declared in part, what nothing names is not there to import
         assertFalse(result.files().get("java/org.opentest4j.d.ts").contains("class TestAbortedException"), result.files().keySet().toString());
         assertFalse(result.files().containsKey("java/org.junit.jupiter.api.io.d.ts"), result.files().keySet().toString());
+    }
+
+    @Test
+    void anImplementationPackageIsDeclaredOnlyWhereASourceImportsFromIt() throws Exception {
+        List<Path> classpath = List.of(Path.of(NamesImplementation.class.getProtectionDomain().getCodeSource().getLocation().toURI()));
+        Predicate<String> selected = name -> name.startsWith("io.micronaut.typescript.typings");
+
+        JavaApiTypings.Result without = JavaApiTypings.generate(classpath, List.of(), selected, Set.of(), Map.of());
+        assertTrue(without.files().get("java/io.micronaut.typescript.typings.d.ts").contains("entries(): any;"), without.files().toString());
+        assertFalse(without.files().containsKey("java/io.micronaut.typescript.typings.impl.d.ts"), without.files().keySet().toString());
+
+        Set<String> imported = JavaApiTypings.importedPackages(List.of("import { Entries } from \"java:io.micronaut.typescript.typings.impl\";"));
+        JavaApiTypings.Result with = JavaApiTypings.generate(classpath, List.of(), "io.micronaut.typescript.typings"::equals, imported, Map.of());
+        assertTrue(with.files().get("java/io.micronaut.typescript.typings.d.ts").contains("entries(): Entries;"), with.files().toString());
+        String implementation = with.files().get("java/io.micronaut.typescript.typings.impl.d.ts");
+        assertTrue(implementation.contains("class Entries {"), implementation);
+        assertTrue(implementation.contains("first(name: string"), implementation);
     }
 
     @Test

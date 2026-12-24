@@ -125,7 +125,24 @@ public final class JavaApiTypings {
      */
     public static Result generate(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages,
                                   Map<String, Map<String, String>> documentation) throws IOException {
-        Map<String, ClassModel> classes = JavaClasspathScanner.scan(classpath, classFiles, packages);
+        return generate(classpath, classFiles, packages, Set.of(), documentation);
+    }
+
+    /**
+     * Generates the declarations of the public types in the selected packages, and in those that sources import. A
+     * package named {@code impl} or {@code internal}, or one below it, is declared only where a source imports from it.
+     *
+     * @param classpath Directories of class files and jars
+     * @param classFiles The class files of further types to declare, if their package is selected
+     * @param packages Selects the Java packages to declare
+     * @param imported The packages that sources import, see {@link #importedPackages(Collection)}
+     * @param documentation The documentation of members by type name, see {@link JavadocReader}; empty for none
+     * @return The declaration files
+     * @throws IOException If a class path entry cannot be read
+     */
+    public static Result generate(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages, Set<String> imported,
+                                  Map<String, Map<String, String>> documentation) throws IOException {
+        Map<String, ClassModel> classes = JavaClasspathScanner.scan(classpath, classFiles, packages, imported);
         JavaApiModel model = new JavaApiModel(classes, documentation);
         return JavaModuleWriter.writeAll(model);
     }

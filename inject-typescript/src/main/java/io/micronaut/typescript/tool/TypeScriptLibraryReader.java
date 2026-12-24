@@ -300,7 +300,7 @@ final class TypeScriptLibraryReader {
             return new DeclaredApi(before, read);
         }
         List<Path> documented = documentation.stream().filter(Files::exists).toList();
-        JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, documented.isEmpty() ? Map.of() : JavadocReader.read(documented, selected));
+        JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, imported, documented.isEmpty() ? Map.of() : JavadocReader.read(documented, selected));
         declared.writeTo(directory);
         if (kept != null) {
             kept.declared(project, read, declared.functions());

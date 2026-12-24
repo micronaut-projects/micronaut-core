@@ -76,6 +76,7 @@ final class JavaClasspathScanner {
     private static final Set<String> JDK_UNDECLARED = Set.of("java.lang.annotation.Annotation");
 
     private final Predicate<String> packages;
+    private final Set<String> imported;
     private final Map<String, ClassModel> classes = new TreeMap<>();
     // The public types of packages that are not selected, by name, with the jar or the class file each is read from
     private final TreeMap<String, Path> elsewhere = new TreeMap<>();
@@ -83,8 +84,9 @@ final class JavaClasspathScanner {
     private final Set<String> present = new HashSet<>();
     private final Map<String, Boolean> ofTheJdk = new HashMap<>();
 
-    private JavaClasspathScanner(Predicate<String> packages) {
-        this.packages = packages;
+    private JavaClasspathScanner(Predicate<String> packages, Set<String> imported) {
+        this.packages = name -> imported.contains(name) || packages.test(name);
+        this.imported = imported;
     }
 
     static Set<String> importedPackages(Collection<String> sources) {
@@ -143,8 +145,8 @@ final class JavaClasspathScanner {
         return names;
     }
 
-    static Map<String, ClassModel> scan(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages) throws IOException {
-        JavaClasspathScanner scanner = new JavaClasspathScanner(packages);
+    static Map<String, ClassModel> scan(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages, Set<String> imported) throws IOException {
+        JavaClasspathScanner scanner = new JavaClasspathScanner(packages, imported);
         for (Path entry : classpath) {
             scanner.read(entry);
         }
@@ -368,11 +370,15 @@ final class JavaClasspathScanner {
         }
         present.add(name);
         String simpleName = name.substring(name.lastIndexOf('.') + 1);
-        if (!simpleName.equals("package-info") && !simpleName.equals("module-info") && !(packageName + ".").contains(".internal.")
-            && !(packageName + ".").contains(".impl.")) {
+        if (!simpleName.equals("package-info") && !simpleName.equals("module-info") && !isImplementation(packageName)) {
             elsewhere.putIfAbsent(name, location);
         }
         return true;
+    }
+
+    // Whether a package holds the implementation of a library by its name, whose types are not offered
+    private static boolean isImplementation(String packageName) {
+        return (packageName + ".").contains(".internal.") || (packageName + ".").contains(".impl.");
     }
 
     private void accept(byte[] bytes) {
@@ -390,7 +396,9 @@ final class JavaClasspathScanner {
             return;
         }
         String packageName = JavaApiModel.packageOf(name);
-        if ((packageName + ".").contains(".internal.") || (packageName + ".").contains(".impl.")) {
+        // a library may keep a public type there that its API names, as the headers of a message are in NATS: a source
+        // that imports from such a package gets its types
+        if (isImplementation(packageName) && !imported.contains(packageName)) {
             return;
         }
         if (!named && !packages.test(packageName)) {
