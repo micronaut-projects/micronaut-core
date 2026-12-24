@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.context.event.BeanCreatedEvent;
+import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
@@ -657,6 +658,10 @@ public final class JsBean {
      */
     public Object on(JsEventLoop loop) {
         Object standsFor = holder;
+        JsEventLoopGroup ofLoop = loop.group();
+        if (ofLoop != null && standsFor instanceof BeanCreatedEventListener<?> && boundGroup.get() == null) {
+            bindListener(ofLoop);
+        }
         JsEventLoopGroup bound = boundGroup.get();
         if (standsFor != null && (elsewhere(loop) || bound != null && loop.group() != bound)) {
             // also a bean of another application context, as a test that starts one is given: its loops are others
@@ -1222,15 +1227,25 @@ public final class JsBean {
 
     private JsEventLoopGroup group(Object[] arguments) {
         if (boundGroup.get() == null && arguments.length == 1 && JsBeanArguments.unwrapCopied(arguments[0]) instanceof BeanCreatedEvent<?> event) {
-            // a listener for beans that are created is told of no other such listener, so nobody gave it its loops
-            synchronized (this) {
-                if (boundGroup.get() == null) {
-                    bind(event.getSource().getBean(JsRuntime.class).group());
-                    created(true);
-                }
-            }
+            bindListener(event.getSource().getBean(JsRuntime.class).group());
         }
         return group();
+    }
+
+    // A listener for beans that are created is told of no other such listener, so nobody gave it its loops as it was
+    // created: it has them from the first event it is told of, or from the loop it is given to before
+    private void bindListener(JsEventLoopGroup group) {
+        boolean bound = false;
+        synchronized (this) {
+            if (boundGroup.get() == null) {
+                bind(group);
+                bound = true;
+            }
+        }
+        if (bound) {
+            // waits for the loops, any of which may be binding the bean too: not while it holds the lock
+            created(true);
+        }
     }
 
     JsEventLoopGroup group() {

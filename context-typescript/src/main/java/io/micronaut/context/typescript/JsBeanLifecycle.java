@@ -102,7 +102,7 @@ final class JsBeanLifecycle {
         }
         if (bean.single && loop != bean.home.get()) {
             throw new IllegalStateException("The TypeScript class [" + bean.exportName + "] of [" + bean.module
-                + "] extends a Java class: the bean has one object, on another event loop, which its Java object reaches");
+                + "] has one object, on another event loop, which its Java object reaches");
         }
         return instantiate(bean, loop, returned);
     }

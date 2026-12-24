@@ -185,6 +185,82 @@ export class Car {
         context.close()
     }
 
+    void "a listener for created beans is injected before it is told of a bean"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { BeanCreatedEvent, BeanCreatedEventListener } from "java:io.micronaut.context.event";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Engine {
+    start(): string {
+        return "started";
+    }
+}
+
+@Singleton
+@OneObject
+export class Meter implements BeanCreatedEventListener<Engine> {
+    private created = 0;
+
+    onCreated(event: BeanCreatedEvent<Engine>): Engine {
+        this.created++;
+        return event.getBean();
+    }
+
+    count(): int {
+        return this.created;
+    }
+}
+
+@Singleton
+export class Log implements BeanCreatedEventListener<Engine> {
+    private readonly lines: string[] = [];
+
+    onCreated(event: BeanCreatedEvent<Engine>): Engine {
+        this.lines.push("created");
+        return event.getBean();
+    }
+
+    write(line: string): string {
+        this.lines.push(line);
+        return this.lines.join();
+    }
+}
+
+@Singleton
+export class Garage {
+    constructor(private readonly meter: Meter, private readonly log: Log) {
+    }
+
+    count(): int {
+        return this.meter.count();
+    }
+
+    write(line: string): string {
+        return this.log.write(line);
+    }
+}
+''', ["micronaut.netty.event-loops.default.num-threads": 1], true)
+        def garage = getBean(context, "app.Garage")
+
+        expect: "no bean was created that the listeners are told of"
+        garage.count() == 0
+        garage.write("before") == "before"
+
+        when:
+        getBean(context, "app.Engine").start()
+
+        then: "the event reaches the objects that were injected"
+        garage.count() == 1
+        garage.write("after") == "before,created,after"
+
+        cleanup:
+        context.close()
+    }
+
     void "an application whose start failed is none that a static method may run in"() {
         given:
         def source = '''\
