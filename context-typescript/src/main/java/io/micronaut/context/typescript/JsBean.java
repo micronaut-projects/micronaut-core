@@ -535,6 +535,12 @@ public final class JsBean {
     // which JavaScript created there, runs on that loop: the object cannot go to another.
     @SuppressWarnings("resource") // the loops are the run time's, which closes them
     JsEventLoop assigned(Object... arguments) {
+        JsEventLoop owner = owner(arguments);
+        return owner != null ? owner : group().next();
+    }
+
+    // The loop or the worker that has the one object of the bean, or an object it is given
+    private @Nullable JsEventLoop owner(Object... arguments) {
         JsEventLoop loop = home.get();
         if (loop != null) {
             return loop;
@@ -545,7 +551,7 @@ public final class JsBean {
                 return owner;
             }
         }
-        return group().next();
+        return null;
     }
 
     /**
@@ -567,7 +573,7 @@ public final class JsBean {
     @Nullable Object readElsewhere(String member) {
         JsEventLoop owner = Objects.requireNonNull(home.get());
         try {
-            return JsEventLoop.waitFor(() -> owner.<@Nullable Object>submit(() -> {
+            return JsEventLoop.waitFor(group(), () -> owner.<@Nullable Object>submit(() -> {
                 Value value = instance(owner).getMember(member);
                 return value == null || value.canExecute() ? null : JsFunctions.leaving(value);
             }));
@@ -700,7 +706,7 @@ public final class JsBean {
         JsEventLoop assigned = assigned(arguments);
         try {
             // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
-            return JsEventLoop.waitFor(() -> assigned.<@Nullable T>submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
+            return JsEventLoop.waitFor(group(), () -> assigned.<@Nullable T>submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
         } catch (CompletionException e) {
             throw JsBeanArguments.rethrow(e);
         }
@@ -799,6 +805,50 @@ public final class JsBean {
         call(method, JsBeanLifecycle.NOTHING, arguments);
     }
 
+    // Reports what fails later and nobody waits for, as the loop that it fails on reports it if there is one
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
+    private static void reported(CompletableFuture<?> result, JsEventLoop otherwise) {
+        result.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                JsEventLoop loop = JsEventLoop.current();
+                (loop == null ? otherwise : loop).uncaught(failure);
+            }
+        });
+    }
+
+    /**
+     * Calls a method that returns a promise where the Java method it implements returns nothing, as an {@code async}
+     * {@code run} of a {@code Runnable} does, and waits for the promise to settle: to Java the work is done once the
+     * method returns, and a method that fails throws. An event loop or a worker of the application cannot wait for a
+     * promise that only it can settle, nor can another application that is called by such a loop, which waits for it:
+     * the call goes on, and what fails later is reported as an uncaught error.
+     *
+     * @param method The name of the method
+     * @param arguments The arguments
+     */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
+    public void callVoidWaited(String method, Object[] arguments) {
+        if (boundGroup.get() == null && initializing) {
+            callVoid(method, arguments);
+            return;
+        }
+        JsEventLoopGroup loops = group(arguments);
+        if (loops.isHeldByCallingThread()) {
+            // the engine would report the rejection of a promise that nothing handles, but not the failure of a stage
+            // of Java that the method hands back
+            call(method, value -> {
+                JsEventLoop loop = Objects.requireNonNull(JsEventLoop.current());
+                reported(loop.toCompletableFuture(value, JsBeanLifecycle.NOTHING), loop);
+                return null;
+            }, arguments);
+        } else if (loops.isNeededByItself()) {
+            // not even for the method to begin: the worker it runs in can be the one that waits
+            reported(callAsync(method, JsBeanLifecycle.NOTHING, arguments), loops.loops().getFirst());
+        } else {
+            callWaited(method, JsBeanLifecycle.NOTHING, arguments);
+        }
+    }
+
     /**
      * Says that an application context is creating the bean and has injected it. The bean is given its event loops
      * when it is created. Until then a call that returns nothing is kept as what Micronaut calls is kept, and made
@@ -891,7 +941,8 @@ public final class JsBean {
      * @param arguments The arguments
      * @param <T> The Java type of the result
      * @return What the promise settled with, converted
-     * @throws IllegalStateException On an event loop, which would wait for work only it can do
+     * @throws IllegalStateException On an event loop, which would wait for work only it can do, or for a call that an
+     *     event loop of the application waits for
      */
     public <T> @Nullable T callWaited(String method, Class<T> type, Object[] arguments) {
         return callWaited(method, JsBeanArguments.converter(type), arguments);
@@ -906,17 +957,31 @@ public final class JsBean {
      * @param arguments The arguments
      * @param <T> The Java type of the result
      * @return The converted result
-     * @throws IllegalStateException On an event loop, which would wait for work only it can do
+     * @throws IllegalStateException On an event loop, which would wait for work only it can do, or for a call that an
+     *     event loop of the application waits for
      */
     @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public <T> @Nullable T callWaited(String method, PolyglotValueConverter<T> converter, Object... arguments) {
-        if (group(arguments).current() != null) {
+        if (group(arguments).isNeededByItself()) {
             throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
-                + "] returns a promise, and the Java method it implements returns the value: the caller waits for it, which an event loop cannot do. "
+                + "] returns a promise, and the Java method it implements returns the value: the caller waits for it, which an event loop cannot do, nor what is called while an event loop waits for it. "
                 + "Java calls such a method on a thread that may block");
         }
+        // The event loop of another application, or a worker of one, runs what it is handed as it waits: it is no thread
+        // of the executor, which has its own to go on with the method
+        boolean outside = JsEventLoop.current() == null;
+        JsWorkers.Pool workers = outside ? workers(method, arguments) : null;
+        JsEventLoop owner = outside ? owner(arguments) : null;
+        JsWorkerExecutor entered = owner == null ? null : owner.worker();
+        Function<JsEventLoop, CompletableFuture<@Nullable T>> call = worker -> worker.toCompletableFuture(invoke(worker, method, arguments), converter);
         try {
-            return callAsync(method, converter, arguments).join();
+            if (workers != null) {
+                return workers.waitFor(call);
+            }
+            if (owner != null && entered != null) {
+                return JsWorkers.waitFor(owner, entered, call);
+            }
+            return JsEventLoop.waitFor(group(), () -> group().awaited(callAsync(method, converter, arguments)));
         } catch (CompletionException e) {
             throw JsBeanArguments.rethrow(e);
         }

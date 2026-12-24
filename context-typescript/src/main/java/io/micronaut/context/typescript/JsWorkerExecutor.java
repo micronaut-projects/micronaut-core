@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -33,6 +35,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
@@ -48,6 +51,8 @@ import java.util.function.Supplier;
  * first waits for.</li>
  * <li>A task given to {@link #execute(Runnable)} is kept, and the executor is asked for a thread that enters the
  * worker and runs what is kept, in the order it was given.</li>
+ * <li>A thread that waits for what a method gives later runs what is kept itself, with {@link #runUntil}: it may be
+ * the only thread the executor has.</li>
  * <li>A timer is kept by a scheduler that only hands the task over when it is due.</li>
  * </ul>
  */
@@ -69,6 +74,8 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
     private final Object accepting = new Object();
     // whether the executor has been asked for a thread to run what is kept
     private final AtomicBoolean asked = new AtomicBoolean();
+    // the threads that run what is kept as they wait
+    private final Queue<Thread> waiting = new ConcurrentLinkedQueue<>();
     private final AtomicReference<@Nullable JsEventLoop> worker = new AtomicReference<>();
     private volatile boolean shutdown;
 
@@ -141,7 +148,11 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
      * @return Whether the calling thread is now the worker's thread
      */
     boolean tryEnter() {
-        if (shutdown || !tasks.isEmpty() || !entered.tryLock()) {
+        return tasks.isEmpty() && enterIfFree();
+    }
+
+    private boolean enterIfFree() {
+        if (shutdown || !entered.tryLock()) {
             return false;
         }
         if (shutdown) {
@@ -160,6 +171,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
         JsEventLoop caller = callers.remove(callers.size() - 1);
         JsEventLoop.left(callers.isEmpty() ? worker.get() : null, caller);
         entered.unlock();
+        waiting.forEach(LockSupport::unpark);
         ask();
     }
 
@@ -180,6 +192,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
             }
             tasks.add(task);
         }
+        waiting.forEach(LockSupport::unpark);
         ask();
     }
 
@@ -203,15 +216,75 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
         try {
             Runnable task;
             while ((task = tasks.poll()) != null) {
-                try {
-                    task.run();
-                } catch (RuntimeException e) {
-                    // a task reports its own failure to whoever waits for it: the next one still runs
-                    LOG.warn("A task of a worker context failed", e);
-                }
+                run(task);
             }
         } finally {
             asked.set(false);
+            leave();
+        }
+    }
+
+    private static void run(Runnable task) {
+        try {
+            task.run();
+        } catch (RuntimeException e) {
+            // a task reports its own failure to whoever waits for it: the next one still runs
+            LOG.warn("A task of a worker context failed", e);
+        }
+    }
+
+    /**
+     * Waits for something that a method called in this worker gives later, and runs what is given to the worker
+     * meanwhile. The calling thread can be one of the executor's, which may have no other to run it: a method that
+     * awaits a timer would never go on. To be called by a thread that is in no context.
+     *
+     * @param result What to wait for, which is complete when the thread goes on. It fails once the worker is shut
+     *     down: what would complete it can be among the tasks that never run.
+     */
+    void runUntil(CompletableFuture<?> result) {
+        Thread thread = Thread.currentThread();
+        // whoever completes the result or gives the worker a task wakes the thread, which is known by then
+        waiting.add(thread);
+        boolean interrupted = false;
+        try {
+            result.whenComplete((ignored, failure) -> LockSupport.unpark(thread));
+            while (!result.isDone() && !shutdown) {
+                // a thread that is in the worker runs what is kept, and may go on to something else that takes long: it
+                // is not waited for, since the result can be complete before it leaves
+                if (!tasks.isEmpty() && enterIfFree()) {
+                    runKeptUntil(result);
+                } else {
+                    LockSupport.park(this);
+                    // the thread waits as it does for any other call, and is told of the interruption afterwards
+                    interrupted |= Thread.interrupted();
+                }
+            }
+            if (!result.isDone()) {
+                result.completeExceptionally(new IllegalStateException(CLOSED));
+            }
+        } finally {
+            waiting.remove(thread);
+            if (interrupted) {
+                thread.interrupt();
+            }
+        }
+    }
+
+    // Runs what is kept, by the thread that is in the worker, which leaves it. What is left then is for the executor.
+    private void runKeptUntil(CompletableFuture<?> result) {
+        try {
+            Runnable task;
+            while (!result.isDone() && (task = tasks.poll()) != null) {
+                // no part of the call that waits: it runs without the context of that call, and with its own where it
+                // carries one
+                Runnable next = task;
+                if (PropagatedContext.exists()) {
+                    PropagatedContext.empty().propagate(() -> run(next));
+                } else {
+                    run(next);
+                }
+            }
+        } finally {
             leave();
         }
     }
@@ -241,6 +314,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
         synchronized (accepting) {
             shutdown = true;
         }
+        waiting.forEach(LockSupport::unpark);
     }
 
     @Override
@@ -253,6 +327,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
                 left.add(task);
             }
         }
+        waiting.forEach(LockSupport::unpark);
         return left;
     }
 

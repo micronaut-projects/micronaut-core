@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
@@ -183,6 +184,35 @@ final class JsWorkers implements AutoCloseable {
     }
 
     /**
+     * Makes a call in a worker that has the object to call, and waits for what it gives later, as
+     * {@link Pool#waitFor(Function)} does in any worker of an executor.
+     *
+     * @param worker The worker, which the calling thread is not in
+     * @param executor What the threads enter it through
+     * @param call Makes the call in the worker, on the calling thread
+     * @param <T> The type of what it gives
+     * @return What it gave
+     * @throws IllegalStateException If the application has closed its contexts
+     */
+    static <T extends @Nullable Object> T waitFor(JsEventLoop worker, JsWorkerExecutor executor, Function<JsEventLoop, CompletableFuture<T>> call) {
+        executor.enter();
+        return waitIn(worker, call);
+    }
+
+    // Makes a call in a worker the calling thread has entered, which it leaves to wait
+    private static <T extends @Nullable Object> T waitIn(JsEventLoop worker, Function<JsEventLoop, CompletableFuture<T>> call) {
+        JsWorkerExecutor executor = Pool.executorOf(worker);
+        CompletableFuture<T> result;
+        try {
+            result = call.apply(worker);
+        } finally {
+            executor.leave();
+        }
+        executor.runUntil(result);
+        return result.join();
+    }
+
+    /**
      * The workers of one executor.
      */
     final class Pool {
@@ -256,6 +286,19 @@ final class JsWorkers implements AutoCloseable {
          */
         void leave(JsEventLoop worker) {
             executorOf(worker).leave();
+        }
+
+        /**
+         * Makes a call in a worker, and waits for what it gives later. The calling thread runs what the worker is
+         * given meanwhile, since it can be the only one of the executor.
+         *
+         * @param call Makes the call in the worker, on the calling thread
+         * @param <T> The type of what it gives
+         * @return What it gave
+         * @throws IllegalStateException If the application has closed its contexts
+         */
+        <T extends @Nullable Object> T waitFor(Function<JsEventLoop, CompletableFuture<T>> call) {
+            return waitIn(enter(), call);
         }
 
         /**

@@ -215,6 +215,261 @@ export class Caller {
         context?.close()
     }
 
+    void "an async method that implements a Java method which returns nothing is waited for by a thread that can wait"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Runnable } from "java:java.lang";
+import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
+import { Fetcher } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { Supplier } from "java:java.util.function";
+import { CompletableFuture } from "java:java.util.concurrent";
+import { IllegalStateException } from "java:java.lang";
+
+@Singleton
+export class Job implements Runnable {
+    static done: string = "";
+
+    async run(): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (Job.done === "fail") {
+            throw new Error("the job failed");
+        }
+        Job.done += "ran ";
+    }
+
+    read(): string {
+        return Job.done;
+    }
+
+    next(value: string): void {
+        Job.done = value;
+    }
+}
+
+@Singleton
+export class Blocking implements Runnable {
+    private done: string = "";
+
+    @ExecuteOn("io")
+    async run(): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        this.done += "ran ";
+    }
+
+    @ExecuteOn("io")
+    read(): string {
+        return this.done;
+    }
+}
+
+// hands back a stage of Java that fails
+@Singleton
+export class Failing implements Runnable {
+    run(): Promise<void> {
+        return CompletableFuture.failedFuture<void>(new IllegalStateException("the stage failed")) as unknown as Promise<void>;
+    }
+}
+
+@Singleton
+export class Made {
+    // an object of the worker that makes it
+    @ExecuteOn("narrow")
+    fetcher(): Fetcher {
+        return new Local();
+    }
+}
+
+export class Local implements Fetcher {
+    async fetch(name: string): Promise<string> {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return `made ${name}`;
+    }
+}
+
+@Singleton
+export class Narrow implements Runnable, Fetcher {
+    static done: string = "";
+    private static other: Supplier<string> | null = null;
+
+    @ExecuteOn("narrow")
+    async run(): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        await null;
+        Narrow.done += "ran ";
+    }
+
+    @ExecuteOn("narrow")
+    use(other: Supplier<string>): void {
+        Narrow.other = other;
+    }
+
+    @ExecuteOn("narrow")
+    async fetch(name: string): Promise<string> {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return `${Narrow.other?.get() ?? Narrow.done}${name}`;
+    }
+}
+'''
+        Map<String, Object> properties = ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1, "micronaut.typescript.workers": 1,
+                                          "micronaut.executors.narrow.type": "fixed", "micronaut.executors.narrow.n-threads": 1]
+        ApplicationContext context = buildContext(source, properties, true)
+        ApplicationContext other = buildContext(source, properties, true)
+        def job = getBean(context, "app.Job")
+        def loop = eventLoops(context).loops().first()
+        List<Throwable> reported = new java.util.concurrent.CopyOnWriteArrayList<>()
+        loop.onUncaughtError { reported << it }
+
+        when: "a thread of Java runs it"
+        (job as Runnable).run()
+
+        then: "it has done its work"
+        job.read() == "ran "
+
+        when: "the event loop of another application does"
+        eventLoops(other).loops().first().submit { (job as Runnable).run() }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        job.read() == "ran ran "
+
+        when: "the method runs in a worker"
+        def blocking = getBean(context, "app.Blocking")
+        (blocking as Runnable).run()
+
+        then:
+        blocking.read() == "ran "
+
+        when: "the one thread of the executor calls the method, which awaits a timer"
+        def narrow = getBean(context, "app.Narrow")
+        java.util.concurrent.ExecutorService one = context.getBean(java.util.concurrent.ExecutorService, io.micronaut.inject.qualifiers.Qualifiers.byName("narrow"))
+        String fetched = one.submit({ (narrow as Runnable).run(); (narrow as Fetcher).fetch("fetched") } as java.util.concurrent.Callable).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "it runs what the method goes on with itself"
+        fetched == "ran fetched"
+
+        when: "that thread calls an object that a worker of the executor made"
+        def made = getBean(context, "app.Made")
+        String local = one.submit({ (made.fetcher() as Fetcher).fetch("there") } as java.util.concurrent.Callable).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        local == "made there"
+
+        when: "the loop of another application calls the method, which calls that application"
+        def theirs = getBean(other, "app.Job")
+        narrow.use({ theirs.read() + "theirs " } as java.util.function.Supplier)
+        String called = eventLoops(other).loops().first().submit { theirs.next("back "); (narrow as Fetcher).fetch("fetched") }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "the loop answers as it waits"
+        called == "back theirs fetched"
+
+        when: "the loop waits for another application, which runs an async method of the first once it has awaited"
+        def asking = getBean(other, "app.Narrow")
+        asking.use({ (job as Runnable).run(); "started " } as java.util.function.Supplier)
+        String asked = loop.submit { (asking as Fetcher).fetch("fetched") }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "that is not waited for, since the loop does nothing later until it has its answer"
+        asked == "started fetched"
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert job.read() == "ran ran ran "
+        }
+
+        when: "a method of the first that returns a value is called so"
+        asking.use({ (narrow as Fetcher).fetch("back") } as java.util.function.Supplier)
+        loop.submit { (asking as Fetcher).fetch("fetched") }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "the call says that it cannot give the value"
+        Exception cannotWait = thrown()
+        cannotWait.message.contains("nor what is called while an event loop waits for it")
+
+        when: "the one worker of an executor waits so, and the method runs in that worker"
+        narrow.use({ (asking as Fetcher).fetch("asked") } as java.util.function.Supplier)
+        asking.use({ (narrow as Runnable).run(); "begun " } as java.util.function.Supplier)
+        String byWorker = one.submit({ (narrow as Fetcher).fetch(" fetched") } as java.util.concurrent.Callable).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "the worker does it once it is free"
+        byWorker == "begun asked fetched"
+
+        when: "an event loop of the application runs it, which cannot wait for itself"
+        String before = loop.submit { (job as Runnable).run(); job.read() }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "it goes on"
+        before == "ran ran ran "
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert job.read() == "ran ran ran ran "
+        }
+
+        when: "it fails"
+        job.next("fail")
+        (job as Runnable).run()
+
+        then: "the thread that waited is told, and nobody else"
+        Exception e = thrown()
+        e.message.contains("the job failed")
+        reported.empty
+
+        when: "it fails on the loop"
+        loop.submit { (job as Runnable).run() }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then: "it is reported"
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert reported*.message.any { it?.contains("the job failed") }
+        }
+
+        when: "a stage of Java that the method hands back fails there"
+        def failing = getBean(context, "app.Failing")
+        loop.submit { (failing as Runnable).run() }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert reported*.message.any { it?.contains("the stage failed") }
+        }
+
+        cleanup:
+        other?.close()
+        context?.close()
+    }
+
+    void "a thread that waits for an async method is told when the application closes: #where"() {
+        given:
+        ApplicationContext context = buildContext("""\
+import { Singleton } from "java:jakarta.inject";
+import { Runnable } from "java:java.lang";
+import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
+import { CompletableFuture } from "java:java.util.concurrent";
+
+@Singleton
+export class Endless implements Runnable {
+    $marked
+    $method
+}
+""", ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
+        def endless = getBean(context, "app.Endless")
+        def waiting = new java.util.concurrent.CompletableFuture<Throwable>()
+        Thread thread = Thread.ofPlatform().daemon().start {
+            try {
+                (endless as Runnable).run()
+                waiting.complete(null)
+            } catch (Throwable e) {
+                waiting.complete(e)
+            }
+        }
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert thread.state == Thread.State.WAITING
+        }
+
+        when:
+        context.close()
+
+        then:
+        waiting.get(20, java.util.concurrent.TimeUnit.SECONDS).message.contains("closed its JavaScript contexts")
+
+        where:
+        where                              | marked             | method
+        "an event loop"                    | ""                 | 'async run(): Promise<void> { await new Promise(() => undefined); }'
+        "a worker"                         | '@ExecuteOn("io")' | 'async run(): Promise<void> { await new Promise(() => undefined); }'
+        "an event loop, for a Java future" | ""                 | 'run(): Promise<void> { return new CompletableFuture<void>() as unknown as Promise<void>; }'
+    }
+
     void "an interface with a nested type named Required has its type to implement named Required\$"() {
         given:
         String source = '''\

@@ -66,7 +66,7 @@ class JsEventLoopsCallEachOtherTest {
         JsEventLoop calling = group.loops().get(0);
         JsEventLoop called = group.loops().get(1);
         CountDownLatch calledBack = new CountDownLatch(1);
-        CompletableFuture<String> answered = calling.submit(() -> JsEventLoop.waitFor(() -> {
+        CompletableFuture<String> answered = calling.submit(() -> JsEventLoop.waitFor(null, () -> {
             CompletableFuture<String> answer = called.submit(() -> {
                 CompletableFuture<String> back = calling.submit(() -> "answered");
                 calledBack.countDown();

@@ -23,6 +23,7 @@ import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
@@ -536,6 +537,13 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
+     * @return Whether the calling thread is that of the loop, also where it is in a worker of another application now
+     */
+    boolean isHeldByCallingThread() {
+        return thread == Thread.currentThread();
+    }
+
+    /**
      * @return The position of this loop in its group, or zero for a loop created on its own
      */
     public int index() {
@@ -635,14 +643,28 @@ public final class JsEventLoop implements AutoCloseable {
      * <p>The wait of an event loop ends when its thread is interrupted, with an {@link IllegalStateException}: the
      * call goes on where it was carried to.</p>
      *
+     * @param target The loops that the call is handed to, or {@code null} for one that is in no group
      * @param handOver Hands the call over, and gives what it will give. The loop waits by the time it is called: a
      *     call handed over before that could need this loop, and find it neither waiting nor free.
      * @param <T> The type of the value
      * @return The value
      */
-    static <T extends @Nullable Object> T waitFor(Supplier<CompletableFuture<T>> handOver) {
+    static <T extends @Nullable Object> T waitFor(@Nullable JsEventLoopGroup target, Supplier<CompletableFuture<T>> handOver) {
         JsEventLoop current = CURRENT.get();
-        return current == null ? handOver.get().join() : current.mailbox.waitFor(handOver);
+        if (current == null) {
+            return handOver.get().join();
+        }
+        JsEventLoopGroup waiting = current.group();
+        if (waiting == null || waiting == target) {
+            return current.mailbox.waitFor(handOver);
+        }
+        // the other application may call this one, and has to know that it cannot wait for what this loop does later
+        WaitingLoop marked = new WaitingLoop(waiting);
+        try {
+            return current.mailbox.waitFor(() -> PropagatedContext.getOrEmpty().plus(marked).propagate(handOver));
+        } finally {
+            marked.over = true;
+        }
     }
 
     /**
@@ -668,7 +690,19 @@ public final class JsEventLoop implements AutoCloseable {
     public <T extends @Nullable Object> CompletableFuture<T> submit(Supplier<T> task) {
         PropagatedContext context = JsPropagation.current();
         Submitted<T> submitted = new Submitted<>(this, context, context == null ? task : context.wrap(task), new CompletableFuture<>());
-        dispatch(submitted);
+        JsEventLoop current = CURRENT.get();
+        if (current != this && isHeldByCallingThread()) {
+            // the thread went on from this loop to a worker of another application, which calls back: nobody else can
+            // run it, and the loop does nothing until the thread returns
+            CURRENT.set(this);
+            try {
+                submitted.run();
+            } finally {
+                left(null, current);
+            }
+        } else {
+            dispatch(submitted);
+        }
         return submitted.result();
     }
 
@@ -1490,6 +1524,28 @@ public final class JsEventLoop implements AutoCloseable {
 
         void refuse(String reason) {
             result.completeExceptionally(new RejectedExecutionException(reason));
+        }
+    }
+
+    /**
+     * Says to the work done for a call, on whichever thread and also after it has awaited something, that a loop waits
+     * for the call.
+     */
+    static final class WaitingLoop implements PropagatedContextElement {
+
+        private final JsEventLoopGroup group;
+        private volatile boolean over;
+
+        private WaitingLoop(JsEventLoopGroup group) {
+            this.group = group;
+        }
+
+        /**
+         * @param asked A group of loops
+         * @return Whether it is a loop of that group which waits, and still does
+         */
+        boolean isOf(JsEventLoopGroup asked) {
+            return !over && group == asked;
         }
     }
 

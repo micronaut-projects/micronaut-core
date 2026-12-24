@@ -212,7 +212,9 @@ export class Sender {
         }
         class Extended extends Parcel {
         }
-        return `${Objects.toString(Extended).includes("class Extended")} ${Objects.toString(Local).includes("class Local")} ${Objects.toString(() => 1).includes("=> 1")}`;
+        const odd = function () { return "odd"; };
+        odd.prototype = 1;
+        return `${Objects.toString(odd).includes("odd")} ${Objects.toString(Extended).includes("class Extended")} ${Objects.toString(Local).includes("class Local")} ${Objects.toString(() => 1).includes("=> 1")}`;
     }
 }
 ''', [:])
@@ -220,7 +222,7 @@ export class Sender {
 
         expect:
         sender.named() == "class app.Parcel; class app.Sender; interface jakarta.inject.Named; [class app.Parcel, [class app.Sender]]"
-        sender.others() == "true true true"
+        sender.others() == "true true true true"
 
         cleanup:
         context?.close()

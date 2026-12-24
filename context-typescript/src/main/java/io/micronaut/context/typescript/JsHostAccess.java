@@ -236,12 +236,12 @@ final class JsHostAccess {
     @SuppressWarnings("resource") // the loop is the run time's, which closes it
     private static boolean isUnknownSubclass(List<JsClassMapping<?>> classes, Value type) {
         JsEventLoop loop = JsEventLoop.current();
-        if (loop == null || !type.canInstantiate() || !type.hasMember(PROTOTYPE)) {
+        if (loop == null || !type.canInstantiate() || !type.hasMember(PROTOTYPE) || !type.getMember(PROTOTYPE).hasMembers()) {
             return false;
         }
-        Value object = loop.objectOf(type.getMember(PROTOTYPE));
-        JsClassMapping<?> known = classMapping(classes, object);
-        return known != null && known == classMapping(classes, loop.objectOf(loop.prototypeOf(type.getMember(PROTOTYPE))));
+        Value prototype = type.getMember(PROTOTYPE);
+        JsClassMapping<?> known = classMapping(classes, loop.objectOf(prototype));
+        return known != null && known == classMapping(classes, loop.objectOf(loop.prototypeOf(prototype)));
     }
 
     // The Java type of an annotation, which is a function to JavaScript that knows it. Null for any other value, and
@@ -265,8 +265,13 @@ final class JsHostAccess {
         if (loop == null || type.isHostObject() || !type.canInstantiate() || !type.hasMember(PROTOTYPE)) {
             return null;
         }
+        Value prototype = type.getMember(PROTOTYPE);
+        if (!prototype.hasMembers()) {
+            // a function can be given anything as its prototype
+            return null;
+        }
         // an object of the class that no constructor ran for, which is all a mapping asks about
-        JsClassMapping<?> mapping = classMapping(classes, loop.objectOf(type.getMember(PROTOTYPE)));
+        JsClassMapping<?> mapping = classMapping(classes, loop.objectOf(prototype));
         return mapping == null ? null : mapping.targetType();
     }
 

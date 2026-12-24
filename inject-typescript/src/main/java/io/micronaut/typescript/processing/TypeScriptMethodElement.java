@@ -351,8 +351,9 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     /**
      * @return Whether the method is written to return a promise and implements a Java method that returns the value
-     *     itself. The declarations give a Java method that may block as one that returns a promise, so a class that
+     *     itself, or nothing. The declarations give a Java method that may block as one that returns a promise, so a class that
      *     implements it writes an {@code async} method; Java, which calls it for the value, waits for the promise.
+     *     Where it returns nothing, what the method does is done when it returns, so Java waits for that.
      */
     final boolean isPromiseOfJavaValue() {
         if (member.constructor() || isStatic()) {
@@ -363,12 +364,12 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             return false;
         }
         MethodElement implemented = javaMethod();
-        if (implemented == null || implemented.getReturnType().isVoid()) {
+        if (implemented == null) {
             return false;
         }
         // what Java takes a promise as: a stage, a future, a publisher, or anything at all
         ClassElement returned = implemented.getReturnType();
-        return !returned.getName().equals(Object.class.getName()) && !returned.isAssignable(TypeScriptStubGenerator.COMPLETION_STAGE)
+        return returned.isVoid() || !returned.getName().equals(Object.class.getName()) && !returned.isAssignable(TypeScriptStubGenerator.COMPLETION_STAGE)
             && !returned.isAssignable("java.util.concurrent.Future") && !returned.isAssignable("org.reactivestreams.Publisher");
     }
 

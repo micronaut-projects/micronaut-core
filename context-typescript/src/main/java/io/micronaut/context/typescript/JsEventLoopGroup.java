@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
 import org.jspecify.annotations.Nullable;
@@ -73,6 +74,9 @@ public final class JsEventLoopGroup implements AutoCloseable {
     private final List<JsEventLoop> isolatedLoops = new CopyOnWriteArrayList<>();
     private final AtomicInteger isolatedIds = new AtomicInteger();
     private final AtomicReference<@Nullable JsHttpClient> httpClient = new AtomicReference<>();
+    // what threads of Java wait for, until it is complete
+    private final Set<CompletableFuture<?>> awaited = ConcurrentHashMap.newKeySet();
+    private volatile boolean over;
 
     private JsEventLoopGroup(List<JsEventLoop> loops, Engine engine, JsModuleFileSystem modules, HostAccess hostAccess, @Nullable Executor blockingExecutor) {
         this.loops = List.copyOf(loops);
@@ -362,6 +366,55 @@ public final class JsEventLoopGroup implements AutoCloseable {
     }
 
     /**
+     * @return Whether the calling thread is one of a loop or in a worker of this group, also where it has gone on to a
+     *     worker of another application, which calls this one: a promise that the loop is to settle is not settled
+     *     before the thread is back
+     */
+    @SuppressWarnings("resource") // the loops are the group's, which closes them
+    boolean isHeldByCallingThread() {
+        if (current() != null) {
+            return true;
+        }
+        if (JsEventLoop.current() != null) {
+            for (JsEventLoop loop : contexts()) {
+                if (loop.isHeldByCallingThread()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return Whether the calling thread cannot wait for a promise of this group: it is one of its loops, as
+     *     {@link #isHeldByCallingThread()} says, or works for a call that one of its loops waits for. That loop runs what it
+     *     is handed meanwhile, but settles nothing later.
+     */
+    boolean isNeededByItself() {
+        return isHeldByCallingThread()
+            || PropagatedContext.getOrEmpty().findAll(JsEventLoop.WaitingLoop.class).anyMatch(waiting -> waiting.isOf(this));
+    }
+
+    /**
+     * Notes what a thread is about to wait for, which fails if the group closes first: whichever way its loop or
+     * worker ends, what would complete it may never run.
+     *
+     * @param result What the thread waits for
+     * @param <T> The type of the value
+     * @return The same
+     */
+    <T extends @Nullable Object> CompletableFuture<T> awaited(CompletableFuture<T> result) {
+        if (!result.isDone()) {
+            awaited.add(result);
+            result.whenComplete((ignored, failure) -> awaited.remove(result));
+            if (over) {
+                result.completeExceptionally(new IllegalStateException(JsWorkerExecutor.CLOSED));
+            }
+        }
+        return result;
+    }
+
+    /**
      * @return The loop that takes the next call made from a thread that is no event loop. The loops take turns.
      */
     public JsEventLoop next() {
@@ -487,6 +540,10 @@ public final class JsEventLoopGroup implements AutoCloseable {
                     failed.addSuppressed(e);
                 }
             }
+        }
+        over = true;
+        for (CompletableFuture<?> result : awaited) {
+            result.completeExceptionally(new IllegalStateException(JsWorkerExecutor.CLOSED));
         }
         if (failed != null) {
             throw failed;

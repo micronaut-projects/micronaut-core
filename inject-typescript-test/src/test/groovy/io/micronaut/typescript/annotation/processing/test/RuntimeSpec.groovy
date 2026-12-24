@@ -545,6 +545,14 @@ import { Singleton } from "java:jakarta.inject";
 import { TaskExecutors } from "java:io.micronaut.scheduling";
 import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
 import type { Supplier } from "java:java.util.function";
+import { Runnable } from "java:java.lang";
+
+@Singleton
+export class Job implements Runnable {
+    async run(): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+}
 
 @Singleton
 export class Reports {
@@ -570,6 +578,15 @@ export class Reports {
 
         then:
         called == ["(called)", true, "quick"]
+
+        when: "that method calls the application of the event loop, whose thread it runs on"
+        Runnable job = getBean(one, "app.Job") as Runnable
+        List<Object> back = loop.submit {
+            [others.slow { reports.quick() }, others.slow { job.run(); "started" }, JsEventLoop.current().is(loop)]
+        }.get(20, TimeUnit.SECONDS)
+
+        then: "it runs there, and what is async is not waited for"
+        back == ["(quick)", "(started)", true]
 
         when: "a worker of one calls the other, which calls the first again"
         ExecutorService io = one.getBean(ExecutorService, Qualifiers.byName("io"))

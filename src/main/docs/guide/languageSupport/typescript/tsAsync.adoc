@@ -32,7 +32,17 @@ An `async` controller method keeps request processing non-blocking on the event 
 
 snippet::docs.async.later[tags="later", indent=0, language="typescript"]
 
-NOTE: An event loop never blocks waiting for a promise. The only thread that blocks on a returned promise is the JUnit thread invoking a test method.
+NOTE: An event loop never blocks waiting for a promise of its own application. The threads that do block on one are the JUnit thread that invokes a test method, and a Java thread that calls an `async` method through a Java type, as described next.
+
+== `async` methods that implement a Java method
+
+A class can write an `async` method for a method of a Java interface or superclass that returns a plain value or `void`, such as `run()` of a `Runnable`. Java expects the work to be done when the method returns, so a Java thread that calls it waits until the promise settles, and is thrown what the promise is rejected with. That is how a command line application can `await` an HTTP client in its command.
+
+An event loop or a worker context of the same application can't wait, since only it can settle the promise. If the Java method returns `void`, the call goes on without waiting and a later failure is logged; if it returns a value, the call fails.
+
+The event loop of another application in the same JVM does wait, for example when a test calls a bean of an `ApplicationContext` that it started. As with any two threads that block, applications whose event loops wait for each other's promises at the same time never finish.
+
+A method that Java waits for has to end. Start work that goes on for the life of the application, such as a loop in a listener for `StartupEvent`, in a function of its own that the method doesn't `await`.
 
 == Functions passed to blocking methods
 

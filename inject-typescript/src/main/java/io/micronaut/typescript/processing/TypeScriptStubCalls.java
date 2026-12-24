@@ -63,7 +63,7 @@ final class TypeScriptStubCalls {
     static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described, boolean ofFactory) {
         MethodElement implemented = method instanceof TypeScriptMethodElement written ? written.javaMethod() : null;
         boolean typeVariables = !method.getDeclaredTypeVariables().isEmpty() || implemented != null && !implemented.getDeclaredTypeVariables().isEmpty();
-        // an async method that implements a Java method which returns the value: Java waits for the promise
+        // an async method that implements a Java method which returns the value, or nothing: Java waits for the promise
         boolean waited = method instanceof TypeScriptMethodElement written && written.isPromiseOfJavaValue();
         return call(jsName(method), method.getGenericReturnType(), typeVariables, arguments(method, given(method, parameters)), bean, described, ofFactory, waited);
     }
@@ -87,7 +87,7 @@ final class TypeScriptStubCalls {
         ExpressionDef name = ExpressionDef.constant(method);
         TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
         if (returnType.isVoid()) {
-            return bean.invoke("callVoid", TypeDef.VOID, name, arguments);
+            return bean.invoke(waited ? "callVoidWaited" : "callVoid", TypeDef.VOID, name, arguments);
         }
         // a type variable of the method is written by its name: a cast is rendered without the method in scope
         TypeDef cast = typeVariables ? JavaSignatures.typeVariableReferencesAsClassNames(declared) : declared;

@@ -317,8 +317,8 @@ final class JsFunctions {
                     owner.resume(JsReactorContext.of(subscriber), () -> owner.toPublisher(run(owner, given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
-                        yield awaited ? JsEventLoop.waitFor(() -> owner.submit(() -> settled(owner, run(owner, given))).thenCompose(Function.identity()))
-                            : JsEventLoop.waitFor(() -> owner.<@Nullable Object>submit(() -> answer(owner, run(owner, given))));
+                        yield awaited ? JsEventLoop.waitFor(owner.group(), () -> owner.submit(() -> settled(owner, run(owner, given))).thenCompose(Function.identity()))
+                            : JsEventLoop.waitFor(owner.group(), () -> owner.<@Nullable Object>submit(() -> answer(owner, run(owner, given))));
                     } catch (CompletionException e) {
                         throw JsBean.rethrow(e);
                     }
