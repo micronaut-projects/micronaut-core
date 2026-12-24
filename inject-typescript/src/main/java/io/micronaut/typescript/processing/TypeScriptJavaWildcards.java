@@ -18,6 +18,7 @@ package io.micronaut.typescript.processing;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
@@ -98,7 +99,7 @@ final class TypeScriptJavaWildcards {
             }
             arguments.add(written);
         }
-        ClassTypeDef raw = ClassTypeDef.of(binaryName(element));
+        ClassTypeDef raw = JavaTypeNames.of(binaryName(element));
         return arguments.isEmpty() ? raw : TypeDef.parameterized(raw, arguments);
     }
 

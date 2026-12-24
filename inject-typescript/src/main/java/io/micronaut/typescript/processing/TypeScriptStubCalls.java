@@ -21,7 +21,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
-import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ParameterDef;
@@ -282,7 +282,7 @@ final class TypeScriptStubCalls {
     static void addThrown(MethodDef.MethodDefBuilder definition, MethodElement javaMethod) {
         for (ClassElement thrown : javaMethod.getThrownTypes()) {
             if (!(thrown instanceof GenericPlaceholderElement) && !thrown.isAssignable(RuntimeException.class) && !thrown.isAssignable(Error.class)) {
-                definition.addThrows(ClassTypeDef.of(thrown.getName()));
+                definition.addThrows(JavaTypeNames.of(thrown.getName()));
             }
         }
     }

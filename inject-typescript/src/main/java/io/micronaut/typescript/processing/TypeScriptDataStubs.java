@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
@@ -104,7 +105,7 @@ final class TypeScriptDataStubs {
      */
     ClassDef dataType(TypeScriptClassElement element) {
         Type type = element.getNativeType();
-        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        ClassTypeDef thisType = JavaTypeNames.of(element.getName());
         ClassDef.ClassDefBuilder builder = ClassDef.builder(element.getName()).addModifiers(Modifier.PUBLIC);
         if (element.isAbstract()) {
             builder.addModifiers(Modifier.ABSTRACT);
@@ -147,7 +148,7 @@ final class TypeScriptDataStubs {
             Object written = property.owner().memberDefaults().get(field.name());
             ExpressionDef initial = written instanceof ClassValue created && created.name().equals(property.type().getName())
                 && property.type() instanceof TypeScriptClassElement declared && declared.isData() && !declared.isAbstract()
-                ? ClassTypeDef.of(created.name()).instantiate()
+                ? JavaTypeNames.of(created.name()).instantiate()
                 : field.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_BUILDER)) ? TypeScriptExecutors.javaBuilder(environment, written, property.type())
                 : TypeScriptExecutors.initialValue(written, property.type().getName());
             // what the class writes as a literal is what the field starts as in Java too, which creates such an
@@ -293,7 +294,7 @@ final class TypeScriptDataStubs {
         // The objects being copied for JavaScript, while they are: an object that holds itself, through the
         // objects it holds, would be copied without end, and the copy says so instead. The objects of the class that a
         // thread copies are kept by the thread: two event loops may copy one object at the same time.
-        ClassTypeDef owner = ClassTypeDef.of(element.getName());
+        ClassTypeDef owner = JavaTypeNames.of(element.getName());
         builder.addField(FieldDef.builder(COPYING_FIELD, THREAD_LOCAL).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
             .initializer(THREAD_LOCAL.instantiate()).build());
         builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("loop", TypeScriptStubGenerator.JS_EVENT_LOOP).returns(TypeScriptStubGenerator.VALUE)
@@ -494,7 +495,7 @@ final class TypeScriptDataStubs {
                 String field = RESULT_FIELD + results++;
                 builder.addField(FieldDef.builder(field, TypeScriptStubGenerator.CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
                     .initializer(conversions.converter(returned, 0)).build());
-                described = ClassTypeDef.of(element.getName()).getStaticField(field, TypeScriptStubGenerator.CONVERTER);
+                described = JavaTypeNames.of(element.getName()).getStaticField(field, TypeScriptStubGenerator.CONVERTER);
             } else {
                 described = null;
             }
@@ -569,7 +570,7 @@ final class TypeScriptDataStubs {
             .newLocal("host", host -> host.isNonNull().doIf(host.cast(thisType).returning())));
         for (TypeScriptClassElement subclass : subclasses) {
             Type declared = subclass.getNativeType();
-            ClassTypeDef subclassType = ClassTypeDef.of(subclass.getName());
+            ClassTypeDef subclassType = JavaTypeNames.of(subclass.getName());
             statements.add(TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, value,
                     ExpressionDef.constant(environment.modulePath(subclass.getName())),
                     ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : subclass.getSimpleName()))

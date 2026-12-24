@@ -18,9 +18,9 @@ package io.micronaut.typescript.processing;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.AnnotationObjectDef;
-import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
@@ -155,7 +155,7 @@ final class TypeScriptAnnotationStubs {
         return switch (reference.name()) {
             case "int", "long", "double", "boolean", "float", "short", "byte", "char" -> TypeDef.primitive(reference.name());
             case "java.lang.String" -> TypeDef.STRING;
-            default -> ClassTypeDef.of(reference.name());
+            default -> JavaTypeNames.of(reference.name());
         };
     }
 
@@ -186,7 +186,7 @@ final class TypeScriptAnnotationStubs {
      * @return The annotation as it is written on a Java declaration
      */
     AnnotationDef annotation(Annotation annotation) {
-        AnnotationDef.AnnotationDefBuilder builder = AnnotationDef.builder(ClassTypeDef.of(annotation.name()));
+        AnnotationDef.AnnotationDefBuilder builder = AnnotationDef.builder(JavaTypeNames.of(annotation.name()));
         annotation.members().forEach((member, value) -> {
             String memberTypeName = memberTypeName(annotation.name(), member);
             if (value instanceof List<?> list && list.isEmpty()) {
@@ -225,7 +225,7 @@ final class TypeScriptAnnotationStubs {
             // by its full name: Sourcegen imports no class that only an annotation names
             case ClassValue type -> new SourceText(type.name() + ".class");
             case String text -> unionConstant(text, memberTypeName);
-            case EnumValue constant -> ClassTypeDef.of(constant.type()).getStaticField(enumConstant(constant), ClassTypeDef.of(constant.type()));
+            case EnumValue constant -> JavaTypeNames.of(constant.type()).getStaticField(enumConstant(constant), JavaTypeNames.of(constant.type()));
             case Annotation nested -> annotation(nested);
             default -> value;
         };
@@ -262,7 +262,7 @@ final class TypeScriptAnnotationStubs {
         if (union != null && union.isEnum()) {
             for (String constant : union.enumConstants()) {
                 if (text.equals(TypeScriptEnumStubs.value(union, constant))) {
-                    return ClassTypeDef.of(union.qualifiedName()).getStaticField(constant, ClassTypeDef.of(union.qualifiedName()));
+                    return JavaTypeNames.of(union.qualifiedName()).getStaticField(constant, JavaTypeNames.of(union.qualifiedName()));
                 }
             }
         }

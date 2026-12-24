@@ -17,6 +17,7 @@ package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.polyglot.processing.GuestConversions;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.EnumDef;
@@ -71,7 +72,7 @@ final class TypeScriptEnumStubs {
      * @return The Java enum, whose constants keep the values of the members
      */
     static EnumDef enumType(Type type, TypeScriptProcessingEnvironment environment) {
-        ClassTypeDef thisType = ClassTypeDef.of(type.qualifiedName());
+        ClassTypeDef thisType = JavaTypeNames.of(type.qualifiedName());
         TypeDef valueType = valueType(type);
         FieldDef value = FieldDef.builder(JS_VALUE, valueType).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
         EnumDef.EnumDefBuilder builder = EnumDef.builder(type.qualifiedName()).addModifiers(Modifier.PUBLIC).addSuperinterface(JS_ENUM)
@@ -123,7 +124,7 @@ final class TypeScriptEnumStubs {
      * @return The bean that tells the run time how a Java method that declares the enum is handed a member
      */
     static ClassDef mappingType(Type type) {
-        return GuestConversions.targetTypeMapping(type.qualifiedName() + TypeScriptMappingStubs.MAPPING_SUFFIX, JS_ENUM_MAPPING, ClassTypeDef.of(type.qualifiedName())).build();
+        return GuestConversions.targetTypeMapping(type.qualifiedName() + TypeScriptMappingStubs.MAPPING_SUFFIX, JS_ENUM_MAPPING, JavaTypeNames.of(type.qualifiedName())).build();
     }
 
     /**
@@ -132,7 +133,7 @@ final class TypeScriptEnumStubs {
      *     configuration: by the value of the member, and otherwise by the name of the constant
      */
     static ClassDef converterType(Type type) {
-        ClassTypeDef thisType = ClassTypeDef.of(type.qualifiedName());
+        ClassTypeDef thisType = JavaTypeNames.of(type.qualifiedName());
         TypeDef found = TypeDef.parameterized(OPTIONAL, thisType);
         return ClassDef.builder(type.qualifiedName() + CONVERTER_SUFFIX).addModifiers(Modifier.PUBLIC, Modifier.FINAL)
             .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))

@@ -1683,6 +1683,112 @@ export class Panel {
         context.close()
     }
 
+    void "types of a package whose name does not start with a letter are named in the Java that is generated"() {
+        given:
+        java('''
+package search._types.query;
+
+public interface Variant {
+    String kind();
+}
+''', '''
+package search._types.query;
+
+public class Refused extends Exception {
+    public Refused(String message) {
+        super(message);
+    }
+}
+''', '''
+package search._types.query;
+
+public class MatchQuery {
+    private final String field;
+
+    private MatchQuery(String field) {
+        this.field = field;
+    }
+
+    public String field() {
+        return field;
+    }
+
+    public static MatchQuery of(java.util.function.Function<Builder, MatchQuery> made) {
+        return made.apply(new Builder());
+    }
+
+    public static class Builder {
+        public MatchQuery field(String field) {
+            return new MatchQuery(field);
+        }
+    }
+}
+''', '''
+package search;
+
+import io.micronaut.core.annotation.Blocking;
+import java.util.List;
+import search._types.query.MatchQuery;
+import search._types.query.Refused;
+import search._types.query.Variant;
+
+public class Client {
+    @Blocking
+    public String search(MatchQuery query, Variant variant) throws Refused {
+        if (query.field().isEmpty()) {
+            throw new Refused("No field");
+        }
+        return query.field() + " " + variant.kind();
+    }
+
+    @Blocking
+    public int count(MatchQuery[] queries, List<MatchQuery> more) {
+        return queries.length + more.size();
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Parameter, Prototype } from "java:io.micronaut.context.annotation";
+import { Client } from "java:search";
+import { MatchQuery, Variant } from "java:search._types.query";
+
+@Prototype
+export class Movies implements Variant {
+    constructor(@Parameter private readonly client: Client) {
+    }
+
+    kind(): string {
+        return "movie";
+    }
+
+    async find(field: string): Promise<string> {
+        const query = MatchQuery.of((m: MatchQuery.Builder) => m.field(field));
+        return `${await this.client.search(query, () => "match")} ${await this.client.count([query, query], [query])}`;
+    }
+
+    fields(queries: MatchQuery[], first: MatchQuery): string {
+        return [first, ...queries].map(query => query.field()).join();
+    }
+
+    same(query: MatchQuery): MatchQuery {
+        return query;
+    }
+}
+''')
+        def client = context.classLoader.loadClass("search.Client").getDeclaredConstructor().newInstance()
+        def movies = context.createBean(context.classLoader.loadClass("app.Movies"), [client: client])
+        def query = context.classLoader.loadClass('search._types.query.MatchQuery$Builder').getDeclaredConstructor().newInstance().field("title")
+
+        expect:
+        movies.find("title").toCompletableFuture().get(10, TimeUnit.SECONDS) == "title match 3"
+        movies.kind() == "movie"
+        movies.fields([query], query) == "title,title"
+        movies.same(query).is(query)
+
+        cleanup:
+        context.close()
+    }
+
     void "whole numbers are given to a Java object as the numbers its collections hold"() {
         given:
         java('''

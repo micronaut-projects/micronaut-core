@@ -34,8 +34,8 @@ import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder;
 import io.micronaut.inject.writer.ByteCodeWriterUtils;
 import io.micronaut.inject.writer.GeneratedFile;
 import io.micronaut.polyglot.processing.GuestTypeElementVisitors;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.generator.SourceGenerator;
-import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
@@ -490,7 +490,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     }
 
     private void writeStubs(TypeScriptProcessingEnvironment current) {
-        SourceGenerator generator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA)
+        SourceGenerator generator = JavaTypeNames.generator()
             .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"));
         TypeScriptStubGenerator stubs = new TypeScriptStubGenerator(current);
         List<ObjectDef> definitions = new ArrayList<>(stubs.generate());

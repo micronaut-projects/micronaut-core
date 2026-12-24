@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
@@ -106,7 +107,7 @@ final class TypeScriptFunctionTypes {
                             ExpressionDef.constant(implemented.parameters()), new ExpressionDef.Constant(CLASS, implemented.returns()))
                         .doTry().doCatch(LinkageError.class, missing -> StatementDef.multi())));
                 views.forEach(type -> statements.add(
-                    parameters.get(0).invoke("view", TypeDef.VOID, new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.replace('$', '.'))))
+                    parameters.get(0).invoke("view", TypeDef.VOID, new ExpressionDef.Constant(CLASS, JavaTypeNames.of(type.replace('$', '.'))))
                         .doTry().doCatch(LinkageError.class, missing -> StatementDef.multi())));
                 return StatementDef.multi(statements);
             });
@@ -151,7 +152,7 @@ final class TypeScriptFunctionTypes {
         // what the type makes of a type variable of an interface it extends counts, as Long of an extended Supplier<Long>
         ExecutableType member = (ExecutableType) types.asMemberOf((DeclaredType) type.asType(), method);
         TypeDef returns = named(types, member.getReturnType());
-        ClassTypeDef raw = ClassTypeDef.of(type.getQualifiedName().toString());
+        ClassTypeDef raw = JavaTypeNames.of(type.getQualifiedName().toString());
         ClassTypeDef made = made(types, type, raw);
         if (returns == null || made == null || member.getParameterTypes().stream().anyMatch(parameter -> named(types, parameter) == null)) {
             return null;
@@ -234,7 +235,7 @@ final class TypeScriptFunctionTypes {
             return component == null ? null : TypeDef.array(component);
         }
         return erased.getKind() == TypeKind.DECLARED && types.asElement(erased) instanceof TypeElement element && isNamed(element)
-            ? ClassTypeDef.of(element.getQualifiedName().toString()) : null;
+            ? JavaTypeNames.of(element.getQualifiedName().toString()) : null;
     }
 
     private static boolean isNamed(TypeElement type) {

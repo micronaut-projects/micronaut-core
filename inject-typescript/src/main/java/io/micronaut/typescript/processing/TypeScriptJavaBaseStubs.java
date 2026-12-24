@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -93,7 +94,7 @@ final class TypeScriptJavaBaseStubs {
         // Where TypeScript creates an object of the class with new, the JavaScript object comes first. Its Java
         // object is created as the constructor calls super(), with what the constructor passes: the constructor
         // of the Java class is the one the build chose, and is handed the values as it takes them.
-        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        ClassTypeDef thisType = JavaTypeNames.of(element.getName());
         builder.addMethod(MethodDef.builder(TypeScriptStubGenerator.ADOPT).addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .addParameter(ParameterDef.of("object", TypeScriptStubGenerator.VALUE)).addParameter(ParameterDef.of("arguments", TypeScriptStubGenerator.VALUE)).returns(thisType)
             .buildStatic(parameters -> {
@@ -225,7 +226,7 @@ final class TypeScriptJavaBaseStubs {
             definition.addParameter("argument" + i, erasedParameters.contains(i) ? withoutArguments(parameterType) : JavaSignatures.sourceSignatureType(inherited.parameter(i)));
         }
         for (ClassElement thrown : method.getThrownTypes()) {
-            definition.addThrows(ClassTypeDef.of(thrown.getName()));
+            definition.addThrows(JavaTypeNames.of(thrown.getName()));
         }
         return definition.build((aThis, parameters) -> {
             ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), erased && !method.getReturnType().isVoid() ? TypeDef.OBJECT : returns, parameters);
@@ -246,7 +247,7 @@ final class TypeScriptJavaBaseStubs {
     }
 
     private static TypeDef withoutArguments(ClassElement type) {
-        TypeDef erased = ClassTypeDef.of(type.getName());
+        TypeDef erased = JavaTypeNames.of(type.getName());
         return type.isArray() ? erased.array(type.getArrayDimensions()) : erased;
     }
 

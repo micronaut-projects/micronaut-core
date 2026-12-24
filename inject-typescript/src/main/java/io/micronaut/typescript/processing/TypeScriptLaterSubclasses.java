@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -72,7 +73,7 @@ final class TypeScriptLaterSubclasses {
                 break;
             }
             if (environment.isOfEarlierCompilation(current) && environment.hasJavaType(current)) {
-                before.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(current.qualifiedName())));
+                before.add(new ExpressionDef.Constant(CLASS, JavaTypeNames.of(current.qualifiedName())));
             }
         }
         if (!before.isEmpty()) {

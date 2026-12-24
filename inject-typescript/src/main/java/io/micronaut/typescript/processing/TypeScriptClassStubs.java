@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
@@ -187,7 +188,7 @@ final class TypeScriptClassStubs {
         // and the types those methods return whose objects hand out data in turn, each with its methods
         List<TypeScriptResultViews.ResultView> resultViews = new ArrayList<>();
         // and the blocking methods of Java that the framework implements for the class itself
-        List<TypeScriptResultViews.BlockingCall> providedBlocking = TypeScriptResultViews.providedCalls(ClassTypeDef.of(element.getName()), element, provided, blockingCalls, resultViews);
+        List<TypeScriptResultViews.BlockingCall> providedBlocking = TypeScriptResultViews.providedCalls(JavaTypeNames.of(element.getName()), element, provided, blockingCalls, resultViews);
         Map<String, TypeScriptResultViews.DeclaredResult> declaredResults = test ? Map.of()
             : TypeScriptResultViews.declaredResults(element, provided, blockingCalls, resultViews);
         // The fields Micronaut injects, of the class and of the classes it extends. The Java type has a field for each
@@ -435,7 +436,7 @@ final class TypeScriptClassStubs {
 
     private void addProvidedCallMethod(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, Map<String, MethodElement> converted) {
         builder.addSuperinterface(JS_PROVIDED_CALLS);
-        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        ClassTypeDef thisType = JavaTypeNames.of(element.getName());
         // how each argument becomes Java, decided from the declared type and kept once for the class
         List<MethodElement> convertedMethods = List.copyOf(converted.values());
         List<List<ExpressionDef>> converters = new ArrayList<>();
@@ -543,7 +544,7 @@ final class TypeScriptClassStubs {
                     String field = CONVERTER_FIELD + converterFields++;
                     builder.addField(FieldDef.builder(field, TypeScriptStubGenerator.CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
                         .initializer(conversions.converter(returned, 0)).build());
-                    described = ClassTypeDef.of(element.getName()).getStaticField(field, TypeScriptStubGenerator.CONVERTER);
+                    described = JavaTypeNames.of(element.getName()).getStaticField(field, TypeScriptStubGenerator.CONVERTER);
                 } else {
                     described = null;
                 }
@@ -655,7 +656,7 @@ final class TypeScriptClassStubs {
                 String field = CONVERTER_FIELD + nextField++;
                 builder.addField(FieldDef.builder(field, TypeScriptStubGenerator.CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
                     .initializer(conversions.converter(TypeScriptStubCalls.resultType(returnType), 0)).build());
-                converts = ClassTypeDef.of(element.getName()).getStaticField(field, TypeScriptStubGenerator.CONVERTER);
+                converts = JavaTypeNames.of(element.getName()).getStaticField(field, TypeScriptStubGenerator.CONVERTER);
             } else {
                 converts = null;
             }

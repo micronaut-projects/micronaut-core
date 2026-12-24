@@ -99,6 +99,7 @@ import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
 import io.micronaut.python.processing.element.PythonClassElement;
 import io.micronaut.python.processing.element.PythonMethodElement;
@@ -108,7 +109,6 @@ import io.micronaut.python.processing.element.PythonScriptElement;
 import io.micronaut.python.processing.model.ScriptDef;
 import io.micronaut.python.processing.model.TypeRef;
 import io.micronaut.sourcegen.generator.SourceGenerator;
-import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.EnumDef;
@@ -447,7 +447,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         if (reflectionGate != null) {
             reflectionGate.report(visitorContext);
         }
-        SourceGenerator sourceGenerator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA).orElse(null);
+        SourceGenerator sourceGenerator = JavaTypeNames.generator().orElse(null);
         try {
             if (sourceGenerator != null) {
                 for (StubEntry entry : topLevelStubEntries()) {

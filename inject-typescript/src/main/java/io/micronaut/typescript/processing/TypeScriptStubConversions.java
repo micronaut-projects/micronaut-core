@@ -20,6 +20,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -148,7 +149,7 @@ final class TypeScriptStubConversions {
         }
         // which conversion a declared type gets is decided as for every guest language
         return switch (GuestConversions.kindOf(type, declared -> isDataType(declared) || handedOver.test(declared) || isEnumType(declared))) {
-            case GUEST -> GuestConversions.fromPolyglotValueConverter(CONVERTER, ClassTypeDef.of(type.getName()));
+            case GUEST -> GuestConversions.fromPolyglotValueConverter(CONVERTER, JavaTypeNames.of(type.getName()));
             case STRING -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
             case BOXED -> switch (type.getName()) {
                 case "java.lang.Integer" -> JS_CONVERSIONS.getStaticField("INTEGER", CONVERTER);
@@ -233,6 +234,6 @@ final class TypeScriptStubConversions {
         if (type instanceof GenericPlaceholderElement placeholder) {
             return literalType(JavaSignatures.resolvedOrFirstBound(placeholder));
         }
-        return ClassTypeDef.of(JavaSignatures.javaTypeName(type));
+        return JavaTypeNames.of(JavaSignatures.javaTypeName(type));
     }
 }

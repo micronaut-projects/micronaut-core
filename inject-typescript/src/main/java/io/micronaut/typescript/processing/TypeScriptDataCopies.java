@@ -21,6 +21,7 @@ import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -152,13 +153,13 @@ final class TypeScriptDataCopies {
                 // an object of a data class that JavaScript copies too: by its function
                 reads.add(JS_CONST + local + " = one(" + nested.size() + ", " + member + ", " + slot + ");");
                 nestedOf.put(i, nested.size());
-                nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.getName())));
+                nested.add(new ExpressionDef.Constant(CLASS, JavaTypeNames.of(type.getName())));
             } else if (element != null && copiedByJs.test(element)) {
                 // a list of them: an ArrayList filled by that function
                 String elementSlot = "c[" + converters.size() + "]";
                 converters.add(converter.apply(element));
                 reads.add(JS_CONST + local + " = many(" + nested.size() + ", " + member + ", " + slot + ", " + elementSlot + ");");
-                nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(element.getName())));
+                nested.add(new ExpressionDef.Constant(CLASS, JavaTypeNames.of(element.getName())));
             } else if (element != null && element.getArrayDimensions() == 0 && STRING_TYPE_NAME.equals(element.getName())) {
                 reads.add(JS_CONST + local + " = strings(" + member + "); if (" + local + " === FALLBACK) return null;");
             } else {
@@ -426,7 +427,7 @@ final class TypeScriptDataCopies {
                         flat.arguments.add(inner[1]);
                         flat.parameterTypes.add(JavaSignatures.sourceSignatureType(held[j].getGenericType()));
                     }
-                    ClassTypeDef heldType = ClassTypeDef.of(type.getName());
+                    ClassTypeDef heldType = JavaTypeNames.of(type.getName());
                     int count = held.length;
                     flat.made.add((given, from) -> heldType.instantiate(new ArrayList<ExpressionDef>(given.subList(from, from + count))));
                     flat.taken.add(count);

@@ -18,6 +18,7 @@ package io.micronaut.typescript.processing;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.polyglot.processing.GuestConversions;
+import io.micronaut.polyglot.processing.JavaTypeNames;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -79,7 +80,7 @@ final class TypeScriptMappingStubs {
      * @return The mapping bean definition
      */
     ClassDef mappingType(TypeScriptClassElement element) {
-        ClassTypeDef dataType = ClassTypeDef.of(element.getName());
+        ClassTypeDef dataType = JavaTypeNames.of(element.getName());
         Type declared = element.getNativeType();
         boolean exception = environment.isException(declared);
         // an exported class can be asked whether an object is one of its own; an interface or a type alias cannot
@@ -108,7 +109,7 @@ final class TypeScriptMappingStubs {
      * @return The mapping bean definition
      */
     ClassDef objectMappingType(TypeScriptClassElement element) {
-        ClassTypeDef type = ClassTypeDef.of(element.getName());
+        ClassTypeDef type = JavaTypeNames.of(element.getName());
         Type declared = element.getNativeType();
         boolean adopts = element.javaBase() != null && !element.isAbstract();
         ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + MAPPING_SUFFIX, adopts ? JS_JAVA_BASE_MAPPING : JS_CLASS_MAPPING, type);
@@ -147,7 +148,7 @@ final class TypeScriptMappingStubs {
     // Gives the Java object that stands for a JavaScript object of the class: the bean whose object it is, what Java
     // was handed for it before, or a new object of the generated type that calls this one JavaScript object
     MethodDef fromJavaScriptObject(TypeScriptClassElement element) {
-        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        ClassTypeDef thisType = JavaTypeNames.of(element.getName());
         Type declared = element.getNativeType();
         // A class its module keeps to itself cannot be asked whether an object is one of its own. An object a method
         // declares to be of the class is taken to be one, which the compiler has checked.
@@ -166,7 +167,7 @@ final class TypeScriptMappingStubs {
                     if (!handedOver.test(subclass) || extending.exportName() == null) {
                         continue;
                     }
-                    ClassTypeDef subclassType = ClassTypeDef.of(subclass.getName());
+                    ClassTypeDef subclassType = JavaTypeNames.of(subclass.getName());
                     statements.add(TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic(IS_INSTANCE, TypeDef.Primitive.BOOLEAN, value,
                             ExpressionDef.constant(environment.modulePath(subclass.getName())), ExpressionDef.constant(extending.exportName()))
                         .isTrue().doIf(subclassType.invokeStatic(TypeScriptStubGenerator.FROM_POLYGLOT_VALUE, subclassType, value).returning()));

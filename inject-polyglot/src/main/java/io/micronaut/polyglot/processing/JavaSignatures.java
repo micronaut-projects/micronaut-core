@@ -302,7 +302,8 @@ public final class JavaSignatures {
             return TypeDef.variable(placeholder.getVariableName());
         }
         if (anInterface.isArray()) {
-            return TypeDef.of(anInterface);
+            return isPlain(anInterface, 0) ? TypeDef.of(anInterface)
+                : sourceSignatureType(anInterface.fromArray(), false, signatureTypeArguments).array();
         }
         if (anInterface.isPrimitive()) {
             TypeDef primitiveType = TypeDef.of(anInterface);
@@ -594,12 +595,15 @@ public final class JavaSignatures {
         if (t instanceof WildcardElement wildcard) {
             return erasedType(wildcardErasure(wildcard));
         }
+        if (t.isArray() && !isPlain(t, 0)) {
+            return erasedType(t.fromArray()).array();
+        }
         if (t.isPrimitive() || t.isArray()) {
             return TypeDef.of(t);
         }
         String javaTypeName = javaTypeName(t);
-        if (!t.getTypeArguments().isEmpty() || !javaTypeName.equals(t.getName())) {
-            return ClassTypeDef.of(javaTypeName);
+        if (!t.getTypeArguments().isEmpty() || !javaTypeName.equals(t.getName()) || !JavaTypeNames.isPlain(javaTypeName)) {
+            return JavaTypeNames.of(javaTypeName);
         }
         return TypeDef.of(t);
     }
@@ -797,7 +801,13 @@ public final class JavaSignatures {
         if (t instanceof GenericPlaceholderElement placeholder) {
             return javaClassType(resolvedOrFirstBound(placeholder));
         }
-        return ClassTypeDef.of(javaTypeName(t));
+        return JavaTypeNames.of(javaTypeName(t));
+    }
+
+    // Whether Sourcegen can be given the element itself, which it takes the names of the types from
+    private static boolean isPlain(ClassElement t, int depth) {
+        return depth > 8 || t.isPrimitive() || JavaTypeNames.isPlain(javaTypeName(t))
+            && t.getTypeArguments().values().stream().allMatch(argument -> isPlain(argument, depth + 1));
     }
 
     /**
