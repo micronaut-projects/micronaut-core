@@ -20,6 +20,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.classfile.ClassFile;
+import java.lang.classfile.attribute.MethodParameterInfo;
+import java.lang.classfile.attribute.MethodParametersAttribute;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
@@ -27,6 +29,7 @@ import java.lang.reflect.AccessFlag;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -138,6 +141,34 @@ class JavaMembersTest {
         String declared = declarationOf("BoundElsewhere");
 
         assertTrue(declared.contains("class BoundElsewhere<T extends io_micronaut_typescript_typings_elsewhere_Outline = any>"), declared);
+    }
+
+    @Test
+    void whatHasANameThatIsNoIdentifierDoesNotBreakTheDeclarationsOfItsPackage() throws Exception {
+        MethodTypeDesc text = MethodTypeDesc.of(ConstantDescs.CD_String);
+        byte[] address = ClassFile.of().build(ClassDesc.of("odd.Address"), type -> type.withFlags(AccessFlag.PUBLIC)
+            .withMethodBody("url", text, ClassFile.ACC_PUBLIC, code -> code.aconst_null().areturn())
+            .withMethodBody("-deprecated_url", text, ClassFile.ACC_PUBLIC, code -> code.aconst_null().areturn())
+            .withMethodBody("€price", text, ClassFile.ACC_PUBLIC, code -> code.aconst_null().areturn())
+            .withMethodBody("größe", text, ClassFile.ACC_PUBLIC, code -> code.aconst_null().areturn())
+            .withMethodBody("a \"b\"", text, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn())
+            .withMethod("named", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_String), ClassFile.ACC_PUBLIC, method -> method
+                .with(MethodParametersAttribute.of(MethodParameterInfo.ofParameter(Optional.of("<set-?>"), 0)))
+                .withCode(code -> code.return_()))
+            .withField("max-size", ConstantDescs.CD_String, ClassFile.ACC_PUBLIC));
+        byte[] util = ClassFile.of().build(ClassDesc.of("odd.-Util"), type -> type.withFlags(AccessFlag.PUBLIC));
+
+        String declared = String.join("\n", JavaApiTypings.generate(List.of(), List.of(address, util), "odd"::equals, Map.of()).files().values());
+
+        assertTrue(declared.contains(" url(): string;"), declared);
+        assertTrue(declared.contains(" \"-deprecated_url\"(): string;"), declared);
+        assertTrue(declared.contains(" static \"a \\\"b\\\"\"(): string;"), declared);
+        // a name to Java, and none to TypeScript
+        assertTrue(declared.contains(" \"€price\"(): string;"), declared);
+        assertTrue(declared.contains(" größe(): string;"), declared);
+        assertTrue(declared.contains(" named(arg0: string): void;"), declared);
+        assertTrue(declared.contains(" \"max-size\": string;"), declared);
+        assertEquals(-1, declared.indexOf("Util"), declared);
     }
 
     @Test

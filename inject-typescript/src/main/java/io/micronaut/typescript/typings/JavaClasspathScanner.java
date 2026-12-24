@@ -433,8 +433,8 @@ final class JavaClasspathScanner {
             return;
         }
         for (String segment : simpleName.split("\\$")) {
-            // an anonymous or local class
-            if (segment.isEmpty() || Character.isDigit(segment.charAt(0))) {
+            // an anonymous or local class, or one with a name nothing can import
+            if (!JavaApiModel.isIdentifier(segment)) {
                 return;
             }
         }

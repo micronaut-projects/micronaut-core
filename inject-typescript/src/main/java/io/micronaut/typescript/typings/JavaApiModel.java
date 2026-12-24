@@ -554,6 +554,19 @@ final class JavaApiModel {
         return type.isArray() ? descriptor.replace('/', '.') : descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
     }
 
+    // Whether TypeScript can write a name of a class file as it is. Kotlin gives names that Java cannot write either to
+    // what Java is not to use: -deprecated_url, or the class -Util
+    static boolean isIdentifier(String name) {
+        // $ and _ are the only ones of the characters Java takes beside those of Unicode that TypeScript takes too
+        return !name.isEmpty() && (Character.isUnicodeIdentifierStart(name.codePointAt(0)) || name.charAt(0) == '$' || name.charAt(0) == '_')
+            && name.codePoints().allMatch(point -> point == '$' || Character.isUnicodeIdentifierPart(point) && !Character.isIdentifierIgnorable(point));
+    }
+
+    // How a member of a class is declared: a name that is no identifier is written in quotes
+    static String memberName(String name) {
+        return isIdentifier(name) ? name : '"' + name.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+    }
+
     static String parameterName(String name) {
         return RESERVED.contains(name) ? name + "_" : name;
     }
@@ -647,11 +660,6 @@ final class JavaApiModel {
             return Pattern.compile("(?<![\\w$.])" + Pattern.quote(variable) + "(?![\\w$])").matcher(type).find();
         }
 
-        // The same method, declared beside another of its name: TypeScript wants the modifiers of both to agree
-        Member beside(Member other) {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, null, blocking, other.isAbstract, overrideKey, other.isProtected, alsoReturned);
-        }
-
         Member notBlocking() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected, alsoReturned);
         }
@@ -671,7 +679,7 @@ final class JavaApiModel {
 
         String render() {
             // A Java method may be called constructor, which TypeScript only takes for a method as a computed name
-            String declared = name.equals("constructor") ? "[\"constructor\"]" : name;
+            String declared = name.equals("constructor") ? "[\"constructor\"]" : memberName(name);
             // A blocking method is awaited: given to a TypeScript class, the object runs it off the event loop
             return (isProtected ? "protected " : "") + (isStatic ? "static " : "") + declared + typeParameters + "(" + parameters + "): "
                 + (blocking ? "Promise<" + returns + ">" : returns) + ";";

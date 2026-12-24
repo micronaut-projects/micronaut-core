@@ -32,7 +32,7 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -129,7 +129,7 @@ final class JavaModuleWriter {
         // an annotation is a function, which has the constants it declares by the namespace too
         List<FieldModel> constants = JavaApiModel.isAnnotation(classModel) ? classModel.fields().stream()
             .filter(field -> field.flags().has(AccessFlag.PUBLIC) && !field.flags().has(AccessFlag.SYNTHETIC))
-            .filter(field -> !NOT_A_CONSTANT.contains(field.fieldName().stringValue()) && !model.hasClass(name + "$" + field.fieldName().stringValue()))
+            .filter(field -> !NOT_A_CONSTANT.contains(field.fieldName().stringValue()) && JavaApiModel.isIdentifier(field.fieldName().stringValue()) && !model.hasClass(name + "$" + field.fieldName().stringValue()))
             .toList() : List.of();
         if (!nested.isEmpty() || !constants.isEmpty()) {
             body.append(indent).append("export namespace ").append(simpleName).append(" {\n");
@@ -152,7 +152,7 @@ final class JavaModuleWriter {
                 : types.annotationMemberType(type);
             boolean optional = member.findAttribute(Attributes.annotationDefault()).isPresent();
             String memberName = member.methodName().stringValue();
-            properties.add(memberName + (optional ? "?" : "") + ": " + mapped);
+            properties.add(JavaApiModel.memberName(memberName) + (optional ? "?" : "") + ": " + mapped);
             if (memberName.equals("value")) {
                 value = mapped;
             }
@@ -278,7 +278,7 @@ final class JavaModuleWriter {
                 || methodNames.contains(fieldName)) {
                 continue;
             }
-            body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(fieldType(field, JavaApiModel.Scope.EMPTY)).append(";\n");
+            body.append(inner).append(prefix).append("readonly ").append(JavaApiModel.memberName(fieldName)).append(": ").append(fieldType(field, JavaApiModel.Scope.EMPTY)).append(";\n");
             model.incrementMembers();
         }
         for (JavaApiModel.Member member : model.mostSpecificFirst(methods)) {
@@ -338,11 +338,12 @@ final class JavaModuleWriter {
             }
         }
         // A method that overrides one with type parameters of its own may leave them out in Java, which TypeScript refuses
-        // where the other returns one of them: the other is declared after it, for TypeScript to find
-        Map<String, JavaApiModel.Member> generic = new HashMap<>();
+        // where the other returns one of them. It compares methods that way only where both have one signature, and
+        // takes the type parameters for any where one has more: such a method is declared twice.
+        Set<String> generic = new HashSet<>();
         for (JavaApiModel.Member member : inherited) {
             if (member.returnsTypeParameter()) {
-                generic.putIfAbsent(member.key(), member);
+                generic.add(member.key());
             }
         }
         // A method that overrides one that does not block keeps the return type it overrides, as TypeScript requires
@@ -395,7 +396,7 @@ final class JavaModuleWriter {
             }
             String fieldType = fieldType(field, isStatic ? JavaApiModel.Scope.EMPTY : scope);
             body.append(inner).append(isStatic ? STATIC_PREFIX : "").append(field.flags().has(AccessFlag.FINAL) ? "readonly " : "")
-                .append(fieldName).append(": ").append(fieldType).append(";\n");
+                .append(JavaApiModel.memberName(fieldName)).append(": ").append(fieldType).append(";\n");
             model.incrementMembers();
         }
         boolean constructible = false;
@@ -443,9 +444,8 @@ final class JavaModuleWriter {
             line(inner, member.documentation());
             body.append(inner).append(member.render()).append('\n');
             model.incrementMembers();
-            JavaApiModel.Member overridden = member.typeParameters().isEmpty() ? generic.get(member.key()) : null;
-            if (overridden != null) {
-                body.append(inner).append(overridden.beside(member).render()).append('\n');
+            if (member.typeParameters().isEmpty() && generic.contains(member.key())) {
+                body.append(inner).append(member.render()).append('\n');
             }
         }
         body.append(indent).append("}\n");

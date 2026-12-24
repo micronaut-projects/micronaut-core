@@ -142,7 +142,7 @@ final class JavaTypeRenderer {
         boolean varargs = method.flags().has(AccessFlag.VARARGS);
         List<String> parameters = new ArrayList<>();
         for (int i = 0; i < arguments.size(); i++) {
-            String parameterName = names.size() == arguments.size() && !names.get(i).isEmpty() ? JavaApiModel.parameterName(names.get(i)) : "arg" + i;
+            String parameterName = names.size() == arguments.size() && JavaApiModel.isIdentifier(names.get(i)) ? JavaApiModel.parameterName(names.get(i)) : "arg" + i;
             JavaNullability.Inside nullable = JavaNullability.inside(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i);
             String parameterType = type(arguments.get(i), scope, nullable);
             boolean rest = varargs && i == arguments.size() - 1 && arguments.get(i) instanceof Signature.ArrayTypeSig;

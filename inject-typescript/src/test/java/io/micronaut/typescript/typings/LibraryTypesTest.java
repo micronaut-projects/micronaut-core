@@ -15,8 +15,11 @@
  */
 package io.micronaut.typescript.typings;
 
+import io.micronaut.typescript.compiler.TypeScriptCompilationException;
+import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.opentest4j.AssertionFailedError;
 
@@ -32,6 +35,7 @@ import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -64,17 +68,41 @@ class LibraryTypesTest {
         assertTrue(farther.contains("scaled(factor: int): S;"), farther);
         // Java lets a method that overrides a generic one be without its type parameters
         assertTrue(farther.contains("corner<C extends Shape.Corner = any>(): C;"), farther);
-        assertTrue(elsewhere.contains("corner(): Shape.Corner;\n        corner<C extends Shape.Corner = any>(): C;"), elsewhere);
-        assertTrue(elsewhere.contains("unit(name: string): Drawing;\n        unit<U = any>(name: string): U;"), elsewhere);
-        assertTrue(elsewhere.contains("copy(): Drawing;\n        copy<T extends Shape<T> = any>(): T;"), elsewhere);
-        assertTrue(elsewhere.contains("page(): JavaList<T>;\n        page<T = any>(): T;"), elsewhere);
-        assertTrue(elsewhere.contains("lines(): JavaList<string>;\n        lines<L = any>(): JavaList<L>;"), elsewhere);
+        assertTrue(elsewhere.contains("corner(): Shape.Corner;\n        corner(): Shape.Corner;"), elsewhere);
+        assertTrue(elsewhere.contains("unit(name: string): Drawing;\n        unit(name: string): Drawing;"), elsewhere);
+        assertTrue(elsewhere.contains("copy(): Drawing;\n        copy(): Drawing;"), elsewhere);
+        assertTrue(elsewhere.contains("page(): JavaList<T>;\n        page(): JavaList<T>;"), elsewhere);
+        assertTrue(elsewhere.contains("lines(): JavaList<string>;\n        lines(): JavaList<string>;"), elsewhere);
         // but not where the other returns none of them
         assertTrue(elsewhere.contains("title(value: string): string;"), elsewhere);
-        assertFalse(elsewhere.contains("title<"), elsewhere);
+        assertFalse(elsewhere.contains("title(value: string): string;\n        title(value: string)"), elsewhere);
         // what a supertype names is not declared for it
         assertTrue(farther.contains("unit(): any;"), farther);
         assertFalse(farther.contains("class Unit"), farther);
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "micronaut.typescript.tsc", matches = ".+")
+    void aMethodThatOverridesAGenericOneReturnsWhatItDeclares(@TempDir Path directory) throws Exception {
+        Path project = directory.toRealPath();
+        generate("io.micronaut.typescript.typings", NamesElsewhere.class).writeTo(project.resolve(".micronaut/types"));
+        String using = """
+            import type { Drawing, Sketch } from "java:io.micronaut.typescript.typings.elsewhere";
+            import type { Shape } from "java:io.micronaut.typescript.typings.farther";
+
+            export function draw(drawing: Drawing, sketch: Sketch<number>): string {
+                const shape: Shape<Drawing> = drawing;
+                shape.scaled(2);
+                return drawing.unit("cm").copy().title("a") + sketch.lines()[0].toUpperCase();
+            }
+            """;
+        try (TypeScriptCompiler compiler = TypeScriptCompiler.start(Path.of(System.getProperty("micronaut.typescript.tsc")), project)) {
+            compiler.compile(Map.of("app/draw.ts", using));
+
+            Map<String, String> wrong = Map.of("app/draw.ts", using.replace("unit(\"cm\")", "unit<number>(\"cm\")"));
+            String message = assertThrows(TypeScriptCompilationException.class, () -> compiler.compile(wrong)).getMessage();
+            assertTrue(message.contains("type arguments"), message);
+        }
     }
 
     @Test
