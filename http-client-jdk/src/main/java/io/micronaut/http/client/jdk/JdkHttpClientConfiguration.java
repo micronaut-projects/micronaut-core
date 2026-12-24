@@ -67,8 +67,10 @@ public interface JdkHttpClientConfiguration {
          * Whether the JDK client applies the {@link HttpClientConfiguration#getRequestTimeout() request
          * timeout} to an exchange, as the Netty client does. Configured by
          * {@code micronaut.http.client.jdk.apply-request-timeout}. Default {@code false}: the JDK
-         * client only applies the {@link HttpClientConfiguration#getReadTimeout() read timeout}, until
-         * the response headers arrive.
+         * client only applies the {@link HttpClientConfiguration#getReadTimeout() read timeout}: until
+         * the response headers arrive and then as the longest wait for the next piece of a response
+         * body that is read whole, of the body of a raw exchange, and of the body of a redirect it
+         * follows, and derives no overall limit from it.
          *
          * @return Whether the JDK client applies the request timeout
          */

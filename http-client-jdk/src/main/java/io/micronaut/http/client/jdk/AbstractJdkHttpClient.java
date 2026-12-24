@@ -67,6 +67,7 @@ import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -596,15 +597,17 @@ abstract class AbstractJdkHttpClient {
             httpClient = client;
             followRedirects = jdkRedirects;
         }
+        // the read timeout of the request replaces the one of the client, also for the body
+        Duration readTimeout = HttpRequestFactory.readTimeout(request, configuration);
         if (!raw && bufferedHeaders != null) {
-            return sendBuffered(httpClient, httpRequest, followRedirects, selection, bufferedHeaders);
+            return sendBuffered(httpClient, httpRequest, followRedirects, readTimeout, selection, bufferedHeaders);
         }
         // whether the headers arrived, so that a failure of the body is told from one before
         AtomicBoolean headersReceived = new AtomicBoolean();
         DelayedExecutionFlow<JdkByteBodyResponse> result = DelayedExecutionFlow.create();
         CompletableFuture<java.net.http.HttpResponse<CloseableByteBody>> sent;
         try {
-            sent = sendAsync(httpClient, httpRequest, followRedirects, responseInfo -> {
+            sent = sendAsync(httpClient, httpRequest, followRedirects, readTimeout, responseInfo -> {
                 headersReceived.set(true);
                 // the end of the body reports the outcome, or releases the selection
                 if (selection != null) {
@@ -615,7 +618,7 @@ abstract class AbstractJdkHttpClient {
                 // the request timeout of the JDK client ends when the headers arrive, so the read
                 // timeout applies to the body a raw exchange streams
                 return new ByteBodySubscriber(sizeLimits, !raw, failure -> reportBodyEnd(selection, responseInfo.statusCode(), failure),
-                    raw ? configuration.getReadTimeout().orElse(null) : null);
+                    raw ? readTimeout : null);
             });
         } catch (RuntimeException e) {
             return ExecutionFlow.error(e);
@@ -656,18 +659,19 @@ abstract class AbstractJdkHttpClient {
     private ExecutionFlow<JdkByteBodyResponse> sendBuffered(HttpClient httpClient,
                                                             HttpRequest httpRequest,
                                                             boolean followRedirects,
+                                                            @Nullable Duration readTimeout,
                                                             @Nullable LoadBalancerSelection selection,
                                                             AtomicBoolean headersReceived) {
         DelayedExecutionFlow<JdkByteBodyResponse> result = DelayedExecutionFlow.create();
         CompletableFuture<java.net.http.HttpResponse<byte[]>> sent;
         try {
-            sent = sendAsync(httpClient, httpRequest, followRedirects, responseInfo -> {
+            sent = sendAsync(httpClient, httpRequest, followRedirects, readTimeout, responseInfo -> {
                 headersReceived.set(true);
                 // the body is not buffered beyond the maximum content length. The request timeout
                 // of the JDK client ends when the headers arrive, so the read timeout applies to
                 // the body
                 return new LimitedBodySubscriber<>(java.net.http.HttpResponse.BodySubscribers.ofByteArray(), configuration.getMaxContentLength(),
-                    configuration.getReadTimeout().orElse(null));
+                    readTimeout);
             });
         } catch (RuntimeException e) {
             releaseUnclaimed(selection);
@@ -712,6 +716,8 @@ abstract class AbstractJdkHttpClient {
      * @param httpClient      The JDK client to send the request with
      * @param request         The request
      * @param followRedirects Whether the redirects are followed
+     * @param readTimeout     The read timeout of the exchange, for the body of a redirect that is
+     *                        followed, or {@code null}
      * @param bodyHandler The handler of the body of the final response
      * @param <T>         The body type
      * @return The final response
@@ -720,6 +726,7 @@ abstract class AbstractJdkHttpClient {
         HttpClient httpClient,
         HttpRequest request,
         boolean followRedirects,
+        @Nullable Duration readTimeout,
         java.net.http.HttpResponse.BodyHandler<T> bodyHandler
     ) {
         if (!followRedirects) {
@@ -734,13 +741,14 @@ abstract class AbstractJdkHttpClient {
                 exchange.cancel(true);
             }
         });
-        sendFollowingRedirects(httpClient, request, bodyHandler, 0, result, inFlight);
+        sendFollowingRedirects(httpClient, request, readTimeout, bodyHandler, 0, result, inFlight);
         return result;
     }
 
     private <T> void sendFollowingRedirects(
         HttpClient httpClient,
         HttpRequest request,
+        @Nullable Duration readTimeout,
         java.net.http.HttpResponse.BodyHandler<T> bodyHandler,
         int redirectCount,
         CompletableFuture<java.net.http.HttpResponse<T>> result,
@@ -757,7 +765,7 @@ abstract class AbstractJdkHttpClient {
             // the body of a redirect that is followed is discarded, within the read timeout and
             // the maximum content length: the request timeout of the JDK client ends at the headers
             : new LimitedBodySubscriber<>(java.net.http.HttpResponse.BodySubscribers.<T>replacing(null),
-                configuration.getMaxContentLength(), configuration.getReadTimeout().orElse(null)));
+                configuration.getMaxContentLength(), readTimeout));
         inFlight.set(exchange);
         if (result.isCancelled()) {
             exchange.cancel(true);
@@ -779,7 +787,7 @@ abstract class AbstractJdkHttpClient {
                 if (log.isDebugEnabled()) {
                     log.debug("Client {} Following redirect {} to: {}", clientId, response.statusCode(), redirectRequest);
                 }
-                sendFollowingRedirects(httpClient, redirectRequest, bodyHandler, nextRedirectCount, result, inFlight);
+                sendFollowingRedirects(httpClient, redirectRequest, readTimeout, bodyHandler, nextRedirectCount, result, inFlight);
             } catch (Throwable t) {
                 // result must always complete, or the caller waits forever
                 result.completeExceptionally(t instanceof HttpClientException || !(t instanceof Exception) ? t
