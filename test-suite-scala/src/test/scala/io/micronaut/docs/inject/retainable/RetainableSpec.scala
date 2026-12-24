@@ -17,7 +17,6 @@ package io.micronaut.docs.inject.retainable
 
 import io.micronaut.context.ApplicationContext
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
 import java.util.Map as JMap
@@ -26,7 +25,6 @@ import scala.util.Using
 
 class RetainableSpec:
 
-  @Disabled("Micronaut Scala 1.0.0-M3 records the defaults of omitted annotation members (micronaut-scala#61)")
   @Test
   def testEachComposedAnnotationReportsTheOccurrenceItIntroduced(): Unit =
     Using.resource(ApplicationContext.run()) { context =>

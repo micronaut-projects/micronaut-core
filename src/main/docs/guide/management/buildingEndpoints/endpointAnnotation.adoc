@@ -39,9 +39,4 @@ It is possible to supply additional (named) arguments to the annotation. Other p
 
 The following example `Endpoint` class creates an endpoint accessible at `/date`:
 
-[.lang-scala]
---
-NOTE: Micronaut Scala 1.0.0-M3 cannot compile a class annotated with `@Endpoint`, so there is no Scala example here yet.
---
-
 snippet::io.micronaut.docs.server.endpoint.CurrentDateEndpoint[tags="endpointImport, endpointClassBegin, methodSummary, endpointClassEnd", indent=0, title="CurrentDateEndpoint"]

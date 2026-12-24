@@ -3,7 +3,7 @@
   <properties>
     <scala.version>3.9.0</scala.version>
     <micronaut.version>5.3.0</micronaut.version>
-    <micronaut.scala.version>1.0.0-M3</micronaut.scala.version>
+    <micronaut.scala.version>1.0.0-M4</micronaut.scala.version>
   </properties>
   <dependencies>
     <dependency>

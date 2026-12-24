@@ -2,7 +2,7 @@
 ThisBuild / scalaVersion := "3.9.0"
 
 lazy val micronautVersion = "5.3.0"
-lazy val micronautScalaVersion = "1.0.0-M3"
+lazy val micronautScalaVersion = "1.0.0-M4"
 
 libraryDependencies ++= Seq(
   "io.micronaut" % "micronaut-runtime" % micronautVersion,

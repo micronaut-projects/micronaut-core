@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Future
 // end::imports[]
 
-@Requires(property = "spec.name", value = "ChatClientWebSocketTest")
+@Requires(property = "spec.name", value = "WebSocketSpec")
 // tag::class[]
 @ClientWebSocket("/chat/{topic}/{username}") // <1>
 abstract class ChatClientWebSocket extends AutoCloseable: // <2>

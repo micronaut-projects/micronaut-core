@@ -15,11 +15,6 @@ Endpoints respond to `GET` ("read"), `POST` ("write") and `DELETE` ("delete") re
 
 |===
 
-[.lang-scala]
---
-NOTE: Micronaut Scala 1.0.0-M3 cannot compile a class annotated with `@Endpoint`, so there are no Scala examples in this section yet.
---
-
 == Read Methods
 
 Annotating a method with the api:management.endpoint.annotation.Read[] annotation causes it to respond to `GET` requests.

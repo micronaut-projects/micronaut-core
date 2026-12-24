@@ -205,7 +205,7 @@ interceptors it was created with, so a non-singleton interceptor is one instance
 
 [.lang-scala]
 --
-NOTE: Micronaut Scala 1.0.0-M3 does not support `lazyInterceptorsPerTarget` yet, nor injecting the target into the interceptors of such a proxy, which the next section describes.
+NOTE: Micronaut Scala 1.0.0-M4 does not support `lazyInterceptorsPerTarget` yet, nor injecting the target into the interceptors of such a proxy, which the next section describes.
 --
 
 [[interceptionTarget]]

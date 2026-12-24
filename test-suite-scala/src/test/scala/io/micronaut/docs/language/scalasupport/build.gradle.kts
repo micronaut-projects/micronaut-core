@@ -5,7 +5,7 @@ plugins {
 
 val scalaVersion = "3.9.0"
 val micronautVersion = "5.3.0"
-val micronautScalaVersion = "1.0.0-M3"
+val micronautScalaVersion = "1.0.0-M4"
 
 dependencies {
     implementation("org.scala-lang:scala3-library_3:$scalaVersion")

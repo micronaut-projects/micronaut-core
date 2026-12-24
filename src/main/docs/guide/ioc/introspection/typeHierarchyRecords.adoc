@@ -16,7 +16,7 @@ snippet::io.micronaut.docs.ioc.hierarchy.TypeHierarchyTest[tags="usage", indent=
 
 [.lang-scala]
 --
-NOTE: Micronaut Scala 1.0.0-M3 does not support ann:core.annotation.TypeHierarchyImport[] yet.
+NOTE: Micronaut Scala 1.0.0-M4 does not support ann:core.annotation.TypeHierarchyImport[] yet.
 --
 
 The hierarchy is made of api:core.type.Argument[] instances: a type variable is a api:core.type.GenericPlaceholder[] with its bounds, a wildcard a api:core.type.WildcardArgument[], a type written without its type arguments a raw type. The record holds the super types of the type as the compiler listed them (`ClassElement.getAllSuperTypes()`), every one of them that the record can name (see below), with their type arguments written in the variables of the type, so the hierarchy is walked once, at compile time. `getTypeClosure(parameterization)` substitutes the actual type arguments into each entry, erasing all of them for a raw parameterization as the Java Language Specification does, each type once and `Object` last.
