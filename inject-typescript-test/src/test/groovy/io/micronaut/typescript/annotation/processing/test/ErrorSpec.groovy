@@ -207,6 +207,74 @@ export class Desk {
         context?.close()
     }
 
+    void "a method that declares a Java exception finds the error class it stands for with instanceof"() {
+        given:
+        ApplicationContext context = buildContext(STOCK + '''
+import { IllegalStateException, RuntimeException, Throwable } from "java:java.lang";
+
+export class SoldOut extends OutOfStock {
+    readonly errors = ["sold", "out"];
+}
+
+export class Unrelated extends Error {
+}
+
+@Singleton
+export class Clerk {
+    constructor(private readonly stock: Stock) {
+    }
+
+    take(): void {
+        this.stock.take("axle", 1);
+    }
+
+    describe(e: Throwable): string {
+        if (e instanceof OutOfStock) {
+            return `${e.sku} ${e.wanted} ${e.message} ${e.getMessage()} ${e instanceof SoldOut ? e.errors.join("+") : "in stock"}`;
+        }
+        return "not the class";
+    }
+
+    ofJavaScript(): string {
+        const e: Error & { sku?: string } = new Unrelated("here");
+        const before = e.sku;
+        e.sku = "nut";
+        return [before, Object.keys(e).join(), e.sku, e.hasOwnProperty("wanted"), String(e)].join(" ");
+    }
+
+    kinds(e: Throwable): string {
+        return [e instanceof Error, e instanceof RuntimeException, e instanceof IllegalStateException, e instanceof Unrelated, e instanceof TypeError].join();
+    }
+}
+''')
+        def clerk = getBean(context, "app.Clerk")
+
+        when: "TypeScript threw the error"
+        clerk.take()
+
+        then:
+        RuntimeException thrown = thrown()
+        clerk.describe(thrown) == "axle 1 no axle left no axle left in stock"
+        clerk.kinds(thrown) == "true,true,false,false,false"
+
+        when: "Java created the exception, here of a class that extends the one that is asked for"
+        def created = context.classLoader.loadClass("app.SoldOut").newInstance("bolt", 2)
+
+        then: "it has no message, which the constructor of the class makes"
+        clerk.describe(created) == "bolt 2  null sold+out"
+        clerk.kinds(created) == "true,true,false,false,false"
+
+        and: "an error that never was one of Java is what it was"
+        clerk.ofJavaScript() == " sku nut false Error: here"
+
+        and: "an exception of Java is of no class of TypeScript"
+        clerk.describe(new IllegalStateException("closed")) == "not the class"
+        clerk.kinds(new IllegalStateException("closed")) == "true,true,true,false,false"
+
+        cleanup:
+        context?.close()
+    }
+
     void "a checked exception of Java that TypeScript does not catch reaches the Java caller as itself"() {
         given:
         String source = '''\

@@ -42,6 +42,8 @@ When a Java method throws a generated TypeScript exception back into TypeScriptâ
 * `e instanceof BookNotFound` evaluates to `true`, and all custom properties are present.
 * If the error was thrown on the same event loop, `catch` receives the original error instance; if it crossed event loops, a new instance is created via the class constructor.
 
+A method parameter declared as a Java exception, such as `Throwable` in an `@Error` handler, receives the Java exception itself, so `e.getMessage()` and `e.getCause()` work. `e instanceof BookNotFound` still evaluates to `true` for the exception of that class, and its properties can be read. From then on `"title" in error` is `true` for every error, so test the value and not the presence of a property.
+
 Any other Java exception is caught as the Java exception object, which also behaves as a JavaScript `Error`. After narrowing with `e instanceof IllegalStateException`, both JavaScript properties (`e.message`, `e.name` set to the class name, and `e.stack`) and Java methods (`e.getMessage()`, etc.) are available.
 
 == Caveats

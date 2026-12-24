@@ -21,6 +21,64 @@
             }
         };
     };
+    // A member of the object TypeScript has for a Java object, which a Java method handed over as it is
+    const readStandIn = (java, key) => {
+        const object = standsFor(java);
+        if (object === null || object === undefined) {
+            // the one object of the bean lives on another loop, which reads the field
+            return readElsewhere(java, key);
+        }
+        const member = object[key];
+        return typeof member === 'function' ? member.bind(object) : member;
+    };
+    // The members of an error class are read from its Java exception too. The engine gives every exception the prototype
+    // of Error, and that one takes no proxy, so a member gets an accessor there, which is as if there was none for any
+    // other error: it reads undefined, and what is assigned becomes a property of the error itself. Only `in` tells.
+    // What every error may have is left as the engine has it: a cause is asked for with `in`, and Java has getCause().
+    const known = new Set(['constructor', 'message', 'name', 'stack', 'cause']);
+    const expose = (error) => {
+        for (let holder = error; holder !== null && holder !== Error.prototype; holder = Object.getPrototypeOf(holder)) {
+            for (const key of Object.getOwnPropertyNames(holder)) {
+                if (known.has(key)) {
+                    continue;
+                }
+                known.add(key);
+                if (key in Error.prototype) {
+                    continue;
+                }
+                Object.defineProperty(Error.prototype, key, {
+                    configurable: true,
+                    get() {
+                        return isStandIn(this) ? readStandIn(this, key) : undefined;
+                    },
+                    set(value) {
+                        Object.defineProperty(this, key, { value, configurable: true, enumerable: true, writable: true });
+                    }
+                });
+            }
+        }
+    };
+    // A method that declares a Java exception is given the exception, which is no object of the error class it stands
+    // for: `e instanceof BookNotFound` asks the error, whose members can be read from then on. Every error class has
+    // the function from Error.
+    const ordinary = Function.prototype[Symbol.hasInstance];
+    Object.defineProperty(Error, Symbol.hasInstance, {
+        configurable: true,
+        value(value) {
+            if (ordinary.call(this, value)) {
+                return true;
+            }
+            if (!ordinary.call(Error, value) || !isStandIn(value)) {
+                return false;
+            }
+            const error = standsFor(value);
+            if (!ordinary.call(this, error)) {
+                return false;
+            }
+            expose(error);
+            return true;
+        }
+    });
     let installed = 0;
     for (const sample of samples) {
         const prototype = Object.getPrototypeOf(sample);
@@ -50,16 +108,7 @@
         // goes to the Java object, which refuses it.
         Object.setPrototypeOf(prototype, new Proxy(Object.getPrototypeOf(prototype), {
             get(target, key, receiver) {
-                if (typeof key === 'string' && isStandIn(receiver)) {
-                    const object = standsFor(receiver);
-                    if (object === null || object === undefined) {
-                        // the one object of the bean lives on another loop, which reads the field
-                        return readElsewhere(receiver, key);
-                    }
-                    const member = object[key];
-                    return typeof member === 'function' ? member.bind(object) : member;
-                }
-                return Reflect.get(target, key, receiver);
+                return typeof key === 'string' && isStandIn(receiver) ? readStandIn(receiver, key) : Reflect.get(target, key, receiver);
             }
         }));
         installed++;
