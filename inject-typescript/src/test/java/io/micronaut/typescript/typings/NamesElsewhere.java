@@ -15,7 +15,9 @@
  */
 package io.micronaut.typescript.typings;
 
+import io.micronaut.typescript.typings.elsewhere.Drawing;
 import io.micronaut.typescript.typings.elsewhere.Outline;
+import io.micronaut.typescript.typings.elsewhere.Sketch;
 
 /**
  * Names a type of another package, and a type nested in it, which names a third in turn.
@@ -26,6 +28,20 @@ public class NamesElsewhere {
      * @return A type nested in a type of another package
      */
     public Outline.Part part() {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * @return A type of another package, which has members of types that are farther away
+     */
+    public Drawing drawing() {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * @return A type of another package with a type parameter
+     */
+    public Sketch<String> sketch() {
         throw new UnsupportedOperationException();
     }
 }

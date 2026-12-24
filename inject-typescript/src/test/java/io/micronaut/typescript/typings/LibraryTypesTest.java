@@ -44,13 +44,37 @@ class LibraryTypesTest {
         JavaApiTypings.Result result = generate("io.micronaut.typescript.typings", NamesElsewhere.class);
 
         String api = result.files().get("java/io.micronaut.typescript.typings.d.ts");
-        assertTrue(api.contains("import type { Outline } from \"java:io.micronaut.typescript.typings.elsewhere\";"), api);
+        assertTrue(api.contains("import type { Drawing, Outline, Sketch } from \"java:io.micronaut.typescript.typings.elsewhere\";"), api);
         assertTrue(api.contains("part(): Outline.Part;"), api);
         String elsewhere = result.files().get("java/io.micronaut.typescript.typings.elsewhere.d.ts");
         assertTrue(elsewhere.contains("class Outline {"), elsewhere);
         assertTrue(elsewhere.contains("title(): string;"), elsewhere);
         assertTrue(elsewhere.contains("next(): any;"), elsewhere);
         assertFalse(elsewhere.contains("class NamedInTurn"), elsewhere);
+    }
+
+    @Test
+    void aTypeOfAnotherPackageHasTheMembersOfItsSupertypesHoweverFarTheyAre() throws Exception {
+        JavaApiTypings.Result result = generate("io.micronaut.typescript.typings", NamesElsewhere.class);
+
+        String elsewhere = result.files().get("java/io.micronaut.typescript.typings.elsewhere.d.ts");
+        assertTrue(elsewhere.contains("extends Shape<Drawing>"), elsewhere);
+        String farther = result.files().get("java/io.micronaut.typescript.typings.farther.d.ts");
+        assertTrue(farther.contains("interface Shape<S extends Shape<S> = any> extends Scalable<S> {}"), farther);
+        assertTrue(farther.contains("scaled(factor: int): S;"), farther);
+        // Java lets a method that overrides a generic one be without its type parameters
+        assertTrue(farther.contains("corner<C extends Shape.Corner = any>(): C;"), farther);
+        assertTrue(elsewhere.contains("corner(): Shape.Corner;\n        corner<C extends Shape.Corner = any>(): C;"), elsewhere);
+        assertTrue(elsewhere.contains("unit(name: string): Drawing;\n        unit<U = any>(name: string): U;"), elsewhere);
+        assertTrue(elsewhere.contains("copy(): Drawing;\n        copy<T extends Shape<T> = any>(): T;"), elsewhere);
+        assertTrue(elsewhere.contains("page(): JavaList<T>;\n        page<T = any>(): T;"), elsewhere);
+        assertTrue(elsewhere.contains("lines(): JavaList<string>;\n        lines<L = any>(): JavaList<L>;"), elsewhere);
+        // but not where the other returns none of them
+        assertTrue(elsewhere.contains("title(value: string): string;"), elsewhere);
+        assertFalse(elsewhere.contains("title<"), elsewhere);
+        // what a supertype names is not declared for it
+        assertTrue(farther.contains("unit(): any;"), farther);
+        assertFalse(farther.contains("class Unit"), farther);
     }
 
     @Test

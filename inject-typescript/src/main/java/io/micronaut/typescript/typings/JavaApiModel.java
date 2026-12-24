@@ -45,6 +45,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -634,6 +635,21 @@ final class JavaApiModel {
         Member notNull() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns.substring(0, returns.length() - OR_NULL.length()),
                 returnClass, documentation, blocking, isAbstract, overrideKey, isProtected, alsoReturned);
+        }
+
+        // Whether what the method returns names one of its own type parameters
+        boolean returnsTypeParameter() {
+            return !typeParameters.isEmpty() && JavaOverloads.split(typeParameters.substring(1, typeParameters.length() - 1)).stream()
+                .anyMatch(parameter -> names(returns, parameter.strip().split(" ", 2)[0]));
+        }
+
+        private static boolean names(String type, String variable) {
+            return Pattern.compile("(?<![\\w$.])" + Pattern.quote(variable) + "(?![\\w$])").matcher(type).find();
+        }
+
+        // The same method, declared beside another of its name: TypeScript wants the modifiers of both to agree
+        Member beside(Member other) {
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, null, blocking, other.isAbstract, overrideKey, other.isProtected, alsoReturned);
         }
 
         Member notBlocking() {

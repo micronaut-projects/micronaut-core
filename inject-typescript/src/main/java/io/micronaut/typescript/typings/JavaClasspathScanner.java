@@ -184,10 +184,35 @@ final class JavaClasspathScanner {
 
     // A type of a package that is not selected, which a member of the declared API names, is declared with the types
     // nested in it, so that HttpRequest.getBody() of a Netty request is checked where no source imports Netty.
-    // As with the JDK only the types the selected packages name: what those name in turn stays any.
+    // As with the JDK only the types the selected packages name: what those name in turn stays any. But what they
+    // extend is declared up to the top, wherever it is: a type has no trace of the members of a supertype that is
+    // not declared, and the methods all builders of a library share are often a few packages away.
     private void declareLibraryReferences() throws IOException {
+        Set<String> asked = new HashSet<>();
+        Set<String> names = referencedTypes(name -> !name.startsWith("java."));
+        while (asked.addAll(names)) {
+            declareLibraryTypes(names);
+            names = undeclaredSupertypes();
+            // one that was read and is not offered, as it is internal, is not read again
+            names.removeAll(asked);
+        }
+    }
+
+    // The types that declared ones extend and implement directly, where they are not declared themselves
+    private Set<String> undeclaredSupertypes() {
+        Set<String> supertypes = new TreeSet<>();
+        for (ClassModel model : classes.values()) {
+            Stream.concat(model.superclass().stream(), model.interfaces().stream())
+                .map(type -> type.asInternalName().replace('/', '.'))
+                .filter(name -> !name.startsWith("java.") && !classes.containsKey(name))
+                .forEach(supertypes::add);
+        }
+        return supertypes;
+    }
+
+    private void declareLibraryTypes(Set<String> names) throws IOException {
         Map<Path, Set<String>> byEntry = new HashMap<>();
-        for (String name : referencedTypes(name -> !name.startsWith("java."))) {
+        for (String name : names) {
             String outer = name.indexOf('$') < 0 ? name : name.substring(0, name.indexOf('$'));
             if (classes.containsKey(outer) || JavaApiModel.HELPER_TYPES.containsKey(outer) || JavaApiModel.SIMPLE_TYPES.containsKey(outer)) {
                 continue;

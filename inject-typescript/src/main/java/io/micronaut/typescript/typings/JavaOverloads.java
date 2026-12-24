@@ -54,7 +54,7 @@ final class JavaOverloads {
     }
 
     // the parameters, at the commas that are not inside a type: a function type has commas of its own
-    private static List<String> split(String parameters) {
+    static List<String> split(String parameters) {
         List<String> split = new ArrayList<>();
         int depth = 0;
         int start = 0;

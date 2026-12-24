@@ -32,6 +32,7 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -336,6 +337,14 @@ final class JavaModuleWriter {
                 }
             }
         }
+        // A method that overrides one with type parameters of its own may leave them out in Java, which TypeScript refuses
+        // where the other returns one of them: the other is declared after it, for TypeScript to find
+        Map<String, JavaApiModel.Member> generic = new HashMap<>();
+        for (JavaApiModel.Member member : inherited) {
+            if (member.returnsTypeParameter()) {
+                generic.putIfAbsent(member.key(), member);
+            }
+        }
         // A method that overrides one that does not block keeps the return type it overrides, as TypeScript requires
         Set<String> plain = new TreeSet<>();
         for (JavaApiModel.Member member : inherited) {
@@ -434,6 +443,10 @@ final class JavaModuleWriter {
             line(inner, member.documentation());
             body.append(inner).append(member.render()).append('\n');
             model.incrementMembers();
+            JavaApiModel.Member overridden = member.typeParameters().isEmpty() ? generic.get(member.key()) : null;
+            if (overridden != null) {
+                body.append(inner).append(overridden.beside(member).render()).append('\n');
+            }
         }
         body.append(indent).append("}\n");
 
