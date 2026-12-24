@@ -297,12 +297,12 @@ final class TypeScriptStubGenerator {
             element.getNativeType().annotations().forEach(annotation -> builder.addAnnotation(annotations.annotation(annotation)));
         }
         for (MethodElement method : declaredMethods(element)) {
-            if (!method.isStatic()) {
-                MethodDef.MethodDefBuilder signature = TypeScriptStubCalls.signature(method, reflected, annotations, Modifier.PUBLIC, Modifier.ABSTRACT);
+            if (!method.isStatic() || reflected) {
+                MethodDef.MethodDefBuilder signature = TypeScriptStubCalls.signature(method, reflected, annotations, Modifier.PUBLIC, method.isStatic() ? Modifier.STATIC : Modifier.ABSTRACT);
                 if (reflected && method.getNativeType() instanceof Method declared) {
                     declared.annotations().forEach(annotation -> signature.addAnnotation(annotations.annotation(annotation)));
                 }
-                builder.addMethod(signature.build());
+                builder.addMethod(method.isStatic() ? classStubs.staticMethod(element, method, signature) : signature.build());
             }
         }
         return builder.build();

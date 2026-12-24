@@ -138,8 +138,9 @@ final class TypeScriptTypeClassifier {
     /**
      * Whether a class is the TypeScript form of an interface the configuration is bound to: an abstract class marked
      * with {@code @ConfigurationProperties} or {@code @EachProperty} that has no fields, no superclass and no
-     * constructor that takes anything, and only methods the framework provides. Micronaut implements such a type when
-     * it is an interface, which is what the build writes for it, and the class is never created.
+     * constructor that takes anything, only methods the framework provides, and no class of the sources that extends
+     * it. Micronaut implements such a type when it is an interface, which is what the build writes for it, and the
+     * class is never created.
      *
      * @param type A type of the sources
      * @return Whether it is written as an interface the configuration is bound to
@@ -149,8 +150,16 @@ final class TypeScriptTypeClassifier {
             || type.constructor() != null && !type.constructor().parameters().isEmpty()) {
             return false;
         }
-        return type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract())
-            && (type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name())) || allowsReflection(type));
+        // what a framework reads by reflection may have static methods, which it calls: a supplier of an AI agent
+        boolean reflected = allowsReflection(type);
+        return type.methods().stream().allMatch(method -> method.isStatic() ? reflected && !method.isProtected() : method.isAbstract())
+            && type.methods().stream().anyMatch(Method::isAbstract)
+            && (reflected || type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name())))
+            && !isExtended(type);
+    }
+
+    private boolean isExtended(Type type) {
+        return types.values().stream().anyMatch(other -> other.superclass() != null && other.superclass().name().equals(type.qualifiedName()));
     }
 
     /**

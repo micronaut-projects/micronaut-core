@@ -172,7 +172,7 @@ final class TypeScriptAnnotationStubs {
             return new ExpressionDef.Constant(TypeDef.OBJECT.array(), converted);
         }
         Object converted = memberValue(value, reference.name());
-        if (converted instanceof AnnotationDef) {
+        if (converted instanceof AnnotationDef || converted instanceof SourceText) {
             return new ExpressionDef.Constant(memberType, new SourceText(sourceText(value, reference.name())));
         }
         if (converted instanceof ExpressionDef expression) {
@@ -222,7 +222,8 @@ final class TypeScriptAnnotationStubs {
                 default -> number instanceof Double && memberTypeName == null ? number : (Object) number.intValue();
             };
             case ClassValue type when isAnnotation(type, memberTypeName) -> annotation(new Annotation(type.name(), Map.of()));
-            case ClassValue type -> ClassTypeDef.of(type.name());
+            // by its full name: Sourcegen imports no class that only an annotation names
+            case ClassValue type -> new SourceText(type.name() + ".class");
             case String text -> unionConstant(text, memberTypeName);
             case EnumValue constant -> ClassTypeDef.of(constant.type()).getStaticField(enumConstant(constant), ClassTypeDef.of(constant.type()));
             case Annotation nested -> annotation(nested);

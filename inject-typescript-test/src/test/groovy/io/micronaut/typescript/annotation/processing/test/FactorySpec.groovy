@@ -228,7 +228,7 @@ export const NeedsContext = annotation(Requires({ beans: ApplicationContext }));
 
         then: "the Java annotation the build writes imports it"
         annotation.contains("import io.micronaut.context.ApplicationContext;")
-        annotation.contains("beans = ApplicationContext.class")
+        annotation.contains("beans = io.micronaut.context.ApplicationContext.class")
     }
 
     void "advice on a method of a factory runs around what the factory makes"() {

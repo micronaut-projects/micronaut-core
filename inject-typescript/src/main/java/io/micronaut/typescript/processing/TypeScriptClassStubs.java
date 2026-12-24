@@ -606,6 +606,28 @@ final class TypeScriptClassStubs {
         }
     }
 
+    /**
+     * Writes a static method of an abstract class that is an interface to Java. It is called on the class each event
+     * loop has, as that of any other class is, but an interface has no private field to keep a converter in.
+     *
+     * @param element    The class
+     * @param method     The method
+     * @param definition Its declaration
+     * @return The method
+     */
+    MethodDef staticMethod(TypeScriptClassElement element, MethodElement method, MethodDef.MethodDefBuilder definition) {
+        Type declared = element.getNativeType();
+        ExpressionDef statics = TypeScriptStubGenerator.JS_RUNTIME.invokeStatic("statics", TypeScriptStubGenerator.JS_BEAN,
+            ExpressionDef.constant(environment.modulePath(element.getName())),
+            ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName()));
+        if (isEveryLoop(method)) {
+            return definition.buildStatic(parameters -> TypeScriptStubCalls.callOnEveryLoop(method, statics, parameters, "Loop"));
+        }
+        ClassElement returned = TypeScriptStubCalls.resultType(method.getReturnType());
+        ExpressionDef described = TypeScriptStubConversions.isCopied(returned) ? conversions.converter(returned, 0) : null;
+        return definition.buildStatic(parameters -> TypeScriptStubCalls.call(method, statics, parameters, described));
+    }
+
     private int addJavaOverloads(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, MethodElement method, TypeScriptMethodElement written, int converterFields) {
         // A TypeScript class has one implementation of a name, where Java may have several methods of
         // it. The one stands for each of them that the class has to implement: the Java type implements
