@@ -249,7 +249,7 @@ final class JavaModuleWriter {
     // type, so value instanceof Set narrows to it, and a namespace of the name holds what the type nests: Map.Entry.
     private void writeHelperClass(ClassModel classModel, String name, String simpleName, JavaApiModel.HelperType helperType, String indent) {
         List<Signature.TypeParam> parameters = JavaApiModel.typeParametersOf(classModel);
-        String typeParameters = types.typeParameters(parameters, JavaApiModel.Scope.EMPTY.with(parameters));
+        String typeParameters = types.typeParameters(classModel, parameters, JavaApiModel.Scope.EMPTY.with(parameters));
         List<String> names = parameters.stream().map(Signature.TypeParam::identifier).toList();
         String arguments = names.isEmpty() ? "" : "<" + String.join(", ", names) + ">";
         body.append(indent).append("export abstract class ").append(simpleName).append(typeParameters).append(" {\n");
@@ -301,7 +301,7 @@ final class JavaModuleWriter {
             return;
         }
         JavaApiModel.Scope scope = JavaApiModel.Scope.EMPTY.with(JavaApiModel.typeParametersOf(classModel));
-        String typeParameters = types.typeParameters(JavaApiModel.typeParametersOf(classModel), scope);
+        String typeParameters = types.typeParameters(classModel, JavaApiModel.typeParametersOf(classModel), scope);
         boolean isInterface = classModel.flags().has(AccessFlag.INTERFACE);
         boolean isEnum = classModel.flags().has(AccessFlag.ENUM);
         String inner = indent + "    ";
@@ -566,7 +566,7 @@ final class JavaModuleWriter {
             if (refused.containsKey(method)) {
                 model.addNarrowed(overload);
             }
-            JavaApiModel.Member member = new JavaApiModel.Member(name, methodName, isStatic, types.typeParameters(signature.typeParameters(), methodScope),
+            JavaApiModel.Member member = new JavaApiModel.Member(name, methodName, isStatic, types.typeParameters(method, signature.typeParameters(), methodScope),
                 parameters, returns, returnClass, model.documentation(name, method), !isStatic && (blockingType || JavaApiModel.isBlocking(method)),
                 method.flags().has(AccessFlag.ABSTRACT), JavaApiModel.overrideKey(method), method.flags().has(AccessFlag.PROTECTED),
                 types.alsoReturned(method, signature.result(), returns, methodScope));

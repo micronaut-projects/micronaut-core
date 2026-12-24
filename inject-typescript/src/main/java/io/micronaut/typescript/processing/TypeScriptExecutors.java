@@ -94,7 +94,26 @@ final class TypeScriptExecutors {
         if (executor == null) {
             executor = methods(declared, types, elements).keySet().stream().findFirst().orElse(null);
         }
+        if (executor == null) {
+            executor = ofStaticTestMethods(declared, types, elements);
+        }
         return executor == null ? bean.invoke("onOneLoop", beanType) : bean.invoke("onOneWorker", beanType, ExpressionDef.constant(executor));
+    }
+
+    // The executor that a static method JUnit calls is marked with, such as one that runs before all tests
+    private static @Nullable String ofStaticTestMethods(@Nullable Type declared, Map<String, Type> types, Elements elements) {
+        Set<String> visited = new HashSet<>();
+        Type current = declared;
+        while (current != null && visited.add(current.packageName() + "." + current.name())) {
+            for (Method method : current.methods()) {
+                String executor = method.isStatic() && TypeScriptProcessingEnvironment.isTestMethod(method) ? executor(method.annotations(), types, elements) : null;
+                if (executor != null) {
+                    return executor;
+                }
+            }
+            current = current.superclass() == null ? null : types.get(current.superclass().name());
+        }
+        return null;
     }
 
     /**

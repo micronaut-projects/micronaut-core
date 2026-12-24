@@ -91,6 +91,9 @@ class JavaMembersTest {
         assertTrue(declared.contains("JavaList<JavaList<string | null>>"), declared);
         assertTrue(declared.contains("(arg0: string) => string | null"), declared);
         assertTrue(declared.contains("all(...values: (string | null)[]): void;"), declared);
+        assertTrue(declared.contains("bounded<N extends NullsInside<string | null> | null = any>(value: N): NullsInside.Bounded<NullsInside.Named | null, NullsInside.Named>;"), declared);
+        String bounded = declarationOf("Bounded");
+        assertTrue(bounded.contains("Bounded<A extends NullsInside.Named | null = any, B extends NullsInside.Named = any>"), bounded);
     }
 
     @Test

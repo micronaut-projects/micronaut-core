@@ -99,7 +99,7 @@ snippet::example.GreeterTest[tags="test", indent=0, language="typescript"]
 
 * **Dependency injection and async tests**: Inject dependencies via the constructor or <<tsDecorators, injected fields>>. Test methods returning a `Promise` are awaited automatically.
 * **Lifecycle hooks**: Place `@BeforeAll` and `@AfterAll` on `static` methods (which may also be `async`). All tests in an application run on the same event loop, so state stored in static fields is visible across test methods.
-* **Tests that block**: A test method runs on an event loop, so a direct call that waits for Java which in turn calls a TypeScript bean, as a blocking test client does, can wait for the event loop it occupies. Annotate the test class with ann:scheduling.annotation.ExecuteOn[], and the whole test runs in a worker context of that executor instead, where it may block:
+* **Tests that block**: A test method runs on an event loop, so a direct call that waits for Java which in turn calls a TypeScript bean, as a blocking test client does, can wait for the event loop it occupies. Annotate the test class with ann:scheduling.annotation.ExecuteOn[], and the whole test runs in a worker context of that executor instead, where it may block. A `static` hook that a test inherits runs where the class that declares it says, so annotate that class too:
 
 snippet::example.BlockingToolTest[tags="test", indent=0, language="typescript"]
 

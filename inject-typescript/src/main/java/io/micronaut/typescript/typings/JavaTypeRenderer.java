@@ -18,6 +18,7 @@ package io.micronaut.typescript.typings;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.classfile.AttributedElement;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.MethodModel;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -195,20 +197,33 @@ final class JavaTypeRenderer {
         return String.join(", ", parameters);
     }
 
-    String typeParameters(List<Signature.TypeParam> parameters, JavaApiModel.Scope scope) {
+    /**
+     * @param declaring The class or the method that declares the type parameters
+     * @param parameters The type parameters
+     * @param scope What the type variables stand for
+     * @return The type parameters in TypeScript, or nothing where there are none
+     */
+    String typeParameters(AttributedElement declaring, List<Signature.TypeParam> parameters, JavaApiModel.Scope scope) {
         if (parameters.isEmpty()) {
             return "";
         }
         List<String> rendered = new ArrayList<>();
-        for (Signature.TypeParam parameter : parameters) {
-            String bound = parameter.classBound().or(() -> parameter.interfaceBounds().stream().findFirst())
+        for (int i = 0; i < parameters.size(); i++) {
+            Signature.TypeParam parameter = parameters.get(i);
+            Optional<? extends Signature> declared = parameter.classBound().or(() -> parameter.interfaceBounds().stream().findFirst());
+            // the bounds are counted from the class, where there is none too
+            JavaNullability.Inside nullable = JavaNullability.insideBound(declaring, i, parameter.classBound().isPresent() ? 0 : 1);
+            String bound = declared
                 .filter(type -> !(type instanceof Signature.ClassTypeSig classType) || !model.helperSupertypes().contains(JavaApiModel.binaryName(classType)))
-                .map(type -> type(type, scope))
+                .map(type -> type(type, scope, nullable))
                 .orElse(JavaApiModel.ANY);
             // A bound that maps to a primitive or to anything says nothing TypeScript can use
             boolean useful = !bound.equals(JavaApiModel.ANY) && isClassBound(bound);
             // an error class of TypeScript is an exception to Java, so it may stand where one is asked for
             String extended = JavaApiModel.THROWN.contains(bound) ? bound + " | " + helper("ThrownError") : bound;
+            if (declared.isPresent() && isNull(declared.get(), nullable)) {
+                extended += JavaApiModel.OR_NULL;
+            }
             rendered.add(parameter.identifier() + (useful ? " extends " + extended : "") + " = any");
         }
         return "<" + String.join(", ", rendered) + ">";
@@ -260,11 +275,15 @@ final class JavaTypeRenderer {
         return depth;
     }
 
+    // Whether a type may be null itself
+    private boolean isNull(Signature signature, JavaNullability.Inside nullable) {
+        return signature instanceof Signature.ClassTypeSig classType ? nullable.ofInner(innerDepth(classType)).itself() : nullable.itself();
+    }
+
     // A type inside another, which may be null there
     private String part(Signature signature, JavaApiModel.Scope scope, JavaNullability.Inside nullable) {
         String type = type(signature, scope, nullable);
-        boolean itself = signature instanceof Signature.ClassTypeSig classType ? nullable.ofInner(innerDepth(classType)).itself() : nullable.itself();
-        return !itself || type.equals(JavaApiModel.ANY) || type.endsWith(JavaApiModel.OR_NULL) ? type : type + JavaApiModel.OR_NULL;
+        return !isNull(signature, nullable) || type.equals(JavaApiModel.ANY) || type.endsWith(JavaApiModel.OR_NULL) ? type : type + JavaApiModel.OR_NULL;
     }
 
     String classType(Signature.ClassTypeSig type, JavaApiModel.Scope scope) {

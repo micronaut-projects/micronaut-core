@@ -60,6 +60,24 @@ public abstract class NullsInside<T> {
 
     public abstract void all(@Nullable String... values);
 
+    public abstract <N extends @Nullable NullsInside<@Nullable String>> Bounded<@Nullable Named, Named> bounded(N value);
+
+    /**
+     * A type that bounds type parameters.
+     */
+    public interface Named {
+        String name();
+    }
+
+    /**
+     * A class with one type parameter whose bound may be null, and one whose bound may not.
+     *
+     * @param <A> A type that may be null
+     * @param <B> A type that may not
+     */
+    public abstract static class Bounded<A extends @Nullable Named, B extends Named> {
+    }
+
     /**
      * An inner class, whose type arguments are reached through this one.
      *

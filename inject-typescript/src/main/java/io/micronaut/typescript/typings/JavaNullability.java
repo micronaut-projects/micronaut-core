@@ -93,6 +93,18 @@ final class JavaNullability {
         return Inside.of(typeAnnotations(field).filter(annotation -> annotation.targetInfo().targetType() == TypeAnnotation.TargetType.FIELD));
     }
 
+    /**
+     * @param declaring A class or a method
+     * @param parameter The index of a type parameter it declares
+     * @param bound The index of a bound of the type parameter: 0 for a class, and from 1 for the interfaces
+     * @return What may be null inside the bound, itself among it
+     */
+    static Inside insideBound(AttributedElement declaring, int parameter, int bound) {
+        return Inside.of(typeAnnotations(declaring).filter(annotation ->
+            annotation.targetInfo() instanceof TypeAnnotation.TypeParameterBoundTarget target
+                && target.typeParameterIndex() == parameter && target.boundIndex() == bound));
+    }
+
     private static boolean isNullable(Annotation annotation) {
         return annotation.className().stringValue().endsWith(NULLABLE);
     }

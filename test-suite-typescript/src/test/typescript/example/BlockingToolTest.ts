@@ -77,3 +77,20 @@ export class OneBlockingMethodTest {
         Assertions.assertEquals("Which", this.question);
     }
 }
+
+// The one marked method is static: the tests run where it left what they read
+@MicronautTest
+export class BlockingHookTest {
+    private static answer = "";
+
+    @BeforeAll
+    @ExecuteOn(TaskExecutors.IO)
+    static ask(questions: Questions): void {
+        BlockingHookTest.answer = questions.ask("What").answers().get(0);
+    }
+
+    @Test
+    readsWhatTheHookAsked(): void {
+        Assertions.assertEquals("What? Sam", BlockingHookTest.answer);
+    }
+}
