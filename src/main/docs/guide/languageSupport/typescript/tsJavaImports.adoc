@@ -27,7 +27,7 @@ A Java `byte[]` is represented by the `bytes` type from the `micronaut` moduleâ€
 
 snippet::docs.javaimports.bytes[tags="bytes", indent=0, language="typescript"]
 
-TIP: Use `new TextEncoder().encode("text")` to obtain UTF-8 bytes from a string, and `new TextDecoder().decode(data)` to decode UTF-8 bytes back to a string.
+TIP: Use `new TextEncoder().encode("text")` to obtain UTF-8 bytes from a string, and `new TextDecoder().decode(new Uint8Array(data))` to decode UTF-8 bytes back to a string.
 
 == Java wrapper classes and JDK collections
 
