@@ -560,8 +560,8 @@ final class JavaModuleWriter {
      * methods the class has to write, and none of those the interface or one it extends gives a body. It is
      * declared beside the interface as {@code Interface.Required}, or {@code Interface.Required$} where the
      * interface has a nested type named {@code Required}. An interface without default methods has
-     * none, since a class implements it as it is, unless a method returns a collection, a future, a publisher of one
-     * result or an interface that has the type: what implements it may return the collection of TypeScript, be
+     * none, since a class implements it as it is, unless a method returns a collection, a class, a future, a publisher of
+     * one result or an interface that has the type: what implements it may return the collection or a class of TypeScript, be
      * {@code async}, or return what implements the type of the interface it returns, which only the type it
      * implements in place of the interface says.
      */

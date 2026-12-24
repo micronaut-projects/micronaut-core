@@ -111,17 +111,21 @@ final class JavaTypeRenderer {
     }
 
     // What a class that implements a method may return beside what Java declares: what implements the Required type
-    // of the interface it returns, and a function where that interface is functional, which an abstract method only
-    // is given, since a class writes no other
+    // of the interface it returns, a class of TypeScript or a Java type it imports where it returns a class, and a
+    // function where that interface is functional, which an abstract method only is given, since a class writes no other
     @Nullable String alsoReturned(MethodModel method, Signature result, String returns, JavaApiModel.Scope scope) {
+        if (result instanceof Signature.ClassTypeSig type && JavaApiModel.CLASS_TYPE.equals(JavaApiModel.binaryName(type))
+            && returns.startsWith(JavaApiModel.CLASS_OF) && method.flags().has(AccessFlag.ABSTRACT)) {
+            return helper("JavaClassOf") + returns.substring(JavaApiModel.CLASS_OF.length() - 1, returns.lastIndexOf('>') + 1);
+        }
         JavaNullability.Inside nullable = JavaNullability.inside(method, TypeAnnotation.TargetType.METHOD_RETURN, -1);
         String required = requiredReturn(result, scope, nullable);
         JavaApiModel.ParameterKind resultKind = model.kind(result);
         boolean functional = resultKind == JavaApiModel.ParameterKind.FUNCTIONAL || resultKind == JavaApiModel.ParameterKind.FUNCTION;
-        if (!functional || !method.flags().has(AccessFlag.ABSTRACT) || method.flags().has(AccessFlag.STATIC) || returns.equals(JavaApiModel.ANY)) {
+        if (!functional || !(result instanceof Signature.ClassTypeSig returned) || !method.flags().has(AccessFlag.ABSTRACT) || method.flags().has(AccessFlag.STATIC) || returns.equals(JavaApiModel.ANY)) {
             return required;
         }
-        String function = functionType((Signature.ClassTypeSig) result, scope, nullable);
+        String function = functionType(returned, scope, nullable);
         if (function == null) {
             return required;
         }

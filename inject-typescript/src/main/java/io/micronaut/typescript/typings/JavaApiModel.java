@@ -65,6 +65,7 @@ final class JavaApiModel {
     static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     static final String PUBLISHER_OF = "JavaPublisher<";
     static final String CLASS_OF = "JavaClass<";
+    static final String CLASS_TYPE = "java.lang.Class";
     // the exceptions of Java that an error of JavaScript is handed over as
     static final Set<String> THROWN = Set.of("Throwable", "Exception", "RuntimeException");
     static final String SINGLE_PUBLISHER_OF = "JavaSinglePublisher<";
@@ -305,7 +306,7 @@ final class JavaApiModel {
 
     /**
      * Whether an interface has the type a TypeScript class implements in place of it: the interface, or one it
-     * extends, gives a method a body, or a method without one returns a collection, an interface that has the type,
+     * extends, gives a method a body, or a method without one returns a collection, a class, an interface that has the type,
      * a functional interface, a future or a publisher of one result, for any of which what implements the method may
      * return something else than what Java declares.
      */
@@ -327,7 +328,7 @@ final class JavaApiModel {
                 if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)
                     && signature(method).result() instanceof Signature.ClassTypeSig result) {
                     String returned = binaryName(result);
-                    has = COLLECTION_RETURNS.contains(returned) || hasRequiredType(returned) || kind(result) == ParameterKind.FUNCTIONAL || kind(result) == ParameterKind.FUNCTION
+                    has = COLLECTION_RETURNS.contains(returned) || CLASS_TYPE.equals(returned) || hasRequiredType(returned) || kind(result) == ParameterKind.FUNCTIONAL || kind(result) == ParameterKind.FUNCTION
                         || FUTURE_RETURNS.contains(returned) || PUBLISHER.equals(returned) && isMarked(method, SINGLE_RESULT);
                 }
             }

@@ -26,6 +26,7 @@ import io.micronaut.typescript.annotation.processing.test.fixture.Judge
 import io.micronaut.typescript.annotation.processing.test.fixture.Marked
 import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Tagged
+import io.micronaut.typescript.compiler.TypeScriptCompilationException
 
 /**
  * What a TypeScript class has from the Java interfaces it implements: the annotations of the methods it writes, the
@@ -512,6 +513,103 @@ export class NamedBinder implements Marked<typeof Named> {
 
         and: "the annotation answers what TypeScript may ask a class"
         binder.names() == "app.Named Named"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method that returns an array of classes to Java does not return one class"() {
+        given:
+        java('''
+package shelves;
+
+public interface Sorted {
+    Class<?>[] getTypes();
+
+    default int count() {
+        return getTypes().length;
+    }
+}
+''')
+        java('''
+package shelves;
+
+public class Shelf {
+}
+''')
+
+        when:
+        buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Shelf, Sorted } from "java:shelves";
+import type { JavaClassOf } from "micronaut";
+
+@Singleton
+export class SortedShelf implements Sorted.Required {
+    getTypes(): JavaClassOf<Shelf> { return Shelf; }
+}
+''', [:])
+
+        then:
+        def e = thrown(TypeScriptCompilationException)
+        e.message.contains("Property 'getTypes' in type 'SortedShelf' is not assignable to the same property in base type")
+    }
+
+    void "a method that returns a class to Java returns one of TypeScript or a Java class that is imported"() {
+        given:
+        java('''
+package shelves;
+
+public interface Typed<T> {
+    Class<T> getType();
+
+    default String typeName() {
+        return getType().getName();
+    }
+}
+''')
+        java('''
+package shelves;
+
+public interface OnlyTyped<T> {
+    Class<T> getType();
+}
+''')
+        java('''
+package shelves;
+
+public class Shelf {
+}
+''')
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { OnlyTyped, Shelf, Typed } from "java:shelves";
+import type { JavaClassOf } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string) {}
+}
+
+@Singleton
+export class TypedShelf implements Typed.Required<Shelf> {
+    getType(): JavaClassOf<Shelf> { return Shelf; }
+}
+
+@Singleton
+export class TypedBook implements OnlyTyped.Required<Book> {
+    getType(): JavaClassOf<Book> { return Book; }
+}
+''', [:])
+        def shelf = getBean(context, "app.TypedShelf")
+        def book = getBean(context, "app.TypedBook")
+
+        expect:
+        shelf.type.is(context.classLoader.loadClass("shelves.Shelf"))
+        shelf.typeName() == "shelves.Shelf"
+        book.type.is(context.classLoader.loadClass("app.Book"))
+        book.class.genericInterfaces.any { it.typeName == "shelves.OnlyTyped<app.Book>" }
 
         cleanup:
         context?.close()
