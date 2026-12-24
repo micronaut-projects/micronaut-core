@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.annotation.BootstrapContextCompatible;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
@@ -52,6 +53,7 @@ import java.util.function.Consumer;
  * asks for it, a part at a time.
  */
 @Singleton
+@BootstrapContextCompatible
 @Requires(classes = RawHttpClient.class)
 @Internal
 final class RawJsHttpClient implements JsHttpClient {

@@ -129,6 +129,7 @@ final class TypeScriptFunctionTypes {
             });
         return ClassDef.builder(PACKAGE + ".$JsFunctionTypes$" + hash(ordered, views)).addModifiers(Modifier.PUBLIC, Modifier.FINAL)
             .addAnnotation(SINGLETON)
+            .addAnnotation(TypeScriptMappingStubs.BOOTSTRAP_CONTEXT_COMPATIBLE)
             // the interfaces are named without type arguments
             .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(SuppressWarnings.class)).addMember("value", List.of("rawtypes", "unchecked")).build())
             .addSuperinterface(FUNCTION_TYPES).addMethod(list).addMethod(function).build();

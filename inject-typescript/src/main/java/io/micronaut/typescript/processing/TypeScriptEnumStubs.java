@@ -124,7 +124,7 @@ final class TypeScriptEnumStubs {
      * @return The bean that tells the run time how a Java method that declares the enum is handed a member
      */
     static ClassDef mappingType(Type type) {
-        return GuestConversions.targetTypeMapping(type.qualifiedName() + TypeScriptMappingStubs.MAPPING_SUFFIX, JS_ENUM_MAPPING, JavaTypeNames.of(type.qualifiedName())).build();
+        return TypeScriptMappingStubs.mapping(type.qualifiedName(), JS_ENUM_MAPPING, JavaTypeNames.of(type.qualifiedName())).build();
     }
 
     /**

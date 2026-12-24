@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.annotation.BootstrapContextCompatible;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
@@ -28,6 +29,7 @@ import java.util.List;
  * @since 5.4.0
  */
 @ConfigurationProperties(JsConfiguration.PREFIX)
+@BootstrapContextCompatible
 @Experimental
 public final class JsConfiguration {
 

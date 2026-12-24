@@ -19,8 +19,9 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.netty.channel.EventLoopGroupRegistry;
-import io.netty.util.concurrent.EventExecutor;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,10 +37,11 @@ import java.util.concurrent.ScheduledExecutorService;
 @Requires(classes = EventLoopGroupRegistry.class)
 @Requires(beans = EventLoopGroupRegistry.class)
 @Internal
-final class NettyJsEventLoopExecutors implements JsEventLoopExecutors {
+final class NettyJsEventLoopExecutors implements JsEventLoopExecutors, AutoCloseable {
 
     private final EventLoopGroupRegistry registry;
     private final String workerGroup;
+    private @Nullable ScheduledExecutorService own;
 
     /**
      * @param registry The event loop groups of the application
@@ -53,9 +55,30 @@ final class NettyJsEventLoopExecutors implements JsEventLoopExecutors {
 
     @Override
     @SuppressWarnings("resource") // the group is the registry's, which shuts it down
-    public List<? extends ScheduledExecutorService> executors() {
-        List<EventExecutor> executors = new ArrayList<>();
-        registry.getEventLoopGroup(workerGroup).orElseGet(registry::getDefaultEventLoopGroup).forEach(executors::add);
+    public synchronized List<? extends ScheduledExecutorService> executors() {
+        List<ScheduledExecutorService> executors = new ArrayList<>();
+        registry.getEventLoopGroup(workerGroup).orElseGet(registry::getDefaultEventLoopGroup).forEach(executor -> {
+            // A bean that is called on an event loop may be what starts the run time, in a context that only reads
+            // configuration. The thread waits for the loops to start, and would wait for itself.
+            if (!executor.inEventLoop()) {
+                executors.add(executor);
+            }
+        });
+        if (executors.isEmpty()) {
+            // the calling thread is the only one of the group
+            if (own == null) {
+                own = DefaultJsEventLoopExecutors.eventLoop(0);
+            }
+            executors.add(own);
+        }
         return executors;
+    }
+
+    @Override
+    @PreDestroy
+    public synchronized void close() {
+        if (own != null) {
+            own.shutdownNow();
+        }
     }
 }

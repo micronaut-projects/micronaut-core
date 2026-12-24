@@ -46,6 +46,9 @@ final class TypeScriptMappingStubs {
     /** What the bean that converts to a type is named, after the name of the type. */
     static final String MAPPING_SUFFIX = "TargetTypeMapping";
 
+    /** Has a bean of the run time in the bootstrap context too, which reads the configuration of an application. */
+    static final ClassTypeDef BOOTSTRAP_CONTEXT_COMPATIBLE = ClassTypeDef.of("io.micronaut.context.annotation.BootstrapContextCompatible");
+
     private static final String IS_INSTANCE = "isInstance";
     private static final String VALUE_PARAMETER = "value";
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
@@ -59,6 +62,19 @@ final class TypeScriptMappingStubs {
     TypeScriptMappingStubs(TypeScriptProcessingEnvironment environment, Predicate<ClassElement> handedOver) {
         this.environment = environment;
         this.handedOver = handedOver;
+    }
+
+    /**
+     * The bean that converts to a type, in every context that may run TypeScript.
+     *
+     * @param typeName The name of the generated type
+     * @param mappingInterface What the bean implements
+     * @param generatedType The generated type
+     * @return The builder of the bean
+     */
+    static ClassDef.ClassDefBuilder mapping(String typeName, ClassTypeDef mappingInterface, ClassTypeDef generatedType) {
+        return GuestConversions.targetTypeMapping(typeName + MAPPING_SUFFIX, mappingInterface, generatedType)
+            .addAnnotation(BOOTSTRAP_CONTEXT_COMPATIBLE);
     }
 
     /**
@@ -85,7 +101,7 @@ final class TypeScriptMappingStubs {
         boolean exception = environment.isException(declared);
         // an exported class can be asked whether an object is one of its own; an interface or a type alias cannot
         boolean known = exception || declared.isClass() && declared.exportName() != null;
-        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + MAPPING_SUFFIX,
+        ClassDef.ClassDefBuilder mapping = mapping(element.getName(),
             exception ? JS_EXCEPTION_MAPPING : known ? JS_CLASS_MAPPING : TARGET_TYPE_MAPPING, dataType);
         if (known) {
             // how the run time knows an object of the class: an error when one is thrown, and data that is handed to
@@ -112,7 +128,7 @@ final class TypeScriptMappingStubs {
         ClassTypeDef type = JavaTypeNames.of(element.getName());
         Type declared = element.getNativeType();
         boolean adopts = element.javaBase() != null && !element.isAbstract();
-        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + MAPPING_SUFFIX, adopts ? JS_JAVA_BASE_MAPPING : JS_CLASS_MAPPING, type);
+        ClassDef.ClassDefBuilder mapping = mapping(element.getName(), adopts ? JS_JAVA_BASE_MAPPING : JS_CLASS_MAPPING, type);
         if (adopts) {
             // how TypeScript creates an object of the class with new: the Java object is created for it
             mapping.addMethod(MethodDef.builder("isClass").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("type", TypeScriptStubGenerator.VALUE)).returns(TypeDef.Primitive.BOOLEAN)

@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.annotation.BootstrapContextCompatible;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
 import jakarta.annotation.PreDestroy;
@@ -30,6 +31,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * {@code micronaut.typescript.event-loops} says.
  */
 @Singleton
+@BootstrapContextCompatible
 @Requires(missingBeans = JsEventLoopExecutors.class)
 @Internal
 final class DefaultJsEventLoopExecutors implements JsEventLoopExecutors, AutoCloseable {
@@ -38,13 +40,17 @@ final class DefaultJsEventLoopExecutors implements JsEventLoopExecutors, AutoClo
 
     DefaultJsEventLoopExecutors(JsConfiguration configuration) {
         for (int i = 0; i < configuration.getEventLoops(); i++) {
-            String name = "typescript-loop-" + i;
-            executors.add(Executors.newSingleThreadScheduledExecutor(task -> {
-                Thread thread = new Thread(task, name);
-                thread.setDaemon(true);
-                return thread;
-            }));
+            executors.add(eventLoop(i));
         }
+    }
+
+    static ScheduledExecutorService eventLoop(int index) {
+        String name = "typescript-loop-" + index;
+        return Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, name);
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     @Override

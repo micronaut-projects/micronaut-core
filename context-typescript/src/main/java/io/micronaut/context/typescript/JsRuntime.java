@@ -19,6 +19,8 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.DefaultBeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.BeanRegistration;
+import io.micronaut.context.annotation.BootstrapContextCompatible;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.env.Environment;
@@ -57,6 +59,7 @@ import java.util.concurrent.ExecutorService;
  * @since 5.4.0
  */
 @Context
+@BootstrapContextCompatible
 @Requires(condition = JsRuntimeCondition.class)
 @Experimental
 @UsedByGeneratedCode
@@ -209,7 +212,8 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     /**
      * Gives what calls the static methods of a TypeScript class, for the Java type the build generates. A method of
      * a bean reaches the event loops through its bean. A static method has none, so the application is found here:
-     * the one whose event loop the calling thread is, or else the only one of this JVM that runs TypeScript.
+     * the one whose event loop the calling thread is, or else the only one of this JVM that runs TypeScript. A context
+     * that only reads the configuration of an application does not count beside the application.
      *
      * @param module The absolute path of the module that exports the class
      * @param exportName The name the class is exported with
@@ -243,7 +247,9 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     // The event loops of the application a call is for, which nothing but the calling thread says
     private static JsEventLoopGroup running(String what, String module, String exportName) {
         JsRuntime only = null;
+        JsRuntime ofConfiguration = null;
         int running = 0;
+        int ofConfigurations = 0;
         for (JsRuntime runtime : RUNNING) {
             if (runtime.group.current() != null) {
                 return runtime.group;
@@ -252,8 +258,17 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
                 // the start of the application failed, and nothing closes it
                 continue;
             }
+            if (JsContextConfigurer.isOfConfiguration(runtime.context)) {
+                ofConfiguration = runtime;
+                ofConfigurations++;
+                continue;
+            }
             only = runtime;
             running++;
+        }
+        if (only == null) {
+            only = ofConfiguration;
+            running = ofConfigurations;
         }
         if (only != null && running == 1) {
             return only.group;
@@ -266,11 +281,13 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
 
     /**
      * Finds the application that has a bean which nobody gave its event loops: a context that is built without bean
-     * events, as one that only reads configuration may be, tells no listener of the beans it creates.
+     * events, as one that only reads configuration may be, tells no listener of the beans it creates. If it starts no
+     * bean ahead of its use either, the run time starts here.
      *
      * @param holder The Java object of the bean
      * @return The application and the definition of the bean, or null where no running application has it as a bean
      */
+    @SuppressWarnings("resource") // the run time is a bean of the context, which closes it
     static @Nullable Registered registered(Object holder) {
         for (JsRuntime runtime : RUNNING) {
             Registered registered = runtime.context.findBeanRegistration(holder)
@@ -278,6 +295,16 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
                 .orElse(null);
             if (registered != null) {
                 return registered;
+            }
+        }
+        for (BeanContext context : JsContextConfigurer.contexts()) {
+            BeanDefinition<Object> definition = context.findBeanRegistration(holder).map(BeanRegistration::getBeanDefinition).orElse(null);
+            if (definition == null) {
+                continue;
+            }
+            JsRuntime runtime = context.findBean(JsRuntime.class).orElse(null);
+            if (runtime != null) {
+                return new Registered(runtime.group, definition);
             }
         }
         return null;
