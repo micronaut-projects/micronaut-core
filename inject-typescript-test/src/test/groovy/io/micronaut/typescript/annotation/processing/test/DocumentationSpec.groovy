@@ -52,6 +52,8 @@ export class Book {
     }
 }
 
+// tag::controller[]
+/* the routes of the library */
 /**
  * Serves books.
  * @since 1.0

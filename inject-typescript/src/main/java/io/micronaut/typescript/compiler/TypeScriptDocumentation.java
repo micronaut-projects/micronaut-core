@@ -40,6 +40,33 @@ public final class TypeScriptDocumentation {
     }
 
     /**
+     * @param text The source text of a documentation comment, which the compiler begins where the declaration before
+     *     it ends
+     * @return The comment from its opening marker, without the comments that are written before it
+     */
+    static String written(String text) {
+        int start = 0;
+        while (true) {
+            while (start < text.length() && Character.isWhitespace(text.charAt(start))) {
+                start++;
+            }
+            int end;
+            if (text.startsWith("//", start)) {
+                end = text.indexOf('\n', start);
+            } else if (text.startsWith("/*", start)) {
+                int closed = text.indexOf("*/", start + 2);
+                end = closed < 0 ? -1 : closed + 2;
+            } else {
+                end = -1;
+            }
+            if (end < 0 || text.substring(end).isBlank()) {
+                return text.substring(start);
+            }
+            start = end;
+        }
+    }
+
+    /**
      * @param comment A documentation comment as it is written, from its opening to its closing marker
      * @return The text of the comment: without the markers and without the asterisk each line starts with. The tags
      *     are those of Javadoc, which is what those tools look for: {@code @return}, a {@code @param} without the type

@@ -517,7 +517,7 @@ final class TscDecoratorReader {
             if (!file.is(child, JSDOC)) {
                 continue;
             }
-            Matcher tag = THROWS_TAG.matcher(TypeScriptDocumentation.clean(file.sourceText(child)));
+            Matcher tag = THROWS_TAG.matcher(TypeScriptDocumentation.clean(TypeScriptDocumentation.written(file.sourceText(child))));
             while (tag.find()) {
                 String name = tag.group(1) != null ? tag.group(1) : tag.group(2);
                 String imported = javaNames.get().get(name);
@@ -562,7 +562,7 @@ final class TscDecoratorReader {
             }
         }
         if (comment != 0) {
-            String text = TypeScriptDocumentation.clean(file.sourceText(comment));
+            String text = TypeScriptDocumentation.clean(TypeScriptDocumentation.written(file.sourceText(comment)));
             if (!text.isEmpty()) {
                 documentation.putIfAbsent(key, text);
             }
@@ -583,7 +583,7 @@ final class TscDecoratorReader {
     // Whether the documentation comment of a declaration carries the tag @LoopLocal
     static boolean isLoopLocal(TscSourceFile file, int node) {
         for (int child : file.children(node)) {
-            if (file.is(child, JSDOC) && LOOP_LOCAL_TAG.matcher(file.sourceText(child)).find()) {
+            if (file.is(child, JSDOC) && LOOP_LOCAL_TAG.matcher(TypeScriptDocumentation.written(file.sourceText(child))).find()) {
                 return true;
             }
         }

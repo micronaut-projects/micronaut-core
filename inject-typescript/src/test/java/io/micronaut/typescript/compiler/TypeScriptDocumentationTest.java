@@ -39,6 +39,20 @@ class TypeScriptDocumentationTest {
          */""";
 
     @Test
+    void theCommentsWrittenBeforeItAreNoneOfIt() {
+        assertEquals("/** A book. */", TypeScriptDocumentation.written("""
+
+            // the license /** of the file */
+            /* tag::book[] */
+            /** Of another. */
+            // tag::book[]
+            /** A book. */"""));
+        assertEquals("/** A book. // not a comment */", TypeScriptDocumentation.written(" /** A book. // not a comment */"));
+        assertEquals("/** */", TypeScriptDocumentation.written("/** */"));
+        assertEquals("", TypeScriptDocumentation.written(""));
+    }
+
+    @Test
     void theTextOfACommentIsWhatIsBetweenItsMarkers() {
         assertEquals("One line.", TypeScriptDocumentation.clean("/** One line. */"));
         assertEquals("", TypeScriptDocumentation.clean("/** */"));
