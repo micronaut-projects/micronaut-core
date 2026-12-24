@@ -16,6 +16,7 @@
 package io.micronaut.aop.internal.intercepted
 
 import io.micronaut.aop.MethodInvocationContext
+import io.micronaut.aop.util.CompletableFutureContinuation
 import io.micronaut.core.async.propagation.KotlinCoroutinePropagation
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
@@ -26,12 +27,16 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import java.lang.reflect.Proxy
+import java.util.concurrent.CompletableFuture
 import java.util.function.Supplier
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
@@ -85,6 +90,39 @@ class KotlinInterceptedMethodImplTest {
             listOf(inside, currentName())
         }
         assertEquals(listOf(NONE, NONE), seen)
+    }
+
+    @Test
+    fun `cancelling the stage of an intercepted method cancels the stage an interceptor inside answered with`() {
+        val caller = object : Continuation<Any?> {
+            override val context = EmptyCoroutineContext
+            override fun resumeWith(result: Result<Any?>) = Unit
+        }
+        // what an outer interceptor waits on is the continuation an inner one is called with
+        val awaited = CompletableFutureContinuation(caller)
+        val answered = CompletableFuture<Any?>()
+        val inner = KotlinInterceptedMethodImpl.of(invocationContext(arrayOf(awaited)) { null })!!
+
+        assertEquals(COROUTINE_SUSPENDED, inner.handleResult(answered))
+        assertFalse(answered.isCancelled)
+        awaited.completableFuture.cancel(false)
+
+        assertTrue(answered.isCancelled)
+    }
+
+    @Test
+    fun `a stage an interceptor inside answered with is left alone when the outer one is completed`() {
+        val caller = object : Continuation<Any?> {
+            override val context = EmptyCoroutineContext
+            override fun resumeWith(result: Result<Any?>) = Unit
+        }
+        val awaited = CompletableFutureContinuation(caller)
+        val answered = CompletableFuture<Any?>()
+        KotlinInterceptedMethodImpl.of(invocationContext(arrayOf(awaited)) { null })!!.handleResult(answered)
+
+        awaited.completableFuture.complete("elsewhere")
+
+        assertFalse(answered.isDone)
     }
 
     private suspend fun interceptWithName(body: suspend () -> Any?): Any? =

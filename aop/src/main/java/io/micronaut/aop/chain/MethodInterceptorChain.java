@@ -27,6 +27,7 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.type.ReturnType;
+import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanDefinitionMethodReference;
 import io.micronaut.inject.ExecutableMethod;
@@ -123,6 +124,22 @@ public final class MethodInterceptorChain<T, R> extends InterceptorChain<T, R> i
     @Nullable
     public R invoke(T instance, @Nullable Object... arguments) {
         return new MethodInterceptorChain<>(interceptors, instance, executionHandle, originalParameters).proceed();
+    }
+
+    /**
+     * An invocation of the same method with the arguments as they are now, which shares the attributes of this one and
+     * keeps its own place among the interceptors. For an interceptor that proceeds after it returned, or more than once,
+     * where another call of {@link #proceed(Interceptor)} on this invocation would move it.
+     *
+     * @return The invocation, which starts at the interceptor it is told to proceed from
+     * @since 5.4.0
+     */
+    public MethodInterceptorChain<T, R> fork() {
+        // a proxy of the JDK gives no array for a method without arguments
+        @Nullable Object[] arguments = ArrayUtils.isEmpty(originalParameters) ? EMPTY_OBJECT_ARRAY : originalParameters.clone();
+        MethodInterceptorChain<T, R> fork = new MethodInterceptorChain<>(interceptors, target, executionHandle, kind, arguments);
+        fork.attributes = getAttributes();
+        return fork;
     }
 
     @Override
