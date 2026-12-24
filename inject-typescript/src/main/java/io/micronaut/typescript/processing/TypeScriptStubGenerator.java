@@ -192,11 +192,11 @@ final class TypeScriptStubGenerator {
     }
 
     // Whether a value of the type is, or holds, what JavaScript has an object of its own for: data, which is copied,
-    // and an object of a class or an interface of the application, which stands for a JavaScript object
+    // an enum, whose constants are values there, and an object of a class or an interface of the application, which
+    // stands for a JavaScript object
     static boolean mentionsData(ClassElement type, int depth) {
         if (type instanceof TypeScriptClassElement declared) {
-            // a constant of an enum is the value of the member there, so what holds one is copied as well
-            return declared.isData() || depth > 0;
+            return declared.isData() || declared.isEnum() || depth > 0;
         }
         if (depth > 8 || type instanceof GenericPlaceholderElement || type.isPrimitive()) {
             return false;

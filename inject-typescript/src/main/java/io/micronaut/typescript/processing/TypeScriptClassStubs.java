@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -207,6 +208,9 @@ final class TypeScriptClassStubs {
         // event loop is assigned what the fields hold when the loop creates it.
         List<InjectedField> injectedFields = injectedFields(element);
         addInjectedFields(builder, element, injectedFields, blockingCalls, resultViews);
+        List<MethodElement> declaredMethods = TypeScriptStubGenerator.declaredMethods(element);
+        // the views of the Java objects that the methods are called with, by the position of the parameter
+        Map<MethodElement, Map<Integer, Integer>> parameterViews = parameterViews(declaredMethods, blockingCalls, resultViews);
         // a constructor of an overload signature has the first parameters of the one of the body, and their fields
         Set<String> blockingFields = new HashSet<>();
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
@@ -318,7 +322,7 @@ final class TypeScriptClassStubs {
         if (!test && javaBase != null && !element.isAbstract() && declared != null && declared.exportName() != null) {
             TypeScriptJavaBaseStubs.addAdoptMethod(builder, element, modulePath, exportName, javaParameterTypes, javaParameterDefs, javaMethods, arities);
         }
-        addClassMethods(builder, element, declared, test, reflected, modulePath, exportName);
+        addClassMethods(builder, element, declared, test, reflected, modulePath, exportName, declaredMethods, parameterViews);
         return builder.build();
     }
 
@@ -528,10 +532,42 @@ final class TypeScriptClassStubs {
             }));
     }
 
+    private Map<MethodElement, Map<Integer, Integer>> parameterViews(List<MethodElement> methods, List<TypeScriptResultViews.BlockingCall> blockingCalls,
+                                                                     List<TypeScriptResultViews.ResultView> resultViews) {
+        Map<MethodElement, Map<Integer, Integer>> views = new IdentityHashMap<>();
+        for (MethodElement method : methods) {
+            if (method.isStatic() || method.isAbstract()) {
+                // a static method is called without an object, which is what calls the methods of a view
+                continue;
+            }
+            ParameterElement[] parameters = method.getParameters();
+            for (int i = 0; i < parameters.length; i++) {
+                ClassElement type = parameters[i].getGenericType();
+                int view = TypeScriptStubGenerator.isContainer(type) || TypeScriptStubCalls.isChecked(parameters[i]) || TypeScriptStubCalls.copyPlan(parameters[i]) != null
+                    || i == parameters.length - 1 && TypeScriptMethodElement.hasRest(method) ? -1 : TypeScriptResultViews.parameterView(type, blockingCalls, resultViews);
+                if (view >= 0) {
+                    views.computeIfAbsent(method, ignored -> new LinkedHashMap<>()).put(i, view);
+                    if (!(type instanceof TypeScriptClassElement)) {
+                        viewed.accept(JavaObjectMethods.withSupertypes(type));
+                    }
+                }
+            }
+        }
+        return views;
+    }
+
+    // The parameters of a method, with the view of each Java object that has one in its place
+    private static List<ExpressionDef> viewed(ExpressionDef calls, List<? extends ExpressionDef> parameters, Map<Integer, Integer> views) {
+        List<ExpressionDef> given = new ArrayList<>(parameters);
+        views.forEach((position, view) -> given.set(position,
+            TypeScriptResultViews.JS_BLOCKING_METHODS.invokeStatic("parameter", TypeDef.OBJECT, calls, ExpressionDef.constant(view), parameters.get(position))));
+        return given;
+    }
+
     private void addClassMethods(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, @Nullable Type declared, boolean test, boolean reflected,
-                                 String modulePath, String exportName) {
+                                 String modulePath, String exportName, List<MethodElement> methods, Map<MethodElement, Map<Integer, Integer>> parameterViews) {
         int converterFields = 0;
-        for (MethodElement method : TypeScriptStubGenerator.declaredMethods(element)) {
+        for (MethodElement method : methods) {
             if (method.getNativeType() instanceof Method hook && TypeScriptProcessingEnvironment.isInjectionHook(hook)) {
                 // Micronaut calls it when it has injected the fields, the first time and every time after: the
                 // objects the event loops have by then are given what the fields hold now
@@ -613,7 +649,8 @@ final class TypeScriptClassStubs {
                     builder.addMethod(definition.buildStatic(parameters -> body.apply(
                         TypeScriptStubGenerator.JS_RUNTIME.invokeStatic("statics", TypeScriptStubGenerator.JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName)), parameters)));
                 } else {
-                    builder.addMethod(definition.build((aThis, parameters) -> body.apply(aThis.field(TypeScriptStubGenerator.BEAN, TypeScriptStubGenerator.JS_BEAN), parameters)));
+                    builder.addMethod(definition.build((aThis, parameters) -> body.apply(aThis.field(TypeScriptStubGenerator.BEAN, TypeScriptStubGenerator.JS_BEAN),
+                        viewed(aThis, parameters, parameterViews.getOrDefault(method, Map.of())))));
                 }
                 if (!isStatic && method instanceof TypeScriptMethodElement written) {
                     converterFields = addJavaOverloads(builder, element, method, written, converterFields);

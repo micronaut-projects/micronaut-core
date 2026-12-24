@@ -113,6 +113,22 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
     }
 
     /**
+     * Describes a Java object that a method of a TypeScript class is called with, as one that the class is injected
+     * with is. An object of a TypeScript class, data and what holds either are given as they are, since JavaScript has
+     * objects of its own for them.
+     *
+     * @param calls The generated type of the class
+     * @param view The number {@link JsBlockingCalls#blockingView} knows the declared type of the parameter by
+     * @param argument The argument of the call
+     * @return The object with its methods, or the argument as it is
+     */
+    public static @Nullable Object parameter(JsBlockingCalls calls, int view, @Nullable Object argument) {
+        return argument == null || argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof JsBlockingMethods
+            || argument instanceof Value || argument instanceof Collection<?> || argument instanceof Map<?, ?> || argument instanceof Optional<?>
+            ? argument : calls.blockingView(view, argument);
+    }
+
+    /**
      * Starts the description of a Java object that has no method the generated type calls by a number: only methods
      * the engine calls, of which TypeScript is given the object of its loop for a bean that comes back.
      *

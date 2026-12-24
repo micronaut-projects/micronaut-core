@@ -113,7 +113,7 @@ final class JsBeanArguments {
                     + "] belongs to another loop. Pass a Java object, or copy the data");
             }
             if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied || argument instanceof JsError
-                || argument instanceof JsEnum || argument instanceof Kept || argument == Absent.ABSENT) {
+                || argument instanceof JsEnum || argument instanceof Kept || argument instanceof JsBlockingMethods || argument == Absent.ABSENT) {
                 if (!copied) {
                     given = arguments.clone();
                     copied = true;

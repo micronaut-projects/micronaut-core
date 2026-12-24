@@ -487,9 +487,10 @@ export enum Length {
         and: "a bean that Java created is handed over the same way"
         wardrobe.check(context.classLoader.loadClass("app.Shirt").newInstance(size.SMALL, [level.TOP], null)) == "false true false"
 
-        and: "a Java object that takes what it is given by a type variable is given the number: nothing says it is a member"
+        and: "a Java object that takes what it is given by a type variable is given the constant its type names, and returns the member"
         wardrobe.keep(level.HIGH) == "number true true"
-        store.all() == [5]
+        store.all() == [level.HIGH]
+        store.first().is(level.HIGH)
 
         cleanup:
         context?.close()

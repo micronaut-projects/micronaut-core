@@ -174,6 +174,195 @@ export abstract class Agent {
         requires.sdk() == Requires.Sdk.JAVA
     }
 
+    void "an object that a method is called with is what an injected one is"() {
+        given:
+        java('''
+package stores;
+
+import io.micronaut.core.annotation.Blocking;
+
+public interface Store<T> {
+    T find(String name);
+
+    @Blocking
+    String load(T value);
+}
+''', '''
+package stores;
+
+import io.micronaut.core.annotation.Blocking;
+
+public interface Lookup {
+    @Blocking
+    String thread();
+}
+''', '''
+package stores;
+
+public record Holder<T>(T held) {
+    public T get() {
+        return held;
+    }
+}
+''', '''
+package stores;
+
+import jakarta.inject.Singleton;
+
+@Singleton
+public class Threads {
+    @io.micronaut.core.annotation.Blocking
+    public String current() {
+        return Thread.currentThread().getName();
+    }
+}
+''')
+        def context = buildContext('''
+import { Factory } from "java:io.micronaut.context.annotation";
+import { AllowsReflection, Introspected } from "java:io.micronaut.core.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { Holder, Lookup, Store, Threads } from "java:stores";
+import { provided } from "micronaut";
+
+export enum Team {
+    BILLING = "billing",
+    SUPPORT = "support"
+}
+
+@Introspected
+export class Ticket {
+    constructor(readonly title: string, readonly team: Team) {
+    }
+
+    label(): string {
+        return `${this.title} for ${this.team}`;
+    }
+}
+
+@AllowsReflection
+export abstract class Triage {
+    route(ticket: Ticket): Team {
+        return provided();
+    }
+
+    choose(ticket: Ticket): Holder<Team> {
+        return provided();
+    }
+}
+
+export class Decision {
+    constructor(private readonly text: string) {
+    }
+
+    read(): string {
+        return this.text;
+    }
+}
+
+@Factory
+export class Decisions {
+    @Singleton
+    decision(triage: Triage): Decision {
+        return new Decision(String(triage.route(new Ticket("made", Team.SUPPORT)) === Team.BILLING));
+    }
+}
+
+@Singleton
+export class Desk {
+    private prepared = "";
+
+    @Inject
+    triage!: Triage;
+
+    @Inject
+    prepare(triage: Triage): void {
+        this.prepared = String(triage.route(new Ticket("early", Team.SUPPORT)) === Team.BILLING);
+    }
+
+    async seen(triage: Triage, store: Store<Ticket>, threads: Threads): Promise<string[]> {
+        const loaded = store.load(new Ticket("own", Team.BILLING));
+        return [
+            this.prepared,
+            String(triage.route(store.find("a")) === Team.BILLING),
+            String(triage.choose(store.find("b")).get() === Team.BILLING),
+            String(this.triage.choose(store.find("c")).get() === Team.BILLING),
+            String(loaded instanceof Promise),
+            await loaded,
+            String((await threads.current()).includes("typescript-loop")),
+            this.pass(store)
+        ];
+    }
+
+    pass(store: Store<Ticket> | null): string {
+        return store === null ? "none" : store.find("passed").label();
+    }
+
+    async looked(lookup: Lookup): Promise<string> {
+        const name = lookup.thread();
+        return `${name instanceof Promise} ${(await name).includes("typescript-loop")}`;
+    }
+
+    held(teams: Holder<Team>): boolean {
+        return teams.get() === Team.SUPPORT;
+    }
+
+    give(store: Store<Ticket>): Store<Ticket> {
+        return store;
+    }
+}
+''')
+        ClassLoader loader = context.classLoader
+        Class<?> triage = loader.loadClass("app.Triage")
+        Class<?> store = loader.loadClass("stores.Store")
+        Class<?> ticket = loader.loadClass("app.Ticket")
+        Class<?> team = loader.loadClass("app.Team")
+        def billing = team.enumConstants.find { it.name() == "BILLING" }
+        List<Object> given = []
+        def object = { Class<?> type, Closure<Object> calls ->
+            Proxy.newProxyInstance(loader, [type] as Class<?>[], { proxy, method, arguments ->
+                switch (method.name) {
+                    case "hashCode": return System.identityHashCode(proxy)
+                    case "equals": return proxy.is(arguments[0])
+                    case "toString": return type.name
+                    default: return calls(method.name, arguments)
+                }
+            } as InvocationHandler)
+        }
+        def tickets = object(store) { String name, Object[] arguments ->
+            given << arguments[0]
+            name == "find" ? ticket.getConstructor(String, team).newInstance(arguments[0], billing) : arguments[0].title
+        }
+        context.registerSingleton((Class<Object>) triage, object(triage) { String name, Object[] arguments ->
+            given << arguments[0]
+            name == "route" ? billing : loader.loadClass("stores.Holder").getConstructor(Object).newInstance(billing)
+        })
+        def desk = getBean(context, "app.Desk")
+
+        when: "the parameters of a method that Java calls"
+        def seen = desk.seen(context.getBean(triage), tickets, context.getBean(loader.loadClass("stores.Threads"))).toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        then:
+        seen == ["true", "true", "true", "true", "true", "own", "false", "passed for billing"]
+        given.findAll { !(it instanceof String) }.every { ticket.isInstance(it) }
+
+        and: "of a method of a factory"
+        getBean(context, "app.Decision").read() == "true"
+
+        and: "nothing stays nothing, and Java is given its own object back"
+        desk.pass(null) == "none"
+        desk.give(tickets).is(tickets)
+
+        and: "the only method of an interface may block as well"
+        def lookup = loader.loadClass("stores.Lookup")
+        desk.looked(object(lookup) { String name, Object[] arguments -> Thread.currentThread().name }).toCompletableFuture().get(10, TimeUnit.SECONDS) == "true false"
+
+        and: "an object that holds a member of an enum hands out the value TypeScript has for it"
+        desk.held(loader.loadClass("stores.Holder").getConstructor(Object).newInstance(team.enumConstants.find { it.name() == "SUPPORT" }))
+
+        cleanup:
+        context.close()
+    }
+
     void "what the framework returns for a method of the class is what TypeScript declares"() {
         given:
         def context = buildContext('''

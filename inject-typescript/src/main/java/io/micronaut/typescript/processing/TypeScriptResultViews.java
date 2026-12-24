@@ -30,6 +30,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -321,10 +322,68 @@ final class TypeScriptResultViews {
             || JavaObjectMethods.blocking(returned).isEmpty() && TypeScriptStubGenerator.dataMethods(returned).isEmpty() && JavaObjectMethods.single(returned).isEmpty()) {
             return -1;
         }
+        return add(returned, signature, blockingCalls, views);
+    }
+
+    private static int add(ClassElement type, String signature, List<BlockingCall> blockingCalls, List<ResultView> views) {
         ResultView view = new ResultView(signature, new ArrayList<>());
         views.add(view);
-        view.calls().addAll(viewCalls(returned, "", blockingCalls, views));
+        view.calls().addAll(viewCalls(type, "", blockingCalls, views));
         return views.indexOf(view);
+    }
+
+    /**
+     * Numbers the view of a Java object that a method of the class is called with, so that TypeScript is given it as
+     * it is given one that is injected: an object of a class that a framework implements, one that has blocking
+     * methods, and one that hands out the members of an enum. Any other, such as a request that holds data, is handed
+     * over as it is: TypeScript reads its data through the Java object, and cannot assign to a copy of it.
+     *
+     * @param type The type of the parameter
+     * @param blockingCalls The calls of the class, which those of the view are added to
+     * @param views The views of the class, which the view is added to
+     * @return The number of the view, or -1 where TypeScript is handed the object as it is
+     */
+    static int parameterView(ClassElement type, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        if (!isImplementedInJava(type)) {
+            // what is awaited or iterated is that to JavaScript as the Java object it is, and an exception is the
+            // exception
+            if (type instanceof TypeScriptClassElement || type.isPrimitive() || given(type) != type || type.isAssignable(Throwable.class)
+                || type.isAssignable(Iterator.class)) {
+                return -1;
+            }
+            // and so is what is called as a function, unless its method blocks
+            return JavaObjectMethods.blocking(type).isEmpty() && (isFunctionalInterface(type) || !mentionsEnum(type, 0)) ? -1 : numbered(type, blockingCalls, views);
+        }
+        return numbered(type, blockingCalls, views);
+    }
+
+    private static int numbered(ClassElement type, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        String signature = signature(type, 0);
+        for (int i = 0; i < views.size(); i++) {
+            if (views.get(i).signature().equals(signature)) {
+                return i;
+            }
+        }
+        if (views.size() >= MAX_RESULT_VIEWS) {
+            return -1;
+        }
+        int view = add(type, signature, blockingCalls, views);
+        if (views.get(view).calls().isEmpty()) {
+            // nothing it is given or returns is another value in Java: no method was numbered, nor a view of a result
+            views.remove(view);
+            return -1;
+        }
+        return view;
+    }
+
+    // Whether an enum of the sources is among the type arguments: its members are other values in Java than in JavaScript
+    private static boolean mentionsEnum(ClassElement type, int depth) {
+        return depth < 8 && type.getTypeArguments().values().stream()
+            .anyMatch(argument -> argument instanceof TypeScriptClassElement && argument.isEnum() || mentionsEnum(argument, depth + 1));
+    }
+
+    private static boolean isFunctionalInterface(ClassElement type) {
+        return type.isInterface() && type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract()).size() == 1;
     }
 
     private static String signature(ClassElement type, int depth) {
