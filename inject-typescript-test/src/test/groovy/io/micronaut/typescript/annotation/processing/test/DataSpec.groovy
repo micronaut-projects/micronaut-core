@@ -147,6 +147,53 @@ export class Library {
 }
 '''
 
+    void "Jackson Databind creates an object by its constructor"() {
+        given:
+        ClassLoader loader = buildTypeScriptClassLoader("app", '''
+import { JsonProperty } from "java:com.fasterxml.jackson.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import type { int } from "micronaut";
+
+export enum Level {
+    EASY = "easy",
+    HARD = "hard"
+}
+
+@Introspected
+export class Speaker {
+    constructor(readonly name: string) {
+    }
+}
+
+@Introspected
+export class Talk {
+    room: string | null = null;
+
+    constructor(readonly title: string, readonly level: Level, readonly speakers: Speaker[], @JsonProperty("length") readonly minutes: int, readonly track: string = "main") {
+    }
+}
+
+@Introspected
+export class Plain {
+    name: string | null = null;
+}
+''')
+        def mapper = new com.fasterxml.jackson.databind.ObjectMapper()
+
+        when:
+        def talk = mapper.readValue('{"title":"Loops","level":"hard","speakers":[{"name":"Ada"}],"length":45,"room":"A1"}', loader.loadClass("app.Talk"))
+
+        then:
+        talk.title == "Loops"
+        talk.level.name() == "HARD"
+        talk.speakers*.name == ["Ada"]
+        talk.minutes == 45
+        talk.room == "A1"
+
+        and: "a class whose constructor takes nothing needs no annotation"
+        mapper.readValue('{"name":"x"}', loader.loadClass("app.Plain")).name == "x"
+    }
+
     void "the objects of an introspected class are data, with an introspection of the Java type"() {
         when:
         BeanIntrospection introspection = buildBeanIntrospection("app", "Book", BOOKS)
@@ -263,7 +310,7 @@ export class Ticket {
         source.contains("public class Book extends Medium")
         sources["app.Medium"].contains("public abstract class Medium implements JsDataObject")
         sources["app.Medium"].contains("public String getTitle()")
-        source.contains("public Book(String title, int pages)")
+        source.contains('@JsonCreator\n  public Book(@JsonProperty("title") String title, @JsonProperty("pages") int pages)')
         source.contains("public String getSlug()")
         source.contains("public void setPages(int pages)")
         !source.contains("setTitle")

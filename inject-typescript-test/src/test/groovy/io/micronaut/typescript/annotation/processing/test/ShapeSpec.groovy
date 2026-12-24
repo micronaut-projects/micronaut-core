@@ -94,7 +94,7 @@ export class Customers {
 
         then: "its Java type keeps the properties, those of the interfaces it extends included, and is created with all of them"
         sources["app.NewCustomer"].contains("public class NewCustomer implements JsDataObject")
-        sources["app.NewCustomer"].contains("public NewCustomer(String name, int age, String email, List<Address> addresses)")
+        sources["app.NewCustomer"].replaceAll(/\s+/, " ").contains('public NewCustomer(@JsonProperty("name") String name, @JsonProperty("age") int age, @JsonProperty("email") String email, @JsonProperty("addresses") List<Address> addresses)')
         sources["app.NewCustomer"].contains("public String getName()")
         sources["app.Receipt"].contains("public class Receipt implements JsDataObject")
 

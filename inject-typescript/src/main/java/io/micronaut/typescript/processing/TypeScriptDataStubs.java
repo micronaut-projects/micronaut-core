@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -31,14 +32,17 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
 import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
+import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
@@ -65,6 +69,8 @@ final class TypeScriptDataStubs {
     private static final ClassTypeDef JS_SHARED_DATA = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsSharedData");
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsDataObject");
     private static final ClassTypeDef JS_ERROR = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsError");
+    private static final String JSON_CREATOR = "com.fasterxml.jackson.annotation.JsonCreator";
+    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
     private static final String READ_POLYGLOT_VALUE = "readPolyglotValue";
     private static final String RESULT_FIELD = "micronautResult";
@@ -166,9 +172,17 @@ final class TypeScriptDataStubs {
             .addParameter("internal", TypeScriptStubGenerator.MARKER)
             .build((aThis, parameters) -> TypeScriptStubCalls.superCall(aThis.superRef(), dataSuperclass)));
         ParameterElement[] created = ParameterElement.ZERO_PARAMETER_ELEMENTS;
-        for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
+        List<ConstructorElement> constructors = element.getEnclosedElements(ElementQuery.of(ConstructorElement.class));
+        ConstructorElement creator = jsonCreator(constructors);
+        for (ConstructorElement constructor : constructors) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
-            TypeScriptStubCalls.addParameters(definition, constructor, false, annotations);
+            if (constructor == creator) {
+                definition.addAnnotation(JSON_CREATOR);
+                TypeScriptStubCalls.addParameters(definition, constructor, false, annotations, (parameter, written) -> written.addAnnotation(
+                    AnnotationDef.builder(ClassTypeDef.of(JSON_PROPERTY)).addMember("value", jsonName(parameter, byName.get(parameter.getName()))).build()));
+            } else {
+                TypeScriptStubCalls.addParameters(definition, constructor, false, annotations);
+            }
             ParameterElement[] constructorParameters = constructor.getParameters();
             if (constructorParameters.length >= created.length) {
                 // the constructor of the body, which has every parameter: the one an object of JavaScript is copied with
@@ -294,6 +308,40 @@ final class TypeScriptDataStubs {
                     StatementDef.doTry(copyForJs(aThis, parameters.get(0), constructorParameters, byName, properties, given, type, modulePath, exportName, exception))
                         .doFinally(copying.invoke("remove", TypeDef.OBJECT, aThis))))));
         return builder.build();
+    }
+
+    // The constructor that Jackson Databind creates an object with, which reads the Java type by reflection and knows no
+    // name of a parameter: the one with every parameter. Null where Jackson is not there, or needs none.
+    private @Nullable ConstructorElement jsonCreator(List<ConstructorElement> constructors) {
+        if (environment.java().getClassElement(JSON_CREATOR).isEmpty()) {
+            return null;
+        }
+        ConstructorElement creator = null;
+        for (ConstructorElement constructor : constructors) {
+            int parameters = constructor.getParameters().length;
+            if (parameters > 0 && (creator == null || parameters >= creator.getParameters().length)) {
+                creator = constructor;
+            }
+        }
+        return creator;
+    }
+
+    // The name that the sources give the property in JSON, on the parameter or on the field, or its own. It is read from the
+    // declaration, since the annotation metadata of a parameter is that of a Java type that is only being written here.
+    private static String jsonName(ParameterElement parameter, @Nullable DataProperty property) {
+        List<Annotation> declared = new ArrayList<>();
+        if (parameter.getNativeType() instanceof Parameter written) {
+            declared.addAll(written.annotations());
+        }
+        if (property != null) {
+            declared.addAll(property.field().annotations());
+        }
+        for (Annotation annotation : declared) {
+            if (annotation.name().equals(JSON_PROPERTY) && annotation.members().get("value") instanceof String name && !name.isEmpty()) {
+                return name;
+            }
+        }
+        return parameter.getName();
     }
 
     // The data classes that extend a class and can be created, the most derived first and those as far from the class

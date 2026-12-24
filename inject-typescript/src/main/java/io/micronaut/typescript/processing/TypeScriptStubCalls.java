@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * Shared builders for stub method signatures, type variables, checked exceptions, and JavaScript method call bodies.
@@ -287,6 +288,11 @@ final class TypeScriptStubCalls {
     }
 
     static void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method, boolean annotated, TypeScriptAnnotationStubs annotations) {
+        addParameters(definition, method, annotated, annotations, (parameter, written) -> { });
+    }
+
+    static void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method, boolean annotated, TypeScriptAnnotationStubs annotations,
+                              BiConsumer<ParameterElement, ParameterDef.ParameterDefBuilder> described) {
         JavaMethod implemented = method instanceof TypeScriptMethodElement written ? written.javaBinding() : null;
         Set<Integer> wildcards = implemented == null ? Set.of() : implemented.erasedParameters();
         ParameterElement[] parameters = method.getParameters();
@@ -297,6 +303,7 @@ final class TypeScriptStubCalls {
             if (annotated && parameter.getNativeType() instanceof Parameter declared) {
                 declared.annotations().forEach(annotation -> written.addAnnotation(annotations.annotation(annotation)));
             }
+            described.accept(parameter, written);
             definition.addParameter(written.build());
         }
     }

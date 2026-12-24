@@ -98,7 +98,7 @@ export class Stock {
 
         then: "written like a data class, on top of the exception every error of TypeScript is"
         sources["app.OutOfStock"].contains("public class OutOfStock extends JsError implements JsDataObject")
-        sources["app.OutOfStock"].contains("public OutOfStock(String sku, int wanted)")
+        sources["app.OutOfStock"].contains('public OutOfStock(@JsonProperty("sku") String sku, @JsonProperty("wanted") int wanted)')
         sources["app.OutOfStock"].contains("public String getSku()")
         sources["app.OutOfStock"].contains("copy.micronautThrown(value);")
         sources["app.Discontinued"].contains("public class Discontinued extends OutOfStock")

@@ -47,6 +47,8 @@ dependencies {
     // a data class is written and read as JSON by Micronaut Serialization
     testImplementation(libs.micronaut.serde.jackson)
     testImplementation(libs.micronaut.serde.support)
+    // and by Jackson Databind, which reads its Java type by reflection
+    testImplementation(libs.jackson2.databind)
     // the visitors that configure reflection for a native image, and that write a client for the browser
     testImplementation(projects.micronautGraal)
     testImplementation(projects.micronautHttpBrowserClient)

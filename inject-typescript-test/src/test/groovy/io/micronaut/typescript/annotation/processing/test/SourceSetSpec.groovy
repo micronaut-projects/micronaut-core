@@ -118,7 +118,7 @@ export class Orders {
 
         and: "a data class extends one compiled before with its properties, and keeps one in a private field"
         sources["shop.Offer"].contains("public class Offer extends Item")
-        sources["shop.Offer"].contains("public Offer(String name, double price, double discount, List<Item> instead)")
+        sources["shop.Offer"].replaceAll(/\s+/, " ").contains('public Offer(@JsonProperty("name") String name, @JsonProperty("price") double price, @JsonProperty("discount") double discount, @JsonProperty("instead") List<Item> instead)')
         sources["shop.Offer"].contains("this.name = name;")
         sources["shop.Offer"].contains("protected List<Item> instead;")
 
