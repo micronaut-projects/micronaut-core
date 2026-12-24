@@ -317,12 +317,18 @@ final class JavaModuleWriter {
                 declaredMethodNames.add(member.name());
             }
         }
+        // and those of the classes it extends that are not declared, which are its own to TypeScript
+        Above above = above(classModel, scope);
+        for (JavaApiModel.Member member : above.members()) {
+            declared.putIfAbsent(member.key(), member);
+            declaredMethodNames.add(member.name());
+        }
         Map<String, Set<Integer>> origins = new TreeMap<>();
         List<JavaApiModel.Member> inherited = new ArrayList<>();
-        List<Signature.ClassTypeSig> supertypes = JavaApiModel.supertypes(classModel);
+        List<Supertype> supertypes = above.supertypes();
         for (int i = 0; i < supertypes.size(); i++) {
             List<JavaApiModel.Member> fromSupertype = new ArrayList<>();
-            collectInherited(supertypes.get(i), scope, fromSupertype, new TreeSet<>());
+            collectInherited(supertypes.get(i).type(), supertypes.get(i).scope(), fromSupertype, new TreeSet<>());
             for (JavaApiModel.Member member : fromSupertype) {
                 origins.computeIfAbsent(member.name(), ignored -> new TreeSet<>()).add(i);
                 inherited.add(member);
@@ -451,7 +457,8 @@ final class JavaModuleWriter {
         body.append(indent).append("}\n");
 
         List<String> heritage = new ArrayList<>();
-        for (Signature.ClassTypeSig supertype : supertypes) {
+        for (Supertype extended : supertypes) {
+            Signature.ClassTypeSig supertype = extended.type();
             String supertypeName = JavaApiModel.binaryName(supertype);
             ClassModel referenced = model.classModel(supertypeName);
             if (JavaApiModel.SIMPLE_TYPES.containsKey(supertypeName)) {
@@ -459,11 +466,11 @@ final class JavaModuleWriter {
                 continue;
             }
             if (referenced != null && !JavaApiModel.isAnnotation(referenced) && !supertypeName.equals(name)) {
-                heritage.add(types.classType(supertype, scope));
+                heritage.add(types.classType(supertype, extended.scope()));
             } else if (supertypeName.equals("org.reactivestreams.Publisher") || JavaApiModel.COLLECTIONS.contains(supertypeName)) {
                 // a type that is a publisher is iterated as one, and a collection of the JDK is the helper type of
                 // its kind: an ArrayList is a JavaList, indexed and iterated as an array, where a method takes one
-                heritage.add(types.type(supertype, scope));
+                heritage.add(types.type(supertype, extended.scope()));
             }
         }
         if (name.equals("java.lang.Throwable")) {
@@ -492,21 +499,59 @@ final class JavaModuleWriter {
         if (classModel == null || JavaApiModel.isAnnotation(classModel) || name.equals(JavaApiModel.OBJECT) || !visited.add(name)) {
             return;
         }
-        // The supertype's own type variables stand for the arguments the subtype gives them
+        JavaApiModel.Scope supertypeScope = scopeOf(classModel, supertype, scope);
+        for (JavaApiModel.Member member : membersOf(classModel, name, supertypeScope)) {
+            if (!member.isStatic()) {
+                into.add(member);
+            }
+        }
+        Above above = above(classModel, supertypeScope);
+        into.addAll(above.members());
+        for (Supertype next : above.supertypes()) {
+            collectInherited(next.type(), next.scope(), into, visited);
+        }
+    }
+
+    // The type variables of a supertype stand for the arguments the subtype gives them
+    private JavaApiModel.Scope scopeOf(ClassModel classModel, Signature.ClassTypeSig supertype, JavaApiModel.Scope scope) {
         Map<String, String> variables = new LinkedHashMap<>();
         List<Signature.TypeParam> parameters = JavaApiModel.typeParametersOf(classModel);
         List<Signature.TypeArg> arguments = supertype.typeArgs();
         for (int i = 0; i < parameters.size(); i++) {
             variables.put(parameters.get(i).identifier(), i < arguments.size() ? types.typeArgument(arguments.get(i), scope) : JavaApiModel.ANY);
         }
-        JavaApiModel.Scope supertypeScope = new JavaApiModel.Scope(variables);
-        for (JavaApiModel.Member member : membersOf(classModel, name, supertypeScope)) {
-            if (!member.isStatic()) {
-                into.add(member);
+        return new JavaApiModel.Scope(variables);
+    }
+
+    // The supertypes of a type that are not hidden, with the instance methods of the hidden ones on the way to them
+    private Above above(ClassModel classModel, JavaApiModel.Scope scope) {
+        Above above = new Above(new ArrayList<>(), new ArrayList<>());
+        collectAbove(classModel, scope, new HashSet<>(), above, new HashSet<>());
+        return above;
+    }
+
+    private void collectAbove(ClassModel classModel, JavaApiModel.Scope scope, Set<String> bridged, Above into, Set<String> visited) {
+        // A public class has a bridge for each method of a class that is not public, for reflection to call it by. One
+        // without a bridge, as a final one is, cannot be called from TypeScript
+        for (MethodModel method : classModel.methods()) {
+            if (method.flags().has(AccessFlag.BRIDGE)) {
+                bridged.add(JavaApiModel.overrideKey(method));
             }
         }
-        for (Signature.ClassTypeSig next : JavaApiModel.supertypes(classModel)) {
-            collectInherited(next, supertypeScope, into, visited);
+        for (Signature.ClassTypeSig supertype : JavaApiModel.supertypes(classModel)) {
+            String name = JavaApiModel.binaryName(supertype);
+            ClassModel hidden = model.hiddenModel(name);
+            if (hidden == null) {
+                into.supertypes().add(new Supertype(supertype, scope));
+            } else if (visited.add(name)) {
+                JavaApiModel.Scope hiddenScope = scopeOf(hidden, supertype, scope);
+                for (JavaApiModel.Member member : membersOf(hidden, name, hiddenScope)) {
+                    if (!member.isStatic() && (hidden.flags().has(AccessFlag.PUBLIC) || bridged.contains(member.overrideKey()))) {
+                        into.members().add(member);
+                    }
+                }
+                collectAbove(hidden, hiddenScope, bridged, into, visited);
+            }
         }
     }
 
@@ -674,5 +719,12 @@ final class JavaModuleWriter {
 
     private void line(String indent, @Nullable String documentation) {
         JavadocReader.comment(body, indent, documentation);
+    }
+
+    // A supertype as the type that extends it names it, with what the type variables in its name stand for
+    private record Supertype(Signature.ClassTypeSig type, JavaApiModel.Scope scope) {
+    }
+
+    private record Above(List<Supertype> supertypes, List<JavaApiModel.Member> members) {
     }
 }

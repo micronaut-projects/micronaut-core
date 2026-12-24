@@ -162,6 +162,7 @@ final class JavaApiModel {
     );
 
     private final Map<String, ClassModel> classes;
+    private final Map<String, ClassModel> hidden;
     private final Map<String, Map<String, String>> documentation;
     private final Map<String, Boolean> functional = new HashMap<>();
     // whether an interface has the type a TypeScript class implements in place of it, Interface.Required
@@ -175,8 +176,9 @@ final class JavaApiModel {
     private @Nullable Set<String> helperSupertypes;
     private int members;
 
-    JavaApiModel(Map<String, ClassModel> classes, Map<String, Map<String, String>> documentation) {
+    JavaApiModel(Map<String, ClassModel> classes, Map<String, ClassModel> hidden, Map<String, Map<String, String>> documentation) {
         this.classes = classes;
+        this.hidden = hidden;
         this.documentation = documentation;
     }
 
@@ -186,6 +188,11 @@ final class JavaApiModel {
 
     @Nullable ClassModel classModel(String name) {
         return classes.get(name);
+    }
+
+    // A class that a declared one extends and no source can import, or null if it is not such a class
+    @Nullable ClassModel hiddenModel(String name) {
+        return hidden.get(name);
     }
 
     boolean hasClass(String name) {
@@ -420,10 +427,18 @@ final class JavaApiModel {
         if (type.equals(supertype)) {
             return true;
         }
-        ClassModel declared = classes.get(type);
-        ClassModel found = declared == null ? jdkModel(type) : declared;
+        ClassModel found = read(type);
+        if (found == null) {
+            found = jdkModel(type);
+        }
         return found != null && visited.add(type)
             && supertypes(found).stream().anyMatch(next -> extendsType(binaryName(next), supertype, visited));
+    }
+
+    // A type of the classpath, public or not
+    private @Nullable ClassModel read(String type) {
+        ClassModel model = classes.get(type);
+        return model == null ? hidden.get(type) : model;
     }
 
     private static String binaryName(ClassDesc type) {
@@ -435,7 +450,7 @@ final class JavaApiModel {
         if (type.equals(supertype)) {
             return true;
         }
-        ClassModel model = classes.get(type);
+        ClassModel model = read(type);
         if (model == null || !visited.add(type)) {
             return false;
         }

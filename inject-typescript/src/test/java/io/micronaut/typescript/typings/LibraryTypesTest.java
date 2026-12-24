@@ -24,12 +24,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.opentest4j.AssertionFailedError;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -48,7 +50,7 @@ class LibraryTypesTest {
         JavaApiTypings.Result result = generate("io.micronaut.typescript.typings", NamesElsewhere.class);
 
         String api = result.files().get("java/io.micronaut.typescript.typings.d.ts");
-        assertTrue(api.contains("import type { Drawing, Outline, Sketch } from \"java:io.micronaut.typescript.typings.elsewhere\";"), api);
+        assertTrue(api.contains("import type { Drawing, Outline, Sign, Sketch } from \"java:io.micronaut.typescript.typings.elsewhere\";"), api);
         assertTrue(api.contains("part(): Outline.Part;"), api);
         String elsewhere = result.files().get("java/io.micronaut.typescript.typings.elsewhere.d.ts");
         assertTrue(elsewhere.contains("class Outline {"), elsewhere);
@@ -103,6 +105,34 @@ class LibraryTypesTest {
             String message = assertThrows(TypeScriptCompilationException.class, () -> compiler.compile(wrong)).getMessage();
             assertTrue(message.contains("type arguments"), message);
         }
+    }
+
+    @Test
+    void aTypeHasThePublicMembersOfTheClassesItExtendsThatAreNotPublic() throws Exception {
+        JavaApiTypings.Result result = generate("io.micronaut.typescript.typings", NamesElsewhere.class);
+
+        String elsewhere = result.files().get("java/io.micronaut.typescript.typings.elsewhere.d.ts");
+        assertTrue(elsewhere.contains("lettered(text: string): Sign;"), elsewhere);
+        assertTrue(elsewhere.contains("painted(color: string): Sign;"), elsewhere);
+        assertTrue(elsewhere.contains("export interface Sign extends Scalable<Sign> {}"), elsewhere);
+        assertFalse(elsewhere.contains("primer()"), elsewhere);
+        assertFalse(elsewhere.contains("Lettering"), elsewhere);
+    }
+
+    @Test
+    void aClassThatIsNotPublicIsFoundAmongClassFilesThatAreGiven() throws Exception {
+        List<byte[]> classFiles = new ArrayList<>();
+        for (String name : List.of("Sign", "Lettering", "Lettering$Builder", "Lettering$Painted")) {
+            try (InputStream stream = LibraryTypesTest.class.getResourceAsStream("elsewhere/" + name + ".class")) {
+                classFiles.add(Objects.requireNonNull(stream, name).readAllBytes());
+            }
+        }
+
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), classFiles, "io.micronaut.typescript.typings.elsewhere"::equals, Map.of());
+
+        String elsewhere = result.files().get("java/io.micronaut.typescript.typings.elsewhere.d.ts");
+        assertTrue(elsewhere.contains("lettered(text: string): Sign;"), elsewhere);
+        assertTrue(elsewhere.contains("painted(color: string): Sign;"), elsewhere);
     }
 
     @Test

@@ -1595,6 +1595,80 @@ export class Clerk {
         context?.close()
     }
 
+    void "a method that a public class has from one that is not public is called on it"() {
+        given:
+        java('''
+package builders;
+
+public class ChatModel {
+    private final String described;
+
+    ChatModel(String described) {
+        this.described = described;
+    }
+
+    public String describe() {
+        return described;
+    }
+
+    public static class ChatModelBuilder extends BaseChatModel.Builder<ChatModel, ChatModelBuilder> {
+        public ChatModel build() {
+            return new ChatModel(name + " " + temperature);
+        }
+    }
+}
+
+abstract class BaseChatModel {
+    public abstract static class Builder<M, B extends Builder<M, B>> extends Common<B> {
+        protected double temperature;
+
+        public B temperature(double temperature) {
+            this.temperature = temperature;
+            return self();
+        }
+    }
+}
+
+abstract class Common<B> {
+    protected String name;
+
+    public B name(String name) {
+        this.name = name;
+        return self();
+    }
+
+    @SuppressWarnings("unchecked")
+    protected B self() {
+        return (B) this;
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { StringBuilder } from "java:java.lang";
+import { ChatModel } from "java:builders";
+
+@Singleton
+export class Models {
+    describe(): string {
+        return new ChatModel.ChatModelBuilder().name("small").temperature(0.5).build().describe();
+    }
+
+    length(): number {
+        return new StringBuilder("small").length();
+    }
+}
+''')
+        def models = getBean(context, "app.Models")
+
+        expect:
+        models.describe() == "small 0.5"
+        models.length() == 5
+
+        cleanup:
+        context.close()
+    }
+
     private static List<String> logged(Till till) {
         List<String> entries = List.copyOf(till.log())
         till.log().clear()

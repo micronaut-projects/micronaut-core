@@ -19,7 +19,6 @@ import io.micronaut.core.annotation.Experimental;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.classfile.ClassModel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -142,8 +141,8 @@ public final class JavaApiTypings {
      */
     public static Result generate(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages, Set<String> imported,
                                   Map<String, Map<String, String>> documentation) throws IOException {
-        Map<String, ClassModel> classes = JavaClasspathScanner.scan(classpath, classFiles, packages, imported);
-        JavaApiModel model = new JavaApiModel(classes, documentation);
+        JavaClasspathScanner.Scanned scanned = JavaClasspathScanner.scan(classpath, classFiles, packages, imported);
+        JavaApiModel model = new JavaApiModel(scanned.classes(), scanned.hidden(), documentation);
         return JavaModuleWriter.writeAll(model);
     }
 

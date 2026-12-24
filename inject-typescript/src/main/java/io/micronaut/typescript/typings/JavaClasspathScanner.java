@@ -51,6 +51,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -78,6 +79,12 @@ final class JavaClasspathScanner {
     private final Predicate<String> packages;
     private final Set<String> imported;
     private final Map<String, ClassModel> classes = new TreeMap<>();
+    // The classes no source can import that a declared one extends, whose public members it has
+    private final Map<String, ClassModel> hidden = new TreeMap<>();
+    // The classes that are not public, by name, with the jar or the class file each is read from
+    private final Map<String, Path> notPublic = new HashMap<>();
+    // Those of them that are given as they are, and read from nowhere
+    private final Map<String, ClassModel> notPublicGiven = new HashMap<>();
     // The public types of packages that are not selected, by name, with the jar or the class file each is read from
     private final TreeMap<String, Path> elsewhere = new TreeMap<>();
     // The names of all classes that were read, declared or not, and whether a class of another name is of the JDK
@@ -145,7 +152,7 @@ final class JavaClasspathScanner {
         return names;
     }
 
-    static Map<String, ClassModel> scan(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages, Set<String> imported) throws IOException {
+    static Scanned scan(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages, Set<String> imported) throws IOException {
         JavaClasspathScanner scanner = new JavaClasspathScanner(packages, imported);
         for (Path entry : classpath) {
             scanner.read(entry);
@@ -156,7 +163,7 @@ final class JavaClasspathScanner {
         scanner.declareJdkReferences();
         scanner.declareJdkSuperclasses();
         scanner.pruneOrphanNested();
-        return scanner.classes;
+        return new Scanned(scanner.classes, scanner.hidden);
     }
 
     // A type of the JDK that a member of the declared API names, Stream where BeanProvider.stream() returns one, is
@@ -189,9 +196,11 @@ final class JavaClasspathScanner {
     // not declared, and the methods all builders of a library share are often a few packages away.
     private void declareLibraryReferences() throws IOException {
         Set<String> asked = new HashSet<>();
+        readHidden();
         Set<String> names = referencedTypes(name -> !name.startsWith("java."));
         while (asked.addAll(names)) {
             declareLibraryTypes(names);
+            readHidden();
             names = undeclaredSupertypes();
             // one that was read and is not offered, as it is internal, is not read again
             names.removeAll(asked);
@@ -200,14 +209,65 @@ final class JavaClasspathScanner {
 
     // The types that declared ones extend and implement directly, where they are not declared themselves
     private Set<String> undeclaredSupertypes() {
-        Set<String> supertypes = new TreeSet<>();
-        for (ClassModel model : classes.values()) {
-            Stream.concat(model.superclass().stream(), model.interfaces().stream())
-                .map(type -> type.asInternalName().replace('/', '.'))
-                .filter(name -> !name.startsWith("java.") && !classes.containsKey(name))
-                .forEach(supertypes::add);
+        return Stream.concat(classes.values().stream(), hidden.values().stream()).flatMap(JavaClasspathScanner::supertypeNames)
+            .filter(name -> !name.startsWith("java.") && !classes.containsKey(name) && !hidden.containsKey(name))
+            .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private static Stream<String> supertypeNames(ClassModel model) {
+        return Stream.concat(model.superclass().stream(), model.interfaces().stream()).map(type -> type.asInternalName().replace('/', '.'));
+    }
+
+    // Reads the classes that are not public and that declared ones extend, up to the first that is: a public class has
+    // the public members of such a class, as a builder has those that all builders of its library share
+    private void readHidden() throws IOException {
+        Deque<ClassModel> pending = new ArrayDeque<>(classes.values());
+        pending.addAll(hidden.values());
+        while (!pending.isEmpty()) {
+            for (String name : supertypeNames(pending.poll()).toList()) {
+                if (classes.containsKey(name) || hidden.containsKey(name)) {
+                    continue;
+                }
+                ClassModel model = readNotPublic(name);
+                if (model != null) {
+                    hidden.put(name, model);
+                    pending.add(model);
+                }
+            }
         }
-        return supertypes;
+    }
+
+    private @Nullable ClassModel readNotPublic(String name) throws IOException {
+        ClassModel given = notPublicGiven.get(name);
+        if (given != null) {
+            return given;
+        }
+        Path location = notPublic.get(name);
+        if (location == null) {
+            location = elsewhere.get(name);
+        }
+        String classFile = name.replace('.', '/') + CLASS_SUFFIX;
+        byte[] bytes = null;
+        if (location == null) {
+            if (name.startsWith("java.")) {
+                try (InputStream stream = ClassLoader.getSystemResourceAsStream(classFile)) {
+                    bytes = stream == null ? null : stream.readAllBytes();
+                }
+            }
+        } else if (location.toString().endsWith(CLASS_SUFFIX)) {
+            bytes = Files.readAllBytes(location);
+        } else {
+            try (JarFile jar = new JarFile(location.toFile())) {
+                JarEntry entry = jar.getJarEntry(classFile);
+                if (entry != null) {
+                    try (InputStream stream = jar.getInputStream(entry)) {
+                        bytes = stream.readAllBytes();
+                    }
+                }
+            }
+        }
+        ClassModel model = bytes == null ? null : ClassFile.of().parse(bytes);
+        return model == null || model.flags().has(AccessFlag.PUBLIC) ? null : model;
     }
 
     private void declareLibraryTypes(Set<String> names) throws IOException {
@@ -279,7 +339,7 @@ final class JavaClasspathScanner {
     // predicate accepts
     private Set<String> referencedTypes(Predicate<String> accepted) {
         Set<String> referenced = new TreeSet<>();
-        for (ClassModel model : List.copyOf(classes.values())) {
+        for (ClassModel model : Stream.concat(classes.values().stream(), hidden.values().stream()).toList()) {
             if (model.thisClass().asInternalName().startsWith("java/")) {
                 continue;
             }
@@ -342,6 +402,7 @@ final class JavaClasspathScanner {
                 }
             }
         }
+        readHidden();
     }
 
     // Whether it is a type of the JDK whose members are its own and those of its interfaces. A List has the members of the
@@ -351,8 +412,10 @@ final class JavaClasspathScanner {
         return name.startsWith("java.") && !JDK_MARKERS.contains(name) && isDeclarable(name);
     }
 
-    // A nested type is only declared inside its enclosing type
+    // A nested type is only declared inside its enclosing type. One that is public inside a class that is not can be
+    // extended by a class that is declared, as the builder of a class by that of the class it extends
     private void pruneOrphanNested() {
+        Map<String, ClassModel> read = new HashMap<>(classes);
         classes.keySet().removeIf(name -> {
             for (int nested = name.lastIndexOf('$'); nested > 0; nested = name.lastIndexOf('$', nested - 1)) {
                 if (!classes.containsKey(name.substring(0, nested))) {
@@ -361,6 +424,8 @@ final class JavaClasspathScanner {
             }
             return false;
         });
+        read.keySet().removeAll(classes.keySet());
+        hidden.putAll(read);
     }
 
     private void read(Path entry) throws IOException {
@@ -416,6 +481,13 @@ final class JavaClasspathScanner {
         String name = model.thisClass().asInternalName().replace('/', '.');
         present.add(name);
         String simpleName = name.substring(name.lastIndexOf('.') + 1);
+        if (!model.flags().has(AccessFlag.PUBLIC)) {
+            if (location != null) {
+                notPublic.putIfAbsent(name, location);
+            } else {
+                notPublicGiven.putIfAbsent(name, model);
+            }
+        }
         if (!model.flags().has(AccessFlag.PUBLIC) || model.flags().has(AccessFlag.SYNTHETIC)
             || simpleName.equals("package-info") || simpleName.equals("module-info")) {
             return;
@@ -467,5 +539,14 @@ final class JavaClasspathScanner {
                 // a primitive type or a type variable names no class
             }
         }
+    }
+
+    /**
+     * The classes of a class path.
+     *
+     * @param classes The declared ones, by name
+     * @param hidden Those that declared ones extend and no source can import
+     */
+    record Scanned(Map<String, ClassModel> classes, Map<String, ClassModel> hidden) {
     }
 }

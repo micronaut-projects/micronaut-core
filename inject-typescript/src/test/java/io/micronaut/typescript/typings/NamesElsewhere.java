@@ -17,6 +17,7 @@ package io.micronaut.typescript.typings;
 
 import io.micronaut.typescript.typings.elsewhere.Drawing;
 import io.micronaut.typescript.typings.elsewhere.Outline;
+import io.micronaut.typescript.typings.elsewhere.Sign;
 import io.micronaut.typescript.typings.elsewhere.Sketch;
 
 /**
@@ -35,6 +36,13 @@ public class NamesElsewhere {
      * @return A type of another package, which has members of types that are farther away
      */
     public Drawing drawing() {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * @return A type of another package, which extends classes that are not public
+     */
+    public Sign sign() {
         throw new UnsupportedOperationException();
     }
 

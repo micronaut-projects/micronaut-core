@@ -91,6 +91,16 @@ class JdkTypesTest {
     }
 
     @Test
+    void aTypeOfTheJdkHasTheMembersOfAClassItExtendsThatIsNotPublic() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { StringBuilder } from \"java:java.lang\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String lang = result.files().get("java/java.lang.d.ts");
+        assertTrue(lang.contains("setLength(arg0: int): void;"), lang);
+        assertTrue(!lang.contains("AbstractStringBuilder"), lang);
+    }
+
+    @Test
     void theInterfacesATypeOfTheJdkExtendsAreDeclaredWithIt() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { PreparedStatement } from \"java:java.sql\";",
             "import { ZonedDateTime } from \"java:java.time\";"), List.of());
