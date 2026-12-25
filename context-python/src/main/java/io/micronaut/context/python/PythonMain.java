@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -41,10 +42,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * configuration describes, on the same {@linkplain GraalPyMainEngine engine} where it can. The two are separate
  * Python interpreters: each executes the modules it imports.
  * <p>
- * The context of {@code main} is closed as the method ends, unless an application is running then, which may still
- * call what {@code main} gave it, or the method failed, whose exception is read from the context. It has no thread
- * that would keep the JVM alive, and the next main method replaces it: development mode calls {@code main} again for
- * each version of the application it starts.
+ * The context of {@code main} is closed as the method ends. While an application is running, which may still call what
+ * {@code main} gave it, the context stays until that application has closed. After a failure it stays until the next
+ * main method, because the exception is read from it. It has no thread that would keep the JVM alive.
  * <p>
  * Called while an application is running, {@code main} is a static method as any other.
  *
@@ -85,17 +85,21 @@ public final class PythonMain {
     @UsedByGeneratedCode
     public static Value invoke(Class<?> type, PythonClassReference classReference, String methodName, Object... args) {
         PythonApplicationRuntime installed = PythonApplicationRuntime.current();
-        if (installed != null && !installed.isMainEnded()) {
+        if (installed != null) {
             return PythonContextRuntime.invokeStaticMethod(classReference, methodName, args);
         }
-        MainContext context = replace(create(type.getClassLoader()));
+        MainContext context = create(type.getClassLoader());
+        // development mode calls the main method again for each version of the application
+        MainContext previous = LAST.getAndSet(context);
+        if (previous != null) {
+            previous.close();
+        }
         PythonApplicationRuntime runtime = context.runtime;
         PythonApplicationRuntime.install(runtime);
+        boolean failed = true;
         try {
             Value result = runtime.withContextClassLoader(() -> PythonContextRuntime.invokeStaticMethod(classReference, methodName, args));
-            if (!runtime.endMain()) {
-                context.close();
-            }
+            failed = false;
             return result;
         } catch (PolyglotException e) {
             if (e.isExit()) {
@@ -105,18 +109,21 @@ public final class PythonMain {
             throw e;
         } finally {
             runtime.endMain();
+            if (!failed && runtime.isMainUnused()) {
+                context.close();
+            }
         }
     }
 
     /**
-     * Closes the context of the main method that ended before, which nothing uses any more.
+     * Closes the context of a main method that has ended, once the application that could still call what the method
+     * gave it has closed.
      */
-    private static MainContext replace(MainContext context) {
-        MainContext ended = LAST.getAndSet(context);
-        if (ended != null) {
-            ended.close();
+    static void applicationClosed() {
+        MainContext last = LAST.get();
+        if (last != null && last.runtime.isMainUnused()) {
+            last.close();
         }
-        return context;
     }
 
     /**
@@ -159,14 +166,32 @@ public final class PythonMain {
         return new MainContext(PythonApplicationRuntime.ofMain(context, classLoader), engine);
     }
 
-    private record MainContext(PythonApplicationRuntime runtime, GraalPyMainEngine engine) {
+    private static final class MainContext {
+        private final PythonApplicationRuntime runtime;
+        private final GraalPyMainEngine engine;
+        private final AtomicBoolean closed = new AtomicBoolean();
 
-        void close() {
-            LAST.compareAndSet(this, null);
-            if (PythonApplicationRuntime.uninstall(runtime)) {
-                engine.release();
-                GraalPyContextFactory.closeContext(runtime.context());
+        private MainContext(PythonApplicationRuntime runtime, GraalPyMainEngine engine) {
+            this.runtime = runtime;
+            this.engine = engine;
+        }
+
+        private void close() {
+            if (!closed.compareAndSet(false, true)) {
+                return;
             }
+            LAST.compareAndSet(this, null);
+            // a reset may have uninstalled the runtime already
+            PythonApplicationRuntime.uninstall(runtime);
+            engine.withdraw();
+            Context context = runtime.context();
+            PythonContextRegistry.closeWhenIdleAfterCurrentFrame(context, () -> {
+                try {
+                    GraalPyContextFactory.closeContext(context);
+                } finally {
+                    engine.release();
+                }
+            });
         }
     }
 }

@@ -112,12 +112,19 @@ final class GraalPyMainEngine {
     }
 
     /**
-     * Offers the engine to no further application, and closes it once no context uses it.
+     * Offers the engine to no further application.
      */
-    void release() {
+    void withdraw() {
         if (current == this) {
             current = null;
         }
+    }
+
+    /**
+     * {@linkplain #withdraw() Withdraws} the engine, and closes it once no context uses it.
+     */
+    void release() {
+        withdraw();
         PythonContextRegistry.onNoContexts(engine, () -> GraalPyEngineFactory.closeEngine(engine));
     }
 

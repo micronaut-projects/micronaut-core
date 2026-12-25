@@ -78,10 +78,12 @@ class Application:
     void "another main stays as it is: #declaration"() {
         given:
         Class<?> type = buildClass("""
+from typing import Any
+
 class Application:
 
     $declaration
-        ${declaration.contains('int') ? 'return 1' : 'pass'}
+        ${declaration.endsWith('None:') ? 'pass' : 'return 1'}
 """)
 
         expect:
@@ -95,6 +97,8 @@ class Application:
             '@staticmethod\n    def main(args: str) -> None:',
             '@staticmethod\n    def main(args: list[str], more: str) -> None:',
             '@staticmethod\n    def main(args: list[str]) -> int:',
+            '@staticmethod\n    def main(args: list[str]) -> object:',
+            '@staticmethod\n    def main(args: list[str]) -> Any:',
             '@staticmethod\n    async def main(args: list[str]) -> None:',
             'def main(self, args: list[str]) -> None:'
         ]

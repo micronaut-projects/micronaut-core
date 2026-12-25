@@ -111,26 +111,32 @@ final class PythonApplicationRuntime {
     }
 
     /**
-     * Whether this is the runtime of a main method that has ended, which only the application it started may still use.
-     *
-     * @return {@code true} when the main method has ended
+     * Record that the main method of this runtime has ended. Generated code no longer resolves the runtime, which
+     * stays installed for the objects the method gave to an application.
      */
-    boolean isMainEnded() {
-        return main != null && main.ended;
-    }
-
-    /**
-     * Record that the main method of this runtime has ended.
-     *
-     * @return {@code true} when an application is running, which may still call what the main method gave it
-     */
-    boolean endMain() {
+    void endMain() {
         if (main != null) {
             main.ended = true;
         }
         synchronized (INSTALLED) {
-            return isApplicationStarted() || INSTALLED.stream().anyMatch(installed -> installed != this);
+            resolveCurrent();
         }
+    }
+
+    /**
+     * Whether the main method of this runtime has ended and no application is running, which could still call what
+     * the method gave it.
+     *
+     * @return {@code true} when nothing uses the context any more
+     */
+    boolean isMainUnused() {
+        synchronized (INSTALLED) {
+            return isMainEnded() && !isApplicationStarted() && INSTALLED.stream().allMatch(installed -> installed == this);
+        }
+    }
+
+    private boolean isMainEnded() {
+        return main != null && main.ended;
     }
 
     /**
@@ -260,9 +266,23 @@ final class PythonApplicationRuntime {
     static boolean uninstall(PythonApplicationRuntime runtime) {
         synchronized (INSTALLED) {
             boolean removed = INSTALLED.remove(runtime);
-            CURRENT.set(INSTALLED.isEmpty() ? null : INSTALLED.getLast());
+            resolveCurrent();
             return removed;
         }
+    }
+
+    /**
+     * Make generated code resolve the runtime installed last, except for one whose main method has ended. The caller
+     * holds the lock.
+     */
+    private static void resolveCurrent() {
+        PythonApplicationRuntime last = null;
+        for (PythonApplicationRuntime installed : INSTALLED) {
+            if (!installed.isMainEnded()) {
+                last = installed;
+            }
+        }
+        CURRENT.set(last);
     }
 
     /**

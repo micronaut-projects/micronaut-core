@@ -883,6 +883,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         }
         PythonApplicationRuntime.uninstall(installedRuntime);
         PythonContextRegistry.closeWhenIdleAfterCurrentFrame(ctx, () -> closeContext(ctx));
+        PythonMain.applicationClosed();
     }
 
     static void closeContext(Context ctx) {

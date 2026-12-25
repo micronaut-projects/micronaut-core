@@ -1647,7 +1647,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return false;
         }
         ClassElement returnType = method.getReturnType();
-        if (!returnType.isVoid() && !Object.class.getName().equals(returnType.getName())) {
+        boolean withoutHint = method instanceof PythonMethodElement pythonMethod && pythonMethod.getNativeType().returnType() == null
+            && Object.class.getName().equals(returnType.getName());
+        if (!returnType.isVoid() && !withoutHint) {
             return false;
         }
         ClassElement arguments = method.getParameters()[0].getGenericType();
@@ -1669,7 +1671,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .returns(TypeDef.VOID)
             .addParameter(arguments)
-            .build((aThis, methodParameters) -> (StatementDef) javaClassType(element).invokeStatic(
+            .build((aThis, methodParameters) -> javaClassType(element).invokeStatic(
                 MAIN_METHOD,
                 List.of(ClassTypeDef.of(List.class)),
                 returnType,
