@@ -337,6 +337,17 @@ final class PythonApplicationRuntime {
     }
 
     /**
+     * Whether an application that starts takes the primary context that is installed. The context of a main method is
+     * never reused: the application the method starts has its own.
+     *
+     * @return {@code true} when contexts are reused and there is one
+     */
+    static boolean hasReusableContext() {
+        PythonApplicationRuntime runtime = CURRENT.get();
+        return isReuseContext() && runtime != null && runtime.main == null;
+    }
+
+    /**
      * The primary context of the application.
      *
      * @return The primary context

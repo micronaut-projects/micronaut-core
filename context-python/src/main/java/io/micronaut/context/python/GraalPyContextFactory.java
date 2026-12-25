@@ -420,7 +420,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         @Named(PYTHON) HostAccess hostAccess,
         @Named(PYTHON) Engine engine,
         GraalPyContextConfiguration contextConfiguration) {
-        if (PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext()) {
+        if (PythonApplicationRuntime.hasReusableContext()) {
             providedContext = true;
             // Reuse context: this is an optimization for reloading
             return PythonContextRuntime.getContext();
@@ -558,7 +558,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     public static Context bootstrapReusableContext(ClassLoader classLoader,
                                                    Map<String, String> options,
                                                    String applicationMain) throws IOException {
-        if (PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext()) {
+        if (PythonApplicationRuntime.hasReusableContext()) {
             return PythonContextRuntime.getContext();
         }
         GraalPyContextConfiguration contextConfiguration = new GraalPyContextConfiguration();

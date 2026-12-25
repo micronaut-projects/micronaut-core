@@ -65,9 +65,9 @@ class PythonMainMethodTest {
         assertEquals(List.of("main got 0 arguments: ", "the application sees []", "main sees [main]",
             "main got 0 arguments: ", "failed: ValueError: the main method failed",
             "main got 0 arguments: ", "the application sees []", "main sees [main]",
-            "no hint got one", "result: null"),
+            "no hint got one"),
             result.output.lines()
-                .filter(line -> line.startsWith("main ") || line.startsWith("the application sees") || line.startsWith("failed") || line.startsWith("no hint") || line.startsWith("result"))
+                .filter(line -> line.startsWith("main ") || line.startsWith("the application sees") || line.startsWith("failed") || line.startsWith("no hint"))
                 .toList(), result.output);
     }
 
@@ -240,11 +240,11 @@ class PythonMainMethodTest {
                 System.out.println("failed: " + e.getCause().getMessage());
             }
             call(LAUNCHED, "application");
-            System.out.println("result: " + call("example.launch.LaunchedWithoutHint", "one"));
+            call("example.launch.LaunchedWithoutHint", "one");
         }
 
-        private static Object call(String type, String argument) throws ReflectiveOperationException {
-            return Class.forName(type).getMethod("main", List.class).invoke(null, new ArrayList<>(List.of(argument)));
+        private static void call(String type, String argument) throws ReflectiveOperationException {
+            Class.forName(type).getMethod("main", List.class).invoke(null, new ArrayList<>(List.of(argument)));
         }
     }
 

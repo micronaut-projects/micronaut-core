@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>
  * The context of {@code main} is closed as the method ends. While an application is running, which may still call what
  * {@code main} gave it, the context stays until that application has closed. After a failure it stays until the next
- * main method, because the exception is read from it. It has no thread that would keep the JVM alive.
+ * main method or a reset, because the exception is read from it. It has no thread that would keep the JVM alive.
  * <p>
  * Called while an application is running, {@code main} is a static method as any other.
  *
@@ -145,7 +145,7 @@ public final class PythonMain {
      */
     static void applicationClosed() {
         MainContext last = LAST.get();
-        if (last != null && last.runtime.isMainUnused()) {
+        if (last != null && last.isUnused()) {
             last.close();
         }
     }
@@ -231,7 +231,13 @@ public final class PythonMain {
                     return false;
                 }
                 runtime.endMain();
-                return !this.failed && runtime.isMainUnused();
+                return isUnused();
+            }
+        }
+
+        private boolean isUnused() {
+            synchronized (LOCK) {
+                return !failed && runtime.isMainUnused();
             }
         }
 

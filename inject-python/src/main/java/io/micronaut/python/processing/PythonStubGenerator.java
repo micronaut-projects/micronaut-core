@@ -1640,16 +1640,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
 
     /**
      * Whether a method is a {@code main(args: list[str])} a process starts with: static, not async, and without a
-     * result, which no hint says as well as {@code -> None} does.
+     * result, which {@code -> None} says, or no hint and no {@code return} of a value.
      */
     private static boolean isMainMethod(MethodElement method) {
-        if (!method.isStatic() || !MAIN_METHOD.equals(method.getName()) || isAsyncPythonMethod(method) || method.getParameters().length != 1) {
-            return false;
-        }
-        ClassElement returnType = method.getReturnType();
-        boolean withoutHint = method instanceof PythonMethodElement pythonMethod && pythonMethod.getNativeType().returnType() == null
-            && Object.class.getName().equals(returnType.getName());
-        if (!returnType.isVoid() && !withoutHint) {
+        if (!method.isStatic() || !MAIN_METHOD.equals(method.getName()) || method.getParameters().length != 1
+            || isAsyncPythonMethod(method) || !method.getReturnType().isVoid()) {
             return false;
         }
         ClassElement arguments = method.getParameters()[0].getGenericType();
@@ -1666,7 +1661,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         if (!addedMethodNames.add(bridgeMethodKey(MAIN_METHOD, List.of(arguments), List.of()))) {
             return;
         }
-        TypeDef returnType = method.getReturnType().isVoid() ? TypeDef.VOID : TypeDef.OBJECT;
         builder.addMethod(MethodDef.builder(MAIN_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .returns(TypeDef.VOID)
@@ -1674,7 +1668,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .build((aThis, methodParameters) -> javaClassType(element).invokeStatic(
                 MAIN_METHOD,
                 List.of(ClassTypeDef.of(List.class)),
-                returnType,
+                TypeDef.VOID,
                 PYTHON_MAIN.invokeStatic("arguments", ClassTypeDef.of(List.class), methodParameters.getFirst()))));
     }
 

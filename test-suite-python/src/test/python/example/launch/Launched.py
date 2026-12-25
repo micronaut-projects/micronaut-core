@@ -56,4 +56,3 @@ class LaunchedWithoutHint:
     @staticmethod
     def main(args: list[str]):
         print(f"no hint got {args[0]}")
-        return None

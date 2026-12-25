@@ -89,6 +89,36 @@ final class PythonMainTest {
     }
 
     @Test
+    void theExceptionCanBeReadAfterAnApplicationHasClosed() {
+        PolyglotException failure = assertThrows(PolyglotException.class, () -> invoke("run_and_fail", () -> application.set(run())));
+
+        application.get().close();
+        run().close();
+
+        assertTrue(failure.getGuestObject().hasMember("args"));
+        PythonContextRuntime.resetContext();
+    }
+
+    @Test
+    void theApplicationHasAContextOfItsOwnAlsoWhenContextsAreReused() {
+        PythonContextRuntime.setReuseContext(true);
+        try {
+            main(() -> {
+                recordContext();
+                application.set(run());
+            });
+
+            assertNotEquals(mainContext.get(), PythonContextRuntime.getContext());
+            assertEquals(3, PythonContextRuntime.getContext().eval(PYTHON, "1 + 2").asInt());
+        } finally {
+            PythonContextRuntime.setReuseContext(false);
+            application.get().close();
+            PythonContextRuntime.resetContext();
+        }
+        assertClosed(mainContext.get());
+    }
+
+    @Test
     void aResetClosesTheContextOfAFailedMethod() {
         PolyglotException failure = assertThrows(PolyglotException.class, () -> invoke("fail", () -> { }));
         assertTrue(failure.getGuestObject().hasMember("args"));

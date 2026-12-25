@@ -73,7 +73,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
                         @Named(PythonContextRuntime.PYTHON) BeanProvider<HostAccess> hostAccess,
                         BeanContext beanContext,
                         Environment environment) {
-        if (PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext()) {
+        if (PythonApplicationRuntime.hasReusableContext()) {
             // A reusable bootstrap context brings its own engine. Sharing it keeps compiled code
             // and one compiler queue for the primary and the pooled contexts; the reusable context
             // stays registered, so the destruction listener never closes this engine.
