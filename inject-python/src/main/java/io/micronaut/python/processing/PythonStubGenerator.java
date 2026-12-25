@@ -1640,8 +1640,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * Whether a method is a {@code main(args: list[str])} a process starts with: static, not async, without a
-     * required keyword-only parameter, and without a result, which {@code -> None} says, or no hint and no
+     * Whether a method is a {@code main(args: list[str])} a process starts with: static, not async, without an
+     * argument that Java does not pass, and without a result, which {@code -> None} says, or no hint and no
      * {@code return} of a value.
      */
     private static boolean isMainMethod(MethodElement method) {
@@ -1649,7 +1649,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             || isAsyncPythonMethod(method) || !method.getReturnType().isVoid()) {
             return false;
         }
-        if (method instanceof PythonMethodElement pythonMethod && pythonMethod.getNativeType().arguments().keywordRequired()) {
+        if (method instanceof PythonMethodElement pythonMethod && pythonMethod.getNativeType().arguments().unpassedArgument()) {
             return false;
         }
         ClassElement arguments = method.getParameters()[0].getGenericType();

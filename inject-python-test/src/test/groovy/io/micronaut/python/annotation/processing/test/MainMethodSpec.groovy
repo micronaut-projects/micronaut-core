@@ -98,6 +98,8 @@ class Application:
             '@staticmethod\n    def main(args: str) -> None:',
             '@staticmethod\n    def main(args: list[str], more: str) -> None:',
             '@staticmethod\n    def main(args: list[str], *, profile: str) -> None:',
+            '@staticmethod\n    def main(self, args: list[str]) -> None:',
+            '@staticmethod\n    def main(cls, args: list[str]) -> None:',
             '@staticmethod\n    def main(args: list[str]) -> int:',
             '@staticmethod\n    def main(args: list[str]):',
             '@staticmethod\n    def main(args: list[str]) -> object:',

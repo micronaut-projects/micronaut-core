@@ -3502,9 +3502,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 ArgumentDef.of(vararg.arg, annotation, type_annotation, None, False, decorators, param_doc).withVariadic(True).withSpan(self._span(vararg))
             )
 
-        # Java passes no keyword-only parameter: one without a default makes every call from Java fail
+        # Java passes no keyword-only parameter, and no `self` or `cls`, which only a @staticmethod does not get from
+        # Python: a function that needs one of them fails when Java calls it
+        positional = func_node.args.posonlyargs + func_node.args.args
+        unpassed_receiver = (len(positional) > 0 and positional[0].arg in ("self", "cls")
+                             and any((isinstance(d, ast.Name) and d.id == "staticmethod")
+                                     or (isinstance(d, ast.Attribute) and d.attr == "staticmethod")
+                                     for d in func_node.decorator_list))
         keyword_required = any(default is None for default in func_node.args.kw_defaults)
-        return ArgumentsDef.of(arguments).withKeywordRequired(keyword_required)
+        return ArgumentsDef.of(arguments).withUnpassedArgument(keyword_required or unpassed_receiver)
 
     def parse_function_return_type(self, func_node):
         """

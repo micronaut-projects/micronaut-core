@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -179,7 +180,7 @@ class PythonMainMethodTest {
         String output = awaitOutput(process, log, ADDRESS);
         URI uri = URI.create(output.substring(output.indexOf(ADDRESS) + ADDRESS.length()).lines().findFirst().orElseThrow().trim());
         try (HttpClient client = HttpClient.newHttpClient()) {
-            HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri.resolve("/no-such-route")).build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri.resolve("/no-such-route")).timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(404, response.statusCode());
         }
     }

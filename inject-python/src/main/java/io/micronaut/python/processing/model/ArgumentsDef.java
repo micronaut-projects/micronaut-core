@@ -28,8 +28,8 @@ import java.util.Objects;
  *
  * @param arguments The list of function arguments.
  * @param declaringFunction The function that declares these arguments.
- * @param keywordRequired Whether the function also has a keyword-only parameter without a default, which is no argument
- *                        here: Java cannot pass it.
+ * @param unpassedArgument Whether the function also needs an argument that Java does not pass: a keyword-only parameter
+ *                         without a default, or a {@code self} or {@code cls} of a {@code @staticmethod}
  * @author Micronaut Team
  * @since 5.2.0
  */
@@ -37,11 +37,11 @@ import java.util.Objects;
 public record ArgumentsDef(
     List<ArgumentDef> arguments,
     FunctionDef declaringFunction,
-    boolean keywordRequired
+    boolean unpassedArgument
 ) {
 
     /**
-     * Creates the arguments of a function without a required keyword-only parameter.
+     * Creates the arguments of a function that needs none but these.
      *
      * @param arguments The argument list
      * @param declaringFunction The function that declares these arguments
@@ -56,12 +56,12 @@ public record ArgumentsDef(
             return false;
         }
         ArgumentsDef that = (ArgumentsDef) o;
-        return keywordRequired == that.keywordRequired && Objects.equals(arguments, that.arguments) && Objects.equals(declaringFunction, that.declaringFunction);
+        return unpassedArgument == that.unpassedArgument && Objects.equals(arguments, that.arguments) && Objects.equals(declaringFunction, that.declaringFunction);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(arguments, declaringFunction, keywordRequired);
+        return Objects.hash(arguments, declaringFunction, unpassedArgument);
     }
 
     /**
@@ -120,17 +120,17 @@ public record ArgumentsDef(
         List<ArgumentDef> updatedArguments = arguments.stream()
             .map(arg -> arg.withDeclaringFunction(declaringFunction))
             .toList();
-        return new ArgumentsDef(updatedArguments, declaringFunction, keywordRequired);
+        return new ArgumentsDef(updatedArguments, declaringFunction, unpassedArgument);
     }
 
     /**
-     * Creates a new ArgumentsDef that records a required keyword-only parameter.
+     * Creates a new ArgumentsDef that records whether the function needs an argument that Java does not pass.
      *
-     * @param keywordRequired Whether the function has a keyword-only parameter without a default
+     * @param unpassedArgument Whether the function needs an argument that Java does not pass
      * @return A new ArgumentsDef
      * @since 5.4.0
      */
-    public ArgumentsDef withKeywordRequired(boolean keywordRequired) {
-        return new ArgumentsDef(arguments, declaringFunction, keywordRequired);
+    public ArgumentsDef withUnpassedArgument(boolean unpassedArgument) {
+        return new ArgumentsDef(arguments, declaringFunction, unpassedArgument);
     }
 }
