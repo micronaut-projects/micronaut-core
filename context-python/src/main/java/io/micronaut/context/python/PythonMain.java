@@ -56,6 +56,8 @@ public final class PythonMain {
 
     private static final Logger LOG = LoggerFactory.getLogger(PythonMain.class);
     private static final String EXIT_CODE = "code";
+    /** Held while the context of a main method is chosen, and while its running methods are counted. */
+    private static final Object LOCK = new Object();
     /** The context of the main method called last, until it is closed. */
     private static final AtomicReference<@Nullable MainContext> LAST = new AtomicReference<>();
 
@@ -84,21 +86,13 @@ public final class PythonMain {
      */
     @UsedByGeneratedCode
     public static Value invoke(Class<?> type, PythonClassReference classReference, String methodName, Object... args) {
-        PythonApplicationRuntime installed = PythonApplicationRuntime.current();
-        if (installed != null) {
+        MainContext context = enter(type.getClassLoader());
+        if (context == null) {
             return PythonContextRuntime.invokeStaticMethod(classReference, methodName, args);
         }
-        MainContext context = create(type.getClassLoader());
-        // development mode calls the main method again for each version of the application
-        MainContext previous = LAST.getAndSet(context);
-        if (previous != null) {
-            previous.close();
-        }
-        PythonApplicationRuntime runtime = context.runtime;
-        PythonApplicationRuntime.install(runtime);
         boolean failed = true;
         try {
-            Value result = runtime.withContextClassLoader(() -> PythonContextRuntime.invokeStaticMethod(classReference, methodName, args));
+            Value result = context.runtime.withContextClassLoader(() -> PythonContextRuntime.invokeStaticMethod(classReference, methodName, args));
             failed = false;
             return result;
         } catch (PolyglotException e) {
@@ -108,11 +102,41 @@ public final class PythonMain {
             }
             throw e;
         } finally {
-            runtime.endMain();
-            if (!failed && runtime.isMainUnused()) {
+            if (context.leave(failed)) {
                 context.close();
             }
         }
+    }
+
+    /**
+     * The context to run a main method in: the one of a main method that is running, which another thread may have
+     * called, or a new one, which replaces that of a method that has ended.
+     *
+     * @return The context, or {@code null} when an application is running
+     */
+    private static @Nullable MainContext enter(ClassLoader classLoader) {
+        MainContext context;
+        MainContext last;
+        synchronized (LOCK) {
+            last = LAST.get();
+            PythonApplicationRuntime installed = PythonApplicationRuntime.current();
+            if (installed != null) {
+                if (last == null || last.runtime != installed) {
+                    return null;
+                }
+                last.running++;
+                return last;
+            }
+            // development mode calls the main method again for each version of the application
+            context = create(classLoader);
+            context.running++;
+            LAST.set(context);
+            PythonApplicationRuntime.install(context.runtime);
+        }
+        if (last != null) {
+            last.close();
+        }
+        return context;
     }
 
     /**
@@ -124,6 +148,20 @@ public final class PythonMain {
         if (last != null && last.runtime.isMainUnused()) {
             last.close();
         }
+    }
+
+    /**
+     * Closes the context of a main method that has ended, as the runtime is reset: also of one that failed.
+     */
+    static void reset() {
+        MainContext last;
+        synchronized (LOCK) {
+            last = LAST.get();
+            if (last == null || last.running > 0) {
+                return;
+            }
+        }
+        last.close();
     }
 
     /**
@@ -142,8 +180,9 @@ public final class PythonMain {
         if (code.isBoolean()) {
             return code.asBoolean() ? 1 : 0;
         }
-        if (code.fitsInInt()) {
-            return code.asInt();
+        // a float is no status in Python, also when it is a whole number
+        if (code.fitsInLong() && !"float".equals(code.getMetaObject().getMetaSimpleName())) {
+            return (int) code.asLong();
         }
         System.err.println(code);
         return 1;
@@ -170,10 +209,30 @@ public final class PythonMain {
         private final PythonApplicationRuntime runtime;
         private final GraalPyMainEngine engine;
         private final AtomicBoolean closed = new AtomicBoolean();
+        /** The main methods that run in the context, one unless a main method calls another; guarded by the lock. */
+        private int running;
+        /** Whether one of them failed, whose exception is read from the context; guarded by the lock. */
+        private boolean failed;
 
         private MainContext(PythonApplicationRuntime runtime, GraalPyMainEngine engine) {
             this.runtime = runtime;
             this.engine = engine;
+        }
+
+        /**
+         * Record that a main method has ended.
+         *
+         * @return {@code true} when nothing uses the context any more
+         */
+        private boolean leave(boolean failed) {
+            synchronized (LOCK) {
+                this.failed |= failed;
+                if (--running > 0) {
+                    return false;
+                }
+                runtime.endMain();
+                return !this.failed && runtime.isMainUnused();
+            }
         }
 
         private void close() {

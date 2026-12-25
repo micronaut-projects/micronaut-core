@@ -25,6 +25,8 @@ class Launched:
             sys.exit(int(args[0]))
         if command == "exit-none":
             sys.exit()
+        if command == "exit-float":
+            sys.exit(0.0)
         if command == "exit-message":
             sys.exit("no such file")
         if command == "fail":

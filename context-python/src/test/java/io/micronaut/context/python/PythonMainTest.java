@@ -8,6 +8,11 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
@@ -81,6 +86,52 @@ final class PythonMainTest {
         assertNotEquals(first, mainContext.get());
         assertClosed(first);
         assertClosed(mainContext.get());
+    }
+
+    @Test
+    void aResetClosesTheContextOfAFailedMethod() {
+        PolyglotException failure = assertThrows(PolyglotException.class, () -> invoke("fail", () -> { }));
+        assertTrue(failure.getGuestObject().hasMember("args"));
+
+        PythonContextRuntime.resetContext();
+
+        assertThrows(RuntimeException.class, () -> failure.getGuestObject().getMember("args"));
+    }
+
+    @Test
+    void methodsThatRunAtTheSameTimeShareAContextUntilTheLastEnds() throws Exception {
+        CountDownLatch firstRuns = new CountDownLatch(1);
+        CountDownLatch secondRuns = new CountDownLatch(1);
+        CountDownLatch firstEnded = new CountDownLatch(1);
+        AtomicReference<Context> secondContext = new AtomicReference<>();
+        try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
+            Future<?> first = threads.submit(() -> main(() -> {
+                recordContext();
+                firstRuns.countDown();
+                await(secondRuns);
+            }));
+            await(firstRuns);
+            Future<?> second = threads.submit(() -> main(() -> {
+                secondRuns.countDown();
+                await(firstEnded);
+                secondContext.set(PythonContextRuntime.getContext());
+            }));
+            first.get(1, TimeUnit.MINUTES);
+            firstEnded.countDown();
+            second.get(1, TimeUnit.MINUTES);
+        }
+
+        assertEquals(mainContext.get(), secondContext.get());
+        assertFalse(PythonContextRuntime.isInitialized());
+        assertClosed(mainContext.get());
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(1, TimeUnit.MINUTES));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void recordContext() {

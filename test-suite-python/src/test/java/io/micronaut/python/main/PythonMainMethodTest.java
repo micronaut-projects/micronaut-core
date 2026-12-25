@@ -111,6 +111,12 @@ class PythonMainMethodTest {
 
         assertEquals(1, result.status, result.output);
         assertTrue(result.output.contains("no such file"), result.output);
+
+        // only an integer is a status
+        result = run(LAUNCHED, "exit-float");
+
+        assertEquals(1, result.status, result.output);
+        assertTrue(result.output.lines().anyMatch("0.0"::equals), result.output);
     }
 
     @Test
