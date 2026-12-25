@@ -60,6 +60,7 @@ Pass `-Dmicronaut.typescript.coverage=<dir>` to the test JVM so every test file'
 * Sources never loaded by any test are omitted. Vitest, npm packages, build-generated wrappers, and stub methods whose body is `return provided()` (such as Micronaut Data repositories) are excluded automatically.
 * Coverage instrumentation adds execution overhead, so leave `micronaut.typescript.coverage` unset during normal test runs.
 
+[[tsTestConfiguration]]
 == Configuring the test application
 
 To customize the Micronaut application context for a Vitest test file, declare a class annotated with `@MicronautTest` (and `@Property` or other Micronaut Test annotations) inside the file. The build copies these annotations onto the generated JUnit test class:
@@ -67,6 +68,43 @@ To customize the Micronaut application context for a Vitest test file, declare a
 snippet::example.configured[tags="configuration", indent=0, language="typescript"]
 
 <1> Keep the class empty except for its annotations, and declare at most one such class per test file. Define helper beans for tests in separate files rather than inside the test file.
+
+`@Requires` on this class skips the whole file when its condition is not met, as on a test class written in Java. Annotations that have no effect there, such as `@ExecuteOn`, are reported as warnings when the file is compiled.
+
+[[tsTestTransactions]]
+== Database transactions
+
+When the application has a Micronaut Data transaction manager, each Vitest test runs in a transaction of its own that is rolled back when the test ends, as with a test method written for JUnit. Tests of a file therefore do not see each other's changes:
+
+[source,typescript]
+----
+import { inject } from "micronaut/test";
+import { beforeEach, expect, it } from "vitest";
+import { Book, BookRepository } from "./books";
+
+beforeEach(async () => {
+    await inject(BookRepository).save(new Book("The Stand")); // <1>
+});
+
+it("adds a book", async () => {
+    const books = inject(BookRepository);
+    await books.save(new Book("The Shining"));
+    expect(await books.count()).toBe(2);
+});
+
+it("starts from the same books", async () => {
+    expect(await inject(BookRepository).count()).toBe(1); // <2>
+});
+----
+<1> `beforeEach`, `afterEach`, and `aroundEach` hooks run in the transaction of their test, so what they write is rolled back with it.
+<2> The book that the first test added is gone.
+
+* **Shared data**: `beforeAll` and `afterAll` hooks run outside these transactions. What `beforeAll` writes is committed and visible to every test of the file, so remove it in `afterAll` if the database outlives the file.
+* **Retries and concurrent tests**: Each attempt of a test with `retry` has its own transaction, and so does each test that runs with `it.concurrent`, which needs a database connection for as long as it runs.
+* **Requests to the server**: The server handles an HTTP request in another transaction, which does not see what the test has not committed. Set `transactional: false` for tests that write data directly and then read it through an HTTP client.
+* **Settings**: On the class that <<tsTestConfiguration, configures the test application>>, `@MicronautTest({ transactional: false })` turns the transactions off, and `@MicronautTest({ rollback: false })` commits them, except for tests that fail. `transactionMode` has no effect, because a test always shares its transaction with its hooks.
+
+Other beans that implement `io.micronaut.test.context.TestMethodInterceptor` also wrap each Vitest test, through their `interceptTest` method. A `TestExecutionListener` sees the whole file as a single test.
 
 [[tsSnapshots]]
 == Snapshots
@@ -91,6 +129,7 @@ Configure snapshot behavior with two system properties:
 
 If a file fails after its tests complete (for example, due to an obsolete snapshot under `update=none`), the failure is reported as an additional test named after the file path.
 
+[[tsJUnitTests]]
 == JUnit-annotated test classes
 
 Instead of Vitest, you can write test classes using JUnit and Micronaut Test decorators directly. This guide uses this form when showing TypeScript examples alongside Java equivalents:

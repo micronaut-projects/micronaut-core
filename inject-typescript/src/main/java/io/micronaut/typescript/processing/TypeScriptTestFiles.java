@@ -26,6 +26,7 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.JavaNames;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
@@ -54,6 +55,7 @@ final class TypeScriptTestFiles {
     static final String MICRONAUT_TEST = "io.micronaut.test.extensions.junit5.annotation.MicronautTest";
     private static final String VITEST_RUN = "io.micronaut.context.typescript.vitest.VitestRun";
     private static final String TEST_FACTORY = "org.junit.jupiter.api.TestFactory";
+    private static final String TRANSACTION_MODE = "transactionMode";
     private static final ClassTypeDef APPLICATION_CONTEXT = ClassTypeDef.of("io.micronaut.context.ApplicationContext");
     private static final TypeDef DYNAMIC_NODES = TypeDef.parameterized(ClassTypeDef.of("java.util.stream.Stream"), ClassTypeDef.of("org.junit.jupiter.api.DynamicNode"));
     private static final List<String> SUFFIXES = List.of(".test.ts", ".spec.ts");
@@ -172,27 +174,43 @@ final class TypeScriptTestFiles {
                 + configuring.get(1).name() + ", and its tests run in one application", environment.classElement(configuring.get(1)));
         }
         if (configuring.isEmpty()) {
-            return List.of(withoutTransaction(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build()));
+            return List.of(withSeparateTransactions(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build()));
         }
         TypeScriptAnnotationStubs annotations = new TypeScriptAnnotationStubs(environment);
-        return configuring.get(0).annotations().stream()
-            .filter(annotation -> environment.isReadFromTestClass(annotation.name()))
-            .map(annotation -> annotation.name().equals(MICRONAUT_TEST) ? withoutTransaction(annotations.annotation(annotation)) : annotations.annotation(annotation))
+        Type configuration = configuring.get(0);
+        for (Annotation annotation : configuration.annotations()) {
+            if (!isReadFromClassOfFile(annotation, environment)) {
+                environment.visitorContext().warn("The annotation @" + annotation.name() + " of the class [" + configuration.name() + "] has no effect: the class configures the "
+                    + "application of its test file, for which the annotations of Micronaut Test and of JUnit are read, @Property, @PropertySource and @Requires",
+                    environment.classElement(configuration));
+            }
+        }
+        return configuration.annotations().stream()
+            .filter(annotation -> isReadFromClassOfFile(annotation, environment))
+            .map(annotation -> annotation.name().equals(MICRONAUT_TEST) ? withSeparateTransactions(annotations.annotation(annotation)) : annotations.annotation(annotation))
             .toList();
     }
 
-    // Micronaut Test begins a transaction before the method of a test and rolls it back after it, where the
-    // application has a transaction manager. The one method of a file is the factory, which returns while Vitest
-    // still runs the tests: they would run with a transaction that is over, on a connection that is closed. A test
-    // file therefore has no transaction of its own, whatever the class that configures it says.
-    private static AnnotationDef withoutTransaction(AnnotationDef written) {
+    // Whether an annotation does what it says on the Java class of a file: that is a test, and a bean, which Micronaut
+    // Test skips where the requirements of the bean are not met
+    private static boolean isReadFromClassOfFile(Annotation annotation, TypeScriptProcessingEnvironment environment) {
+        return environment.isReadFromTestClass(annotation.name()) || annotation.name().equals("io.micronaut.context.annotation.Requires");
+    }
+
+    // The one method of a file is the factory, which returns while Vitest still runs the tests: a transaction that
+    // Micronaut Test began before the method and ended after it, as it does for a single transaction, would be over as
+    // the tests use it. With separate transactions an interceptor begins and ends one around a call, and VitestRun calls
+    // the interceptors around each test. A test and its hooks share a transaction there, whatever the class that
+    // configures the file says of the mode.
+    private static AnnotationDef withSeparateTransactions(AnnotationDef written) {
         AnnotationDef.AnnotationDefBuilder builder = AnnotationDef.builder(written.getType());
         written.getValues().forEach((member, value) -> {
-            if (!member.equals("transactional")) {
+            if (!member.equals(TRANSACTION_MODE)) {
                 builder.addMember(member, value);
             }
         });
-        return builder.addMember("transactional", false).build();
+        ClassTypeDef mode = ClassTypeDef.of("io.micronaut.test.annotation.TransactionMode");
+        return builder.addMember(TRANSACTION_MODE, mode.getStaticField("SEPARATE_TRANSACTIONS", mode)).build();
     }
 
     private static ClassDef testClass(String name, String source, String module, List<AnnotationDef> configuration) {

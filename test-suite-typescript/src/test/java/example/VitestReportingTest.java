@@ -15,8 +15,10 @@
  */
 package example;
 
+import example.transactions.TestTransactions;
 import io.micronaut.context.typescript.vitest.VitestFailure;
 import io.micronaut.context.typescript.vitest.VitestRun;
+import io.micronaut.test.annotation.TransactionMode;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -32,7 +34,6 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
@@ -56,12 +57,59 @@ class VitestReportingTest {
     }
 
     @Test
-    void theClassOfATestFileHasNoTransactionOfItsOwn() throws ClassNotFoundException {
-        // the one method of the class returns while Vitest still runs the tests: a transaction that Micronaut Test
-        // begins and ends around the method would be over, and its connection closed, as the tests use it
-        for (String file : List.of("example.greeter_test", "example.configured_test")) {
-            assertFalse(Class.forName(file).getAnnotation(MicronautTest.class).transactional(), file);
+    void theClassOfATestFileIsTransactionalAsAnyTestIs() throws ClassNotFoundException {
+        // each test of Vitest is wrapped by the interceptors that wrap a method of JUnit, which begin a transaction
+        // where every method has its own: whatever the file says, its tests do not share one with the factory method
+        for (String file : List.of("example.greeter_test", "example.transactional_test", "example.untransactional_test")) {
+            MicronautTest written = Class.forName(file).getAnnotation(MicronautTest.class);
+            assertEquals(!file.contains("untransactional"), written.transactional(), file);
+            assertEquals(TransactionMode.SEPARATE_TRANSACTIONS, written.transactionMode(), file);
         }
+    }
+
+    @Test
+    void eachTestIsInterceptedWithItsHooks() {
+        TestTransactions.ENDED.clear();
+        Events tests = run("example.transactional_test");
+
+        tests.assertStatistics(statistics -> statistics.succeeded(11).failed(0).aborted(0));
+        assertEquals(List.of("runs in the transaction of its hooks: returned", "has a transaction of its own: returned",
+            "begins another when it is tried again: failed", "begins another when it is tried again: returned"),
+            TestTransactions.ENDED.stream().filter(ended -> !ended.startsWith("tests()") && !ended.startsWith("keep") && !ended.startsWith("is collected")).toList());
+        assertEquals(7, TestTransactions.ENDED.stream().filter(ended -> ended.startsWith("keep") && ended.endsWith("returned")).count());
+    }
+
+    @Test
+    void anInterceptorIsToldThatATestFailed() {
+        TestTransactions.ENDED.clear();
+        Events tests = run("example.failing.transactions_test");
+
+        tests.assertStatistics(statistics -> statistics.succeeded(2).failed(5).aborted(1));
+        assertEquals(List.of("passes: returned", "fails in its transaction: failed", "fails as it is cleaned up: failed",
+            "fails as its hook ends: failed", "passes, and was to fail: failed", "skips itself: returned", "passes after them: returned"),
+            TestTransactions.ENDED.stream().filter(ended -> !ended.startsWith("tests()")).toList());
+        // the test fails with what it failed with itself, and not with what told the interceptor
+        assertEquals("1", assertInstanceOf(AssertionFailedError.class, failure(tests, "fails in its transaction")).getActual().getStringRepresentation());
+        assertEquals("Error: thrown after the test", failure(tests, "fails as it is cleaned up").getMessage());
+        assertEquals("Error: thrown around the test", failure(tests, "fails as its hook ends").getMessage());
+        Throwable notBegun = failure(tests, "cannot begin");
+        assertTrue(notBegun.getMessage().contains("The database does not answer"), notBegun.getMessage());
+        assertInstanceOf(IllegalStateException.class, notBegun.getCause());
+    }
+
+    @Test
+    void aFileThatCannotBeImportedSaysWhyWhereTestsAreIntercepted() {
+        Events tests = run("example.failing.unloadable_test");
+
+        tests.assertStatistics(statistics -> statistics.succeeded(0).failed(1));
+        assertEquals("Error: thrown by the file", failure(tests, "/example/failing/unloadable.test.js").getMessage());
+    }
+
+    @Test
+    void aFileWhoseRequirementsAreNotMetIsSkipped() {
+        Events tests = run("example.unmet_test");
+
+        tests.assertStatistics(statistics -> statistics.started(0).failed(0));
     }
 
     @Test

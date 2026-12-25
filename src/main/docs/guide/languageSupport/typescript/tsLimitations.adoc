@@ -71,7 +71,7 @@ TypeScript support in Micronaut is under active development. The sections below 
 * **Inline snapshots**: Not supported; file-based snapshots in `__snapshots__/` are supported instead.
 * **Module mocking**: `vi.mock` works as described in <<tsMockingModules, Mocking a module>> (with per-file JavaScript context isolation so mocks do not leak across test files). `vi.resetModules` is a no-op, and `__mocks__` directories are not looked up.
 * **JUnit test class features**: JUnit-annotated TypeScript test classes do not support `@TestInstance(TestInstance.Lifecycle.PER_CLASS)`, rebuilding the context before each test, or `@Nested` classes.
-* **No per-test transactions in Vitest files**: Micronaut Test begins and rolls back a transaction around each JUnit test method, but a Vitest file runs all its tests asynchronously through a single JUnit method. The build therefore sets `transactional = false` on generated Vitest test classes regardless of `@MicronautTest` settings, so database changes persist across tests in the same run.
+* **A Vitest file is one test to `TestExecutionListener`**: Transactions wrap each Vitest test (see <<tsTestTransactions, Database transactions>>), but listeners of Micronaut Test, `@Property` on a single test, and the `BEFORE_EACH` and `AFTER_EACH` phases of `@Sql` apply to the generated JUnit method, which runs the whole file. Use Vitest hooks instead, or a <<tsJUnitTests, JUnit-annotated test class>>.
 * **Closing the active context**: A test cannot close the `ApplicationContext` it is running inside (closing waits on the test's own event loop). Contexts started manually by the test can be closed; to test `@PreDestroy` on the active context, call `context.destroyBean(Cache)`.
 
 == Tooling and development mode

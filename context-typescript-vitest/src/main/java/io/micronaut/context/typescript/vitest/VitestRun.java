@@ -23,6 +23,7 @@ import io.micronaut.context.typescript.JsEventLoop;
 import io.micronaut.context.typescript.JsModuleFileSystem;
 import io.micronaut.context.typescript.JsRuntime;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -67,6 +68,10 @@ import java.util.stream.Stream;
  * <p>The files are run by Vitest's own runner, which collects the tests of a file as it imports it. So the tests
  * are known once the file is collected, and JUnit is handed them as dynamic tests: a container for each suite, and for
  * each test one that ends when and as the test of Vitest ends, so that JUnit times each test.</p>
+ *
+ * <p>Where Micronaut Test is on the class path, its interceptors of a test method wrap each test of Vitest with its
+ * hooks, as they wrap a method of JUnit: the test runs in the transaction that Micronaut Data begins for it, which is
+ * rolled back as the test ends.</p>
  *
  * @since 5.4.0
  */
@@ -294,10 +299,13 @@ public final class VitestRun {
             }
             return ProxyArray.fromList(errors);
         };
-        return loop.submit(() -> {
+        ProxyExecutable intercept = context.findBean(VitestInterception.class).map(interception -> interception.on(loop)).orElse(null);
+        // without the propagated context of the caller, which may be the transaction of the method that starts the run
+        // and does not wait for it
+        return PropagatedContext.empty().propagate(() -> loop.submit(() -> {
             Value driver = loop.exported(DRIVER_MODULE, DRIVER);
-            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name, standIns, uncaught), read);
-        }).thenCompose(Function.identity());
+            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name, standIns, uncaught, intercept), read);
+        })).thenCompose(Function.identity());
     }
 
     // What vi.mock puts a module in the place of another through: the module file system finds the module an import

@@ -73,19 +73,20 @@ export class Driver {
     // events, where Java gives them, is told of the tests of the files once they are collected, and of each test as it
     // ends, so that JUnit ends a test when Vitest does. name selects tests, as -t does on the command line of Vitest.
     // modules, where Java gives it, is what a module is put in the place of another through, for vi.mock. uncaught
-    // gives the errors that nothing has caught on the event loop so far, and forgets them.
-    static run(files, beans, snapshots, events, name, modules, uncaught) {
-        const run = running.then(() => runFiles(files, beans, snapshots, events, name, modules, uncaught));
+    // gives the errors that nothing has caught on the event loop so far, and forgets them. intercept, where Java gives
+    // it, runs a test through the interceptors of Micronaut Test, such as the transactions of Micronaut Data.
+    static run(files, beans, snapshots, events, name, modules, uncaught, intercept) {
+        const run = running.then(() => runFiles(files, beans, snapshots, events, name, modules, uncaught, intercept));
         running = run.then(() => undefined, () => undefined);
         return run;
     }
 }
 
-async function runFiles(files, beans, snapshots, events, name, modules, uncaught) {
+async function runFiles(files, beans, snapshots, events, name, modules, uncaught, intercept) {
     clearJavaThrown();
     const mocker = modules ? installMocker(modules) : null;
     try {
-        return await runTests(files, beans, snapshots, events, name, uncaught);
+        return await runTests(files, beans, snapshots, events, name, uncaught, intercept);
     } finally {
         // what the tests put in the place of modules is taken away, whether they passed or failed, so that the
         // files that run next on the loop, and its beans, are given the modules themselves
@@ -93,7 +94,67 @@ async function runFiles(files, beans, snapshots, events, name, modules, uncaught
     }
 }
 
-async function runTests(files, beans, snapshots, events, name, uncaught) {
+// Runs each test of the files through the interceptors of Micronaut Test, with its hooks and with those of aroundEach
+// inside: a transaction they begin is the one its beforeEach, its body and its afterEach see, and each attempt of a test
+// that is tried again has its own.
+function interceptTests(runner, files, intercept) {
+    // what calls a function with the propagated context of a test that runs, by the test
+    const contexts = new WeakMap();
+    // the tests with a hook of aroundEach that failed: Vitest fails the test for it once every such hook has returned,
+    // which is after the interceptors have
+    const failedAround = new WeakSet();
+    // The propagated context follows the tasks of the event loop, and Vitest is not compiled to keep it as a file of the
+    // application is. A hook or a test that waited for a promise which another test settled, as tests that run at once
+    // may, ends in a task of the other: Vitest goes on from a task of the test itself.
+    const kept = async (test, body) => {
+        try {
+            return await body();
+        } finally {
+            await contexts.get(test)?.(turn);
+        }
+    };
+    const keep = (hooks, testOf) => {
+        // with the timeouts Vitest keeps on a hook
+        hooks.forEach((hook, index) => {
+            hooks[index] = Object.assign((...args) => kept(testOf(args), () => hook(...args)), hook);
+        });
+    };
+    const visit = (suite) => {
+        const hooks = TestRunner.getSuiteHooks(suite);
+        keep(hooks.beforeEach, ([context]) => context.task);
+        keep(hooks.afterEach, ([context]) => context.task);
+        keep(hooks.aroundEach, ([, context]) => context.task);
+        hooks.aroundEach.forEach((hook, index) => {
+            hooks.aroundEach[index] = Object.assign(async (...args) => {
+                try {
+                    await hook(...args);
+                } catch (error) {
+                    failedAround.add(args[1].task);
+                    throw error;
+                }
+            }, hook);
+        });
+        suite.tasks.filter((task) => task.type === "suite").forEach(visit);
+    };
+    for (const file of files) {
+        if (!TestRunner.getSuiteHooks(file)) {
+            // it could not be imported, which Vitest reports: it has no hooks and no tests
+            continue;
+        }
+        visit(file);
+        TestRunner.getSuiteHooks(file).aroundEach.unshift((runTest, { task }) => intercept(task.name, async (within) => {
+            contexts.set(task, within);
+            failedAround.delete(task);
+            await runTest();
+            // told to the interceptors, which do not commit what a test did that failed. One that is to fail, as with
+            // it.fails, either has or is reported for having passed
+            return task.result.state === "fail" || failedAround.has(task) || task.fails === true;
+        }));
+    }
+    runner.runTask = (test) => kept(test, () => TestRunner.getTestFn(test)());
+}
+
+async function runTests(files, beans, snapshots, events, name, uncaught, intercept) {
     // what `inject` of micronaut/test asks, a module the test files import
     globalThis.__micronautTestBeans = beans;
     snapshotFiles.clear();
@@ -136,12 +197,15 @@ async function runTests(files, beans, snapshots, events, name, uncaught) {
         globalThis.__vitest_worker__.filepath = file.filepath;
         return collectStart(file);
     };
+    const onCollected = runner.onCollected?.bind(runner);
+    runner.onCollected = async (collectedFiles) => {
+        await onCollected?.(collectedFiles);
+        if (intercept) {
+            interceptTests(runner, collectedFiles, intercept);
+        }
+        events?.collected(collectedOf(collectedFiles));
+    };
     if (events) {
-        const onCollected = runner.onCollected?.bind(runner);
-        runner.onCollected = async (collectedFiles) => {
-            await onCollected?.(collectedFiles);
-            events.collected(collectedOf(collectedFiles));
-        };
         // after the runner of Vitest, which checks the snapshots and assertions of the test as it ends it. A test
         // that does not run, as one that is skipped, is not ended here, and Java ends it by the report of the run
         const onAfterRunTask = runner.onAfterRunTask?.bind(runner);
