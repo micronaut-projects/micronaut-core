@@ -16,6 +16,7 @@
 package io.micronaut.typescript.annotation.processing.test.fixture;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.Function;
 
@@ -57,5 +58,24 @@ public final class Options {
      */
     public static String accept(Parsing.Check check) {
         return "check " + check.accepts("abc");
+    }
+
+    /**
+     * @param name A name
+     * @param values Values by name
+     * @return What the overload of a map made of them
+     */
+    public static String find(String name, Map<String, Object> values) {
+        return name + " map " + new TreeMap<>(values);
+    }
+
+    /**
+     * @param name A name
+     * @param type The type of what is found
+     * @param <T> The type of what is found
+     * @return What the overload of a class found: the type itself
+     */
+    public static <T> Optional<Class<T>> find(String name, Class<T> type) {
+        return Optional.of(type);
     }
 }

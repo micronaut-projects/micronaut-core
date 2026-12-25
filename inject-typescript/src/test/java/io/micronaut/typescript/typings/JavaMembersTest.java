@@ -132,6 +132,17 @@ class JavaMembersTest {
         assertOrder(declared, "find(upper: Upper", "find(any: any): string;");
     }
 
+    @Test
+    void anOverloadThatTakesAMapComesAfterThoseThatTakeAClassOrACollection() {
+        String declared = declarationOf("Specific");
+
+        // any object of TypeScript has the shape of a map of any value, a class and an array too
+        assertOrder(declared, "named<T = any>(name: string, type: JavaClassOf<T>): T;", "named(name: string, values: JavaMap<string, any>");
+        assertOrder(declared, "held(values: JavaCollection<string>", "held(values: JavaMap<string, any>");
+        assertOrder(declared, "held(values: string[]", "held(values: JavaMap<string, any>");
+        assertOrder(declared, "held(values: JavaMap<string, any>", "held(value: any): long;");
+    }
+
     private static void assertOrder(String declared, String first, String second) {
         assertTrue(declared.contains(first) && declared.indexOf(first) < declared.indexOf(second), declared);
     }

@@ -1321,6 +1321,40 @@ export class Names extends Box<string> {
         context?.close()
     }
 
+    void "a class goes to the overload that takes one, and not to the one that takes a map"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { StringBuilder } from "java:java.lang";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Options } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Introspected
+export class Parcel {
+    constructor(readonly label: string) {
+    }
+}
+
+@Singleton
+export class Finder {
+    find(): string[] {
+        return [
+            Options.find("java", StringBuilder).get().getName(),
+            Options.find("typescript", Parcel).get().getName(),
+            Options.find("object", { size: 3 }),
+            Options.find("map", new Map([["size", 4]]))
+        ];
+    }
+}
+''', [:])
+
+        expect:
+        getBean(context, "app.Finder").find() == ["java.lang.StringBuilder", "app.Parcel", "object map {size=3}", "map map {size=4}"]
+
+        cleanup:
+        context?.close()
+    }
+
     void "of two overloads, a map and a function go each to its own"() {
         given:
         ApplicationContext context = buildContext('''\

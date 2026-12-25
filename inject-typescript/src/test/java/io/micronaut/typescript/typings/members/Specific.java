@@ -18,6 +18,7 @@ package io.micronaut.typescript.typings.members;
 import java.util.AbstractList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 public class Specific extends SpecificBase {
     public static String made(Object value) {
@@ -45,6 +46,30 @@ public class Specific extends SpecificBase {
     }
 
     public int find(TextFirst first) {
+        return 1;
+    }
+
+    public Object named(String name, Map<String, Object> values) {
+        return "map";
+    }
+
+    public <T extends Number> T named(String name, Class<T> type) {
+        return type.cast(1);
+    }
+
+    public int held(Map<String, Object> values) {
+        return 1;
+    }
+
+    public String held(Collection<String> values) {
+        return "collection";
+    }
+
+    public boolean held(String[] values) {
+        return true;
+    }
+
+    public long held(Object value) {
         return 1;
     }
 }

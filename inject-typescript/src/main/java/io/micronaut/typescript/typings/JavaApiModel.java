@@ -380,7 +380,8 @@ final class JavaApiModel {
     }
 
     // The members in their order, but for an overload that takes subtypes of what another takes, which comes before it: the
-    // compiler takes the first that fits, and Java the most specific
+    // compiler takes the first that fits, and Java the most specific. A map counts as a supertype of a class and of a
+    // collection, see fitsMap.
     List<Member> mostSpecificFirst(Collection<Member> members) {
         List<Member> ordered = new ArrayList<>(members.size());
         for (Member member : members) {
@@ -405,7 +406,8 @@ final class JavaApiModel {
         }
         for (int i = 0; i < types.size(); i++) {
             // a type that is not declared is any, which would take what is meant for the other
-            if (!types.get(i).equals(otherTypes.get(i)) && (declared.get(i).equals(ANY) || !isAssignable(types.get(i), otherTypes.get(i)))) {
+            if (!types.get(i).equals(otherTypes.get(i)) && (declared.get(i).equals(ANY)
+                || !isAssignable(types.get(i), otherTypes.get(i)) && !fitsMap(types.get(i), otherTypes.get(i)))) {
                 return false;
             }
         }
@@ -421,6 +423,13 @@ final class JavaApiModel {
             return supertype.isArray() && !type.componentType().isPrimitive() && isAssignable(type.componentType(), supertype.componentType());
         }
         return type.isClassOrInterface() && supertype.isClassOrInterface() && extendsType(binaryName(type), binaryName(supertype), new TreeSet<>());
+    }
+
+    // Whether the compiler would take what is of the type for the map that the other overload takes: a map may be given as an
+    // object, and any object has the shape of one that holds anything, a class and an array too. Neither is a map to Java.
+    private boolean fitsMap(ClassDesc type, ClassDesc map) {
+        return map.isClassOrInterface() && binaryName(map).equals(MAP_TYPE)
+            && (type.isArray() || type.equals(ConstantDescs.CD_Class) || isAssignable(type, ConstantDescs.CD_Collection));
     }
 
     // As isSubtype, by way of the classes of the JDK as well
