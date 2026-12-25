@@ -128,7 +128,7 @@ public record ArgumentsDef(
      *
      * @param keywordRequired Whether the function has a keyword-only parameter without a default
      * @return A new ArgumentsDef
-     * @since 5.3.4
+     * @since 5.4.0
      */
     public ArgumentsDef withKeywordRequired(boolean keywordRequired) {
         return new ArgumentsDef(arguments, declaringFunction, keywordRequired);

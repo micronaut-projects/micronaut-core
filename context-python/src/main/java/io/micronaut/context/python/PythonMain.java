@@ -49,7 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Called while an application is running, {@code main} is a static method as any other.
  *
  * @author Micronaut Team
- * @since 5.3.4
+ * @since 5.4.0
  */
 @Internal
 public final class PythonMain {
