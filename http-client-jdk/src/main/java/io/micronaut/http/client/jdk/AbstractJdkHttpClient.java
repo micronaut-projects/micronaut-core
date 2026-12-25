@@ -29,6 +29,7 @@ import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
+import io.micronaut.http.client.RawHttpClientSupport.RequestUploads;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.client.exceptions.ResponseClosedException;
@@ -104,7 +105,7 @@ abstract class AbstractJdkHttpClient {
      */
     static final String RAW_ATTRIBUTE = "micronaut.http.client.jdk.raw";
     /**
-     * Request attribute with the {@link UploadListener} of the body of a raw request.
+     * Request attribute with the {@link RequestUploads} of the body of a raw request.
      */
     static final String UPLOAD_LISTENER_ATTRIBUTE = "micronaut.http.client.jdk.raw.upload-listener";
     /**
@@ -845,6 +846,9 @@ abstract class AbstractJdkHttpClient {
         // 301 or 302 that sends the body again
         boolean preserveBody = statusCode == 307 || statusCode == 308 ||
             (!changeToGet && request.bodyPublisher().map(body -> body.contentLength() != 0).orElse(false));
+        if (!changeToGet && preserveBody && isSingleUseBody(request.bodyPublisher().orElse(null))) {
+            throw new HttpClientException("Cannot follow redirect: request body cannot be replayed");
+        }
         Set<String> filteredHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         filteredHeaders.addAll(configuration.getRedirectAlwaysFilteredHeaders());
         if (!isSameOrigin(request.uri(), location)) {
@@ -861,6 +865,13 @@ abstract class AbstractJdkHttpClient {
             builder.GET();
         }
         return builder.build();
+    }
+
+    private static boolean isSingleUseBody(HttpRequest.@Nullable BodyPublisher publisher) {
+        if (publisher instanceof UploadListeningBodyPublisher listening) {
+            return isSingleUseBody(listening.delegate());
+        }
+        return publisher instanceof HttpRequestFactory.SingleUseBodyPublisher;
     }
 
     private static boolean isSameOrigin(URI a, URI b) {
@@ -886,36 +897,27 @@ abstract class AbstractJdkHttpClient {
     private HttpRequest toRawJdkRequest(URI uri, io.micronaut.http.HttpRequest<?> request, @Nullable Argument<?> bodyType) {
         HttpRequest.Builder builder = HttpRequestFactory.builder(uri, request, configuration, bodyType, mediaTypeCodecRegistry, messageBodyHandlerRegistry);
         HttpRequest built = builder.build();
-        UploadListener listener = request.getAttribute(UPLOAD_LISTENER_ATTRIBUTE, UploadListener.class).orElse(null);
+        RequestUploads uploads = request.getAttribute(UPLOAD_LISTENER_ATTRIBUTE, RequestUploads.class).orElse(null);
         HttpRequest.BodyPublisher publisher = built.bodyPublisher().orElse(null);
-        if (listener == null || publisher == null || publisher.contentLength() == 0) {
+        if (uploads == null || publisher == null || publisher.contentLength() == 0) {
             // no body, no upload: the whole exchange counts into the response timeout
             return built;
         }
         // the response timeout of the options pauses from the start to the end of the upload of the
         // body: the body publisher tells when the client takes it
         return HttpRequest.newBuilder(built, (name, value) -> true)
-            .method(built.method(), new UploadListeningBodyPublisher(publisher, listener))
+            .method(built.method(), new UploadListeningBodyPublisher(publisher, uploads))
             .build();
     }
 
     /**
-     * Notified of the upload of the body of a raw request.
-     *
-     * @param started  Completes when the upload starts
-     * @param uploaded Completes once the body was uploaded
-     */
-    record UploadListener(CompletableFuture<@Nullable Void> started, CompletableFuture<@Nullable Void> uploaded) {
-    }
-
-    /**
-     * A body publisher that tells its listener when the client takes the body, and when the
-     * body was uploaded.
+     * A body publisher that tells when the client takes the body, and when the body was uploaded.
+     * The client takes it again to send it to the target of a redirect.
      *
      * @param delegate The body publisher
-     * @param listener The listener
+     * @param uploads  The uploads of the body
      */
-    private record UploadListeningBodyPublisher(HttpRequest.BodyPublisher delegate, UploadListener listener)
+    private record UploadListeningBodyPublisher(HttpRequest.BodyPublisher delegate, RequestUploads uploads)
         implements HttpRequest.BodyPublisher {
 
         @Override
@@ -925,7 +927,7 @@ abstract class AbstractJdkHttpClient {
 
         @Override
         public void subscribe(Flow.Subscriber<? super ByteBuffer> subscriber) {
-            listener.started().complete(null);
+            int upload = uploads.started();
             delegate.subscribe(new Flow.Subscriber<ByteBuffer>() {
                 @Override
                 public void onSubscribe(Flow.Subscription subscription) {
@@ -945,7 +947,7 @@ abstract class AbstractJdkHttpClient {
                 @Override
                 public void onComplete() {
                     subscriber.onComplete();
-                    listener.uploaded().complete(null);
+                    uploads.ended(upload);
                 }
             });
         }
