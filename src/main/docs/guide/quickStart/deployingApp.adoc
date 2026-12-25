@@ -1,5 +1,8 @@
 To deploy a Micronaut application you create an executable JAR file by running `./gradlew assemble` or `./mvnw package`.
 
+[.lang-typescript]
+NOTE: The steps on this page rely on the Micronaut build plugins and on a main class. TypeScript support is experimental: there is no build plugin for TypeScript applications yet, and an application written in TypeScript has no entry point of its own (<<tsLimitations, Limitations>>).
+
 The constructed JAR file can then be executed with `java -jar`. For example:
 
 [source,bash]

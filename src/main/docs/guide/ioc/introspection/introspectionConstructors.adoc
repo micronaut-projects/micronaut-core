@@ -7,6 +7,9 @@ snippet::io.micronaut.docs.ioc.beans.Shipment[tags="class"]
 <1> Every declared constructor of the class is described
 <2> The ann:core.annotation.Creator[] annotation still selects the constructor used to instantiate beans
 
+[.lang-typescript]
+NOTE: In TypeScript the other constructors are overload signatures of the constructor, and the one with every parameter is the one used, which the build marks with ann:core.annotation.Creator[].
+
 Each described constructor is a api:core.beans.BeanConstructor[] carrying its own annotation metadata and the annotation metadata of its parameters, and each one can instantiate the type:
 
 snippet::io.micronaut.docs.ioc.beans.IntrospectionSpec[tags="constructors", indent=0]
@@ -20,5 +23,8 @@ To describe one particular constructor rather than all of them, annotate that co
 snippet::io.micronaut.docs.ioc.beans.Delivery[tags="class"]
 
 <1> This constructor is described in addition to the one beans are instantiated with
+
+[.lang-typescript]
+NOTE: TypeScript has no place for an annotation on one constructor of several, so the TypeScript example describes every constructor with `constructors = true`. Its constructor with every parameter, `Delivery(String)`, is the one beans are instantiated with.
 
 NOTE: Describing constructors does not change how beans of the type are built. The constructor returned by `getConstructor` is the same either way, and a constructor annotated with ann:context.annotation.Executable[] does not become an executable method of the bean.

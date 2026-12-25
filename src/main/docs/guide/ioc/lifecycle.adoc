@@ -19,6 +19,11 @@ snippet::io.micronaut.docs.lifecycle.PreDestroyBean[tags="class", indent=0]
 <1> The `PreDestroy` annotation is imported
 <2> A method is annotated with `@PreDestroy` and will be invoked when the context is closed.
 
+[.lang-typescript]
+--
+A TypeScript bean has an object on every event loop, so a `@PostConstruct` or `@PreDestroy` method runs once for each object and not once for the bean. Either method may be `async`. The bean is created when the `@PostConstruct` method has finished on every loop, and a method that throws, or whose promise is rejected, fails the bean. A bean that is first asked for on an event loop, by the request that needs it, does not wait for the other loops. See <<tsDecorators, Annotations as Decorators>>.
+--
+
 The `preDestroy` value in the api:context.annotation.Bean[] annotation names the method to invoke instead of annotating it. It can be declared on the bean class itself:
 
 snippet::io.micronaut.docs.lifecycle.Cache[tags="class", indent=0]

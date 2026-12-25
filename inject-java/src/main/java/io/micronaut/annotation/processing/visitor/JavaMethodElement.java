@@ -32,6 +32,7 @@ import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
+import io.micronaut.inject.processing.JavaModelUtils;
 
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
@@ -314,7 +315,8 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
         if (resolvedDeclaringClass == null) {
             Element enclosingElement = executableElement.getEnclosingElement();
             if (enclosingElement instanceof TypeElement te) {
-                String typeName = te.getQualifiedName().toString();
+                // the binary name, which a nested type has in the elements
+                String typeName = JavaModelUtils.getClassName(te);
                 if (owningType.getName().equals(typeName)) {
                     resolvedDeclaringClass = owningType;
                 } else {
@@ -355,7 +357,7 @@ public class JavaMethodElement extends AbstractJavaMemberElement implements Meth
 
         String docComment = visitorContext.getElements().getDocComment(executableElement);
         ClassElement returnClassElement = newClassElement(getNativeType(), returnType, genericInfo, findReturnDoc(docComment));
-        if (returnClassElement instanceof AbstractJavaElement && canBeMarkedWithNonNull(returnClassElement)) {
+        if (canBeMarkedWithNonNull(returnClassElement)) {
             markTypeAsNonNull(returnClassElement);
         }
         return returnClassElement;

@@ -8,3 +8,8 @@ snippet::io.micronaut.docs.ioc.beans.User[tags="class", indent=0]
 NOTE: The `accessKind` accepts an array, so it is possible to allow for both types of accessors but prefer one or the other depending on the order they appear in the annotation. The first one in the list has priority.
 
 IMPORTANT: Introspections on fields are not possible in Kotlin or Python because neither language lets you declare fields directly.
+
+[.lang-typescript]
+--
+NOTE: A TypeScript data class declares its fields directly, and they are its properties whatever `accessKind` says, so a TypeScript class needs no `accessKind` (<<tsLimitations, Limitations>>). A `readonly` field is a read-only property, with no setter in Java.
+--

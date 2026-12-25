@@ -19,6 +19,34 @@ For Python these include:
 |A Python native dictionary type `dict`
 |`dict[str, Engine] or Dict[str, Engine]`
 
+|===
+--
+
+[.lang-typescript]
+--
+For TypeScript these include:
+
+.Injectable Container Types
+|===
+|Type |Description |Example
+
+|An array
+|All the beans of the type, as an array. The Java type of the injection point is a `List`
+|`Engine[]`
+
+|A union with `null`
+|The bean. `null` is injected if the bean doesn't exist
+|`Engine \| null`
+
+|link:{jakartaapi}/jakarta/inject/Provider.html[Provider]
+|A `jakarta.inject.Provider`, imported from `java:jakarta.inject`, if a circular dependency requires it
+|`Provider<Engine>`
+
+|api:context.BeanProvider[]
+|A `io.micronaut.context.BeanProvider`, imported from `java:io.micronaut.context`, which finds the bean when it is used and tells whether one exists
+|`BeanProvider<Engine>`
+
+|===
 --
 
 [.lang-kotlin.lang-java.lang-groovy]
