@@ -170,6 +170,28 @@ class MyBean {
         context.close()
     }
 
+    void "test requires java sdk - version #version is met by the running JDK"() {
+        given:
+        ApplicationContext context = buildContext("""
+package test;
+
+import io.micronaut.context.annotation.*;
+
+@Requires(sdk=Requires.Sdk.JAVA, version="$version")
+@jakarta.inject.Singleton
+class MyBean {
+}
+""")
+        expect:"the bean exists"
+        getBean(context, 'test.MyBean')
+
+        cleanup:
+        context.close()
+
+        where:
+        version << ["8", "9", "1.8", "17"]
+    }
+
     void "test requires java sdk - failure"() {
         given:
         ApplicationContext context = buildContext( '''
