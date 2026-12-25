@@ -62,6 +62,9 @@ import java.util.concurrent.TimeUnit;
  * <p>{@code route} picks what is asked for. The routes that start with {@code JSON_} but {@code JSON} itself are
  * experiments of the TypeScript controller, which the Java one answers with 404.</p>
  *
+ * <p>On a machine that does something else as well, compare what the exchanges cost the event loop, which
+ * {@link EventLoopProfiler} measures, and not the time that passed.</p>
+ *
  * <p>The TypeScript controller is compiled where the build has a TypeScript compiler, which
  * {@code -Pmicronaut.typescript.provision} installs from {@code .github/typescript/package-lock.json}; without one,
  * {@code lang=typescript} fails at set-up.</p>
@@ -120,6 +123,7 @@ public class JsonRouteBenchmark {
         request = all(client);
 
         ByteBuf first = loop.submit(() -> {
+            EventLoopProfiler.observe(Thread.currentThread());
             channel = server.buildEmbeddedChannel(false);
             channel.freezeTime();
             return exchange();
@@ -140,6 +144,7 @@ public class JsonRouteBenchmark {
 
     @TearDown(Level.Trial)
     public void tearDown() throws Exception {
+        EventLoopProfiler.finish();
         loop.submit(() -> channel.finishAndReleaseAll()).get();
         request.release();
         context.close();

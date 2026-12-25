@@ -816,6 +816,15 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
+     * What the functions of data classes share on this loop. To be called on the loop's thread.
+     *
+     * @return The function {@link JsScript#DATA_COPIES} is, evaluated once
+     */
+    Value dataCopyParts() {
+        return interop.dataCopyParts();
+    }
+
+    /**
      * Evaluates a function of JavaScript on this loop. To be called on the loop's thread.
      *
      * @param source A function of JavaScript, as one source that every loop evaluates

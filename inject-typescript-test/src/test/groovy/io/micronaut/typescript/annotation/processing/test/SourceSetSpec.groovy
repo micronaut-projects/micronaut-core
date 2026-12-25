@@ -144,6 +144,10 @@ export class Upgrades {
         return new Offer(item.name, item.price, 1, [item]);
     }
 
+    both(item: Item): Item[] {
+        return [new Item(item.name, item.price), new Offer(item.name, item.price, 2, [item])];
+    }
+
     describe(item: Item): string {
         return `${item instanceof Offer} ${item.doubled().price}`;
     }
@@ -158,6 +162,7 @@ export class Upgrades {
         when:
         def basket = orders.basket("Sam", [dune])
         def upgraded = upgrades.upgrade(dune)
+        def both = upgrades.both(dune)
 
         then: "a shape that only the later sources name, with data of the earlier ones"
         basket.class.name == "shop.Basket"
@@ -170,6 +175,8 @@ export class Upgrades {
         and: "an object of a class of the later sources where a class of the earlier ones is declared, in both directions"
         upgraded.class.name == "shop.Offer"
         upgraded.discount == 1.0d
+        both*.class*.name == ["shop.Item", "shop.Offer"]
+        both[1].discount == 2.0d
         upgrades.describe(upgraded) == "true 24"
         upgrades.describe(dune) == "false 24"
 
