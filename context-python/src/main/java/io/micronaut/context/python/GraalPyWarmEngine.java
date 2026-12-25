@@ -204,7 +204,7 @@ final class GraalPyWarmEngine {
      * The first mapping type with an instance field, which the host access built for one context would carry into
      * the next.
      */
-    private static @Nullable String statefulMapping(List<Class<?>> mappingTypes) {
+    static @Nullable String statefulMapping(List<Class<?>> mappingTypes) {
         for (Class<?> mappingType : mappingTypes) {
             for (Class<?> type = mappingType; type != null && type != Object.class; type = type.getSuperclass()) {
                 for (Field field : type.getDeclaredFields()) {

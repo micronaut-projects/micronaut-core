@@ -149,7 +149,9 @@ public final class GraalPyHostAccessFactory {
             return GraalPyWarmEngine.hostAccess(classLoader, allMappings, functionalInterfaces,
                 () -> hostAccess(allMappings, classLoader, functionalInterfaces));
         }
-        return hostAccess(allMappings, classLoader, functionalInterfaces);
+        // the application a Python main method starts shares the engine of the method, which takes one host access
+        HostAccess mainHostAccess = GraalPyMainEngine.hostAccess(classLoader, allMappings, functionalInterfaces);
+        return mainHostAccess != null ? mainHostAccess : hostAccess(allMappings, classLoader, functionalInterfaces);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -238,7 +240,7 @@ public final class GraalPyHostAccessFactory {
      * The functional interfaces the Python compiler found in the Java types the Python sources
      * reference, from the generated {@link PythonFunctionalInterfaceProvider} services of the class loader.
      */
-    private static List<PythonFunctionalInterfaceProvider.Entry> functionalInterfaces(@Nullable ClassLoader classLoader) {
+    static List<PythonFunctionalInterfaceProvider.Entry> functionalInterfaces(@Nullable ClassLoader classLoader) {
         ClassLoader loader = classLoader != null ? classLoader : Thread.currentThread().getContextClassLoader();
         return entries(SoftServiceLoader.load(PythonFunctionalInterfaceProvider.class, loader).collectAll());
     }

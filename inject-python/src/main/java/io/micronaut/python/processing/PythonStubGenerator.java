@@ -244,6 +244,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String SHARED_ENTRY_PREFIX = "__mnShared_";
     public static final ClassTypeDef PYTHON_ASYNCIO_RUNTIME = ClassTypeDef.of("io.micronaut.context.python.PythonAsyncioRuntime");
     public static final ClassTypeDef PYTHON_CONTEXT_RUNTIME = ClassTypeDef.of("io.micronaut.context.python.PythonContextRuntime");
+    private static final ClassTypeDef PYTHON_MAIN = ClassTypeDef.of("io.micronaut.context.python.PythonMain");
+    private static final String MAIN_METHOD = "main";
     public static final ClassTypeDef PYTHON_JAVA_BASES = ClassTypeDef.of("io.micronaut.context.python.PythonJavaBases");
     private static final ClassTypeDef JAVA_BASE_CONSTRUCTION = ClassTypeDef.of("io.micronaut.context.python.PythonJavaBases.Construction");
     private static final ClassTypeDef JAVA_BASE_MEMBERS = ClassTypeDef.of("io.micronaut.context.python.ValueCoercible.JavaBaseMembers");
@@ -1620,6 +1622,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         for (MethodElement methodElement : publicMethods) {
             addBridgeMethod(BridgeMethodSpec.of(methodElement, element).junit5Test(isJunit5TestMethod(methodElement)), builder, context, addedMethodNames, model);
         }
+        allBridgedMethods.stream()
+            .filter(PythonStubGenerator::isMainMethod)
+            .findFirst()
+            .ifPresent(method -> addJavaMainMethod(method, element, builder, addedMethodNames));
         if (declaresCompiledDelegate(model)) {
             builder.addInnerType(compiledDelegate(model));
             addSharedEntries(model, builder);
@@ -1630,6 +1636,44 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         declareStaticAdvice(model);
 
         return new BridgedMethods(methodsToBridge, hasAsyncBridgeMethod);
+    }
+
+    /**
+     * Whether a method is a {@code main(args: list[str])} a process starts with: static, not async, and without a
+     * result, which no hint says as well as {@code -> None} does.
+     */
+    private static boolean isMainMethod(MethodElement method) {
+        if (!method.isStatic() || !MAIN_METHOD.equals(method.getName()) || isAsyncPythonMethod(method) || method.getParameters().length != 1) {
+            return false;
+        }
+        ClassElement returnType = method.getReturnType();
+        if (!returnType.isVoid() && !Object.class.getName().equals(returnType.getName())) {
+            return false;
+        }
+        ClassElement arguments = method.getParameters()[0].getGenericType();
+        return !arguments.isArray()
+            && List.class.getName().equals(arguments.getName())
+            && arguments.getFirstTypeArgument().filter(element -> String.class.getName().equals(element.getName())).isPresent();
+    }
+
+    /**
+     * Adds the {@code main(String[])} that {@code java} starts to a class whose Python {@code main} takes a list.
+     */
+    private static void addJavaMainMethod(MethodElement method, ClassElement element, ClassDef.ClassDefBuilder builder, Set<String> addedMethodNames) {
+        ParameterDef arguments = ParameterDef.of(method.getParameters()[0].getName(), ClassTypeDef.of(String.class).array());
+        if (!addedMethodNames.add(bridgeMethodKey(MAIN_METHOD, List.of(arguments), List.of()))) {
+            return;
+        }
+        TypeDef returnType = method.getReturnType().isVoid() ? TypeDef.VOID : TypeDef.OBJECT;
+        builder.addMethod(MethodDef.builder(MAIN_METHOD)
+            .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+            .returns(TypeDef.VOID)
+            .addParameter(arguments)
+            .build((aThis, methodParameters) -> (StatementDef) javaClassType(element).invokeStatic(
+                MAIN_METHOD,
+                List.of(ClassTypeDef.of(List.class)),
+                returnType,
+                PYTHON_MAIN.invokeStatic("arguments", ClassTypeDef.of(List.class), methodParameters.getFirst()))));
     }
 
     /**
@@ -6208,7 +6252,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         boolean spreadsVarargs = signatureMethod != methodElement && methodElement instanceof PythonMethodElement
             ? spreadsJavaVarargs(signatureMethod, methodElement)
             : spreadsVarargs(methodElement, bridgeOwner);
-        Ir.CompiledBody compiledBody = compiledBody(spec, model, visitorContext);
+        boolean isMain = isMainMethod(methodElement);
+        // a main method runs in Python, where its context comes from
+        Ir.CompiledBody compiledBody = isMain ? null : compiledBody(spec, model, visitorContext);
         if (compiledBody != null && sameLayout(compiledBody, parameterDefs, methodTypeVariables, methodSourceReturnType, genericToArray)) {
             // the body runs as Java: no crossing into Python for callers of the stub
             if (compiledBody.span() != null) {
@@ -6281,11 +6327,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                         // whole Object... of the runtime call
                         arguments.add(TypeDef.OBJECT.array().instantiate(fixedArguments));
                     }
-                    invokedValue = PYTHON_CONTEXT_RUNTIME.invokeStatic(
-                        "invokeStaticMethod",
-                        POLYGLOT_VALUE,
-                        arguments
-                    );
+                    if (isMain) {
+                        // it starts the application, so it may be called while none is running
+                        arguments.addFirst(ExpressionDef.constant(javaClassType(bridgeOwner)));
+                        invokedValue = PYTHON_MAIN.invokeStatic("invoke", POLYGLOT_VALUE, arguments);
+                    } else {
+                        invokedValue = PYTHON_CONTEXT_RUNTIME.invokeStatic("invokeStaticMethod", POLYGLOT_VALUE, arguments);
+                    }
                 } else {
                     // an async method runs on the bean's own object, in its own context, like any other method
                     var targetValue = aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE);

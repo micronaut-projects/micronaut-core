@@ -1,0 +1,172 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.python;
+
+import io.micronaut.context.python.PythonContextRuntime.PythonClassReference;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
+import io.micronaut.runtime.exceptions.ApplicationStartupException;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Value;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Runs the static {@code main(args: list[str])} of a Python class, which the generated class declares as
+ * {@code main(String[])} too, so that {@code java} starts it.
+ * <p>
+ * Such a method starts the application, so none is running yet whose GraalPy context it could run in. It gets a
+ * context of its own then, configured with the defaults, and the application it starts builds the one that its
+ * configuration describes, on the same {@linkplain GraalPyMainEngine engine} where it can. The two are separate
+ * Python interpreters: each executes the modules it imports.
+ * <p>
+ * The context of {@code main} is closed as the method ends, unless an application is running then, which may still
+ * call what {@code main} gave it, or the method failed, whose exception is read from the context. It has no thread
+ * that would keep the JVM alive, and the next main method replaces it: development mode calls {@code main} again for
+ * each version of the application it starts.
+ * <p>
+ * Called while an application is running, {@code main} is a static method as any other.
+ *
+ * @author Micronaut Team
+ * @since 5.3.4
+ */
+@Internal
+public final class PythonMain {
+
+    private static final Logger LOG = LoggerFactory.getLogger(PythonMain.class);
+    private static final String EXIT_CODE = "code";
+    /** The context of the main method called last, until it is closed. */
+    private static final AtomicReference<@Nullable MainContext> LAST = new AtomicReference<>();
+
+    private PythonMain() {
+    }
+
+    /**
+     * The arguments of the command line as the {@code main} of a Python class takes them.
+     *
+     * @param args The arguments
+     * @return A list of them, which Python code may change as it may change {@code sys.argv}
+     */
+    @UsedByGeneratedCode
+    public static List<String> arguments(String[] args) {
+        return new ArrayList<>(Arrays.asList(args));
+    }
+
+    /**
+     * Invoke the {@code main} of a Python class, in a context of its own when no application is running.
+     *
+     * @param type The generated class
+     * @param classReference The Python class reference
+     * @param methodName The method name
+     * @param args The method arguments
+     * @return The method result
+     */
+    @UsedByGeneratedCode
+    public static Value invoke(Class<?> type, PythonClassReference classReference, String methodName, Object... args) {
+        PythonApplicationRuntime installed = PythonApplicationRuntime.current();
+        if (installed != null && !installed.isMainEnded()) {
+            return PythonContextRuntime.invokeStaticMethod(classReference, methodName, args);
+        }
+        MainContext context = replace(create(type.getClassLoader()));
+        PythonApplicationRuntime runtime = context.runtime;
+        PythonApplicationRuntime.install(runtime);
+        try {
+            Value result = runtime.withContextClassLoader(() -> PythonContextRuntime.invokeStaticMethod(classReference, methodName, args));
+            if (!runtime.endMain()) {
+                context.close();
+            }
+            return result;
+        } catch (PolyglotException e) {
+            if (e.isExit()) {
+                // sys.exit(): this is the main method of the process
+                System.exit(exitStatus(e));
+            }
+            throw e;
+        } finally {
+            runtime.endMain();
+        }
+    }
+
+    /**
+     * Closes the context of the main method that ended before, which nothing uses any more.
+     */
+    private static MainContext replace(MainContext context) {
+        MainContext ended = LAST.getAndSet(context);
+        if (ended != null) {
+            ended.close();
+        }
+        return context;
+    }
+
+    /**
+     * The status Python ends with for a {@code SystemExit}: none is 0, a number is itself, and anything else is
+     * printed and is 1. GraalPy reports 1 for each of them.
+     */
+    private static int exitStatus(PolyglotException exit) {
+        Value exception = exit.getGuestObject();
+        if (exception == null || !exception.hasMember(EXIT_CODE)) {
+            return exit.getExitStatus();
+        }
+        Value code = exception.getMember(EXIT_CODE);
+        if (code.isNull()) {
+            return 0;
+        }
+        if (code.isBoolean()) {
+            return code.asBoolean() ? 1 : 0;
+        }
+        if (code.fitsInInt()) {
+            return code.asInt();
+        }
+        System.err.println(code);
+        return 1;
+    }
+
+    private static MainContext create(ClassLoader classLoader) {
+        long now = System.currentTimeMillis();
+        GraalPyMainEngine engine = GraalPyMainEngine.create(classLoader);
+        Context context = null;
+        try {
+            context = GraalPyContextFactory.buildContext(engine.hostAccess(), engine.engine(), classLoader, new GraalPyContextConfiguration(), null);
+        } catch (IOException e) {
+            throw new ApplicationStartupException("Failed to initialize the GraalPy context of the main method: " + e.getMessage(), e);
+        } finally {
+            if (context == null) {
+                engine.release();
+            }
+        }
+        LOG.debug("Created the GraalPy context of the main method in {}ms", System.currentTimeMillis() - now);
+        return new MainContext(PythonApplicationRuntime.ofMain(context, classLoader), engine);
+    }
+
+    private record MainContext(PythonApplicationRuntime runtime, GraalPyMainEngine engine) {
+
+        void close() {
+            LAST.compareAndSet(this, null);
+            if (PythonApplicationRuntime.uninstall(runtime)) {
+                engine.release();
+                GraalPyContextFactory.closeContext(runtime.context());
+            }
+        }
+    }
+}

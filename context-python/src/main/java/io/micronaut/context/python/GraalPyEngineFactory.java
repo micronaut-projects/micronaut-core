@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.ConfigurationBuilder;
 import io.micronaut.context.annotation.ConfigurationProperties;
@@ -62,6 +63,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
      * @param engineConfiguration The engine configuration
      * @param hostAccess The host access of the contexts, which a warm engine is kept with, resolved only then: a
      *                   target type mapping may depend on the engine
+     * @param beanContext The bean context
      * @param environment The environment
      * @return The shared Python polyglot engine.
      */
@@ -69,6 +71,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
     @Named(PythonContextRuntime.PYTHON)
     Engine pythonEngine(GraalPyEngineConfiguration engineConfiguration,
                         @Named(PythonContextRuntime.PYTHON) BeanProvider<HostAccess> hostAccess,
+                        BeanContext beanContext,
                         Environment environment) {
         if (PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext()) {
             // A reusable bootstrap context brings its own engine. Sharing it keeps compiled code
@@ -82,6 +85,13 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
             // test mode: the contexts the tests of the generation start share an engine, which stays warm across them
             return GraalPyWarmEngine.engine(hostAccess.get(), environment.getProperties(GraalPyEngineConfiguration.PREFIX, StringConvention.RAW),
                 () -> createPythonEngine(engineConfiguration));
+        }
+        Engine mainEngine = GraalPyMainEngine.engine(beanContext,
+            environment.getProperties(GraalPyEngineConfiguration.PREFIX, StringConvention.RAW), hostAccess::get);
+        if (mainEngine != null) {
+            // the context of the main method stays registered, so the destruction listener does not close the engine under it
+            LOG.info("Sharing the GraalPy engine of the main method using the {} runtime", mainEngine.getImplementationName());
+            return mainEngine;
         }
         return createPythonEngine(engineConfiguration);
     }

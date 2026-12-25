@@ -657,7 +657,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                                 Engine engine,
                                 ClassLoader classLoader,
                                 GraalPyContextConfiguration contextConfiguration,
-                                String applicationMain) throws IOException {
+                                @Nullable String applicationMain) throws IOException {
         System.setProperty("org.graalvm.python.vfs.allow_multiple", "true");
         System.setProperty("org.graalvm.python.vfs.multiple_vfs_checks_as_warning", "true");
         long now = System.currentTimeMillis();
@@ -744,7 +744,9 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             // Try to load the generated pyronaut_application.py from META-INF
             now = System.currentTimeMillis();
             evaluateMain(classLoader, INTERNAL_MAIN, context, fileSystem, sourceRootLoader);
-            evaluateMain(classLoader, applicationMain, context, fileSystem, sourceRootLoader);
+            if (applicationMain != null) {
+                evaluateMain(classLoader, applicationMain, context, fileSystem, sourceRootLoader);
+            }
             LOG.debug("GraalPy main.py evaluated in {}ms", System.currentTimeMillis() - now);
             // the dataclass wrappers the manifests record are registered by the first Java import, which
             // sources declaring only dataclasses may not make
