@@ -28,14 +28,27 @@ import java.util.Objects;
  *
  * @param arguments The list of function arguments.
  * @param declaringFunction The function that declares these arguments.
+ * @param keywordRequired Whether the function also has a keyword-only parameter without a default, which is no argument
+ *                        here: Java cannot pass it.
  * @author Micronaut Team
  * @since 5.2.0
  */
 @Experimental
 public record ArgumentsDef(
     List<ArgumentDef> arguments,
-    FunctionDef declaringFunction
+    FunctionDef declaringFunction,
+    boolean keywordRequired
 ) {
+
+    /**
+     * Creates the arguments of a function without a required keyword-only parameter.
+     *
+     * @param arguments The argument list
+     * @param declaringFunction The function that declares these arguments
+     */
+    public ArgumentsDef(List<ArgumentDef> arguments, FunctionDef declaringFunction) {
+        this(arguments, declaringFunction, false);
+    }
 
     @Override
     public boolean equals(Object o) {
@@ -43,12 +56,12 @@ public record ArgumentsDef(
             return false;
         }
         ArgumentsDef that = (ArgumentsDef) o;
-        return Objects.equals(arguments, that.arguments) && Objects.equals(declaringFunction, that.declaringFunction);
+        return keywordRequired == that.keywordRequired && Objects.equals(arguments, that.arguments) && Objects.equals(declaringFunction, that.declaringFunction);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(arguments, declaringFunction);
+        return Objects.hash(arguments, declaringFunction, keywordRequired);
     }
 
     /**
@@ -107,6 +120,17 @@ public record ArgumentsDef(
         List<ArgumentDef> updatedArguments = arguments.stream()
             .map(arg -> arg.withDeclaringFunction(declaringFunction))
             .toList();
-        return new ArgumentsDef(updatedArguments, declaringFunction);
+        return new ArgumentsDef(updatedArguments, declaringFunction, keywordRequired);
+    }
+
+    /**
+     * Creates a new ArgumentsDef that records a required keyword-only parameter.
+     *
+     * @param keywordRequired Whether the function has a keyword-only parameter without a default
+     * @return A new ArgumentsDef
+     * @since 5.3.4
+     */
+    public ArgumentsDef withKeywordRequired(boolean keywordRequired) {
+        return new ArgumentsDef(arguments, declaringFunction, keywordRequired);
     }
 }

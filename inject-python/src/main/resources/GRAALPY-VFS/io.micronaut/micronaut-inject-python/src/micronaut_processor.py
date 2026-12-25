@@ -3502,7 +3502,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 ArgumentDef.of(vararg.arg, annotation, type_annotation, None, False, decorators, param_doc).withVariadic(True).withSpan(self._span(vararg))
             )
 
-        return ArgumentsDef.of(arguments)
+        # Java passes no keyword-only parameter: one without a default makes every call from Java fail
+        keyword_required = any(default is None for default in func_node.args.kw_defaults)
+        return ArgumentsDef.of(arguments).withKeywordRequired(keyword_required)
 
     def parse_function_return_type(self, func_node):
         """

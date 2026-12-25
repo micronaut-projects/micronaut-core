@@ -253,9 +253,7 @@ public final class PythonContextRuntime {
      * {@code sys.modules}, so the next import of it raises its error.
      */
     public static void resetContext() {
-        if (!isReuseContext()) {
-            PythonMain.reset();
-        }
+        PythonMain.reset();
         PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
         if (runtime == null) {
             return;

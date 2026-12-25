@@ -6,6 +6,7 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -13,6 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
@@ -126,6 +128,35 @@ final class PythonMainTest {
         PythonContextRuntime.resetContext();
 
         assertThrows(RuntimeException.class, () -> failure.getGuestObject().getMember("args"));
+    }
+
+    @Test
+    void aResetClosesTheContextOfAFailedMethodAlsoWhenContextsAreReused() {
+        PythonContextRuntime.setReuseContext(true);
+        try {
+            PolyglotException failure = assertThrows(PolyglotException.class, () -> invoke("fail", () -> { }));
+
+            PythonContextRuntime.resetContext();
+
+            assertThrows(RuntimeException.class, () -> failure.getGuestObject().getMember("args"));
+        } finally {
+            PythonContextRuntime.setReuseContext(false);
+        }
+    }
+
+    @Test
+    void aMethodOfAnotherClassLoaderDoesNotRunInTheContext() {
+        Class<?> child = Proxy.newProxyInstance(new ClassLoader(getClass().getClassLoader()) { }, new Class<?>[] {Runnable.class},
+            (proxy, method, arguments) -> null).getClass();
+        AtomicBoolean ran = new AtomicBoolean();
+
+        main(() -> assertThrows(IllegalStateException.class,
+            () -> PythonMain.invoke(child, MAIN, "main", List.of((Runnable) () -> ran.set(true)))));
+        assertFalse(ran.get());
+
+        // a class of a parent loader is the one that the running method sees
+        PythonMain.invoke(child, MAIN, "main", List.of((Runnable) () -> main(() -> ran.set(true))));
+        assertTrue(ran.get());
     }
 
     @Test

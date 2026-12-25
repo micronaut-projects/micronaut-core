@@ -113,6 +113,7 @@ public final class PythonMain {
      * called, or a new one, which replaces that of a method that has ended.
      *
      * @return The context, or {@code null} when an application is running
+     * @throws IllegalStateException When the main method that is running cannot see the classes of the given loader
      */
     private static @Nullable MainContext enter(ClassLoader classLoader) {
         MainContext context;
@@ -123,6 +124,10 @@ public final class PythonMain {
             if (installed != null) {
                 if (last == null || last.runtime != installed) {
                     return null;
+                }
+                if (!isVisible(classLoader, installed.classLoader())) {
+                    throw new IllegalStateException("The main method of another version of the application is running: " +
+                        "one JVM runs the Python code of one class loader at a time");
                 }
                 last.running++;
                 return last;
@@ -140,6 +145,19 @@ public final class PythonMain {
     }
 
     /**
+     * Whether the classes of a loader are those the other one finds: it is the same loader, or a parent of it.
+     */
+    @SuppressWarnings("ReferenceEquality") // class loaders are compared by identity
+    private static boolean isVisible(ClassLoader classLoader, @Nullable ClassLoader from) {
+        for (ClassLoader loader = from; loader != null; loader = loader.getParent()) {
+            if (loader == classLoader) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Closes the context of a main method that has ended, once the application that could still call what the method
      * gave it has closed.
      */
@@ -151,13 +169,14 @@ public final class PythonMain {
     }
 
     /**
-     * Closes the context of a main method that has ended, as the runtime is reset: also of one that failed.
+     * Closes the context of a main method that has ended, as the runtime is reset: also of one that failed. When
+     * contexts are reused, a reset leaves the application running, which may still use what the method gave it.
      */
     static void reset() {
         MainContext last;
         synchronized (LOCK) {
             last = LAST.get();
-            if (last == null || last.running > 0) {
+            if (last == null || last.running > 0 || PythonApplicationRuntime.isReuseContext() && !last.runtime.isMainUnused()) {
                 return;
             }
         }
