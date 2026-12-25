@@ -154,8 +154,12 @@ final class PythonMainTest {
             () -> PythonMain.invoke(child, MAIN, "main", List.of((Runnable) () -> ran.set(true)))));
         assertFalse(ran.get());
 
-        // a class of a parent loader is the one that the running method sees
-        PythonMain.invoke(child, MAIN, "main", List.of((Runnable) () -> main(() -> ran.set(true))));
+        // the child may have a module of its own in place of one of its parent
+        PythonMain.invoke(child, MAIN, "main", List.of((Runnable) () ->
+            assertThrows(IllegalStateException.class, () -> main(() -> ran.set(true)))));
+        assertFalse(ran.get());
+
+        main(() -> ran.set(true));
         assertTrue(ran.get());
     }
 
