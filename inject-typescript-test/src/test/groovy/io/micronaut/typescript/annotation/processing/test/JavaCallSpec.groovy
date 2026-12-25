@@ -1355,6 +1355,62 @@ export class Finder {
         context?.close()
     }
 
+    void "a class goes to the overload that takes one, and a function to the one that takes a function"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { StringBuilder } from "java:java.lang";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Named, Singleton } from "java:jakarta.inject";
+import { Options } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Introspected
+export class Parcel {
+    constructor(readonly label: string = "none") {
+    }
+}
+
+@Singleton
+export class Prices {
+    priceOf(): number {
+        return 1;
+    }
+}
+
+@Singleton
+export class Caller {
+    classes(): string[] {
+        return [
+            Options.bean(Prices, "priceOf"),
+            Options.bean(Parcel, "label"),
+            Options.bean(StringBuilder, "length"),
+            Options.bean(Named, "value"),
+            Options.type(Prices),
+            Options.type(StringBuilder)
+        ];
+    }
+
+    others(): string[] {
+        return [
+            Options.bean(() => "made", "length"),
+            Options.bean(function () { return "written"; }, "length"),
+            Options.bean(new Parcel("a"), "label"),
+            Options.type((value: any) => value + "!"),
+            Options.type(String)
+        ];
+    }
+}
+''', [:])
+        def caller = getBean(context, "app.Caller")
+
+        expect:
+        caller.others() == ["supplier made length", "supplier written length", "object label", "function a!", "function a"]
+        caller.classes() == ["class app.Prices priceOf", "class app.Parcel label", "class java.lang.StringBuilder length",
+                             "class jakarta.inject.Named value", "class app.Prices", "class java.lang.StringBuilder"]
+
+        cleanup:
+        context?.close()
+    }
+
     void "of two overloads, a map and a function go each to its own"() {
         given:
         ApplicationContext context = buildContext('''\

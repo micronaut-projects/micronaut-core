@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A Java class whose overloads take a map or a function, which the run time tells apart.
@@ -77,5 +78,48 @@ public final class Options {
      */
     public static <T> Optional<Class<T>> find(String name, Class<T> type) {
         return Optional.of(type);
+    }
+
+    /**
+     * @param bean What gives a bean
+     * @param method A method of it
+     * @return What the overload of a supplier made of them
+     */
+    public static String bean(Supplier<Object> bean, String method) {
+        return "supplier " + bean.get() + " " + method;
+    }
+
+    /**
+     * @param bean A bean
+     * @param method A method of it
+     * @return What the overload of an object made of them
+     */
+    public static String bean(Object bean, String method) {
+        return "object " + method;
+    }
+
+    /**
+     * @param beanType The type of a bean
+     * @param method A method of it
+     * @return What the overload of a class made of them
+     */
+    public static String bean(Class<?> beanType, String method) {
+        return "class " + beanType.getName() + " " + method;
+    }
+
+    /**
+     * @param given What gives an object for another
+     * @return What the overload of a function made of it
+     */
+    public static String type(Function<Object, Object> given) {
+        return "function " + given.apply("a");
+    }
+
+    /**
+     * @param type A type
+     * @return What the overload of a class made of it
+     */
+    public static String type(Class<?> type) {
+        return "class " + type.getName();
     }
 }

@@ -104,8 +104,9 @@ final class JsFunctions {
      *
      * @param builder The host access being built
      * @param listed The interfaces the build found, beside those of the JDK
+     * @param isType Whether a function is a type to Java, a class or an annotation, which no interface is given
      */
-    static void register(HostAccess.Builder builder, Collection<? extends JsFunctionTypes> listed) {
+    static void register(HostAccess.Builder builder, Collection<? extends JsFunctionTypes> listed, Predicate<Value> isType) {
         Map<Class<?>, Listed> types = new LinkedHashMap<>();
         STANDARD.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(STANDARD, parameters, returns)));
         Set<Class<?>> viewed = new LinkedHashSet<>();
@@ -123,7 +124,10 @@ final class JsFunctions {
                 }
             });
         }
-        types.forEach((type, known) -> register(builder, type, known));
+        // a class of TypeScript is a function to JavaScript, and one that cannot be called: where Java has an overload
+        // that takes a class and one that takes a function, bean(Class) and bean(Supplier), it goes to the first
+        Predicate<Value> isGiven = value -> isFunction(value) && !isType.test(value);
+        types.forEach((type, known) -> register(builder, type, known, isGiven));
         viewed.forEach(type -> unwrap(builder, type));
     }
 
@@ -145,15 +149,15 @@ final class JsFunctions {
     // others, the function goes to the interface whose method takes as many parameters as the function declares,
     // as a lambda of Java does: before(request => ...) and before((request, context) => ...) reach different
     // overloads. A function that declares fewer parameters than either is still an error between the two.
-    private static <T> void register(HostAccess.Builder builder, Class<T> type, Listed known) {
+    private static <T> void register(HostAccess.Builder builder, Class<T> type, Listed known, Predicate<Value> isGiven) {
         if (type == Function.class) {
-            builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, known, true),
+            builder.targetTypeMapping(Value.class, type, isGiven, function -> bound(function, type, known, true),
                 HostAccess.TargetMappingPrecedence.HIGHEST);
             return;
         }
-        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) == known.parameters(),
+        builder.targetTypeMapping(Value.class, type, value -> isGiven.test(value) && declared(value) == known.parameters(),
             function -> bound(function, type, known, true), HostAccess.TargetMappingPrecedence.HIGH);
-        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) != known.parameters(),
+        builder.targetTypeMapping(Value.class, type, value -> isGiven.test(value) && declared(value) != known.parameters(),
             function -> bound(function, type, known, false), HostAccess.TargetMappingPrecedence.LOW);
     }
 

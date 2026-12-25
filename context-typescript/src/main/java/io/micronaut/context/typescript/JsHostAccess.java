@@ -68,9 +68,9 @@ final class JsHostAccess {
     @SuppressWarnings("unchecked")
     static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings, Collection<? extends JsFunctionTypes> functions) {
         HostAccess.Builder builder = HostAccess.newBuilder(HostAccess.ALL);
-        JsFunctions.register(builder, functions);
-        builder.allowPublicAccess(member -> !member.getName().equals("then") || !THENABLE_TYPES.contains(member.getDeclaringClass().getName()));
         List<JsClassMapping<?>> classes = new ArrayList<>();
+        JsFunctions.register(builder, functions, value -> classOf(classes, value) != null);
+        builder.allowPublicAccess(member -> !member.getName().equals("then") || !THENABLE_TYPES.contains(member.getDeclaringClass().getName()));
         for (TargetTypeMapping<?> mapping : mappings) {
             register(builder, mapping);
             if (mapping instanceof JsClassMapping<?> known) {
