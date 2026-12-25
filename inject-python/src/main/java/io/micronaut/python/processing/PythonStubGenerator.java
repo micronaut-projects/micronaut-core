@@ -246,6 +246,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     public static final ClassTypeDef PYTHON_CONTEXT_RUNTIME = ClassTypeDef.of("io.micronaut.context.python.PythonContextRuntime");
     private static final ClassTypeDef PYTHON_MAIN = ClassTypeDef.of("io.micronaut.context.python.PythonMain");
     private static final String MAIN_METHOD = "main";
+    private static final String ARGUMENTS = "arguments";
     public static final ClassTypeDef PYTHON_JAVA_BASES = ClassTypeDef.of("io.micronaut.context.python.PythonJavaBases");
     private static final ClassTypeDef JAVA_BASE_CONSTRUCTION = ClassTypeDef.of("io.micronaut.context.python.PythonJavaBases.Construction");
     private static final ClassTypeDef JAVA_BASE_MEMBERS = ClassTypeDef.of("io.micronaut.context.python.ValueCoercible.JavaBaseMembers");
@@ -942,7 +943,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addAnnotation(Override.class)
             .addModifiers(Modifier.PUBLIC)
             .addParameter("name", TypeDef.STRING)
-            .addParameter("arguments", TypeDef.parameterized(ClassTypeDef.of(List.class), POLYGLOT_VALUE))
+            .addParameter(ARGUMENTS, TypeDef.parameterized(ClassTypeDef.of(List.class), POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .addThrows(ClassTypeDef.of(Exception.class))
             .build((aThis, methodParameters) -> {
@@ -1673,7 +1674,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 MAIN_METHOD,
                 List.of(ClassTypeDef.of(List.class)),
                 TypeDef.VOID,
-                PYTHON_MAIN.invokeStatic("arguments", ClassTypeDef.of(List.class), methodParameters.getFirst()))));
+                PYTHON_MAIN.invokeStatic(ARGUMENTS, ClassTypeDef.of(List.class), methodParameters.getFirst()))));
     }
 
     /**
@@ -5729,7 +5730,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         builder.addMethod(MethodDef.constructor()
             .addModifiers(Modifier.PUBLIC)
             .addParameter(ParameterDef.of(PYTHON_CLASS_REFERENCE_PARAMETER, PYTHON_CLASS_REFERENCE))
-            .addParameter(ParameterDef.of("arguments", TypeDef.OBJECT.array()))
+            .addParameter(ParameterDef.of(ARGUMENTS, TypeDef.OBJECT.array()))
             .build((aThis, methodParameters) -> {
                 if (!root) {
                     return aThis.superRef().invokeSuperConstructor(List.of(PYTHON_CLASS_REFERENCE, TypeDef.OBJECT.array()), methodParameters.get(0), methodParameters.get(1));

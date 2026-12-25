@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -38,7 +39,7 @@ import java.util.function.Supplier;
 @SuppressWarnings("ReferenceEquality") // class loaders, host accesses and engines are compared by identity, as Truffle compares them
 final class GraalPyMainEngine {
 
-    private static volatile @Nullable GraalPyMainEngine current;
+    private static final AtomicReference<@Nullable GraalPyMainEngine> CURRENT = new AtomicReference<>();
 
     private final ClassLoader classLoader;
     private final List<Class<?>> mappingTypes;
@@ -63,7 +64,7 @@ final class GraalPyMainEngine {
      */
     static GraalPyMainEngine create(ClassLoader classLoader) {
         GraalPyMainEngine created = new GraalPyMainEngine(classLoader);
-        current = created;
+        CURRENT.set(created);
         return created;
     }
 
@@ -78,7 +79,7 @@ final class GraalPyMainEngine {
     static @Nullable HostAccess hostAccess(ClassLoader classLoader,
                                            Collection<TargetTypeMapping<?>> mappings,
                                            List<PythonFunctionalInterfaceProvider.Entry> functionalInterfaces) {
-        GraalPyMainEngine main = current;
+        GraalPyMainEngine main = CURRENT.get();
         if (main == null || main.classLoader != classLoader || !main.functionalInterfaces.equals(functionalInterfaces)) {
             return null;
         }
@@ -96,7 +97,7 @@ final class GraalPyMainEngine {
      * @return The engine, or {@code null} when the application needs its own
      */
     static @Nullable Engine engine(BeanContext beanContext, Map<String, Object> options, Supplier<HostAccess> hostAccess) {
-        GraalPyMainEngine main = current;
+        GraalPyMainEngine main = CURRENT.get();
         if (main == null || !options.isEmpty() || beanContext.containsBean(TargetTypeMapping.class) || main.hostAccess != hostAccess.get()) {
             return null;
         }
@@ -115,9 +116,7 @@ final class GraalPyMainEngine {
      * Offers the engine to no further application.
      */
     void withdraw() {
-        if (current == this) {
-            current = null;
-        }
+        CURRENT.compareAndSet(this, null);
     }
 
     /**

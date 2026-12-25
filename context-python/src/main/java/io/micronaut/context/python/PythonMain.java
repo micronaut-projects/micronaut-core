@@ -191,7 +191,7 @@ public final class PythonMain {
         if (code.fitsInLong() && !"float".equals(code.getMetaObject().getMetaSimpleName())) {
             return (int) code.asLong();
         }
-        System.err.println(code);
+        System.err.println(code); // NOSONAR java:S106 Python prints the status of sys.exit(...) there, too
         return 1;
     }
 
