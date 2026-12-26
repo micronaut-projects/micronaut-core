@@ -169,12 +169,17 @@ jobs:
     if: needs.build.outputs.sonar != 'failure'
     uses: ./.github/workflows/python.yml
     secrets: inherit
+  typescript:
+    needs: build
+    if: needs.build.outputs.sonar != 'failure'
+    uses: ./.github/workflows/typescript-ci.yml
+    secrets: inherit
   # The one check that branch rulesets require (see rulesets.json in the template repo), so that changing the JDK
   # matrix or adding a job never breaks them. It fails when any job above failed or was cancelled. A failing Sonar
-  # quality gate still skips the native and Python tests without failing this check.
+  # quality gate still skips the native, Python and TypeScript tests without failing this check.
   ci-passed:
     name: "Java CI passed"
-    needs: [build, native, python]
+    needs: [build, native, python, typescript]
     # Skipped wherever the build job is (drafts, the middle of a stack), so those take no runner: a skipped check
     # counts as passed, and the pull request builds for real once it is ready or at the bottom of its stack.
     if: >-
