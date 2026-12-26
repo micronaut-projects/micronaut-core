@@ -2805,6 +2805,45 @@ class Test<T> {
         !typeArgument.isWildcard()
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/14815")
+    @Unroll
+    void "test array members of a type read through the wildcard #wildcard"() {
+        given:
+        def rowType = buildClassElement("""
+package test;
+
+abstract class Rows {
+    abstract Row<$wildcard> row();
+}
+
+abstract class Row<T> {
+    public T[] field;
+    abstract T[] getValues();
+    abstract T[][] getMatrix();
+}
+""") { ClassElement classElement ->
+            def row = classElement.findMethod("row").get().genericReturnType
+            // Resolve the members while the compilation is active
+            def types = [
+                row.beanProperties.find { it.name == "values" }.genericType,
+                row.findMethod("getValues").get().genericReturnType,
+                row.findField("field").get().genericType,
+                row.findMethod("getMatrix").get().genericReturnType
+            ]
+            types.collect { [it.name, it.arrayDimensions] }
+        }
+
+        expect:
+        rowType == [[name, dimensions], [name, dimensions], [name, dimensions], [name, dimensions + 1]]
+
+        where:
+        wildcard             | name                | dimensions
+        "?"                  | "java.lang.Object"  | 1
+        "? extends Number"   | "java.lang.Number"  | 1
+        "? super Integer"    | "java.lang.Integer" | 1
+        "? extends String[]" | "java.lang.String"  | 2
+    }
+
     void "test generics model for class placeholder wildcard"() {
         ClassElement ce = buildClassElement('''
 package test;
