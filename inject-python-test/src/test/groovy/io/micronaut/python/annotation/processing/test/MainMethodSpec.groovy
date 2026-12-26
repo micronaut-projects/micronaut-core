@@ -130,6 +130,8 @@ class Application:
         'def main(args: list[str]) -> None:' | 'yield 1'
         'def main(args: list[str]):'         | 'def inner(value=(yield 1)): pass'
         'def main(args: list[str]):'         | 'def inner(*, value=(yield 1)): pass'
+        'def main(args: list[str]):'         | 'def inner(value: (yield 1)): pass'
+        'def main(args: list[str]):'         | 'def inner() -> (yield 1): pass'
         'def main(args: list[str]):'         | 'inner = lambda value=(yield 1): value'
         'def main(args: list[str]):'         | 'class Inner((yield 1)): pass'
         'def main(args: list[str]):'         | '@(yield 1)\n        def inner(): pass'
@@ -142,7 +144,7 @@ class Application:
 
     @staticmethod
     def main(args: list[str]):
-        def numbers(first=1, *, last):
+        def numbers(first: int = 1, *, last: int) -> object:
             yield first
         more = lambda: (yield 2)
         print(list(numbers(last=3)), list(more()))
