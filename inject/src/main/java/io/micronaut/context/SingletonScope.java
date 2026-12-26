@@ -23,12 +23,15 @@ import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 import io.micronaut.inject.ProxyBeanDefinition;
+import io.micronaut.inject.qualifiers.EachBeanQualifier;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -360,7 +363,11 @@ final class SingletonScope {
      * @param qualifier The qualifier
      * @return Active singleton registrations by qualifier
      */
+    @SuppressWarnings("unchecked")
     Collection<BeanRegistration<?>> getBeanRegistrations(Qualifier<?> qualifier) {
+        if (EachBeanQualifier.choosesOrigin(qualifier)) {
+            return getBeanRegistrationsOfOrigin((Qualifier<Object>) qualifier);
+        }
         List<BeanRegistration<?>> beanRegistrations = new ArrayList<>();
         for (BeanRegistration<?> beanRegistration : singletonByBeanDefinition.values()) {
             BeanDefinition<Object> beanDefinition = (BeanDefinition<Object>) beanRegistration.beanDefinition;
@@ -368,6 +375,19 @@ final class SingletonScope {
                 beanRegistrations.add(beanRegistration);
             }
         }
+        return beanRegistrations;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Collection<BeanRegistration<?>> getBeanRegistrationsOfOrigin(Qualifier<Object> qualifier) {
+        List<BeanRegistration<?>> beanRegistrations = new ArrayList<>();
+        List<BeanDefinition<Object>> definitions = new ArrayList<>();
+        for (BeanRegistration<?> beanRegistration : singletonByBeanDefinition.values()) {
+            beanRegistrations.add(beanRegistration);
+            definitions.add((BeanDefinition<Object>) beanRegistration.beanDefinition);
+        }
+        Set<BeanDefinition<Object>> selected = new HashSet<>(EachBeanQualifier.filterByOwnType(qualifier, definitions));
+        beanRegistrations.removeIf(beanRegistration -> !selected.contains(beanRegistration.beanDefinition));
         return beanRegistrations;
     }
 
