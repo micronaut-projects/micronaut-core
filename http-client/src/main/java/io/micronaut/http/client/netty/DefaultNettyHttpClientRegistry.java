@@ -657,7 +657,14 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
                     }
                 });
             }
-            return builder.build();
+            DefaultHttpClient client = builder.build();
+            if (clientId != null) {
+                // the cap of a service is shared by all its clients, whatever their configuration
+                beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
+                    .ifPresent(client::useConcurrencyLimiter);
+            }
+            return client;
         });
     }
 
