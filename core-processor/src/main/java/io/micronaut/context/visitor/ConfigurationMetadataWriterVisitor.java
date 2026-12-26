@@ -172,11 +172,21 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                             Optional<? extends MemberElement> writeMemberElement = propertyElement.getWriteMember();
                             if (writeMemberElement.isPresent() && !propertyElement.getType().hasStereotype(ConfigurationProperties.class)) {
                                 MemberElement memberElement = writeMemberElement.get();
+                                Optional<String> explicitPath = memberElement instanceof MethodElement methodElement
+                                    ? methodElement.getMethodAnnotationMetadata().stringValue(Property.class, "name")
+                                    : Optional.empty();
+                                String path = explicitPath.orElseGet(() -> ConfigurationMetadataBuilder.calculatePath(
+                                    memberElement.getOwningType(),
+                                    memberElement.getDeclaringType(),
+                                    propertyElement.getGenericType(),
+                                    propertyElement.getName()
+                                ));
                                 PropertyMetadata metadata = metadataBuilder.visitProperty(
                                     memberElement.getOwningType(),
                                     memberElement.getDeclaringType(),
                                     propertyElement.getGenericType(),
                                     propertyElement.getName(),
+                                    path,
                                     getPropertyDocs(propertyElement),
                                     propertyElement.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null)
                                 );
