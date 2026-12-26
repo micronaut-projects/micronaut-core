@@ -111,6 +111,16 @@ NOTE: `java.util.Optional` can also be used, but that is discouraged for method 
 NOTE: In Scala, declare a request value that can be absent as a union with `Null`, as in the example, or as `java.util.Optional`. Do not use `Option`: an absent value is then an error, not `None`.
 --
 
+A parameter can also be declared as another type that wraps a value, such as `java.util.OptionalInt`. For example, a method annotated with `@Get("/books")` which declares the parameter `@QueryValue OptionalInt max` receives `OptionalInt.empty()` if the request has no `max` query value.
+
+To use a wrapper type of your own in this way:
+
+* Declare it as one with an implementation of api:core.type.TypeInformationProvider[] which returns `true` from `isWrapperType`, registered via the service loader.
+* Add a api:core.convert.TypeConverter[] from `java.util.Optional` to the type, which converts an empty `Optional` to the empty value. Without it, a request that does not have the value is answered with an HTTP 400 `BAD REQUEST`.
+* Add a converter for the values themselves, such as one from `Object`. A value that is present but cannot be converted is also an HTTP 400 `BAD REQUEST`, and never the empty value.
+
+Bind a query value of such a type with `@QueryValue`, as above, and not as an optional variable of the URI template such as `{?max}`, which has to be nullable or a `java.util.Optional`.
+
 Additionally, any `DateTime` that conforms to link:{jdkapi}/java.base/java/time/format/DateTimeFormatter.html#RFC_1123_DATE_TIME[RFC-1123] can be bound to a parameter. Alternatively the format can be customized with the link:{api}/io/micronaut/core/convert/format/Format.html[Format] annotation:
 
 snippet::io.micronaut.docs.server.binding.BindingController[tags="format1,format2",indent=0]

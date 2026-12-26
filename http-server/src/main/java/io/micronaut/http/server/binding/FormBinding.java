@@ -814,6 +814,9 @@ public final class FormBinding {
         }
         // a single value is the first field of the name, like a field read by name
         Optional<T> converted = conversionService.convert(many ? values : values.get(0), context);
+        if (converted.isEmpty()) {
+            ServerBodyAnnotationBinder.rejectUnconvertedField(context);
+        }
         // a collection is converted from the values that convert, and the others are rejected:
         // that is not the value of the argument, which fails with the error of the conversion
         return context.getLastError().isPresent() ? Optional.empty() : converted;

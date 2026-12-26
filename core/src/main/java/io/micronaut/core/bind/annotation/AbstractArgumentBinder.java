@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 package io.micronaut.core.bind.annotation;
-import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 import io.micronaut.core.bind.ArgumentBinder.BindingResult;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionError;
@@ -192,12 +193,38 @@ public abstract class AbstractArgumentBinder<T> {
         if (value == null) {
             String fallbackName = getFallbackFormatInternal(context.getArgument());
             if (!name.equals(fallbackName)) {
-                name = fallbackName;
-                value = resolveValue(context, values, name);
+                value = resolveValue(context, values, fallbackName);
+            }
+            if (value == null && isEmptyWhenAbsent(context.getArgument())
+                && (hasValue(context, values, name) || hasValue(context, values, fallbackName) || resolveDefaultValue(context.getArgument()) != null)) {
+                rejectUnconverted(context);
             }
         }
 
         return value;
+    }
+
+    private boolean hasValue(ArgumentConversionContext<T> context, ConvertibleValues<?> values, String name) {
+        return values.get(StringUtils.isEmpty(name) ? context.getArgument().getName() : name, Object.class).isPresent();
+    }
+
+    private static boolean isEmptyWhenAbsent(Argument<?> argument) {
+        return argument.isWrapperType() && !argument.isOptional() && !argument.isNullable();
+    }
+
+    /**
+     * Reports a value the source has or the argument declares as its default, but no converter could convert to a wrapper type, as a conversion error. Without
+     * it the value would be taken for an absent one, which a wrapper type has an empty value for.
+     *
+     * @param context The context the value was converted with
+     * @since 5.3.4
+     */
+    @Internal
+    protected static void rejectUnconverted(ArgumentConversionContext<?> context) {
+        Argument<?> argument = context.getArgument();
+        if (isEmptyWhenAbsent(argument) && !(context instanceof NoValuesConversionContext) && !context.hasErrors()) {
+            context.reject(new IllegalArgumentException("No converter to " + argument.getTypeString(false) + " accepts the value"));
+        }
     }
 
     /**
@@ -271,6 +298,20 @@ public abstract class AbstractArgumentBinder<T> {
     }
 
     /**
+     * Convert all the values of the source to a single object with {@link #doConvert(Object, ArgumentConversionContext)}.
+     * If the source has no values, a converter can still convert the empty map, but it is no error if none does.
+     *
+     * @param values  The values by name
+     * @param context The conversion context
+     * @return The binding result
+     * @since 5.3.4
+     */
+    @Internal
+    protected final BindingResult<T> doConvertAll(Map<?, ?> values, ArgumentConversionContext<T> context) {
+        return doConvert(values, values.isEmpty() ? new NoValuesConversionContext<>(context) : context);
+    }
+
+    /**
      * Convert the value and return a binding result.
      *
      * @param value   The value to convert
@@ -304,7 +345,9 @@ public abstract class AbstractArgumentBinder<T> {
                 result = Optional.of((T) value);
             } else {
                 result = conversionService.convert(value, context);
-                if (result.isPresent() && optional) {
+                if (result.isEmpty()) {
+                    rejectUnconverted(context);
+                } else if (optional) {
                     result = (Optional<T>) result.get();
                 }
             }

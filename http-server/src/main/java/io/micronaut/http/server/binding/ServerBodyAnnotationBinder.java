@@ -197,6 +197,15 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
     }
 
     /**
+     * Reports a form field or part which no converter could convert, see {@link #rejectUnconverted}.
+     *
+     * @param context The context the field was converted with
+     */
+    static void rejectUnconvertedField(ArgumentConversionContext<?> context) {
+        rejectUnconverted(context);
+    }
+
+    /**
      * A refcounted argument value is owned by the route. Release it with the request if the route
      * is never invoked.
      *
@@ -268,7 +277,12 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
             cacheDecodedBody(request, server, result);
             return ExecutionFlow.just(Optional.ofNullable(result));
         }
+        // the conversion can consume the bytes
+        boolean empty = imm.length() == 0;
         Optional<T> converted = convertNative(context, imm);
+        if (converted.isEmpty() && !empty) {
+            rejectUnconverted(context);
+        }
         cacheDecodedBody(request, server, converted.orElse(null));
         return ExecutionFlow.just(converted);
     }
@@ -351,6 +365,9 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
                                     Map<@Nullable String, Object> values, ArgumentConversionContext<T> context) {
         return ServerHttpRequestContext.withRequest(propagatedContext, request).propagate(() -> {
             Optional<T> converted = conversionService.convert(values, context);
+            if (converted.isEmpty() && !values.isEmpty()) {
+                rejectUnconverted(context);
+            }
             cacheDecodedBody(request, server, converted.orElse(null));
             return converted;
         });
