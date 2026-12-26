@@ -6095,6 +6095,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         // registered, and this context's listeners run on it once they are initialized, whether or not the previous
         // context's listeners replaced it
         BeanRegistration<T> adopted = BeanRegistration.of(this, original.getIdentifier(), definition, registration.getBean(), dependents, interceptorRegistrations);
+        if (adopted instanceof BeanDisposingRegistration<T> disposing && registration instanceof RetainedRegistration<T> retained) {
+            // this context may never bind the configuration the bean was made from, which a later change still releases it for
+            disposing.setAdoptedConfigurationPrefixes(retained.configurationPrefixes);
+        }
         boolean explicit = !(registration instanceof RetainedRegistration<?> retained) || retained.explicitSingleton;
         singletonScope.registerSingletonBean(adopted, definition.getDeclaredQualifier(), explicit);
         adoptedToWrap.add(adopted);
@@ -6185,6 +6189,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             // retained again as the listeners received it on the next restart
             disposing.setBeforeListeners(instance);
         }
+        if (registration instanceof BeanDisposingRegistration<T> disposing) {
+            disposing.setAdoptedConfigurationPrefixes(adoptedConfigurationPrefixesOf(adopted));
+        }
         singletonScope.registerSingletonBean(registration, definition.getDeclaredQualifier(), singletonScope.isExplicitRegistration(adopted));
         if (LOG_LIFECYCLE.isDebugEnabled()) {
             LOG_LIFECYCLE.debug("Wrapped adopted bean [{}] again as [{}]", instance, wrapped);
@@ -6195,9 +6202,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @SuppressWarnings("unchecked")
     private <T> RetainedRegistration<T> retainedRegistration(BeanRegistration<T> registration,
                                                              List<BeanDependencyGraph.BeanDependency> dependencies,
+                                                             Set<String> configurationPrefixes,
                                                              AtomicBoolean destroyed) {
         T beforeListeners = registration instanceof BeanDisposingRegistration<T> disposing ? (T) disposing.getBeforeListeners() : null;
-        return new RetainedRegistration<>(registration, dependencies, destroyed, beforeListeners, singletonScope.isExplicitRegistration(registration));
+        return new RetainedRegistration<>(registration, dependencies, configurationPrefixes, destroyed, beforeListeners, singletonScope.isExplicitRegistration(registration));
     }
 
     /**
@@ -6455,24 +6463,27 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     /**
      * A registration {@link #stopRetaining(Predicate)} returns: the original registration, so the
-     * adopting context keeps what it owned, and what the bean received, so that context's graph knows.
+     * adopting context keeps what it owned, and what the bean received, so that context's graph knows, with the
+     * prefixes of the configuration it was made from, which that context may never bind.
      *
      * @param <T> The bean type
      */
     private static final class RetainedRegistration<T> extends BeanRegistration<T> implements DependentBeanProvider {
         private final BeanRegistration<T> original;
         private final List<BeanDependencyGraph.BeanDependency> dependencies;
+        private final Set<String> configurationPrefixes;
         /**
          * Shared by the registrations of one instance, so a launcher destroying them all destroys it once.
          */
         private final AtomicBoolean destroyed;
         private final boolean explicitSingleton;
 
-        RetainedRegistration(BeanRegistration<T> original, List<BeanDependencyGraph.BeanDependency> dependencies, AtomicBoolean destroyed,
-                             @Nullable T beforeListeners, boolean explicitSingleton) {
+        RetainedRegistration(BeanRegistration<T> original, List<BeanDependencyGraph.BeanDependency> dependencies,
+                             Set<String> configurationPrefixes, AtomicBoolean destroyed, @Nullable T beforeListeners, boolean explicitSingleton) {
             super(original.identifier, original.beanDefinition, beforeListeners != null ? beforeListeners : original.bean);
             this.original = original;
             this.dependencies = dependencies;
+            this.configurationPrefixes = configurationPrefixes;
             this.destroyed = destroyed;
             this.explicitSingleton = explicitSingleton;
         }
@@ -7226,6 +7237,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         RetentionCriteria criteria = Objects.requireNonNull(retentionCriteria.get());
         Map<Object, AtomicBoolean> beans = new IdentityHashMap<>();
         Refusals refusals = new Refusals(criteria, registrations);
+        Map<Object, List<BeanRegistration<?>>> registrationsByInstance = registrationsByInstance(registrations);
+        // walked once for each registration: what decides whether a bean is retained also travels with it
+        Map<BeanRegistration<?>, Set<String>> configurationPrefixes = new IdentityHashMap<>();
         for (BeanRegistration<?> registration : registrations) {
             if (registration.bean == null || !criteria.retain(registration)) {
                 continue;
@@ -7258,6 +7272,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 continue;
             }
             // the configuration it was made from, under a prefix its criteria do not name, released it when the change touched it
+            Set<String> prefixes = configurationPrefixesOf(registration, registrationsByInstance);
+            configurationPrefixes.put(registration, prefixes);
+            configuration.observe(prefixes);
             String touched = configuration.touchedBy(criteria);
             if (touched != null) {
                 if (LOG_LIFECYCLE.isDebugEnabled()) {
@@ -7312,7 +7329,12 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 if (dependencyGraph != null) {
                     collectDependencies(registration, dependencies, Collections.newSetFromMap(new IdentityHashMap<>()));
                 }
-                retainedRegistrations.add(retainedRegistration(registration, List.copyOf(dependencies), destroyed));
+                Set<String> prefixes = configurationPrefixes.get(registration);
+                if (prefixes == null) {
+                    // kept with a bean that holds it, or under another registration of its instance
+                    prefixes = configurationPrefixesOf(registration, registrationsByInstance);
+                }
+                retainedRegistrations.add(retainedRegistration(registration, List.copyOf(dependencies), prefixes, destroyed));
                 if (LOG_LIFECYCLE.isDebugEnabled()) {
                     LOG_LIFECYCLE.debug("Retaining bean [{}] with identifier [{}] across the restart", registration.bean, registration.identifier);
                 }
@@ -7320,6 +7342,99 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         }
         retainedOnStop.addAll(retainedRegistrations);
         return beans.keySet();
+    }
+
+    /**
+     * The registrations of each instance, which several definitions may share: under the instance registered, and under
+     * the one the bean created listeners received when they replaced it.
+     */
+    private static Map<Object, List<BeanRegistration<?>>> registrationsByInstance(List<BeanRegistration> registrations) {
+        Map<Object, List<BeanRegistration<?>>> byInstance = new IdentityHashMap<>();
+        for (BeanRegistration<?> registration : registrations) {
+            addInstance(registration.bean, registration, byInstance);
+            addInstance(beforeListenersOf(registration), registration, byInstance);
+        }
+        return byInstance;
+    }
+
+    private static void addInstance(@Nullable Object instance, BeanRegistration<?> registration, Map<Object, List<BeanRegistration<?>>> byInstance) {
+        if (instance != null) {
+            byInstance.computeIfAbsent(instance, key -> new ArrayList<>(1)).add(registration);
+        }
+    }
+
+    @Nullable
+    private static Object beforeListenersOf(BeanRegistration<?> registration) {
+        return registration instanceof BeanDisposingRegistration<?> disposing ? disposing.getBeforeListeners() : null;
+    }
+
+    /**
+     * The prefixes of the configuration a bean was made from: of the configuration beans it received, directly or
+     * through what it holds or that configuration received, and those that the adopted beans among them were made from in
+     * a previous context. An instance registered under several definitions was made from what any of them received, so
+     * they are followed under every registration of it. They travel with the bean, since the context that adopts it makes
+     * none of that configuration unless something else asks for it, and would not know at its own stop what a change
+     * releases the bean for.
+     *
+     * @param root The registration of the bean
+     * @param registrationsByInstance The registrations of each instance
+     * @return The prefixes
+     */
+    private Set<String> configurationPrefixesOf(BeanRegistration<?> root, Map<Object, List<BeanRegistration<?>>> registrationsByInstance) {
+        Set<String> prefixes = new LinkedHashSet<>();
+        Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        // registrations of singletons, and definitions of the prototypes received
+        Deque<Object> remaining = new ArrayDeque<>();
+        visited.add(root);
+        remaining.add(root);
+        while (!remaining.isEmpty()) {
+            Object member = remaining.remove();
+            BeanDefinition<?> definition;
+            if (member instanceof BeanRegistration<?> registration) {
+                definition = registration.beanDefinition;
+                prefixes.addAll(adoptedConfigurationPrefixesOf(registration));
+                followInstance(registration.bean, registrationsByInstance, visited, remaining);
+                followInstance(beforeListenersOf(registration), registrationsByInstance, visited, remaining);
+            } else {
+                definition = (BeanDefinition<?>) member;
+            }
+            String prefix = member == root ? null : configurationPrefixOf(definition);
+            if (prefix != null) {
+                prefixes.add(prefix);
+            }
+            if (dependencyGraph == null) {
+                continue;
+            }
+            for (BeanDependencyGraph.BeanDependency edge : dependencyGraph.dependenciesOf(definition)) {
+                BeanDefinition<?> dependency = edge.dependency();
+                if (edge.lazy() || prefix != null && definition.hasStereotype(INTRODUCTION_TYPE) && isInterceptor(dependency)) {
+                    // the advice of a configuration interface's introduction serves the configuration bean's own methods
+                    continue;
+                }
+                Object received = dependency.isSingleton() ? singletonScope.findBeanRegistration(dependency) : dependency;
+                if (received != null && visited.add(received)) {
+                    remaining.add(received);
+                }
+            }
+        }
+        return Set.copyOf(prefixes);
+    }
+
+    private static void followInstance(@Nullable Object instance, Map<Object, List<BeanRegistration<?>>> registrationsByInstance,
+                                       Set<Object> visited, Deque<Object> remaining) {
+        if (instance == null || !visited.add(instance)) {
+            // its registrations were added with the first of them
+            return;
+        }
+        for (BeanRegistration<?> registration : registrationsByInstance.getOrDefault(instance, List.of())) {
+            if (visited.add(registration)) {
+                remaining.add(registration);
+            }
+        }
+    }
+
+    private static Set<String> adoptedConfigurationPrefixesOf(BeanRegistration<?> registration) {
+        return registration instanceof BeanDisposingRegistration<?> disposing ? disposing.getAdoptedConfigurationPrefixes() : Set.of();
     }
 
     /**
@@ -7723,13 +7838,34 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 return false;
             }
             if (observe) {
-                if (observed.isEmpty()) {
-                    observed = new LinkedHashSet<>();
-                }
-                observed.add(prefix);
+                observe(prefix);
                 leftOut.add(definition);
             }
             return leaveOut(definition);
+        }
+
+        /**
+         * Observes the prefixes of the configuration the bean was made from, under any registration of its instance and
+         * in this context or a previous one, but for those the criteria name.
+         *
+         * @param prefixes The prefixes
+         */
+        void observe(Set<String> prefixes) {
+            if (!observing) {
+                return;
+            }
+            for (String prefix : prefixes) {
+                if (!isCovered(prefix, invalidatedBy)) {
+                    observe(prefix);
+                }
+            }
+        }
+
+        private void observe(String prefix) {
+            if (observed.isEmpty()) {
+                observed = new LinkedHashSet<>();
+            }
+            observed.add(prefix);
         }
 
         private boolean leaveOut(BeanDefinition<?> definition) {
