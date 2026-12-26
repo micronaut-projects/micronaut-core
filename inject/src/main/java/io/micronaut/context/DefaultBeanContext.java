@@ -7238,6 +7238,8 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         Map<Object, AtomicBoolean> beans = new IdentityHashMap<>();
         Refusals refusals = new Refusals(criteria, registrations);
         Map<Object, List<BeanRegistration<?>>> registrationsByInstance = registrationsByInstance(registrations);
+        // walked once for each registration: what decides whether a bean is retained also travels with it
+        Map<BeanRegistration<?>, Set<String>> configurationPrefixes = new IdentityHashMap<>();
         for (BeanRegistration<?> registration : registrations) {
             if (registration.bean == null || !criteria.retain(registration)) {
                 continue;
@@ -7270,7 +7272,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 continue;
             }
             // the configuration it was made from, under a prefix its criteria do not name, released it when the change touched it
-            configuration.observe(configurationPrefixesOf(registration, registrationsByInstance));
+            Set<String> prefixes = configurationPrefixesOf(registration, registrationsByInstance);
+            configurationPrefixes.put(registration, prefixes);
+            configuration.observe(prefixes);
             String touched = configuration.touchedBy(criteria);
             if (touched != null) {
                 if (LOG_LIFECYCLE.isDebugEnabled()) {
@@ -7325,8 +7329,12 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 if (dependencyGraph != null) {
                     collectDependencies(registration, dependencies, Collections.newSetFromMap(new IdentityHashMap<>()));
                 }
-                retainedRegistrations.add(retainedRegistration(registration, List.copyOf(dependencies),
-                    configurationPrefixesOf(registration, registrationsByInstance), destroyed));
+                Set<String> prefixes = configurationPrefixes.get(registration);
+                if (prefixes == null) {
+                    // kept with a bean that holds it, or under another registration of its instance
+                    prefixes = configurationPrefixesOf(registration, registrationsByInstance);
+                }
+                retainedRegistrations.add(retainedRegistration(registration, List.copyOf(dependencies), prefixes, destroyed));
                 if (LOG_LIFECYCLE.isDebugEnabled()) {
                     LOG_LIFECYCLE.debug("Retaining bean [{}] with identifier [{}] across the restart", registration.bean, registration.identifier);
                 }
