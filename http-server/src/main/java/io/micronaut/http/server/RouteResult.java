@@ -32,6 +32,7 @@ import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
+import io.micronaut.core.type.TypeInformation;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
@@ -167,6 +168,9 @@ abstract sealed class RouteResult {
     private ExecutionFlow<MutableHttpResponse<?>> fromCompletedStageValue(HttpRequest<?> request,
                                                                           @Nullable Object asyncBody,
                                                                           RouteInfo<?> routeInfo) {
+        if (completesWithWrapper(routeInfo) && isEmptyWrapper(asyncBody)) {
+            asyncBody = Optional.empty();
+        }
         if (asyncBody instanceof Optional<?> optional) {
             if (optional.isPresent()) {
                 asyncBody = optional.get();
@@ -230,6 +234,9 @@ abstract sealed class RouteResult {
                                                                 RouteInfo<?> routeInfo) {
         return completionStage.thenCompose(asyncBody -> {
             MutableHttpResponse<?> mutableResponse;
+            if (completesWithWrapper(routeInfo) && isEmptyWrapper(asyncBody)) {
+                asyncBody = Optional.empty();
+            }
             if (asyncBody instanceof Optional<?> optional) {
                 if (optional.isPresent()) {
                     asyncBody = optional.get();
@@ -398,9 +405,11 @@ abstract sealed class RouteResult {
                                                                   RouteInfo<?> routeInfo) {
         if (o instanceof Optional<?> optional) {
             o = optional.isPresent() ? optional.get() : EMPTY;
+        } else if (completesWithWrapper(routeInfo) && isEmptyWrapper(o)) {
+            o = EMPTY;
         }
         if (o == null || o == EMPTY) {
-            // empty publisher, or empty Optional
+            // empty publisher, or empty Optional or other wrapper
             return ExecutionFlow.just(emptyResponse(request, routeInfo));
         }
         MutableHttpResponse<?> singleResponse;
@@ -676,6 +685,48 @@ abstract sealed class RouteResult {
     }
 
     /**
+     * Whether the route declares that it returns a wrapper type other than {@link Optional}, such
+     * as the option type of another language. Only a declared type says that the value can be
+     * missing. The result of a suspend function is left out: it is only returned directly if the
+     * function did not suspend, and its status must not depend on that.
+     *
+     * @param routeInfo The route
+     * @return Whether the result has to be checked with {@link #isEmptyWrapper}
+     */
+    boolean returnsWrapper(RouteInfo<?> routeInfo) {
+        return !routeInfo.isSuspended() && isOtherWrapper(routeInfo.getReturnType());
+    }
+
+    /**
+     * Like {@link #returnsWrapper}, for the value of the stage or the publisher the route returns.
+     *
+     * @param routeInfo The route
+     * @return Whether the value has to be checked with {@link #isEmptyWrapper}
+     */
+    boolean completesWithWrapper(RouteInfo<?> routeInfo) {
+        return isOtherWrapper(typeVariable(routeInfo.getReturnType()));
+    }
+
+    private static boolean isOtherWrapper(TypeInformation<?> type) {
+        // a response is a wrapper type as well, but never an empty one
+        return type.getType() != Optional.class && !HttpResponse.class.isAssignableFrom(type.getType()) && type.isWrapperType();
+    }
+
+    /**
+     * Whether a value of a declared wrapper type is empty, which is a missing body as an empty
+     * {@link Optional} is.
+     *
+     * @param value The value
+     * @return Whether a converter to {@link Optional} finds the value empty
+     */
+    final boolean isEmptyWrapper(@Nullable Object value) {
+        return value != null
+            && !(value instanceof Optional<?>)
+            && !(value instanceof HttpResponse<?>)
+            && owner.conversionService.convert(value, Optional.class).filter(Optional::isEmpty).isPresent();
+    }
+
+    /**
      * @param routeInfo The route, a suspend function
      * @return Whether the Kotlin function returns {@code Unit}
      */
@@ -760,6 +811,8 @@ abstract sealed class RouteResult {
         final boolean preparedHasExecutor;
         final boolean preparedUntypedResponseBody;
         final boolean preparedUntypedNestedResponseBody;
+        final boolean preparedReturnsWrapper;
+        final boolean preparedCompletesWithWrapper;
         private final RouteInfo<?> routeInfo;
         /**
          * The executor of a streamed body, {@link #NO_EXECUTOR}, or {@code null} until a body is
@@ -784,6 +837,8 @@ abstract sealed class RouteResult {
             preparedHasExecutor = routeInfo.getExecutor(owner.serverConfiguration.getThreadSelection()) != null;
             preparedUntypedResponseBody = first.getType() == Object.class;
             preparedUntypedNestedResponseBody = nested.getType() == Object.class;
+            preparedReturnsWrapper = !routeInfo.isSuspended() && isOtherWrapper(returnType);
+            preparedCompletesWithWrapper = isOtherWrapper(first);
         }
 
         @Override
@@ -809,6 +864,16 @@ abstract sealed class RouteResult {
         @Override
         final boolean streamOfResponses(RouteInfo<?> routeInfo) {
             return preparedStreamOfResponses;
+        }
+
+        @Override
+        final boolean returnsWrapper(RouteInfo<?> routeInfo) {
+            return preparedReturnsWrapper;
+        }
+
+        @Override
+        final boolean completesWithWrapper(RouteInfo<?> routeInfo) {
+            return preparedCompletesWithWrapper;
         }
 
         @Override
