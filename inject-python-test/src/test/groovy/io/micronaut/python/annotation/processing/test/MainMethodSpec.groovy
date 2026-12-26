@@ -128,6 +128,11 @@ class Application:
         'def main(args: list[str]):'         | 'yield 1'
         'def main(args: list[str]):'         | 'yield from args'
         'def main(args: list[str]) -> None:' | 'yield 1'
+        'def main(args: list[str]):'         | 'def inner(value=(yield 1)): pass'
+        'def main(args: list[str]):'         | 'def inner(*, value=(yield 1)): pass'
+        'def main(args: list[str]):'         | 'inner = lambda value=(yield 1): value'
+        'def main(args: list[str]):'         | 'class Inner((yield 1)): pass'
+        'def main(args: list[str]):'         | '@(yield 1)\n        def inner(): pass'
     }
 
     void "a main with a generator inside it is a Java main method"() {
@@ -137,9 +142,10 @@ class Application:
 
     @staticmethod
     def main(args: list[str]):
-        def numbers():
-            yield 1
-        print(list(numbers()))
+        def numbers(first=1, *, last):
+            yield first
+        more = lambda: (yield 2)
+        print(list(numbers(last=3)), list(more()))
 """)
 
         expect:

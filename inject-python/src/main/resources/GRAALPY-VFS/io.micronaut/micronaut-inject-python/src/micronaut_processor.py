@@ -206,17 +206,30 @@ def has_yield(funcdef):
         def visit_YieldFrom(self, node):
             self.found = True
 
+        # A nested definition yields for itself, but its decorators, defaults and base classes are
+        # evaluated by the enclosing function, so a yield in one of them belongs to that function.
         def visit_FunctionDef(self, node):
-            return
+            self._visit_all(node.decorator_list)
+            self._visit_defaults(node.args)
 
         def visit_AsyncFunctionDef(self, node):
-            return
+            self.visit_FunctionDef(node)
 
         def visit_Lambda(self, node):
-            return
+            self._visit_defaults(node.args)
 
         def visit_ClassDef(self, node):
-            return
+            self._visit_all(node.decorator_list)
+            self._visit_all(node.bases)
+            self._visit_all(node.keywords)
+
+        def _visit_defaults(self, arguments):
+            self._visit_all(arguments.defaults)
+            self._visit_all(default for default in arguments.kw_defaults if default is not None)
+
+        def _visit_all(self, nodes):
+            for node in nodes:
+                self.visit(node)
 
     visitor = YieldVisitor()
     for stmt in funcdef.body:
