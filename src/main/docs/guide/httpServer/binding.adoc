@@ -123,6 +123,8 @@ Some parameters are recognized by their type instead of their annotation. The fo
 
 |===
 
+The `Authorization` header is read as the `Basic` scheme name, matched ignoring case, a space, and base64 `user:password` credentials (https://www.rfc-editor.org/rfc/rfc9110#section-11.1[RFC 9110, Section 11.1]). A header of another scheme, or one whose credentials are not base64 or hold no `:`, leaves the argument unbound, so a route that declares it without `@Nullable` answers `400 BAD REQUEST`.
+
 == Variable resolution
 
 The Micronaut framework tries to populate method arguments in the following order:
