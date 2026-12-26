@@ -240,6 +240,70 @@ class ObservedConfigurationSpec extends Specification {
         third?.close()
     }
 
+    @Unroll
+    void "after #kept restart(s), a change of what one registration of an instance was made from releases it under all of them"() {
+        given: "an instance registered twice, configured under one of its registrations and held under the other"
+        ApplicationContext context = start(List.of(), PROPERTIES)
+        EngineFactory.Reader reader = context.getBean(EngineFactory.Reader)
+        WriterUser user = context.getBean(WriterUser)
+        kept.times {
+            context = start(stopRetaining(context, []), PROPERTIES)
+        }
+
+        expect:
+        user.writer.is(reader)
+        context.getBean(EngineFactory.Reader).is(reader)
+        context.getBean(EngineFactory.Writer).is(reader)
+        context.getBean(WriterUser).is(user)
+
+        when:
+        Collection<BeanRegistration<?>> retained = stopRetaining(context, ['observed.client.timeout'])
+        ApplicationContext last = start(retained, PROPERTIES + ['observed.client.timeout': '9'])
+
+        then:
+        !retained*.bean.any { it.is(reader) || it.is(user) }
+        last.getBean(EngineFactory.Reader).timeout() == 9
+        last.getBean(EngineFactory.Writer).is(last.getBean(EngineFactory.Reader))
+        last.getBean(WriterUser).writer.is(last.getBean(EngineFactory.Reader))
+
+        cleanup:
+        last?.close()
+
+        where:
+        kept << [0, 1, 2]
+    }
+
+    @Unroll
+    void "after #kept restart(s), a change releases an instance that listeners replaced under the registration that was made from it"() {
+        given:
+        Map<String, Object> properties = PROPERTIES + ['observed.wrap-readers': 'true']
+        ApplicationContext context = start(List.of(), properties)
+        EngineFactory.Reader reader = context.getBean(EngineFactory.Reader)
+        EngineFactory.Writer writer = context.getBean(EngineFactory.Writer)
+        kept.times {
+            context = start(stopRetaining(context, []), properties)
+        }
+
+        expect:
+        ((ReaderWrapper.WrappedReader) reader).delegate().is(writer)
+        context.getBean(EngineFactory.Writer).is(writer)
+
+        when:
+        Collection<BeanRegistration<?>> retained = stopRetaining(context, ['observed.client.timeout'])
+        ApplicationContext last = start(retained, properties + ['observed.client.timeout': '9'])
+
+        then:
+        !retained*.bean.any { it.is(writer) }
+        last.getBean(EngineFactory.Reader).timeout() == 9
+        !last.getBean(EngineFactory.Writer).is(writer)
+
+        cleanup:
+        last?.close()
+
+        where:
+        kept << [0, 1]
+    }
+
     void "a bean that listeners replaced is released by a change of its configuration after a restart that kept it"() {
         given:
         Map<String, Object> properties = PROPERTIES + ['observed.wrap-clients': 'true']
@@ -249,7 +313,13 @@ class ObservedConfigurationSpec extends Specification {
         first.getBean(Client, Qualifiers.byName('unnamed')).name == 'wrapped unnamed'
 
         when:
-        ApplicationContext second = start(stopRetaining(first, []), properties)
+        Collection<BeanRegistration<?>> kept = stopRetaining(first, [])
+
+        then: "the first restart keeps the client, as the listeners received it"
+        kept*.bean.any { it instanceof Client && it.name == 'unnamed' }
+
+        when:
+        ApplicationContext second = start(kept, properties)
         Collection<BeanRegistration<?>> retained = stopRetaining(second, ['observed.client.timeout'])
         ApplicationContext third = start(retained, properties + ['observed.client.timeout': '9'])
 
