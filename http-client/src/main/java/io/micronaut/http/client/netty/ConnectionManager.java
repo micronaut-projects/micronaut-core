@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client.netty;
 
+import io.micronaut.http.client.exceptions.ResponseClosedException;
 import io.micronaut.http.netty.compression.NettyZlibCodecFactory;
 import io.micronaut.http.client.netty.websocket.NettyWebSocketClientHandler;
 import io.micronaut.context.BeanProvider;
@@ -70,6 +71,7 @@ import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.MultithreadEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
+import io.netty.channel.socket.ChannelOutputShutdownEvent;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.HttpClientCodec;
@@ -2908,6 +2910,12 @@ public class ConnectionManager {
             }
 
             void init(boolean fireInitialPipelineBuilt) {
+                // a failed write must not close the connection right away: the server may have
+                // answered before it stopped reading the request, and the response is still to be
+                // read, see Http1ResponseHandler.outputShutdown. Netty shuts down the output of
+                // the connection instead, which UnsolicitedBytesHandler takes out of the pool
+                channel.config().setAutoClose(false);
+
                 addTimeoutHandlers(
                     requestKey.isSecure() ?
                         ChannelPipelineCustomizer.HANDLER_SSL :
@@ -3108,6 +3116,7 @@ public class ConnectionManager {
                         return false;
                     }
                 }
+                channel.config().setAutoClose(true);
                 for (String name : names) {
                     if (!TransportWriteTracker.NAME.equals(name) && !ChannelPipelineCustomizer.HANDLER_SSL.equals(name) && pipeline.context(name) != null) {
                         pipeline.remove(name);
@@ -3140,8 +3149,9 @@ public class ConnectionManager {
             /**
              * The {@link UnsolicitedDataHandler} in front of the codec, which also tracks the reads,
              * so that a request given this connection during a read only starts after it, see
-             * {@link #dispatch0}, and fails a response body that the end of the TLS connection cuts
-             * off, before the codec sees that end.
+             * {@link #dispatch0}, fails a response body that the end of the TLS connection cuts
+             * off, before the codec sees that end, and takes a connection that can no longer be
+             * written out of the pool.
              */
             private final class UnsolicitedBytesHandler extends UnsolicitedDataHandler {
                 @Override
@@ -3166,6 +3176,17 @@ public class ConnectionManager {
 
                 @Override
                 public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                    if (evt instanceof ChannelOutputShutdownEvent) {
+                        // a write failed: no other request can use the connection. This closes it
+                        // unless a request is running, which may still get its response
+                        windDownConnection();
+                        // the request learns of the failure from its own writes, but not of that
+                        // of a part of them which the TLS handler wrote
+                        TransportWriteTracker tracker = writeTracker(channel);
+                        Throwable failure = tracker == null ? null : tracker.lastWriteFailure();
+                        responseHandler.outputShutdown(failure != null ? failure :
+                            new ResponseClosedException("Connection closed while the request was written, before the response was received", false));
+                    }
                     // A body without Content-Length or chunked encoding ends with the connection,
                     // and only the close_notify tells a complete body from one that was cut off
                     // (RFC 9112 section 9.8). The connection ends with a failed close event of the

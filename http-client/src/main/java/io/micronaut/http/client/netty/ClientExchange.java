@@ -38,6 +38,7 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.socket.ChannelOutputShutdownException;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
@@ -129,6 +130,10 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
      */
     @Nullable
     private Replay pendingRetry;
+    /**
+     * Set when the connection stopped taking the request, see {@link #outputShutdown()}.
+     */
+    private boolean outputShutdown;
 
     ClientExchange(NettyHttpClient client, ConnectionManager.PoolHandle poolHandle, ExchangePlan plan, DelayedExecutionFlow<NettyClientByteBodyResponse> sink) {
         this.client = client;
@@ -363,7 +368,8 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
             }
         } else if (body instanceof OutgoingBody.Streamed streamed) {
             channel.writeAndFlush(nettyRequest, requestWritePromise(channel, writeTracker, writeMark));
-            if (!plan.expectContinue()) {
+            // read again: a head that failed to write at once stopped the upload, which closed the body
+            if (upload instanceof Upload.Streaming) {
                 uploadStarted(uploadListener);
                 streamed.writer().startWriting();
             }
@@ -385,6 +391,20 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
      * @param e The failure
      */
     private void uploadFailed(Throwable e) {
+        // an earlier failed write, e.g. of the TLS handler, fails the next one with a
+        // ClosedChannelException although the connection can still be read
+        if ((e instanceof ChannelOutputShutdownException || e instanceof ClosedChannelException && poolHandle.channel().isActive())
+            && !(upload instanceof Upload.Streaming streaming && streaming.writer().isBodyFailed())
+            && poolHandle.responseHandler.outputShutdown(e)) {
+            // the connection takes no more of the body, but may still hold the response
+            return;
+        }
+        if (e instanceof ClosedChannelException && !poolHandle.http2 && !poolHandle.channel().isActive() && response instanceof Response.Awaiting) {
+            // the connection was closed while it was read, which fails the exchange right after this
+            poolHandle.taint();
+            stopUpload();
+            return;
+        }
         poolHandle.taint();
         boolean close = false;
         if (upload instanceof Upload.Streaming streaming && streaming.writer().isBodyFailed()) {
@@ -399,6 +419,24 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         if (close) {
             poolHandle.channel().close();
         }
+    }
+
+    /**
+     * The connection takes no more of the request, but may still hold the response, see
+     * {@link Http1ResponseHandler#outputShutdown}: stop the upload, and don't reuse the connection.
+     *
+     * @return {@code false} on an HTTP/2 stream: the failure is that of the whole connection, which
+     * is not read any further
+     */
+    @Override
+    public boolean outputShutdown() {
+        if (poolHandle.http2) {
+            return false;
+        }
+        outputShutdown = true;
+        poolHandle.taint();
+        stopUpload();
+        return true;
     }
 
     /**
@@ -427,19 +465,13 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
             case OutgoingBody.Buffered buffered -> {
                 upload = Upload.Written.INSTANCE;
                 uploadStarted(uploadListener);
-                Channel channel = poolHandle.channel();
-                if (uploadListener == null) {
-                    channel.writeAndFlush(new DefaultLastHttpContent(buffered.buf()), channel.voidPromise());
-                } else {
-                    channel.writeAndFlush(new DefaultLastHttpContent(buffered.buf())).addListener((ChannelFutureListener) future -> {
-                        if (future.isSuccess()) {
-                            uploadListener.uploaded().run();
-                        } else {
-                            // like the void promise of the other case
-                            channel.pipeline().fireExceptionCaught(future.cause());
-                        }
-                    });
-                }
+                poolHandle.channel().writeAndFlush(new DefaultLastHttpContent(buffered.buf())).addListener((ChannelFutureListener) future -> {
+                    if (!future.isSuccess()) {
+                        requestWriteFailed(future.cause());
+                    } else if (uploadListener != null) {
+                        uploadListener.uploaded().run();
+                    }
+                });
             }
             case OutgoingBody.Streamed streamed -> {
                 upload = new Upload.Streaming(streamed.writer());
@@ -553,6 +585,8 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         closeReplay();
         // the connection belongs to the new protocol now, and is closed when that ends
         poolHandle.taint();
+        // nothing waits for a response after a failed write anymore
+        ctx.channel().config().setAutoClose(true);
         if (sink.isCancelled()) {
             stopUpload();
             response = Response.Upgraded.INSTANCE;
@@ -637,6 +671,9 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                 // connection of such a request, e.g. after its own idle timeout, that is still
                 // reported as a failure of the instance
                 reportOnce(null);
+            } else if (outputShutdown) {
+                // the instance closed the connection during the request, without a response
+                reportOnce(LoadBalancer.Outcome.RESET);
             } else {
                 reportOnce(NettyHttpClient.failureOutcome(failure));
             }
@@ -841,7 +878,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
     /**
      * The promise of the write of the request head, or of the full request when the body is
      * available. Like a void promise, a failure is reported to the pipeline, so that the response
-     * handler fails the exchange.
+     * handler fails the exchange, see {@link #requestWriteFailed}.
      * <p>A write that fails with a {@link ClosedChannelException} is reported as an
      * {@link UnprocessedRequestException}, so that the caller can send the request again on
      * another connection, only when the tracker says that nothing was handed to the transport
@@ -853,6 +890,9 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
      * without headers, as when the connection closes while the response is awaited. Without a
      * tracker, no failure is reported as unprocessed. The body chunks of a streamed request are
      * written after the head with their own promises and are never reported as unprocessed.
+     * <p>A write that fails with a {@link ChannelOutputShutdownException} leaves the connection
+     * open for reading, see {@link Http1ResponseHandler#outputShutdown}. If nothing was handed to
+     * the transport, there is no response to wait for, and the request is unprocessed as well.
      *
      * @param channel The channel
      * @param tracker The write tracker of the connection, or {@code null} if it has none
@@ -860,15 +900,16 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
      *                written
      * @return The promise
      */
-    private static ChannelPromise requestWritePromise(Channel channel, @Nullable TransportWriteTracker tracker, long mark) {
+    private ChannelPromise requestWritePromise(Channel channel, @Nullable TransportWriteTracker tracker, long mark) {
         ChannelPromise promise = channel.newPromise();
         promise.addListener((ChannelFutureListener) future -> {
             if (future.isSuccess()) {
                 return;
             }
             Throwable cause = future.cause();
-            if (cause instanceof ClosedChannelException) {
-                if (tracker != null && !tracker.flushedSince(mark)) {
+            boolean closedBeforeWrite = tracker != null && !tracker.flushedSince(mark);
+            if (cause instanceof ClosedChannelException || (closedBeforeWrite && cause instanceof ChannelOutputShutdownException)) {
+                if (closedBeforeWrite) {
                     cause = new UnprocessedRequestException(UnprocessedRequestException.Reason.CLOSED_BEFORE_WRITE, "Connection closed before the request was written", cause);
                 } else {
                     ResponseClosedException closed = new ResponseClosedException("Connection closed while the request was written, before the response was received", false);
@@ -876,11 +917,24 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                     cause = closed;
                 }
             }
-            channel.pipeline().fireExceptionCaught(cause);
+            requestWriteFailed(cause);
         });
         return promise;
     }
 
+    /**
+     * Report a failed write of the request to the pipeline, unless the exchange ended before: the
+     * response may be complete while the request is still being written, and the connection is
+     * then closed. The failure has no meaning to the next request on the connection either, whose
+     * own writes fail.
+     *
+     * @param cause The failure
+     */
+    private void requestWriteFailed(Throwable cause) {
+        if (!(response instanceof Response.Finished)) {
+            poolHandle.channel().pipeline().fireExceptionCaught(cause);
+        }
+    }
 
     /**
      * The phase of an exchange, combined from its {@link Upload} and {@link Response} states.
