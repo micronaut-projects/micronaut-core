@@ -13,6 +13,11 @@ snippet::io.micronaut.docs.config.properties.EngineConfig[tags="imports,class",i
 <4> Static inner classes can provide nested configuration
 <5> Optional configuration values can be wrapped in `java.util.Optional`
 
+[.lang-scala]
+--
+NOTE: In Scala, declare optional configuration values as `Option`, as the example does.
+--
+
 Once you have prepared a type-safe configuration it can be injected into your beans like any other bean:
 
 snippet::io.micronaut.docs.config.properties.EngineImpl[tags="class",indent=0,title="@ConfigurationProperties Dependency Injection"]
