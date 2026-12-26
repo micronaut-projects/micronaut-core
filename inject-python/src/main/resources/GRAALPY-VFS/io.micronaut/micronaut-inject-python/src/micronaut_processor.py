@@ -206,17 +206,28 @@ def has_yield(funcdef):
         def visit_YieldFrom(self, node):
             self.found = True
 
+        # A nested definition yields for itself, but its decorators, defaults, annotations and base classes
+        # are evaluated by the enclosing function, so a yield in one of them belongs to that function.
         def visit_FunctionDef(self, node):
-            return
+            self._visit_all(node.decorator_list)
+            self.visit(node.args)
+            if node.returns is not None:
+                self.visit(node.returns)
 
         def visit_AsyncFunctionDef(self, node):
-            return
+            self.visit_FunctionDef(node)
 
         def visit_Lambda(self, node):
-            return
+            self.visit(node.args)
 
         def visit_ClassDef(self, node):
-            return
+            self._visit_all(node.decorator_list)
+            self._visit_all(node.bases)
+            self._visit_all(node.keywords)
+
+        def _visit_all(self, nodes):
+            for node in nodes:
+                self.visit(node)
 
     visitor = YieldVisitor()
     for stmt in funcdef.body:
@@ -611,8 +622,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         )
                         is_static = is_static_method(node)
 
-                        # only an async generator changes the bridge (a Publisher); a plain generator keeps its declared type
-                        is_generator = is_async and has_yield(node)
+                        # only an async generator changes the bridge (a Publisher); a plain generator keeps its declared type.
+                        # A static main that yields is marked too: a call only creates the generator, so java cannot start it
+                        is_generator = (is_async or (is_static and node.name == "main")) and has_yield(node)
                         func_def = JavaFuncDef(node.name, arguments, decorators, return_type, "", func_type_params, func_doc, is_abstract, is_static, is_async, has_return_value(node), is_placeholder, is_generator).withSpan(self._span(node))
                         if self.current_class is not None and not was_in_function:
                             if node.name == "__init__":
@@ -3502,7 +3514,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 ArgumentDef.of(vararg.arg, annotation, type_annotation, None, False, decorators, param_doc).withVariadic(True).withSpan(self._span(vararg))
             )
 
-        return ArgumentsDef.of(arguments)
+        # Java passes no keyword-only parameter, and no `self` or `cls`, which only a @staticmethod does not get from
+        # Python: a function that needs one of them fails when Java calls it
+        positional = func_node.args.posonlyargs + func_node.args.args
+        unpassed_receiver = (len(positional) > 0 and positional[0].arg in ("self", "cls")
+                             and any((isinstance(d, ast.Name) and d.id == "staticmethod")
+                                     or (isinstance(d, ast.Attribute) and d.attr == "staticmethod")
+                                     for d in func_node.decorator_list))
+        keyword_required = any(default is None for default in func_node.args.kw_defaults)
+        return ArgumentsDef.of(arguments).withUnpassedArgument(keyword_required or unpassed_receiver)
 
     def parse_function_return_type(self, func_node):
         """

@@ -28,14 +28,27 @@ import java.util.Objects;
  *
  * @param arguments The list of function arguments.
  * @param declaringFunction The function that declares these arguments.
+ * @param unpassedArgument Whether the function also needs an argument that Java does not pass: a keyword-only parameter
+ *                         without a default, or a {@code self} or {@code cls} of a {@code @staticmethod}
  * @author Micronaut Team
  * @since 5.2.0
  */
 @Experimental
 public record ArgumentsDef(
     List<ArgumentDef> arguments,
-    FunctionDef declaringFunction
+    FunctionDef declaringFunction,
+    boolean unpassedArgument
 ) {
+
+    /**
+     * Creates the arguments of a function that needs none but these.
+     *
+     * @param arguments The argument list
+     * @param declaringFunction The function that declares these arguments
+     */
+    public ArgumentsDef(List<ArgumentDef> arguments, FunctionDef declaringFunction) {
+        this(arguments, declaringFunction, false);
+    }
 
     @Override
     public boolean equals(Object o) {
@@ -43,12 +56,12 @@ public record ArgumentsDef(
             return false;
         }
         ArgumentsDef that = (ArgumentsDef) o;
-        return Objects.equals(arguments, that.arguments) && Objects.equals(declaringFunction, that.declaringFunction);
+        return unpassedArgument == that.unpassedArgument && Objects.equals(arguments, that.arguments) && Objects.equals(declaringFunction, that.declaringFunction);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(arguments, declaringFunction);
+        return Objects.hash(arguments, declaringFunction, unpassedArgument);
     }
 
     /**
@@ -107,6 +120,17 @@ public record ArgumentsDef(
         List<ArgumentDef> updatedArguments = arguments.stream()
             .map(arg -> arg.withDeclaringFunction(declaringFunction))
             .toList();
-        return new ArgumentsDef(updatedArguments, declaringFunction);
+        return new ArgumentsDef(updatedArguments, declaringFunction, unpassedArgument);
+    }
+
+    /**
+     * Creates a new ArgumentsDef that records whether the function needs an argument that Java does not pass.
+     *
+     * @param unpassedArgument Whether the function needs an argument that Java does not pass
+     * @return A new ArgumentsDef
+     * @since 5.4.0
+     */
+    public ArgumentsDef withUnpassedArgument(boolean unpassedArgument) {
+        return new ArgumentsDef(arguments, declaringFunction, unpassedArgument);
     }
 }

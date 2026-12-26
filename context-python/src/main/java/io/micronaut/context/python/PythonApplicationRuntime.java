@@ -79,6 +79,8 @@ final class PythonApplicationRuntime {
 
     private final Context context;
     private final @Nullable ClassLoader classLoader;
+    /** The main method whose context this is, and no application's; {@code null} for an application. */
+    private final @Nullable MainMethod main;
     private final AtomicReference<@Nullable PythonPool> pool = new AtomicReference<>();
     private final AtomicReference<@Nullable BeanProvider<ExecutorService>> pooledExecutorServiceProvider = new AtomicReference<>();
 
@@ -87,8 +89,66 @@ final class PythonApplicationRuntime {
      * @param classLoader The application class loader that built the context, when known
      */
     PythonApplicationRuntime(Context context, @Nullable ClassLoader classLoader) {
+        this(context, classLoader, null);
+    }
+
+    private PythonApplicationRuntime(Context context, @Nullable ClassLoader classLoader, @Nullable MainMethod main) {
         this.context = context;
         this.classLoader = classLoader;
+        this.main = main;
+    }
+
+    /**
+     * The runtime of a main method that no application is running for yet. Generated code resolves it until the
+     * application the method starts needs a context, which is that application's own.
+     *
+     * @param context The context of the main method
+     * @param classLoader The class loader of the generated class
+     * @return The runtime
+     */
+    static PythonApplicationRuntime ofMain(Context context, ClassLoader classLoader) {
+        return new PythonApplicationRuntime(context, classLoader, new MainMethod(BOOTSTRAP_CONTEXT.get()));
+    }
+
+    /**
+     * Record that the main method of this runtime has ended. Generated code no longer resolves the runtime, which
+     * stays installed for the objects the method gave to an application.
+     */
+    void endMain() {
+        if (main != null) {
+            main.ended = true;
+        }
+        synchronized (INSTALLED) {
+            resolveCurrent();
+        }
+    }
+
+    /**
+     * Whether the main method of this runtime has ended and no application is running, which could still call what
+     * the method gave it.
+     *
+     * @return {@code true} when nothing uses the context any more
+     */
+    boolean isMainUnused() {
+        synchronized (INSTALLED) {
+            return isMainEnded() && !isApplicationStarted() && INSTALLED.stream().allMatch(installed -> installed == this);
+        }
+    }
+
+    private boolean isMainEnded() {
+        return main != null && main.ended;
+    }
+
+    /**
+     * Whether an application was recorded since the main method of this runtime started. One recorded before is not
+     * the method's: its start failed, or it runs without Python.
+     */
+    private boolean isApplicationStarted() {
+        if (main == null) {
+            return false;
+        }
+        WeakReference<BeanContext> recorded = BOOTSTRAP_CONTEXT.get();
+        return recorded != null && recorded != main.recordedBefore && recorded.get() != null;
     }
 
     /**
@@ -122,7 +182,8 @@ final class PythonApplicationRuntime {
      */
     static PythonApplicationRuntime require() {
         PythonApplicationRuntime runtime = CURRENT.get();
-        if (runtime == null) {
+        if (runtime == null || runtime.isApplicationStarted()) {
+            // the beans of the application a main method starts live in the context of the application
             runtime = bootstrap();
         }
         if (runtime == null) {
@@ -205,9 +266,23 @@ final class PythonApplicationRuntime {
     static boolean uninstall(PythonApplicationRuntime runtime) {
         synchronized (INSTALLED) {
             boolean removed = INSTALLED.remove(runtime);
-            CURRENT.set(INSTALLED.isEmpty() ? null : INSTALLED.getLast());
+            resolveCurrent();
             return removed;
         }
+    }
+
+    /**
+     * Make generated code resolve the runtime installed last, except for one whose main method has ended. The caller
+     * holds the lock.
+     */
+    private static void resolveCurrent() {
+        PythonApplicationRuntime last = null;
+        for (PythonApplicationRuntime installed : INSTALLED) {
+            if (!installed.isMainEnded()) {
+                last = installed;
+            }
+        }
+        CURRENT.set(last);
     }
 
     /**
@@ -259,6 +334,17 @@ final class PythonApplicationRuntime {
      */
     static boolean isReuseContext() {
         return REUSE_CONTEXT.get();
+    }
+
+    /**
+     * Whether an application that starts takes the primary context that is installed. The context of a main method is
+     * never reused: the application the method starts has its own.
+     *
+     * @return {@code true} when contexts are reused and there is one
+     */
+    static boolean hasReusableContext() {
+        PythonApplicationRuntime runtime = CURRENT.get();
+        return isReuseContext() && runtime != null && runtime.main == null;
     }
 
     /**
@@ -341,6 +427,17 @@ final class PythonApplicationRuntime {
             return action.get();
         } finally {
             thread.setContextClassLoader(previous);
+        }
+    }
+
+    /** The state of a main method that has a context of its own. */
+    private static final class MainMethod {
+        /** The application context recorded before the method started. */
+        private final @Nullable WeakReference<BeanContext> recordedBefore;
+        private volatile boolean ended;
+
+        private MainMethod(@Nullable WeakReference<BeanContext> recordedBefore) {
+            this.recordedBefore = recordedBefore;
         }
     }
 }

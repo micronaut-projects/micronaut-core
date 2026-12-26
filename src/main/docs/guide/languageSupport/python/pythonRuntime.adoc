@@ -34,6 +34,28 @@ graalpy:
       engine.CompilerThreads: 4
 ----
 
+== The main method
+
+A class with a static `main` method that takes a `list[str]` and returns nothing can be the main class of the application, as in `java example.Application --verbose`:
+
+[source,python]
+----
+from micronaut.runtime import Micronaut
+
+
+class Application:
+
+    @staticmethod
+    def main(args: list[str]) -> None:
+        Micronaut.run(Application)
+----
+
+The generated class has a `main(String[])` for the JVM besides the `main(List<String>)` of the Python method. A `main` with other parameters, one that returns a value, one that uses `yield` and an `async` one get no `main(String[])`.
+
+The method runs before the application has a Python context, so it gets one of its own: module-level code runs once for `main` and again in the application, which does not see what `main` assigned to a global.
+
+An exception that leaves `main` prints its Python stack trace and ends the main thread, as in Java: the process ends with status 1 unless a server is running. `sys.exit(n)` always ends the process, with status `n`.
+
 == Context settings
 
 Settings of the GraalPy context builder are configured under `graalpy.context`, for example `graalpy.context.allow-create-thread` or `graalpy.context.allow-native-access`. The framework sets some of them on every context because the Python runtime depends on them, and refuses them at startup rather than ignoring them: `allow-experimental-options`, `allow-create-process`, `allow-environment-access`, `allow-value-sharing`, `allow-polyglot-access`, `allow-host-class-lookup`, `engine` and `log-handler`. Narrow the classes Python can look up with `graalpy.context.host-class-lookup`, described below. To change the builder in another way, implement `io.micronaut.context.python.GraalPyContextCustomizer` and register it in `META-INF/services/io.micronaut.context.python.GraalPyContextCustomizer`; customizers run after the framework's settings, each time a context is built.
