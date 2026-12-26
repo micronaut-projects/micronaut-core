@@ -203,11 +203,14 @@ public sealed interface ByteBody permits AvailableByteBody, CloseableByteBody, I
      * Get the trailers of this body: the header fields that follow the last bytes of a chunked
      * HTTP/1 message or of an HTTP/2 stream, e.g. {@code grpc-status}. The returned stage
      * completes when the body has ended, with empty headers if the message carried no trailers,
-     * and fails when the body fails. A body that cannot carry trailers, such as a buffered body,
-     * returns a stage that is already complete with empty headers.
+     * and fails when the body fails. A body that cannot carry trailers, such as a body created
+     * from bytes in memory, returns a stage that is already complete with empty headers.
+     * <p>The stage only completes once the body has been read to its end: the trailers follow
+     * the last bytes, so the stage of a body that is never read may never complete. Read the body
+     * (or {@link #buffer()} it) first, or {@link #split()} it and read the split body.
      * <p>The trailers are shared by the bodies returned from {@link #split()} and
-     * {@link #move()}, and they are lost when the body is buffered with {@link #buffer()}. A
-     * body created in code carries trailers when it is created with
+     * {@link #move()}, and they are kept by the body that {@link #buffer()} completes with, and
+     * by its splits. A body created in code carries trailers when it is created with
      * {@link ByteBodyFactory#withTrailers(CloseableByteBody, CompletionStage)}.
      * <p>This is <i>not</i> a primary operation and does not modify this {@link ByteBody}.
      *

@@ -2211,7 +2211,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         public void write(HttpVersion version, HttpResponseStatus status, HttpHeaders headers, ByteBody body) {
-            if (body instanceof AvailableByteBody available) {
+            if (body instanceof AvailableByteBody available && !NettyByteBodyFactory.hasTrailers(available)) {
                 submit(prepareFull(new DefaultFullHttpResponse(version, status, NettyByteBodyFactory.toByteBuf(available), headers, EmptyHttpHeaders.INSTANCE), false));
             } else {
                 write(new DefaultHttpResponse(version, status, headers), body);
@@ -2220,9 +2220,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         public void write(HttpResponse response, ByteBody body) {
-            if (body instanceof AvailableByteBody available) {
+            if (body instanceof AvailableByteBody available && !NettyByteBodyFactory.hasTrailers(available)) {
                 // the bytes are read and the response is prepared on the calling thread, so that a
-                // failure reaches the caller
+                // failure reaches the caller. A buffered body with trailers, e.g. a buffered
+                // request body sent back, is streamed: a full response has a Content-Length and
+                // would drop them, see writeStreamed
                 submit(prepareFull(new DefaultFullHttpResponse(response.protocolVersion(), response.status(), NettyByteBodyFactory.toByteBuf(available), response.headers(), EmptyHttpHeaders.INSTANCE), false));
             } else if (connection.eventLoop().inEventLoop()) {
                 run(new ResponseCommand.Streamed(response, body));

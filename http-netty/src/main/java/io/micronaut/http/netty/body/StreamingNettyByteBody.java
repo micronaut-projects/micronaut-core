@@ -23,6 +23,7 @@ import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.http.body.stream.BaseSharedBuffer;
 import io.micronaut.http.body.stream.BaseStreamingByteBody;
 import io.micronaut.http.body.stream.BodySizeLimits;
@@ -121,7 +122,9 @@ public final class StreamingNettyByteBody extends BaseStreamingByteBody<Streamin
         BaseSharedBuffer.logClaim();
         upstream.start();
         upstream.onBytesConsumed(Long.MAX_VALUE);
-        return sharedBuffer.subscribeFull(upstream, forceDelaySubscribe).map(sharedBuffer.byteBodyFactory::adapt);
+        // the trailers are complete once the body is: keep them on the buffered body
+        return sharedBuffer.subscribeFull(upstream, forceDelaySubscribe)
+            .map(rb -> AvailableByteArrayBody.withTrailers(sharedBuffer.byteBodyFactory.adapt(rb), trailers()));
     }
 
     @Override
