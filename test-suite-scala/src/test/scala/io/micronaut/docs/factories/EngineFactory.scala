@@ -25,4 +25,4 @@ class EngineFactory:
   @Singleton
   def v8Engine(crankShaft: CrankShaft): Engine =
     V8Engine(crankShaft)
-// tag::class[]
+// end::class[]

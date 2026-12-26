@@ -38,4 +38,4 @@ abstract class ProductMappers:
   def toProductDTO(product: Product): ProductDTO
 
   def getDistributor(): String = "Great Product Company"
-// tag::end[]
+// end::class[]
