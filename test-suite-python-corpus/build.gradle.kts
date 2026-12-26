@@ -35,7 +35,7 @@ val fullstackDependencies = listOf(
     "io.micronaut.validation:micronaut-validation",
     "io.micronaut.security:micronaut-security-jwt",
     "org.springframework.security:spring-security-crypto:7.2.1",
-    "org.springframework:spring-core:7.0.10",
+    "org.springframework:spring-core:7.1.1",
     "io.micronaut.email:micronaut-email-javamail",
     "io.micronaut.email:micronaut-email-template",
     "org.eclipse.angus:angus-mail",
