@@ -13,6 +13,11 @@ The goals of the Micronaut IoC container are summarized as:
 * Reduce memory footprint
 * Provide clear, understandable error handling
 
+[.lang-scala]
+--
+Note that the IoC part of the Micronaut framework can be used completely independently of Micronaut for whatever application type you wish to build. To do so, add `micronaut-inject` to your build and the Micronaut Scala compiler plugin, as described in <<scala, Micronaut for Scala>>.
+--
+
 [.lang-kotlin.lang-java.lang-groovy]
 --
 Note that the IoC part of the Micronaut framework can be used completely independently of Micronaut for whatever application type you wish to build.
