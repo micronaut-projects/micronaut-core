@@ -109,6 +109,43 @@ class Application:
         ]
     }
 
+    void "a main that yields is not a Java main method, since a call does not run its body: #declaration #statement"() {
+        given:
+        Class<?> type = buildClass("""
+class Application:
+
+    @staticmethod
+    $declaration
+        $statement
+""")
+
+        expect:
+        mainMethods(type).size() == 1
+        !mainMethods(type).any { it.parameterTypes == [String[]] as Class[] }
+
+        where:
+        declaration                          | statement
+        'def main(args: list[str]):'         | 'yield 1'
+        'def main(args: list[str]):'         | 'yield from args'
+        'def main(args: list[str]) -> None:' | 'yield 1'
+    }
+
+    void "a main with a generator inside it is a Java main method"() {
+        given:
+        Class<?> type = buildClass("""
+class Application:
+
+    @staticmethod
+    def main(args: list[str]):
+        def numbers():
+            yield 1
+        print(list(numbers()))
+""")
+
+        expect:
+        mainMethods(type).size() == 2
+    }
+
     private static Class<?> buildClass(String source) {
         PyronautCompiler.builder().pythonCode(source).build().buildClassLoader().loadClass('python.Application')
     }

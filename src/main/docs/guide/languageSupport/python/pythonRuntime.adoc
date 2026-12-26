@@ -50,7 +50,7 @@ class Application:
         Micronaut.run(Application)
 ----
 
-The generated class has a `main(String[])` for the JVM besides the `main(List<String>)` of the Python method. A `main` with other parameters, one that returns a value and an `async` one get no `main(String[])`.
+The generated class has a `main(String[])` for the JVM besides the `main(List<String>)` of the Python method. A `main` with other parameters, one that returns a value, one that uses `yield` and an `async` one get no `main(String[])`.
 
 The method runs before the application has a Python context, so it gets one of its own: module-level code runs once for `main` and again in the application, which does not see what `main` assigned to a global.
 

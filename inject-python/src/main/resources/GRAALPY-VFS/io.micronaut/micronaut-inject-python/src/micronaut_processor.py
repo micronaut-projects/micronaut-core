@@ -611,8 +611,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         )
                         is_static = is_static_method(node)
 
-                        # only an async generator changes the bridge (a Publisher); a plain generator keeps its declared type
-                        is_generator = is_async and has_yield(node)
+                        # only an async generator changes the bridge (a Publisher); a plain generator keeps its declared type.
+                        # A static main that yields is marked too: a call only creates the generator, so java cannot start it
+                        is_generator = (is_async or (is_static and node.name == "main")) and has_yield(node)
                         func_def = JavaFuncDef(node.name, arguments, decorators, return_type, "", func_type_params, func_doc, is_abstract, is_static, is_async, has_return_value(node), is_placeholder, is_generator).withSpan(self._span(node))
                         if self.current_class is not None and not was_in_function:
                             if node.name == "__init__":
