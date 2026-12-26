@@ -19,13 +19,22 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.type.Argument;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.body.ContextlessMessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
+import io.micronaut.http.body.MessageBodyReader;
+import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.body.WritableBodyWriter;
 import io.micronaut.http.client.AbstractHttpClientFactory;
+import io.micronaut.core.util.SupplierUtil;
+import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
+import io.micronaut.http.client.internal.IsolatedClientSupport;
+import io.micronaut.http.client.internal.ReadOnlyMessageBodyHandlerRegistry;
+import io.micronaut.http.codec.MediaTypeCodecRegistry;
 import io.micronaut.http.client.ProxyHttpClient;
 import io.micronaut.http.client.ProxyHttpClientFactory;
 import io.micronaut.http.client.RawHttpClient;
@@ -38,6 +47,9 @@ import io.micronaut.runtime.ApplicationConfiguration;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Factory to create {@literal java.net.http.*} HTTP Clients.
@@ -48,8 +60,17 @@ import java.net.URL;
 @Experimental
 public class JdkHttpClientFactory extends AbstractHttpClientFactory<DefaultJdkHttpClient> implements RawHttpClientFactory, ProxyHttpClientFactory {
 
+    /**
+     * The built-in body handlers of the isolated clients created outside an application. They
+     * hold no application beans, so the clients share them, read-only.
+     */
+    private static final Supplier<MessageBodyHandlerRegistry> ISOLATED_HANDLER_REGISTRY =
+        SupplierUtil.memoized(() -> new ReadOnlyMessageBodyHandlerRegistry(createDefaultMessageBodyHandlerRegistry(IsolatedClientSupport.defaultJsonMapper())));
+
     public JdkHttpClientFactory() {
-        super(null, createDefaultMessageBodyHandlerRegistry(), ConversionService.SHARED);
+        // the handlers of the regular clients need a JSON mapper, which isolated clients do without:
+        // create them on first use, so that this factory loads without one
+        super(null, new LazyMessageBodyHandlerRegistry(), ConversionService.SHARED);
     }
 
     @Override
@@ -62,14 +83,34 @@ public class JdkHttpClientFactory extends AbstractHttpClientFactory<DefaultJdkHt
         return new DefaultJdkHttpClient(uri, configuration, mediaTypeCodecRegistry, messageBodyHandlerRegistry, conversionService);
     }
 
+    @Override
+    public HttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        // as DefaultJdkHttpClientRegistry#createIsolatedClient, without the application's JSON mapper
+        return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
+            MediaTypeCodecRegistry.of(), ISOLATED_HANDLER_REGISTRY.get(), ConversionService.SHARED);
+    }
+
+
     public static MessageBodyHandlerRegistry createDefaultMessageBodyHandlerRegistry() {
+        return createDefaultMessageBodyHandlerRegistry(JsonMapper.createDefault());
+    }
+
+    /**
+     * Create a registry of the built-in body handlers, without the application's handler beans.
+     *
+     * @param mapper The mapper for JSON bodies, or {@code null} to support no JSON bodies
+     * @return The registry
+     */
+    static MessageBodyHandlerRegistry createDefaultMessageBodyHandlerRegistry(@Nullable JsonMapper mapper) {
         ApplicationConfiguration applicationConfiguration = new ApplicationConfiguration();
         ContextlessMessageBodyHandlerRegistry registry = new ContextlessMessageBodyHandlerRegistry(
             applicationConfiguration,
             ByteArrayBufferFactory.INSTANCE,
             new WritableBodyWriter(applicationConfiguration)
         );
-        JsonMapper mapper = JsonMapper.createDefault();
+        if (mapper == null) {
+            return registry;
+        }
         registry.add(MediaType.APPLICATION_JSON_TYPE, new JsonMessageHandler<>(mapper));
         registry.add(MediaType.APPLICATION_JSON_STREAM_TYPE, new JsonStreamMessageHandler<>(mapper));
         return registry;
@@ -98,6 +139,24 @@ public class JdkHttpClientFactory extends AbstractHttpClientFactory<DefaultJdkHt
             return url.toURI();
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException("Invalid URL: " + url, e);
+        }
+    }
+
+    /**
+     * The built-in body handlers of the regular clients, created on first use.
+     */
+    private static final class LazyMessageBodyHandlerRegistry implements MessageBodyHandlerRegistry {
+        private final Supplier<MessageBodyHandlerRegistry> delegate =
+            SupplierUtil.memoized(JdkHttpClientFactory::createDefaultMessageBodyHandlerRegistry);
+
+        @Override
+        public <T> Optional<MessageBodyReader<T>> findReader(Argument<T> type, @Nullable List<MediaType> mediaType) {
+            return delegate.get().findReader(type, mediaType);
+        }
+
+        @Override
+        public <T> Optional<MessageBodyWriter<T>> findWriter(Argument<T> type, List<MediaType> mediaType) {
+            return delegate.get().findWriter(type, mediaType);
         }
     }
 }

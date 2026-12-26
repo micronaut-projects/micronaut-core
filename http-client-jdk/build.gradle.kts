@@ -27,12 +27,36 @@ tasks.named<Test>("test") {
 // the tests of the client without Netty: the default test classpath has the Netty server
 testing {
     suites {
+        register<JvmTestSuite>("testWithoutJson") {
+            useJUnitJupiter(libs.versions.junit5)
+            dependencies {
+                implementation(project())
+                implementation(projects.micronautHttpClient)
+            }
+        }
         register<JvmTestSuite>("testWithNetty") {
             useJUnitJupiter(libs.versions.junit5)
             dependencies {
                 implementation(project())
                 implementation(projects.micronautHttpClient)
                 implementation(projects.micronautJacksonDatabind)
+            }
+        }
+        // its own JVM: the JVM-wide TLS settings it sets would change what the other tests see
+        register<JvmTestSuite>("testIsolatedTls") {
+            useJUnitJupiter(libs.versions.junit5)
+            dependencies {
+                implementation(project())
+                implementation(projects.micronautHttpClient)
+                implementation(libs.bcpkix)
+            }
+            targets.all {
+                testTask.configure {
+                    // read once, when the JDK client classes load
+                    systemProperty("jdk.internal.httpclient.disableHostnameVerification", "true")
+                    // the test sets the javax.net.ssl stores before the JVM makes its first TLS context
+                    forkEvery = 1
+                }
             }
         }
         register<JvmTestSuite>("testWithoutNetty") {
@@ -47,5 +71,10 @@ testing {
 }
 
 tasks.named("test") {
-    dependsOn(testing.suites.named("testWithoutNetty"), testing.suites.named("testWithNetty"))
+    dependsOn(
+        testing.suites.named("testWithoutJson"),
+        testing.suites.named("testWithoutNetty"),
+        testing.suites.named("testWithNetty"),
+        testing.suites.named("testIsolatedTls")
+    )
 }
