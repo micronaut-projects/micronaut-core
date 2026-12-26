@@ -410,6 +410,42 @@ public interface JsonMapper {
     }
 
     /**
+     * Create a mapper with additional restrictions on the {@code readValue} methods, which
+     * read one JSON document per call. The original mapper is unaffected. Creating the copy
+     * can be expensive: create it once and reuse it. Options that add no restriction, such as
+     * {@link JsonReadOptions#DEFAULT}, may return this mapper.
+     *
+     * <p>Call this method before {@link #createSpecific} or {@link #cloneWithViewClass}.
+     * Mappers derived from the returned mapper, for example with {@link #cloneWithFeatures},
+     * may relax these restrictions.
+     *
+     * <p>A mapper that does not support read options throws
+     * {@link UnsupportedOperationException}. Do not fall back to an unrestricted mapper to read
+     * untrusted input in that case: reject the input or fail instead.
+     *
+     * <p>A read that breaks a restriction throws an exception, whose type depends on the
+     * implementation: invalid syntax is reported as a {@link JsonSyntaxException}, but other
+     * violations may be reported with unchecked exceptions of the underlying library.
+     *
+     * <p>For example, to read a single JSON document with at most 64 levels of nesting:
+     * {@snippet :
+     * JsonMapper strict = mapper.cloneWithReadOptions(JsonReadOptions.strict(64));
+     * JsonNode document = strict.readValue(bytes, Argument.of(JsonNode.class));
+     * }
+     *
+     * <p>Experimental: this API may change in a future minor release.
+     *
+     * @param options The restrictions to apply
+     * @return A mapper configured with the requested restrictions
+     * @throws UnsupportedOperationException If this mapper cannot apply the requested restrictions
+     * @since 5.3.3
+     */
+    @Experimental
+    default JsonMapper cloneWithReadOptions(JsonReadOptions options) {
+        throw new UnsupportedOperationException("JSON mapper " + getClass().getName() + " does not support read options");
+    }
+
+    /**
      * Create a copy of this mapper with the given json features as returned by {@link #detectFeatures}.
      *
      * @param features The json features to configure.
