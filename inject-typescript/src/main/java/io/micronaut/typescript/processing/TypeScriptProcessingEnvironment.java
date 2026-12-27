@@ -155,12 +155,12 @@ final class TypeScriptProcessingEnvironment {
         // and that only these sources name has none yet, so it is written with the types of these sources.
         compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
         types.replaceAll((name, type) -> withOptionalParameters(type, false));
-        TypeScriptOverrides.apply(types, TypeScriptTypeResolver.BOXED);
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
             type -> hasJavaType(type) && (!compiledBefore.contains(type.qualifiedName()) || java.getElements().getTypeElement(type.qualifiedName()) != null));
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs, extensions);
         this.classifier = new TypeScriptTypeClassifier(java, types, shapes, metadataBuilder);
+        TypeScriptOverrides.apply(types, TypeScriptTypeResolver.BOXED, classifier::isConfigurationInterface);
         this.resolver = new TypeScriptTypeResolver(this, java, types);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
@@ -380,6 +380,18 @@ final class TypeScriptProcessingEnvironment {
      */
     boolean isConfigurationInterface(Type type) {
         return classifier.isConfigurationInterface(type);
+    }
+
+    /**
+     * Whether the Java type of a class that names a type in its implements clause implements the Java type of that
+     * one: an interface that is no data, or a class the build writes as an interface. Any other class only
+     * contributes its shape there.
+     *
+     * @param type A type of the sources
+     * @return Whether it is an interface that a Java class implements
+     */
+    boolean isImplemented(Type type) {
+        return (type.kind() == TypeKind.INTERFACE && !isData(type) && hasJavaType(type)) || isConfigurationInterface(type);
     }
 
     /**

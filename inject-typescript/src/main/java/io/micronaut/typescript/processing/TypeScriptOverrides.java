@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Gives a method that implements or overrides a method of another type of the sources a signature that does so in Java
@@ -41,19 +42,22 @@ final class TypeScriptOverrides {
 
     private final Map<String, Type> types;
     private final Map<String, String> boxed;
+    private final Predicate<Type> writtenAsInterface;
     private final Set<String> done = new HashSet<>();
 
-    private TypeScriptOverrides(Map<String, Type> types, Map<String, String> boxed) {
+    private TypeScriptOverrides(Map<String, Type> types, Map<String, String> boxed, Predicate<Type> writtenAsInterface) {
         this.types = types;
         this.boxed = boxed;
+        this.writtenAsInterface = writtenAsInterface;
     }
 
     /**
      * @param types The types of the sources by their qualified names, in which a type whose methods change is replaced
      * @param boxed The names of the Java types of the primitives
+     * @param writtenAsInterface Whether the Java type of a class is an interface
      */
-    static void apply(Map<String, Type> types, Map<String, String> boxed) {
-        TypeScriptOverrides overrides = new TypeScriptOverrides(types, boxed);
+    static void apply(Map<String, Type> types, Map<String, String> boxed, Predicate<Type> writtenAsInterface) {
+        TypeScriptOverrides overrides = new TypeScriptOverrides(types, boxed, writtenAsInterface);
         List.copyOf(types.keySet()).forEach(overrides::apply);
     }
 
@@ -95,8 +99,8 @@ final class TypeScriptOverrides {
     private void collect(Type type, Map<String, TypeReference> arguments, String name, List<Method> found, Set<String> visited) {
         for (TypeReference reference : supertypes(type)) {
             Type declared = types.get(reference.name());
-            // a class that is named in an implements clause only contributes its shape
-            if (declared == null || declared.isClass() && reference != type.superclass() || !visited.add(declared.qualifiedName())) {
+            // a class that is named in an implements clause only contributes its shape, unless it is an interface to Java
+            if (declared == null || declared.isClass() && reference != type.superclass() && !writtenAsInterface.test(declared) || !visited.add(declared.qualifiedName())) {
                 continue;
             }
             Map<String, TypeReference> ofDeclared = new HashMap<>();

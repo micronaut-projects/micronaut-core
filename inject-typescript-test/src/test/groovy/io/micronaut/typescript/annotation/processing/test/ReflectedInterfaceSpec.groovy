@@ -149,6 +149,93 @@ export class Greeter extends Agent {
         context.close()
     }
 
+    void "a class that implements it implements the Java interface"() {
+        given:
+        def context = buildContext('''
+import { AllowsReflection } from "java:io.micronaut.core.annotation";
+import { Inject, Named, Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+import { provided } from "micronaut";
+
+@AllowsReflection
+export abstract class Shelf {
+    @Named("books")
+    books(@Named("first") limit: int | null, genre: string): string[] {
+        return provided();
+    }
+
+    count(): number {
+        return provided();
+    }
+}
+
+// takes fewer parameters, and declares an int for a number
+@Singleton
+export class PoetryShelf implements Shelf {
+    books(limit: int | null): string[] {
+        return ["Emma", "Persuasion"].slice(0, limit ?? 2);
+    }
+
+    count(): int {
+        return 2;
+    }
+}
+
+@Singleton
+export class Library {
+    @Inject
+    shelf!: Shelf;
+
+    first(): string {
+        return this.shelf.books(1, "poetry").join();
+    }
+}
+''')
+        Class<?> shelf = context.classLoader.loadClass("app.Shelf")
+        Class<?> poetry = context.classLoader.loadClass("app.PoetryShelf")
+
+        expect: "with the annotations on the interface, where a processor finds them as for Java"
+        shelf.isInterface()
+        poetry.interfaces.contains(shelf)
+        shelf.getMethod("books", Integer, String).getAnnotation(Named).value() == "books"
+        context.getBeanDefinition(poetry).beanType == poetry
+
+        and: "so Java calls the class as one"
+        def bean = context.getBean(shelf)
+        poetry.isInstance(bean)
+        bean.books(null, "poetry") == ["Emma", "Persuasion"]
+        bean.books(1, "poetry") == ["Emma"]
+        bean.count() == 2
+
+        and: "and TypeScript is given it"
+        getBean(context, "app.Library").first() == "Emma"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a class that implements a class that stays a class has only its shape"() {
+        when:
+        ClassLoader loader = buildTypeScriptClassLoader("app", '''
+import { Singleton } from "java:jakarta.inject";
+
+export abstract class Shelf {
+    abstract count(): number;
+}
+
+@Singleton
+export class PoetryShelf implements Shelf {
+    count(): number {
+        return 2;
+    }
+}
+''')
+
+        then:
+        !loader.loadClass("app.Shelf").isInterface()
+        !loader.loadClass("app.Shelf").isAssignableFrom(loader.loadClass("app.PoetryShelf"))
+    }
+
     void "an annotation of the class names classes and constants of other packages"() {
         when:
         ClassLoader loader = buildTypeScriptClassLoader("app", '''

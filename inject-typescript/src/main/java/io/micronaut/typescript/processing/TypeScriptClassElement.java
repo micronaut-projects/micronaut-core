@@ -300,9 +300,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             environment.java().getClassElement(JS_BEAN_HOLDER).ifPresent(interfaces::add);
         }
         for (TypeReference reference : type.interfaces()) {
-            // a class of the application can be named in an implements clause, where it only contributes its shape
+            // a class of the application can be named in an implements clause, where it only contributes its shape unless
+            // the build writes it as a Java interface
             Type declared = environment.types().get(reference.name());
-            if (declared == null || declared.kind() == TypeKind.INTERFACE && !environment.isData(declared) && environment.hasJavaType(declared)) {
+            if (declared == null || environment.isImplemented(declared)) {
                 interfaces.add(environment.supertype(reference, getTypeArguments()));
             }
         }
@@ -928,7 +929,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             List<Type> interfaces = new ArrayList<>();
             for (TypeReference reference : classNode.interfaces()) {
                 Type declared = environment.types().get(reference.name());
-                if (declared != null && declared.kind() == TypeKind.INTERFACE && !environment.isData(declared) && environment.hasJavaType(declared)) {
+                if (declared != null && environment.isImplemented(declared)) {
                     interfaces.add(declared);
                 }
             }

@@ -322,11 +322,11 @@ final class TypeScriptModelValidator {
 
     // A class named in an implements clause gives only its shape: the Java type of this class is not one of it, so
     // Micronaut does not find the bean by that class, nor replace it. TypeScript accepts the clause, and Java has
-    // no form for it.
+    // no form for it, except for a class the build writes as an interface.
     static void reportShapeOnly(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
         for (TypeReference reference : type.interfaces()) {
             Type declared = current.types().get(reference.name());
-            if (declared != null && declared.isClass() && !current.isData(declared)) {
+            if (declared != null && declared.isClass() && !current.isData(declared) && !current.isConfigurationInterface(declared)) {
                 visitorContext.warn("[" + classElement.getName() + "] implements the class [" + declared.qualifiedName() + "], which gives it the shape of that class and nothing more: "
                     + "to Micronaut it is not a [" + declared.name() + "]. Write extends to make it one", classElement);
             }
