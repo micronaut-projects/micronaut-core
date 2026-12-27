@@ -236,6 +236,24 @@ class HttpHeadersUtilSpec extends Specification {
         "trailersx, xtrailers"       | []
     }
 
+    void "a Connection option does not strip the framing or the routing of the message"() {
+        given:
+        MutableHttpHeaders headers = HttpRequest.GET("/").headers
+        headers.add("Connection", "keep-alive, Content-Length, Host, X-Hop")
+        headers.add("Host", "upstream.example")
+        headers.add("Content-Length", "44")
+        headers.add("X-Hop", "1")
+
+        when:
+        HttpHeadersUtil.stripHopByHopHeaders(headers)
+
+        then:
+        // a relayed body without its length desynchronizes the next hop
+        headers.get("Content-Length") == "44"
+        headers.get("Host") == "upstream.example"
+        headers.names().toList().sort() == ["Content-Length", "Host"]
+    }
+
     void "the forwarding headers are kept when Connection lists them"() {
         given:
         MutableHttpHeaders headers = HttpRequest.GET("/").headers

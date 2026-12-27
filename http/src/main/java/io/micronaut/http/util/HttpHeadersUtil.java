@@ -56,6 +56,15 @@ public final class HttpHeadersUtil {
         "X-Forwarded-Prefix"
     );
     /**
+     * The headers a {@code Connection} option must not remove: how a message is framed and where
+     * it is routed is not specific to one connection (RFC 9110, section 7.6.1), so a client cannot
+     * name them as connection options to have them stripped from the message a proxy relays.
+     */
+    private static final List<String> MESSAGE_HEADERS = List.of(
+        HttpHeaders.CONTENT_LENGTH,
+        HttpHeaders.HOST
+    );
+    /**
      * The longest Accept-Language tag that is resolved to a {@link Locale}. Longer tags are
      * ignored, since the JDK caches per-locale data for every distinct tag it resolves.
      */
@@ -75,6 +84,9 @@ public final class HttpHeadersUtil {
      * {@code Proxy-*}, {@code TE}, {@code Trailer}, {@code Transfer-Encoding} and
      * {@code Upgrade}. The forwarding headers ({@code Forwarded} and {@code X-Forwarded-*}) are
      * kept even when {@code Connection} lists them: a proxy writes them for the next hop itself.
+     * {@code Content-Length} and {@code Host} are kept as well: they belong to the message rather
+     * than to the connection, so a {@code Connection} option must not strip the length of a body
+     * that is still relayed, nor the host the message is routed to.
      * {@code TE: trailers} is kept when {@code TE} lists it: the trailers of a
      * message travel with its body, so the next hop may send them.
      *
@@ -91,7 +103,7 @@ public final class HttpHeadersUtil {
                 int comma = connection.indexOf(',', start);
                 int end = comma < 0 ? length : comma;
                 String name = connection.substring(start, end).trim();
-                if (!name.isEmpty() && !isForwardingHeader(name)) {
+                if (!name.isEmpty() && !isForwardingHeader(name) && !isMessageHeader(name)) {
                     headers.remove(name);
                 }
                 start = end + 1;
@@ -125,6 +137,15 @@ public final class HttpHeadersUtil {
     private static boolean isForwardingHeader(String name) {
         for (String forwarding : FORWARDING_HEADERS) {
             if (forwarding.equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isMessageHeader(String name) {
+        for (String message : MESSAGE_HEADERS) {
+            if (message.equalsIgnoreCase(name)) {
                 return true;
             }
         }
