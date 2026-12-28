@@ -54,6 +54,15 @@ public class UriMatchTemplate extends UriTemplate implements UriMatcher {
     // Matches cache
     private UriMatchInfo rootMatchInfo;
     private UriMatchInfo exactMatchInfo;
+    /**
+     * The number of variables with a regular expression, computed once, or -1.
+     */
+    private int patternVariableCount = -1;
+    /**
+     * The path string, computed on first use like {@link #toString()}: the segments do not change
+     * after construction. A race only computes the (immutable) string twice.
+     */
+    private String pathString;
 
     /**
      * Construct a new URI template for the given template.
@@ -136,6 +145,15 @@ public class UriMatchTemplate extends UriTemplate implements UriMatcher {
      * @return The path string
      */
     public String toPathString() {
+        String pathString = this.pathString;
+        if (pathString == null) {
+            pathString = computePathString();
+            this.pathString = pathString;
+        }
+        return pathString;
+    }
+
+    private String computePathString() {
         return toString(pathSegment -> {
             final Optional<String> var = pathSegment.getVariable();
             if (var.isPresent()) {
@@ -173,9 +191,7 @@ public class UriMatchTemplate extends UriTemplate implements UriMatcher {
             throw new IllegalArgumentException("Argument 'uri' cannot be null");
         }
         int length = uri.length();
-        if (length > 1 && uri.charAt(length - 1) == '/') {
-            uri = uri.substring(0, length - 1);
-        }
+        uri = StringUtils.trimTrailingSlashExceptRoot(uri);
 
         if (isRoot && (length == 0 || (length == 1 && uri.charAt(0) == '/'))) {
             if (rootMatchInfo == null) {
@@ -188,9 +204,7 @@ public class UriMatchTemplate extends UriTemplate implements UriMatcher {
         if (parameterIndex > -1) {
             uri = uri.substring(0, parameterIndex);
         }
-        if (uri.endsWith("/")) {
-            uri = uri.substring(0, uri.length() - 1);
-        }
+        uri = StringUtils.trimTrailingCharacter(uri, '/');
         if (exactMatch) {
             if (uri.equals(templateString)) {
                 if (exactMatchInfo == null) {
@@ -220,6 +234,22 @@ public class UriMatchTemplate extends UriTemplate implements UriMatcher {
             }
         }
         return null;
+    }
+
+    /**
+     * The number of path variables constrained by a regular expression, computed once, see
+     * {@link UriTemplateMatcher#getPatternVariableCount()}.
+     *
+     * @return The number of path variables with a regular expression
+     * @since 5.3.0
+     */
+    public int getPatternVariableCount() {
+        int count = patternVariableCount;
+        if (count < 0) {
+            count = new UriTemplateMatcher(toString()).getPatternVariableCount();
+            patternVariableCount = count;
+        }
+        return count;
     }
 
     @Override

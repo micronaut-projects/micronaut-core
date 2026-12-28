@@ -15,6 +15,8 @@
  */
 package io.micronaut.http.server.netty;
 
+import io.micronaut.http.netty.compression.DefaultNettyZlibCodecFactory;
+import io.micronaut.http.netty.compression.NettyZlibCodecFactory;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Bean;
@@ -28,6 +30,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
+import io.micronaut.http.netty.channel.DefaultEventLoopGroupRegistry;
 import io.micronaut.http.netty.channel.EventLoopGroupConfiguration;
 import io.micronaut.http.netty.channel.EventLoopGroupFactory;
 import io.micronaut.http.netty.channel.EventLoopGroupRegistry;
@@ -38,9 +41,7 @@ import io.micronaut.http.netty.channel.converters.DefaultChannelOptionFactory;
 import io.micronaut.http.server.RouteExecutor;
 import io.micronaut.http.server.binding.RequestArgumentSatisfier;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
-import io.micronaut.http.server.netty.ssl.CertificateProvidedSslBuilder;
 import io.micronaut.http.server.netty.ssl.NettyServerSslFactory;
-import io.micronaut.http.server.netty.ssl.SelfSignedSslBuilder;
 import io.micronaut.http.server.netty.ssl.ServerSslBuilder;
 import io.micronaut.http.server.netty.websocket.NettyServerWebSocketUpgradeHandler;
 import io.micronaut.http.server.netty.websocket.WebSocketUpgradeHandlerFactory;
@@ -86,6 +87,7 @@ public class DefaultNettyEmbeddedServerFactory
     private final ExecutorSelector executorSelector;
     private final ThreadFactory nettyThreadFactory;
     private final HttpCompressionStrategy httpCompressionStrategy;
+    private final NettyZlibCodecFactory zlibCodecFactory;
     private final EventLoopGroupFactory eventLoopGroupFactory;
     private final EventLoopGroupRegistry eventLoopGroupRegistry;
     private final Map<Class<?>, ApplicationEventPublisher<?>> cachedEventPublishers = new ConcurrentHashMap<>(5);
@@ -126,6 +128,7 @@ public class DefaultNettyEmbeddedServerFactory
                                                 NettyServerSslFactory sslFactory,
                                                 BeanProvider<CertificateProvider> certificateProviders) {
         this.applicationContext = applicationContext;
+        this.zlibCodecFactory = applicationContext.findBean(NettyZlibCodecFactory.class).orElse(DefaultNettyZlibCodecFactory.INSTANCE);
         this.messageBodyHandlerRegistry = messageBodyHandlerRegistry;
         this.requestArgumentSatisfier = routeExecutor.getRequestArgumentSatisfier();
         this.routeExecutor = routeExecutor;
@@ -191,21 +194,8 @@ public class DefaultNettyEmbeddedServerFactory
     private NettyEmbeddedServices resolveNettyEmbeddedServices(NettyHttpServerConfiguration configuration,
                                                                @Nullable ServerSslConfiguration sslConfiguration) {
         if (sslConfiguration != null && sslConfiguration.isEnabled()) {
-            ServerSslBuilder resolvedSslBuilder;
-            final ResourceResolver resourceResolver = applicationContext.getBean(ResourceResolver.class);
-            if (sslConfiguration.buildSelfSigned()) {
-                resolvedSslBuilder = new SelfSignedSslBuilder(
-                      configuration,
-                      sslConfiguration,
-                      resourceResolver
-                );
-            } else {
-                resolvedSslBuilder = new CertificateProvidedSslBuilder(
-                    configuration,
-                    sslConfiguration,
-                    resourceResolver
-                );
-            }
+            ServerSslBuilder resolvedSslBuilder = sslFactory.legacyBuilder(
+                configuration, sslConfiguration, applicationContext.getBean(ResourceResolver.class));
             return new DelegateNettyEmbeddedServices() {
                 @Override
                 public NettyEmbeddedServices getDelegate() {
@@ -282,17 +272,51 @@ public class DefaultNettyEmbeddedServerFactory
     }
 
     @Override
+    public NettyZlibCodecFactory getZlibCodecFactory() {
+        return zlibCodecFactory;
+    }
+
+    @Override
     public EventLoopGroupRegistry getEventLoopGroupRegistry() {
         return eventLoopGroupRegistry;
     }
 
     @Override
     public EventLoopGroup createEventLoopGroup(EventLoopGroupConfiguration configuration) {
-        return new MultiThreadIoEventLoopGroup(
-            configuration.getNumThreads(),
-            nettyThreadFactory,
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(
+            DefaultEventLoopGroupRegistry.numThreads(configuration),
+            threadFactory(configuration),
             eventLoopGroupFactory.createIoHandlerFactory(configuration)
         );
+        DefaultEventLoopGroupRegistry.applyIoRatio(group, configuration.getIoRatio().orElse(null));
+        return group;
+    }
+
+    @Override
+    public EventLoopGroup createEventLoopGroup(EventLoopGroupConfiguration configuration, ExecutorService executorService) {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(
+            DefaultEventLoopGroupRegistry.numThreads(configuration),
+            executorService,
+            eventLoopGroupFactory.createIoHandlerFactory(configuration)
+        );
+        DefaultEventLoopGroupRegistry.applyIoRatio(group, configuration.getIoRatio().orElse(null));
+        return group;
+    }
+
+    /**
+     * Resolve the thread factory for the given event loop group configuration. Groups other than
+     * the default one get their own thread pool name so that their threads are distinguishable in
+     * a thread dump.
+     *
+     * @param configuration The event loop group configuration
+     * @return The thread factory to create the event loop threads with
+     */
+    private ThreadFactory threadFactory(EventLoopGroupConfiguration configuration) {
+        if (nettyThreadFactory instanceof NettyThreadFactory.EventLoopCustomizableThreadFactory customizable &&
+            !EventLoopGroupConfiguration.DEFAULT.equals(configuration.getName())) {
+            return customizable.customizeForEventLoop(configuration.getName() + "-eventLoopGroup");
+        }
+        return nettyThreadFactory;
     }
 
     @Override

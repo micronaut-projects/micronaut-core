@@ -17,7 +17,6 @@ package io.micronaut.http.uri
 
 import io.micronaut.core.annotation.Introspected
 import spock.lang.Issue
-
 import spock.lang.Specification
 import spock.lang.Unroll
 
@@ -149,11 +148,11 @@ class UriTemplateSpec extends Specification {
     @Issue("https://github.com/micronaut-projects/micronaut-core/issues/11192")
     void "test bean expansion preserves property order for query parameters"() {
         given:
-        UriTemplate uriTemplate = new UriTemplate('/foo{?offset,max,sort,order}')
+        UriTemplate uriTemplate = new UriTemplate('/foo{?pagination*}')
         Pagination pagination = new Pagination(0, 10, 'name', 'asc')
 
         expect:
-        uriTemplate.expand(pagination) == '/foo?offset=0&max=10&sort=name&order=asc'
+        uriTemplate.expand([pagination: pagination]) == '/foo?offset=0&max=10&sort=name&order=asc'
     }
 
     @Unroll
@@ -307,6 +306,15 @@ class UriTemplateSpec extends Specification {
         '{?keys*}{&keys2*}'   | [keys: [var: 'foo'], keys2: [var2: null]]          | '?var=foo'
         '{?keys*}{&keys2*}'   | [keys: [var: 'foo'], keys2: [var2: 'bar']]         | '?var=foo&var2=bar'
         '{?keys*}{&keys2*}'   | [keys: [var: null], keys2: [var2: 'bar']]          | '&var2=bar'
+        '/base{/optionalPathVariable}{?params*}'   | [optionalPathVariable: 1, params: [param: 1]]           | '/base/1?param=1'
+        '/base{/optionalPathVariable}{?params*}'   | [optionalPathVariable: 1, params: [param: 1, other: 2]] | '/base/1?param=1&other=2'
+        '/base{/optionalPathVariable}{?params*}'   | [optionalPathVariable: 1, params: [param: [1, 2]]]      | '/base/1?param=1&param=2'
+        '/base{/optionalPathVariable}{?params*}'   | [optionalPathVariable: 1, params: [a: 'x', b: null]]    | '/base/1?a=x'
+        '/base{/optionalPathVariable}{?params*}'   | [optionalPathVariable: null, params: [param: 1]]        | '/base?param=1'
+        '/base{/optionalPathVariable}{?params*}'   | [optionalPathVariable: null, params: null]              | '/base'
+        '/base{/optionalPathVariable}{?params*,q}' | [optionalPathVariable: 1, params: [param: 1], q: 2]     | '/base/1?param=1&q=2'
+        '/base{;id}{?params*}'   | [id: 1, params: [param: 2]]       | '/base;id=1?param=2'
+        '/base{;id}{?params*,q}' | [id: 1, params: [param: 2], q: 3] | '/base;id=1?param=2&q=3'
     }
 
 
@@ -620,8 +628,6 @@ class UriTemplateSpec extends Specification {
         'http://example.com:8080/{?keys*}{&keys2*}'   | [keys: [var: 'foo'], keys2: [var2: 'bar']]         | 'http://example.com:8080/?var=foo&var2=bar'
         'http://example.com:8080/{?keys*}{&keys2*}'   | [keys: [var: null], keys2: [var2: 'bar']]          | 'http://example.com:8080/&var2=bar'
     }
-
-
 
     @Introspected
     static class Pagination {

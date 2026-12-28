@@ -15,14 +15,15 @@
  */
 package io.micronaut.context;
 
+import io.micronaut.context.env.ConfigImportPropertySourcesLocator;
 import io.micronaut.context.env.EnvironmentNamesDeducer;
 import io.micronaut.context.env.EnvironmentPackagesDeducer;
-import io.micronaut.core.io.ResourceLoadStrategy;
+import io.micronaut.context.env.PropertySourceLoader;
 import io.micronaut.context.env.PropertySourcesLocator;
-import org.jspecify.annotations.NullMarked;
-import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.MutableConversionService;
+import io.micronaut.core.io.ResourceLoadStrategy;
 import io.micronaut.core.io.scan.ClassPathResourceLoader;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -36,7 +37,6 @@ import java.util.Optional;
  * @author graemerocher
  * @since 1.0
  */
-@NullMarked
 public interface ApplicationContextConfiguration extends BeanContextConfiguration {
 
     /**
@@ -146,7 +146,19 @@ public interface ApplicationContextConfiguration extends BeanContextConfiguratio
      * @return The classpath resource loader
      */
     default ClassPathResourceLoader getResourceLoader() {
-        return ClassPathResourceLoader.defaultLoader(getClassLoader());
+        return ClassPathResourceLoader.defaultLoader(getClassLoader(), isEnvironmentLoggingEnabled());
+    }
+
+    /**
+     * Whether logging is enabled for the environment and its built-in property and resource loaders.
+     * Disable this when creating an environment during annotation processing to avoid initializing SLF4J.
+     * Custom loaders and locators control their own logging.
+     *
+     * @return Whether environment logging is enabled
+     * @since 5.2.24
+     */
+    default boolean isEnvironmentLoggingEnabled() {
+        return true;
     }
 
     /**
@@ -205,7 +217,10 @@ public interface ApplicationContextConfiguration extends BeanContextConfiguratio
      * @since 5.0
      */
     default Collection<PropertySourcesLocator> getPropertySourcesLocators() {
-        return Collections.emptyList();
+        if (isConfigImportEnabled()) {
+            return List.of(new ConfigImportPropertySourcesLocator());
+        }
+        return List.of();
     }
 
     /**
@@ -216,6 +231,29 @@ public interface ApplicationContextConfiguration extends BeanContextConfiguratio
      */
     default ResourceLoadStrategy getConfigurationLoadingStrategy() {
         return ResourceLoadStrategy.defaultStrategy();
+    }
+
+    /**
+     * Whether is the config import 'micronaut.config.import' processing enabled. Enabled by default.
+     *
+     * @return Returns {@code true} if the config import is enabled.
+     * @since 5.0
+     */
+    default boolean isConfigImportEnabled() {
+        return true;
+    }
+
+    /**
+     * Whether the default environment may use a discovered property source loader.
+     * The environment instantiates discovered loaders before calling this method, so rejecting
+     * a loader prevents it from reading configuration but does not prevent its constructor from running.
+     * Built-in loaders bypass this check.
+     *
+     * @param loader the discovered loader
+     * @return {@code true} if allowed
+     */
+    default boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
+        return true;
     }
 
 }

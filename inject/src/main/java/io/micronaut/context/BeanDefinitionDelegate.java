@@ -38,12 +38,15 @@ import io.micronaut.inject.qualifiers.EachBeanQualifier;
 import io.micronaut.inject.qualifiers.PrimaryQualifier;
 import io.micronaut.inject.qualifiers.Qualifiers;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A delegate bean definition.
@@ -67,6 +70,8 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
     private final Map<String, List<Argument<?>>> typeArgumentsMap;
     @Nullable
     private final BeanDefinition<?> originatingDefinition;
+    @Nullable
+    Object singletonIdentity;
 
     private BeanDefinitionDelegate(BeanDefinition<T> definition,
                                    @Nullable Qualifier<T> qualifier,
@@ -95,10 +100,32 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
         return Optional.ofNullable(configurationPath);
     }
 
+    /**
+     * Whether this delegate only qualifies its definition, as the one a lookup by a qualifier makes of a definition
+     * of any qualifier: it has no configuration path, type arguments or originating definition of its own, as the
+     * delegate of an {@link io.micronaut.context.annotation.EachBean @EachBean} or of a configuration has.
+     *
+     * @return True if the delegate adds nothing but its qualifier to the definition
+     */
+    boolean isQualifierOnly() {
+        return configurationPath == null && typeArgumentsMap.isEmpty() && originatingDefinition == null;
+    }
+
     @Override
     public List<Argument<?>> getTypeArguments(String type) {
         List<Argument<?>> arguments = typeArgumentsMap.get(type);
         return arguments == null ? getTarget().getTypeArguments(type) : arguments;
+    }
+
+    @Override
+    public Collection<String> getTypeArgumentKeys() {
+        Collection<String> targetKeys = getTarget().getTypeArgumentKeys();
+        if (typeArgumentsMap.isEmpty()) {
+            return targetKeys;
+        }
+        Set<String> keys = new LinkedHashSet<>(typeArgumentsMap.keySet());
+        keys.addAll(targetKeys);
+        return Collections.unmodifiableSet(keys);
     }
 
     @Override

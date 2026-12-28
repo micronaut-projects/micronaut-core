@@ -20,7 +20,9 @@ import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.Executable;
+import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.ArrayUtils;
+import io.micronaut.core.util.ImmutableStringIntMap;
 import io.micronaut.core.util.ObjectUtils;
 import org.jspecify.annotations.Nullable;
 
@@ -33,11 +35,13 @@ import java.util.Objects;
  *
  * @author graemerocher
  * @since 1.0
+ * @deprecated No longer needed
  */
+@Deprecated(since = "5.0", forRemoval = true)
 @Internal
-abstract class AbstractExecutable implements Executable {
+abstract class AbstractExecutable<T, R> implements Executable<T, R> {
 
-    protected final Class<?> declaringType;
+    protected final Class<T> declaringType;
     protected final String methodName;
     protected final Class<?>[] argTypes;
 
@@ -45,12 +49,18 @@ abstract class AbstractExecutable implements Executable {
     @Nullable
     private Method method;
 
+    // Built on first use and published without synchronization: ImmutableStringIntMap is filled in
+    // its constructor and only has final fields, so it is safe to share via a data race.
+    // Concurrent first calls may each build an equal table; that is harmless.
+    @Nullable
+    private ImmutableStringIntMap argumentIndex;
+
     /**
      * @param declaringType The declaring type
      * @param methodName    The method name
      * @param arguments     The arguments
      */
-    AbstractExecutable(Class declaringType, String methodName, Argument<?> @Nullable [] arguments) {
+    AbstractExecutable(Class<T> declaringType, String methodName, Argument<?> @Nullable [] arguments) {
         Objects.requireNonNull(declaringType, "Declaring type cannot be null");
         Objects.requireNonNull(methodName, "Method name cannot be null");
 
@@ -89,6 +99,17 @@ abstract class AbstractExecutable implements Executable {
     @Override
     public Argument<?>[] getArguments() {
         return arguments;
+    }
+
+    @Override
+    public final int argumentIndexOf(String name) {
+        ArgumentUtils.requireNonNull("name", name);
+        ImmutableStringIntMap index = argumentIndex;
+        if (index == null) {
+            index = ImmutableStringIntMap.of(getArguments(), Argument::getName, true, null);
+            argumentIndex = index;
+        }
+        return index.get(name, -1);
     }
 
     /**

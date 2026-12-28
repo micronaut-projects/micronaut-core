@@ -5,8 +5,13 @@ plugins {
 
 description = "Test suite for definitions with added enum values"
 
+// A type the tests compile against and that is absent when they run, as with an optional dependency
+val absent by sourceSets.creating
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // the bean of the absent type is no test, and test discovery would fail to read its constructor
+    exclude("example/micronaut/absent/OptionalDependencyUser.class")
 }
 
 dependencies {
@@ -14,6 +19,7 @@ dependencies {
     testAnnotationProcessor(projects.testSuiteAnnotationRemapperVisitor)
     testAnnotationProcessor(projects.micronautInjectJava)
     testAnnotationProcessor(projects.micronautGraal)
+    testCompileOnly(absent.output)
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(projects.micronautHttpClient)

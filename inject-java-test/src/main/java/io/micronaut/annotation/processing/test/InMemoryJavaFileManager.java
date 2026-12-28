@@ -17,16 +17,34 @@ package io.micronaut.annotation.processing.test;
 
 
 import javax.annotation.processing.Filer;
+import javax.annotation.processing.FilerException;
 import javax.lang.model.element.Element;
-import javax.tools.*;
+import javax.tools.FileObject;
+import javax.tools.ForwardingJavaFileManager;
+import javax.tools.JavaFileManager;
+import javax.tools.JavaFileObject;
+import javax.tools.JavaFileManager.Location;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.StandardLocation;
 import javax.tools.JavaFileObject.Kind;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.io.StringWriter;
+import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -40,6 +58,7 @@ import java.util.function.Function;
 @SuppressWarnings("all")
 final class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileManager> implements Filer {
     private final Map<URI, JavaFileObject> inMemoryFileObjects = new LinkedHashMap<>();
+    private final Set<URI> createdResources = new HashSet<>();
 
     InMemoryJavaFileManager(JavaFileManager fileManager) {
         super(fileManager);
@@ -149,6 +168,12 @@ final class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileMa
 
     @Override
     public FileObject createResource(Location location, CharSequence pkg, CharSequence relativeName, Element... originatingElements) throws IOException {
+        // The real javac Filer refuses to create the same resource twice in one compilation. Mirror that
+        // here so tests catch metadata being generated twice instead of silently overwriting it.
+        URI uri = uriForFileObject(StandardLocation.CLASS_OUTPUT, pkg.toString(), relativeName.toString());
+        if (!createdResources.add(uri)) {
+            throw new FilerException("Attempt to reopen a file for path " + uri.getPath());
+        }
         return getFileForOutput(StandardLocation.CLASS_OUTPUT, pkg.toString(), relativeName.toString(), null);
     }
 
