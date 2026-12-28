@@ -46,11 +46,13 @@ import io.micronaut.websocket.interceptor.WebSocketSessionAware;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.DecoderException;
+import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketClientHandshaker;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketVersion;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.handler.timeout.IdleState;
@@ -127,6 +129,11 @@ public class NettyWebSocketClientHandler<T> extends AbstractNettyWebSocketHandle
      */
     @Nullable
     private Throwable tlsHandshakeFailure;
+
+    /**
+     * Whether a frame was over the limit, see {@link #exceptionCaught}. Event loop only.
+     */
+    private boolean frameTooLong;
 
     /**
      * Default constructor.
@@ -456,6 +463,16 @@ public class NettyWebSocketClientHandler<T> extends AbstractNettyWebSocketHandle
                 // report it like a TLS failure that only closes the channel, see handleCloseReason
                 completion.tryCompleteExceptionally(new WebSocketClientException("Error opening WebSocket client session: TLS handshake failed", cause));
             }
+        }
+        if (clientSession != null && webSocketVersion == WebSocketVersion.V00 && cause instanceof TooLongFrameException) {
+            if (frameTooLong) {
+                // the decoder reads on in what it has buffered, also when the channel closes
+                return;
+            }
+            frameTooLong = true;
+            // unlike the decoders of the later versions, the one of V00 does not close the connection.
+            // Before the completion, which may run code that closes the session for another reason
+            rejectTooLargeMessage(ctx);
         }
         completion.tryCompleteExceptionally(cause);
         if (clientSession == null) {
