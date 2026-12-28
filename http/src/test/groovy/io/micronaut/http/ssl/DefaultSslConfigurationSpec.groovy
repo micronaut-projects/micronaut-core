@@ -219,6 +219,75 @@ class DefaultSslConfigurationSpec extends Specification {
         ServerSslConfiguration | 'micronaut.server.ssl'
     }
 
+    void 'a #type.simpleName key store block with only #property does not take the rest from micronaut.ssl'(Class<? extends SslConfiguration> type, String prefix, String property) {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.ssl.key-store.key-path': 'defaultkey',
+                'micronaut.ssl.key-store.certificate-path': 'defaultcert',
+                'micronaut.ssl.key-store.password': 'defaultkeypw',
+                (prefix + '.key-store.' + property): 'own',
+        )
+
+        when:
+        SslConfiguration ssl = ctx.getBean(type)
+
+        then:
+        ssl.keyStore.keyPath == (property == 'key-path' ? 'own' : null)
+        ssl.keyStore.certificatePath == (property == 'certificate-path' ? 'own' : null)
+        ssl.keyStore.password.empty
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type                   | prefix                      | property
+        ClientSslConfiguration | 'micronaut.http.client.ssl' | 'key-path'
+        ClientSslConfiguration | 'micronaut.http.client.ssl' | 'certificate-path'
+        ServerSslConfiguration | 'micronaut.server.ssl'      | 'key-path'
+        ServerSslConfiguration | 'micronaut.server.ssl'      | 'certificate-path'
+    }
+
+    void 'a #type.simpleName created in code uses the stores it is given and leaves the bean alone'(Class<? extends SslConfiguration> type, String prefix) {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.ssl.key-store.path': 'defaultkey',
+                'micronaut.ssl.trust-store.path': 'defaulttrust',
+                (prefix + '.key-store.password'): 'ownkeypw',
+                (prefix + '.trust-store.password'): 'owntrustpw',
+        )
+        SslConfiguration bean = ctx.getBean(type)
+        SslConfiguration created = type.getDeclaredConstructor().newInstance()
+
+        when: 'populated stores are replaced by empty ones'
+        created.setKeyStore(new SslConfiguration.KeyStoreConfiguration(path: 'key'))
+        created.setTrustStore(new SslConfiguration.TrustStoreConfiguration(path: 'trust'))
+        def keyStore = new SslConfiguration.KeyStoreConfiguration()
+        def trustStore = new SslConfiguration.TrustStoreConfiguration()
+        created.setKeyStore(keyStore)
+        created.setTrustStore(trustStore)
+
+        then:
+        created.keyStore.is(keyStore)
+        created.keyStore.path.empty
+        created.trustStore.is(trustStore)
+        created.trustStore.path.empty
+
+        when:
+        ctx.inject(created)
+
+        then: 'the bean still inherits'
+        bean.keyStore.path.get() == 'defaultkey'
+        bean.trustStore.path.get() == 'defaulttrust'
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type                   | prefix
+        ClientSslConfiguration | 'micronaut.http.client.ssl'
+        ServerSslConfiguration | 'micronaut.server.ssl'
+    }
+
     void 'a #type.simpleName store block follows a refresh of its own settings and of micronaut.ssl, refreshAll #all'(Class<? extends SslConfiguration> type, String prefix, boolean all) {
         given:
         Map<String, Object> config = [

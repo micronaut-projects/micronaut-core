@@ -109,7 +109,9 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setKeyStore(@Nullable DefaultKeyStoreConfiguration keyStoreConfiguration) {
         if (keyStoreConfiguration != null) {
-            keyStoreConfiguration.inheritFrom(inheritedKeyStore);
+            if (inheritedKeyStore != null) {
+                keyStoreConfiguration.inheritFrom(inheritedKeyStore);
+            }
             super.setKeyStore(keyStoreConfiguration);
         }
     }
@@ -124,7 +126,9 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setTrustStore(@Nullable DefaultTrustStoreConfiguration trustStore) {
         if (trustStore != null) {
-            trustStore.inheritFrom(inheritedTrustStore);
+            if (inheritedTrustStore != null) {
+                trustStore.inheritFrom(inheritedTrustStore);
+            }
             super.setTrustStore(trustStore);
         }
     }

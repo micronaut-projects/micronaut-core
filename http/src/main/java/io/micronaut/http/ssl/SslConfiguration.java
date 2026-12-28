@@ -639,7 +639,7 @@ public class SslConfiguration implements Toggleable {
          *
          * @param inherited The key store to inherit from
          */
-        void inheritFrom(@Nullable KeyStoreConfiguration inherited) {
+        void inheritFrom(KeyStoreConfiguration inherited) {
             this.inherited = inherited;
         }
 
@@ -736,7 +736,7 @@ public class SslConfiguration implements Toggleable {
          *
          * @param inherited The trust store to inherit from
          */
-        void inheritFrom(@Nullable TrustStoreConfiguration inherited) {
+        void inheritFrom(TrustStoreConfiguration inherited) {
             this.inherited = inherited;
         }
 
