@@ -102,6 +102,7 @@ class Test {}
 
         then:"The repeated imports compile and generate introspection output"
             classReference != null
+            context.classLoader.loadClass('test.$io_micronaut_visitors_MySimpleInterface$Introspection').newInstance() instanceof BeanIntrospectionReference
 
         cleanup:
             context?.close()
@@ -130,6 +131,63 @@ class Importer {
             DefaultTypeElementVisitor.VISITED_FIELDS.size() == 2
             DefaultTypeElementVisitor.VISITED_ENUM_CONSTANTS.size() == 0
             DefaultTypeElementVisitor.VISITED_METHODS.size() == 4
+
+        cleanup:
+            DefaultTypeElementVisitor.cleanup()
+    }
+
+    void 'test an imported class is visited once when other classes are compiled alongside the importer'() {
+        when:
+            DefaultTypeElementVisitor.ENABLED = true
+            def definition = buildBeanDefinition('test.Importer', '''
+package test;
+
+import io.micronaut.context.annotation.ClassImport;
+import io.micronaut.context.annotation.Prototype;
+
+@Prototype
+@ClassImport(classes = io.micronaut.visitors.MySimpleClass.class)
+class Importer {
+}
+
+class Other1 {
+}
+
+class Other2 {
+}
+
+''')
+        then:
+            definition
+            DefaultTypeElementVisitor.VISITED_CLASSES.count { it.name == 'io.micronaut.visitors.MySimpleClass' } == 1
+
+        cleanup:
+            DefaultTypeElementVisitor.cleanup()
+    }
+
+    void 'test a class imported by two importers is visited once'() {
+        when:
+            DefaultTypeElementVisitor.ENABLED = true
+            def definition = buildBeanDefinition('test.Importer', '''
+package test;
+
+import io.micronaut.context.annotation.ClassImport;
+import io.micronaut.context.annotation.Prototype;
+
+@Prototype
+@ClassImport(classes = io.micronaut.visitors.MySimpleClass.class)
+class Importer {
+}
+
+@Prototype
+@ClassImport(classes = io.micronaut.visitors.MySimpleClass.class)
+class Importer2 {
+}
+
+''')
+        then:
+            definition
+            DefaultTypeElementVisitor.VISITED_CLASSES.count { it.name == 'io.micronaut.visitors.MySimpleClass' } == 1
 
         cleanup:
             DefaultTypeElementVisitor.cleanup()

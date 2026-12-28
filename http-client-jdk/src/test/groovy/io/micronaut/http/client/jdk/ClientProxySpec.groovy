@@ -21,11 +21,11 @@ class ClientProxySpec extends Specification {
 
     static final int PROXY_PORT = 3128
     static final String URL = "https://micronaut.io/"
-    static final String HTML_FRAGMENT = 'Home - Micronaut Framework'
+    static final String HTML_FRAGMENT = '<title>Micronaut Framework</title>'
 
     @AutoCleanup
     GenericContainer proxyContainer =
-            new GenericContainer('sameersbn/squid:latest')
+            new GenericContainer('ubuntu/squid:6.6-24.04_beta')
                     .withCopyFileToContainer(MountableFile.forClasspathResource('/squid.conf'), '/etc/squid/squid.conf')
                     .withExposedPorts(PROXY_PORT)
                     .withLogConsumer { outputFrame -> print("SQUID::\t${outputFrame.getUtf8String()}") }

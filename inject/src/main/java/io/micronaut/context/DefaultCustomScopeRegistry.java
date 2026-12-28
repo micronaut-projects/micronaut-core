@@ -42,10 +42,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * @since 1.0
  */
 public class DefaultCustomScopeRegistry implements CustomScopeRegistry {
-    /**
-     * Constant to refer to inject scope.
-     */
-    static final CustomScope<InjectScope> INJECT_SCOPE = new InjectScopeImpl();
+    // one per registry rather than shared: the scope tracks what it created, and destroys it through the
+    // context so that pre-destroy listeners run even for a bean with nothing else to dispose
     private final BeanLocator beanLocator;
     private final Map<String, Optional<CustomScope<?>>> scopes = new ConcurrentHashMap<>(2);
 
@@ -54,7 +52,7 @@ public class DefaultCustomScopeRegistry implements CustomScopeRegistry {
      */
     protected DefaultCustomScopeRegistry(BeanLocator beanLocator) {
         this.beanLocator = beanLocator;
-        this.scopes.put(InjectScope.class.getName(), Optional.of(INJECT_SCOPE));
+        this.scopes.put(InjectScope.class.getName(), Optional.of(new InjectScopeImpl(beanLocator)));
     }
 
     @Override
@@ -116,9 +114,47 @@ public class DefaultCustomScopeRegistry implements CustomScopeRegistry {
         });
     }
 
+    @Override
+    public void invalidate() {
+        // only the misses: a scope that was found keeps the beans it holds, and dropping it here would
+        // let a second lookup of the same scope bean create a second instance of a non-singleton one
+        scopes.values().removeIf(Optional::isEmpty);
+    }
+
+    /**
+     * Destroys a bean the inject scope created.
+     *
+     * @param beanLocator The bean locator
+     * @param createdBean The created bean
+     */
+    static void destroyInjectScopedBean(BeanLocator beanLocator, CreatedBean<?> createdBean) {
+        if (createdBean instanceof BeanRegistration<?> registration
+            && beanLocator instanceof BeanContext beanContext) {
+            // close() is a no-op for a registration with nothing of its own to dispose; destroying
+            // through the context reaches the pre-destroy listeners as well
+            destroy(beanContext, registration);
+        } else {
+            createdBean.close();
+        }
+    }
+
+    private static <T> void destroy(BeanContext beanContext, BeanRegistration<T> registration) {
+        beanContext.destroyBean(registration);
+    }
+
     private static final class InjectScopeImpl implements CustomScope<InjectScope>, LifeCycle<InjectScopeImpl> {
 
+        /**
+         * The beans created without the resolution context of an injection point, which {@link #stop()} destroys.
+         * A bean created for an injection point is kept on its resolution context instead, and destroyed when the
+         * creation that receives it ends.
+         */
         private final List<CreatedBean<?>> currentCreatedBeans = new ArrayList<>(2);
+        private final BeanLocator beanLocator;
+
+        private InjectScopeImpl(BeanLocator beanLocator) {
+            this.beanLocator = beanLocator;
+        }
 
         @Override
         public Class<InjectScope> annotationType() {
@@ -128,7 +164,14 @@ public class DefaultCustomScopeRegistry implements CustomScopeRegistry {
         @Override
         public <T> T getOrCreate(BeanCreationContext<T> creationContext) {
             final CreatedBean<T> createdBean = creationContext.create();
-            currentCreatedBeans.add(createdBean);
+            if (creationContext instanceof DefaultBeanContext.ScopedBeanCreationContext<T> scopedCreationContext
+                && scopedCreationContext.resolutionContext() instanceof AbstractBeanResolutionContext resolutionContext) {
+                resolutionContext.addInjectScopedBean(createdBean);
+            } else {
+                synchronized (currentCreatedBeans) {
+                    currentCreatedBeans.add(createdBean);
+                }
+            }
             return createdBean.bean();
         }
 
@@ -144,10 +187,14 @@ public class DefaultCustomScopeRegistry implements CustomScopeRegistry {
 
         @Override
         public InjectScopeImpl stop() {
-            for (CreatedBean<?> currentCreatedBean : currentCreatedBeans) {
-                currentCreatedBean.close();
+            List<CreatedBean<?>> createdBeans;
+            synchronized (currentCreatedBeans) {
+                createdBeans = new ArrayList<>(currentCreatedBeans);
+                currentCreatedBeans.clear();
             }
-            currentCreatedBeans.clear();
+            for (CreatedBean<?> createdBean : createdBeans) {
+                destroyInjectScopedBean(beanLocator, createdBean);
+            }
             return this;
         }
     }

@@ -17,12 +17,14 @@ package io.micronaut.annotation.processing.test;
 
 import com.google.devtools.ksp.processing.SymbolProcessor;
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment;
+import com.google.devtools.ksp.processing.SymbolProcessorProvider;
 import com.google.devtools.ksp.symbol.KSClassDeclaration;
 import com.tschuchort.compiletesting.JvmCompilationResult;
 import com.tschuchort.compiletesting.KotlinCompilation;
 import com.tschuchort.compiletesting.Ksp2Kt;
 import com.tschuchort.compiletesting.KspKt;
 import com.tschuchort.compiletesting.SourceFile;
+import io.micronaut.aop.internal.InterceptorChainFactoryBean;
 import io.micronaut.aop.internal.InterceptorRegistryBean;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanContext;
@@ -64,6 +66,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 /**
@@ -71,27 +74,92 @@ import java.util.stream.Stream;
  */
 public class KotlinCompiler {
 
-    private static final KotlinCompilation KOTLIN_COMPILATION = new KotlinCompilation();
-    private static final KotlinCompilation KSP_COMPILATION = new KotlinCompilation();
+    /**
+     * The classpath of the test JVM without the Kotlin compiler and KSP: the compiled sources never
+     * reference them, and they are most of the classpath every compilation indexes.
+     */
+    private static final List<File> SOURCE_CLASSPATH = Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
+        .filter(path -> !path.isEmpty())
+        .map(File::new)
+        .filter(file -> !file.getName().startsWith("kotlin-compiler-embeddable-")
+            && !file.getName().startsWith("symbol-processing-aa-embeddable-"))
+        .toList();
 
-    static {
+    private static String jvmDefaultMode = "enable";
 
-        KOTLIN_COMPILATION.setJvmDefault("enable");
-        KOTLIN_COMPILATION.setInheritClassPath(true);
-        KOTLIN_COMPILATION.setLanguageVersion("2.0");
-        Ksp2Kt.useKsp2(KOTLIN_COMPILATION);
-        Ksp2Kt.useKsp2(KSP_COMPILATION);
-        KSP_COMPILATION.setInheritClassPath(true);
-        KSP_COMPILATION.setClasspaths(Arrays.asList(
-            new File(KSP_COMPILATION.getWorkingDir(), "ksp/classes"),
-            new File(KSP_COMPILATION.getWorkingDir(), "ksp/sources/resources"),
-            KOTLIN_COMPILATION.getClassesDir()));
+    private static String jvmTarget = null;
+
+    private static KotlinCompilation newKspCompilation() {
+        KotlinCompilation compilation = new KotlinCompilation();
+        compilation.setJvmDefault(jvmDefaultMode);
+        if (jvmTarget != null) {
+            compilation.setJvmTarget(jvmTarget);
+        }
+        Ksp2Kt.useKsp2(compilation);
+        compilation.setLanguageVersion("2.4");
+        compilation.setKotlincArguments(Arrays.asList("-Xsuppress-version-warnings", "-Xannotation-default-target=first-only"));
+        List<File> classpath = new ArrayList<>();
+        classpath.add(new File(compilation.getWorkingDir(), "ksp/classes"));
+        classpath.add(new File(compilation.getWorkingDir(), "ksp/sources/resources"));
+        classpath.addAll(SOURCE_CLASSPATH);
+        compilation.setClasspaths(classpath);
+        return compilation;
+    }
+
+    /**
+     * Sets the {@code -jvm-default} mode the compilations run with. The mode decides whether the
+     * synthetic {@code $default} method of an interface method with default arguments is emitted
+     * on the interface, on its {@code DefaultImpls} class, or on both.
+     *
+     * <p>The mode does not reach KSP, which always reports the {@code disable} it defaults to, so
+     * only the modes emitting {@code DefaultImpls} can be told apart here.</p>
+     *
+     * @param mode The mode, one of {@code disable}, {@code enable} or {@code no-compatibility}
+     */
+    public static void setJvmDefaultMode(String mode) {
+        jvmDefaultMode = mode;
+    }
+
+    /**
+     * Sets the {@code -jvm-target} the compilations run with, {@code null} for the default. A
+     * {@code @JvmRecord} class needs a target of 16 or later.
+     *
+     * @param target The target, such as {@code 17}, or {@code null}
+     */
+    public static void setJvmTarget(String target) {
+        jvmTarget = target;
     }
 
     public static URLClassLoader buildClassLoader(String name, @Language("kotlin") String clazz) {
+        return buildClassLoader(name, clazz, Collections.emptyList());
+    }
+
+    public static URLClassLoader buildClassLoader(String name, @Language("kotlin") String clazz, List<SymbolProcessorProvider> extraSymbolProcessorProviders) {
         Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> resultPair = compile(name, clazz, classElement -> {
-        });
+        }, extraSymbolProcessorProviders);
         return toClassLoader(resultPair);
+    }
+
+    /**
+     * Creates a Kotlin source file for use with {@link #compile(List, Consumer, List)}.
+     *
+     * @param name source file name
+     * @param source Kotlin source content
+     * @return Kotlin source file
+     */
+    public static SourceFile kotlinSource(String name, @Language("kotlin") String source) {
+        return SourceFile.Companion.kotlin(name, source, true);
+    }
+
+    /**
+     * Creates a Java source file for use with {@link #compile(List, Consumer, List)}.
+     *
+     * @param name source file name
+     * @param source Java source content
+     * @return Java source file
+     */
+    public static SourceFile javaSource(String name, @Language("java") String source) {
+        return SourceFile.Companion.java(name, source, true);
     }
 
     @NotNull
@@ -105,14 +173,14 @@ public class KotlinCompiler {
             List<URL> classpath = new ArrayList<>();
             classpath.add(sourcesCompileResult.getOutputDirectory().toURI().toURL());
             classpath.add(kspCompileResult.getOutputDirectory().toURI().toURL());
-            classpath.addAll(kspCompilation.component1().getClasspaths().stream().flatMap(f -> {
+            classpath.addAll(kspCompilation.component1().getClasspaths().stream().filter(f -> !SOURCE_CLASSPATH.contains(f)).flatMap(f -> {
                 try {
                     return Stream.of(f.toURI().toURL());
                 } catch (MalformedURLException e) {
                     return Stream.empty();
                 }
             }).toList());
-            classpath.addAll(sourcesCompilation.component1().getClasspaths().stream().flatMap(f -> {
+            classpath.addAll(sourcesCompilation.component1().getClasspaths().stream().filter(f -> !SOURCE_CLASSPATH.contains(f)).flatMap(f -> {
                 try {
                     return Stream.of(f.toURI().toURL());
                 } catch (MalformedURLException e) {
@@ -130,49 +198,80 @@ public class KotlinCompiler {
     }
 
     public static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compile(String name, @Language("kotlin") String clazz, Consumer<ClassElement> classElements) {
-        try {
-            Files.deleteIfExists(KOTLIN_COMPILATION.getWorkingDir().toPath());
-        } catch (IOException e) {
-            // ignore
-        }
-        KOTLIN_COMPILATION.setSources(Collections.singletonList(SourceFile.Companion.kotlin(name + ".kt", clazz, true)));
-        JvmCompilationResult result = KOTLIN_COMPILATION.compile();
-        if (result.getExitCode() != KotlinCompilation.ExitCode.OK) {
-            throw new RuntimeException(result.getMessages());
-        }
+        return compile(name, clazz, classElements, Collections.emptyList());
+    }
 
-        KSP_COMPILATION.setSources(KOTLIN_COMPILATION.getSources());
-        ClassElementTypeElementSymbolProcessorProvider classElementTypeElementSymbolProcessorProvider = new ClassElementTypeElementSymbolProcessorProvider(classElements);
-        KspKt.setSymbolProcessorProviders(KSP_COMPILATION, Arrays.asList(classElementTypeElementSymbolProcessorProvider, new BeanDefinitionProcessorProvider()));
-        JvmCompilationResult kspResult = KSP_COMPILATION.compile();
-        if (kspResult.getExitCode() != KotlinCompilation.ExitCode.OK) {
-            throw new RuntimeException(kspResult.getMessages());
-        }
+    public static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compile(String name, @Language("kotlin") String clazz, Consumer<ClassElement> classElements, List<SymbolProcessorProvider> extraSymbolProcessorProviders) {
+        return compile(
+            Collections.singletonList(SourceFile.Companion.kotlin(name + ".kt", clazz, true)),
+            classElements,
+            extraSymbolProcessorProviders
+        );
+    }
 
-        return new Pair<>(new Pair<>(KOTLIN_COMPILATION, result), new Pair<>(KSP_COMPILATION, kspResult));
+    /**
+     * Compile Kotlin source files through KSP.
+     *
+     * <p>The KSP compilation compiles the sources together with what the processors generate, so
+     * the sources are compiled once and both elements of the returned pair hold that compilation.</p>
+     *
+     * @param sources Kotlin sources to compile
+     * @param classElements consumer for compiled class elements
+     * @param extraSymbolProcessorProviders additional KSP processors
+     * @return the KSP compilation result, twice
+     */
+    public static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compile(List<SourceFile> sources, Consumer<ClassElement> classElements, List<SymbolProcessorProvider> extraSymbolProcessorProviders) {
+        return compileWithKsp(sources, classElements, extraSymbolProcessorProviders);
+    }
+
+    /**
+     * Compile Kotlin source files through KSP, running the visitors with an environment derived from the one KSP
+     * gives them, for example to record what they write.
+     *
+     * @param sources the source files
+     * @param environment derives the environment the visitors run with from the one KSP gives them
+     * @return the KSP compilation result, twice
+     */
+    public static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compile(List<SourceFile> sources, UnaryOperator<SymbolProcessorEnvironment> environment) {
+        return compileWithKsp(sources, element -> { }, Collections.emptyList(), environment);
     }
 
     public static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compileJava(String name, @Language("java") String clazz, Consumer<ClassElement> classElements) {
+        return compileJava(name, clazz, classElements, Collections.emptyList());
+    }
+
+    public static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compileJava(String name, @Language("java") String clazz, Consumer<ClassElement> classElements, List<SymbolProcessorProvider> extraSymbolProcessorProviders) {
+        return compileWithKsp(
+            Collections.singletonList(SourceFile.Companion.java(name + ".java", clazz, true)),
+            classElements,
+            extraSymbolProcessorProviders
+        );
+    }
+
+    private static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compileWithKsp(List<SourceFile> sources, Consumer<ClassElement> classElements, List<SymbolProcessorProvider> extraSymbolProcessorProviders) {
+        return compileWithKsp(sources, classElements, extraSymbolProcessorProviders, UnaryOperator.identity());
+    }
+
+    private static Pair<Pair<KotlinCompilation, JvmCompilationResult>, Pair<KotlinCompilation, JvmCompilationResult>> compileWithKsp(List<SourceFile> sources, Consumer<ClassElement> classElements, List<SymbolProcessorProvider> extraSymbolProcessorProviders, UnaryOperator<SymbolProcessorEnvironment> environment) {
+        KotlinCompilation kspCompilation = newKspCompilation();
         try {
-            Files.deleteIfExists(KOTLIN_COMPILATION.getWorkingDir().toPath());
+            Files.deleteIfExists(kspCompilation.getWorkingDir().toPath());
         } catch (IOException e) {
             // ignore
         }
-        KOTLIN_COMPILATION.setSources(Collections.singletonList(SourceFile.Companion.java(name + ".java", clazz, true)));
-        JvmCompilationResult result = KOTLIN_COMPILATION.compile();
-        if (result.getExitCode() != KotlinCompilation.ExitCode.OK) {
-            throw new RuntimeException(result.getMessages());
-        }
-
-        KSP_COMPILATION.setSources(KOTLIN_COMPILATION.getSources());
-        ClassElementTypeElementSymbolProcessorProvider classElementTypeElementSymbolProcessorProvider = new ClassElementTypeElementSymbolProcessorProvider(classElements);
-        KspKt.setSymbolProcessorProviders(KSP_COMPILATION, Arrays.asList(classElementTypeElementSymbolProcessorProvider, new BeanDefinitionProcessorProvider()));
-        JvmCompilationResult kspResult = KSP_COMPILATION.compile();
+        kspCompilation.setSources(sources);
+        ClassElementTypeElementSymbolProcessorProvider classElementTypeElementSymbolProcessorProvider = new ClassElementTypeElementSymbolProcessorProvider(classElements, environment);
+        List<SymbolProcessorProvider> symbolProcessorProviders = new ArrayList<>();
+        symbolProcessorProviders.add(classElementTypeElementSymbolProcessorProvider);
+        symbolProcessorProviders.add(new BeanDefinitionProcessorProvider());
+        symbolProcessorProviders.addAll(extraSymbolProcessorProviders);
+        KspKt.setSymbolProcessorProviders(kspCompilation, symbolProcessorProviders);
+        JvmCompilationResult kspResult = kspCompilation.compile();
         if (kspResult.getExitCode() != KotlinCompilation.ExitCode.OK) {
             throw new RuntimeException(kspResult.getMessages());
         }
-
-        return new Pair<>(new Pair<>(KOTLIN_COMPILATION, result), new Pair<>(KSP_COMPILATION, kspResult));
+        Pair<KotlinCompilation, JvmCompilationResult> compilation = new Pair<>(kspCompilation, kspResult);
+        return new Pair<>(compilation, compilation);
     }
 
     public static BeanIntrospection<?> buildBeanIntrospection(String name, @Language("kotlin") String clazz) {
@@ -185,13 +284,22 @@ public class KotlinCompiler {
     }
 
     public static BeanDefinition<?> buildBeanDefinition(String name, @Language("kotlin") String clazz) throws InstantiationException, NoSuchMethodException, InvocationTargetException, IllegalAccessException {
+        return buildBeanDefinition(name, clazz, Collections.emptyList());
+    }
+
+    public static BeanDefinition<?> buildBeanDefinition(String name, @Language("kotlin") String clazz, List<SymbolProcessorProvider> extraSymbolProcessorProviders) throws InstantiationException, NoSuchMethodException, InvocationTargetException, IllegalAccessException {
         return buildBeanDefinition(NameUtils.getPackageName(name),
                 NameUtils.getSimpleName(name),
-                clazz);
+                clazz,
+                extraSymbolProcessorProviders);
     }
 
     public static BeanDefinition<?> buildBeanDefinition(String packageName, String simpleName, @Language("kotlin") String clazz) throws InstantiationException, NoSuchMethodException, InvocationTargetException, IllegalAccessException {
-        final URLClassLoader classLoader = buildClassLoader(packageName + "." + simpleName, clazz);
+        return buildBeanDefinition(packageName, simpleName, clazz, Collections.emptyList());
+    }
+
+    public static BeanDefinition<?> buildBeanDefinition(String packageName, String simpleName, @Language("kotlin") String clazz, List<SymbolProcessorProvider> extraSymbolProcessorProviders) throws InstantiationException, NoSuchMethodException, InvocationTargetException, IllegalAccessException {
+        final URLClassLoader classLoader = buildClassLoader(packageName + "." + simpleName, clazz, extraSymbolProcessorProviders);
         String beanDefName = (simpleName.startsWith("$") ? "" : '$') + simpleName + BeanDefinitionWriter.CLASS_SUFFIX;
         String beanFullName = packageName + "." + beanDefName;
         return (BeanDefinition<?>) loadDefinition(classLoader, beanFullName);
@@ -302,6 +410,7 @@ public class KotlinCompiler {
                 if (includeAllBeans) {
                     beanDefinitions.addAll(new DefaultBeanDefinitionsProvider().provide(classLoader));
                 } else {
+                    beanDefinitions.add(new InterceptorChainFactoryBean());
                     beanDefinitions.add(new InterceptorRegistryBean());
                     beanDefinitions.add(new BeanProviderDefinition());
                     beanDefinitions.add(new ApplicationEventPublisherFactory<>());
@@ -333,15 +442,17 @@ public class KotlinCompiler {
 
     private static final class ClassElementTypeElementSymbolProcessorProvider extends TypeElementSymbolProcessorProvider {
         Consumer<ClassElement> classElements;
+        UnaryOperator<SymbolProcessorEnvironment> environment;
 
-        public ClassElementTypeElementSymbolProcessorProvider(Consumer<ClassElement> classElements) {
+        public ClassElementTypeElementSymbolProcessorProvider(Consumer<ClassElement> classElements, UnaryOperator<SymbolProcessorEnvironment> environment) {
             this.classElements = classElements;
+            this.environment = environment;
         }
 
         @NotNull
         @Override
         public SymbolProcessor create(@NotNull SymbolProcessorEnvironment environment) {
-            return new TypeElementSymbolProcessor(environment) {
+            return new TypeElementSymbolProcessor(this.environment.apply(environment)) {
                 @NotNull
                 @Override
                 public ClassElement newClassElement(@NotNull KotlinVisitorContext visitorContext, @NotNull KSClassDeclaration classDeclaration) {

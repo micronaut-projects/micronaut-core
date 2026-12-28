@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 package io.micronaut.web.router;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.HttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.RouteMetadataHolder;
 
 import java.util.Optional;
 
@@ -28,7 +30,71 @@ import java.util.Optional;
  */
 @SuppressWarnings("removal")
 public final class RouteAttributes {
+    /**
+     * Request attribute holding whether the listener that received the request exposes the default
+     * routes. Read through {@link #getListenerExposesDefaultRoutes}.
+     */
+    @Internal
+    public static final String LISTENER_EXPOSES_DEFAULT_ROUTES = "micronaut.router.listener-exposes-default-routes";
+    /**
+     * Request attribute holding the port of the listener that received the request. Read through
+     * {@link #getListenerPort}.
+     */
+    @Internal
+    public static final String LISTENER_PORT = "micronaut.router.listener-port";
+
     private RouteAttributes() {
+    }
+
+    /**
+     * Whether the server listener that received the request exposes the default routes, i.e. the
+     * routes that do not declare a port, static resources and WebSocket endpoints.
+     *
+     * @param request The request
+     * @return The setting of the listener, if the server tells it
+     * @since 5.2.21
+     */
+    @Internal
+    public static Optional<Boolean> getListenerExposesDefaultRoutes(HttpRequest<?> request) {
+        return request.getAttribute(LISTENER_EXPOSES_DEFAULT_ROUTES, Boolean.class);
+    }
+
+    /**
+     * Set whether the server listener that received the request exposes the default routes.
+     *
+     * @param request The request
+     * @param exposes The setting of the listener
+     * @since 5.2.21
+     */
+    @Internal
+    public static void setListenerExposesDefaultRoutes(HttpRequest<?> request, boolean exposes) {
+        request.setAttribute(LISTENER_EXPOSES_DEFAULT_ROUTES, exposes);
+    }
+
+    /**
+     * The port of the server listener that received the request, which the routes with an
+     * explicit port match.
+     *
+     * @param request The request
+     * @return The port of the listener, {@code -1} for a listener without a port (e.g. a UNIX
+     * domain socket), if the server tells it
+     * @since 5.2.21
+     */
+    @Internal
+    public static Optional<Integer> getListenerPort(HttpRequest<?> request) {
+        return request.getAttribute(LISTENER_PORT, Integer.class);
+    }
+
+    /**
+     * Set the port of the server listener that received the request.
+     *
+     * @param request The request
+     * @param port    The port of the listener, {@code -1} for a listener without a port
+     * @since 5.2.21
+     */
+    @Internal
+    public static void setListenerPort(HttpRequest<?> request, int port) {
+        request.setAttribute(LISTENER_PORT, port);
     }
 
     /**
@@ -39,6 +105,9 @@ public final class RouteAttributes {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Optional<RouteMatch<?>> getRouteMatch(HttpRequest<?> request) {
+        if (request instanceof RouteMetadataHolder holder) {
+            return routeMatch(holder);
+        }
         return (Optional) request.getAttribute(HttpAttributes.ROUTE_MATCH, RouteMatch.class);
     }
 
@@ -49,7 +118,11 @@ public final class RouteAttributes {
      * @param routeMatch The route match
      */
     public static void setRouteMatch(HttpRequest<?> request, RouteMatch<?> routeMatch) {
-        request.setAttribute(HttpAttributes.ROUTE_MATCH, routeMatch);
+        if (request instanceof RouteMetadataHolder holder) {
+            holder.setRouteMatchMetadata(routeMatch);
+        } else {
+            request.setAttribute(HttpAttributes.ROUTE_MATCH, routeMatch);
+        }
     }
 
     /**
@@ -60,6 +133,9 @@ public final class RouteAttributes {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Optional<RouteMatch<?>> getRouteMatch(HttpResponse<?> response) {
+        if (response instanceof RouteMetadataHolder holder) {
+            return routeMatch(holder);
+        }
         return (Optional) response.getAttribute(HttpAttributes.ROUTE_MATCH, RouteMatch.class);
     }
 
@@ -70,7 +146,11 @@ public final class RouteAttributes {
      * @param routeMatch The route match
      */
     public static void setRouteMatch(HttpResponse<?> response, RouteMatch<?> routeMatch) {
-        response.setAttribute(HttpAttributes.ROUTE_MATCH, routeMatch);
+        if (response instanceof RouteMetadataHolder holder) {
+            holder.setRouteMatchMetadata(routeMatch);
+        } else {
+            response.setAttribute(HttpAttributes.ROUTE_MATCH, routeMatch);
+        }
     }
 
     /**
@@ -81,6 +161,9 @@ public final class RouteAttributes {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Optional<RouteInfo<?>> getRouteInfo(HttpRequest<?> request) {
+        if (request instanceof RouteMetadataHolder holder) {
+            return routeInfo(holder);
+        }
         return (Optional) request.getAttribute(HttpAttributes.ROUTE_INFO, RouteInfo.class);
     }
 
@@ -91,7 +174,11 @@ public final class RouteAttributes {
      * @param routeInfo The route info
      */
     public static void setRouteInfo(HttpRequest<?> request, RouteInfo<?> routeInfo) {
-        request.setAttribute(HttpAttributes.ROUTE_INFO, routeInfo);
+        if (request instanceof RouteMetadataHolder holder) {
+            holder.setRouteInfoMetadata(routeInfo);
+        } else {
+            request.setAttribute(HttpAttributes.ROUTE_INFO, routeInfo);
+        }
     }
 
     /**
@@ -102,6 +189,9 @@ public final class RouteAttributes {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Optional<RouteInfo<?>> getRouteInfo(HttpResponse<?> response) {
+        if (response instanceof RouteMetadataHolder holder) {
+            return routeInfo(holder);
+        }
         // don't convert to RouteInfo to avoid type pollution
         return (Optional) response.getAttribute(HttpAttributes.ROUTE_INFO);
     }
@@ -113,7 +203,19 @@ public final class RouteAttributes {
      * @param routeInfo The route info
      */
     public static void setRouteInfo(HttpResponse<?> response, RouteInfo<?> routeInfo) {
-        response.setAttribute(HttpAttributes.ROUTE_INFO, routeInfo);
+        if (response instanceof RouteMetadataHolder holder) {
+            holder.setRouteInfoMetadata(routeInfo);
+        } else {
+            response.setAttribute(HttpAttributes.ROUTE_INFO, routeInfo);
+        }
+    }
+
+    private static Optional<RouteMatch<?>> routeMatch(RouteMetadataHolder holder) {
+        return holder.getRouteMatchMetadata() instanceof RouteMatch<?> routeMatch ? Optional.of(routeMatch) : Optional.empty();
+    }
+
+    private static Optional<RouteInfo<?>> routeInfo(RouteMetadataHolder holder) {
+        return holder.getRouteInfoMetadata() instanceof RouteInfo<?> routeInfo ? Optional.of(routeInfo) : Optional.empty();
     }
 
     /**
@@ -154,5 +256,26 @@ public final class RouteAttributes {
      */
     public static void setHeadBody(HttpResponse<?> response, Object body) {
         response.setAttribute(HttpAttributes.HEAD_BODY, body);
+    }
+
+    /**
+     * The port of the listener that received the request, as the server tells it, else the port
+     * of the address the request was received on, or {@code -1} when the address has no
+     * port, e.g. a UNIX domain socket or a QUIC stream, whose address is not an
+     * {@link java.net.InetSocketAddress}.
+     *
+     * @param request The request
+     * @return The port, or {@code -1}
+     */
+    static int getServerPort(HttpRequest<?> request) {
+        // getAttribute(name) without a type: the typed lookup allocates a conversion context
+        if (request.getAttribute(LISTENER_PORT).orElse(null) instanceof Integer port) {
+            return port;
+        }
+        try {
+            return request.getServerAddress().getPort();
+        } catch (ClassCastException e) {
+            return -1;
+        }
     }
 }

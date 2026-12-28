@@ -50,6 +50,12 @@ internal class KotlinElementFactory(
                 visitorContext,
                 null
             )
+        } else if (declaration.classKind == ClassKind.ANNOTATION_CLASS) {
+            KotlinAnnotationElement(
+                KotlinClassNativeElement(declaration),
+                annotationMetadataFactory,
+                visitorContext
+            )
         } else {
             KotlinClassElement(
                 KotlinClassNativeElement(declaration),
@@ -91,7 +97,7 @@ internal class KotlinElementFactory(
             elementAnnotationMetadataFactory,
             visitorContext
         )
-        if (method.returnType!!.resolve().isMarkedNullable && !kotlinMethodElement.returnType.isPrimitive) {
+        if (visitorContext.expandTypeAlias(method.returnType!!.resolve()).isMarkedNullable && !kotlinMethodElement.returnType.isPrimitive) {
             kotlinMethodElement.annotate(AnnotationUtil.NULLABLE)
         }
         return kotlinMethodElement
