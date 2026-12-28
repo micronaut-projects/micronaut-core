@@ -96,6 +96,11 @@ class JsonBeanPropertyBinderSpec extends Specification {
         NotIntrospected   | ['tags[0]': 'a', 'tags[1]': 'b']                     | new NotIntrospected(tags: ['a', 'b'])
         NotIntrospected   | ['messages[500]': 'a']                               | new NotIntrospected(messages: ['500': 'a'])
         NotIntrospected   | ['messages[2]': 'a', 'messages[en]': 'b']            | new NotIntrospected(messages: ['2': 'a', en: 'b'])
+        NotIntrospected   | ['messages[01]': 'a', 'messages[1]': 'b', 'messages[en]': 'c'] | new NotIntrospected(messages: ['01': 'a', '1': 'b', en: 'c'])
+        NotIntrospected   | ['messages[0]': 'a', 'tags[0]': 'b']                 | new NotIntrospected(messages: ['0': 'a'], tags: ['b'])
+        NotIntrospected   | ['children[0].messages[0]': 'a']                     | new NotIntrospected(children: [new NotIntrospected(messages: ['0': 'a'])])
+        NotIntrospected   | ['any[01]': 'a', 'any[1]': 'b', 'any[en]': 'c']      | new NotIntrospected(any: ['01': 'a', '1': 'b', en: 'c'])
+        NotIntrospected   | ['any[0]': 'a', 'any[1]': 'b']                       | new NotIntrospected(any: ['a', 'b'])
         NotIntrospected   | ['messages[en]': 'b', 'messages[2]': 'a']            | new NotIntrospected(messages: ['2': 'a', en: 'b'])
         IndexedValues     | ['messages[en-US]': 'a', 'messages[enUS]': 'b']      | new IndexedValues(messages: ['en-US': 'a', enUS: 'b'])
         IndexedValues     | ['children-by-id[a-b].children-by-id[c-d].tags[0]': 'a'] | new IndexedValues(childrenById: ['a-b': new IndexedValues(childrenById: ['c-d': new IndexedValues(tags: ['a'])])])
@@ -116,6 +121,34 @@ class JsonBeanPropertyBinderSpec extends Specification {
         IndexedValues   | ['messages[0]': 'a', 'tags[0]': 'b']      | new IndexedValues(messages: ['0': 'a'], tags: ['b'])
         NotIntrospected | ['messages[0]': 'a', 'messages[500]': 'b'] | new NotIntrospected(messages: ['0': 'a', '500': 'b'])
         NotIntrospected | ['tags[0]': 'a']                          | new NotIntrospected(tags: ['a'])
+        NotIntrospected | ['messages[0]': 'a', 'tags[0]': 'b']      | new NotIntrospected(messages: ['0': 'a'], tags: ['b'])
+    }
+
+    void "an update calls the setter of an indexed property once"() {
+        given:
+        JsonBeanPropertyBinder binder = context.getBean(JsonBeanPropertyBinder)
+        SetterCounter.calls = 0
+
+        when:
+        def updated = binder.bind(new SetterCounter(), ['tags[0]': 'a'].entrySet())
+
+        then:
+        updated.tags == ['a']
+        SetterCounter.calls == 1
+    }
+
+    static class SetterCounter {
+        static int calls
+        private List<String> tags
+
+        List<String> getTags() {
+            return tags
+        }
+
+        void setTags(List<String> tags) {
+            calls++
+            this.tags = tags
+        }
     }
 
     void "the index of a list element of #type.simpleName is limited"() {
@@ -148,6 +181,8 @@ class JsonBeanPropertyBinderSpec extends Specification {
     static class NotIntrospected {
         Map<String, String> messages
         List<String> tags
+        List<NotIntrospected> children
+        Object any
     }
 
     void "test convert map to immutable object"() {

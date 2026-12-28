@@ -11,7 +11,7 @@ class JsonBeanPropertyBinderSpec extends Specification {
             ApplicationContext applicationContext = ApplicationContext.run()
             JsonBeanPropertyBinder binder = applicationContext.getBean(JsonBeanPropertyBinder)
         when:
-            def jsonNode = binder.buildSourceObjectNode(Map.of("foo", "bar", "abc", ["x", "y", "z"]).entrySet(), Argument.of(Map), new JsonBeanPropertyBinder.IndexedKeys(false))
+            def jsonNode = binder.buildSourceObjectNode(Map.of("foo", "bar", "abc", ["x", "y", "z"]).entrySet(), Argument.of(Map))
         then:
             jsonNode.size() == 2
             jsonNode.isObject()
