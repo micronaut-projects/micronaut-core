@@ -38,7 +38,7 @@ class HttpClientTraceLoggingSpec extends Specification {
         client.exchange("/get-full")
 
         then:
-        appender.list.formattedMessage.any { it.contains('foo') }
+        new ArrayList<>(appender.list).formattedMessage.any { it.contains('foo') }
 
         cleanup:
         client.close()
