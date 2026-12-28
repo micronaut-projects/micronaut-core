@@ -62,6 +62,8 @@ public class AnnotationUtil {
             "kotlin.annotation.Target",
             Experimental.class.getName(),
             KOTLIN_METADATA,
+            // the Groovy compiler marks the members it synthesises, as the Kotlin one marks a class
+            "groovy.transform.Generated",
             "jdk.internal.ValueBased"
     );
 
@@ -196,6 +198,16 @@ public class AnnotationUtil {
      * The annotation attribute containing all the attributes marked as non-binding.
      */
     public static final String NON_BINDING_ATTRIBUTE = "$nonBinding";
+
+    /**
+     * The reserved member holding the {@link Retainable} annotations composed by an annotation, as an array of
+     * {@link AnnotationValue}. It is stored, copied and written like
+     * any other member value, but it is not an attribute of the annotation: it is hidden from
+     * {@link AnnotationValue#getValues()} and read through {@link AnnotationValue#getStereotypes()}.
+     *
+     * @since 5.2.0
+     */
+    public static final String STEREOTYPES_MEMBER = "$stereotypes";
 
     /**
      * The inherited annotation.
@@ -685,34 +697,56 @@ public class AnnotationUtil {
      */
     @SuppressWarnings("MagicNumber")
     public static int calculateHashCode(Map<? extends CharSequence, Object> values) {
+        if (values instanceof ImmutableSortedStringsArrayMap<?> arrayMap) {
+            int hashCode = 0;
+            String[] keys = arrayMap.keys;
+            Object[] vals = arrayMap.values;
+            for (int i = 0, len = keys.length; i < len; i++) {
+                hashCode += 127 * keys[i].hashCode() ^ annotationValueHashCode(vals[i]);
+            }
+            return hashCode;
+        }
         int hashCode = 0;
 
         // Performance optimization to use the Object as the type otherwise
         // the bytecode will produce the type-check introducing type-check pollution
         for (Map.Entry<? extends Object, Object> member : values.entrySet()) {
-            Object value = member.getValue();
-
-            int nameHashCode = member.getKey().hashCode();
-
-            int valueHashCode =
-                    !value.getClass().isArray() ? value.hashCode() :
-                            value.getClass() == boolean[].class ? Arrays.hashCode((boolean[]) value) :
-                                    value.getClass() == byte[].class ? Arrays.hashCode((byte[]) value) :
-                                            value.getClass() == char[].class ? Arrays.hashCode((char[]) value) :
-                                                    value.getClass() == double[].class ? Arrays.hashCode((double[]) value) :
-                                                            value.getClass() == float[].class ? Arrays.hashCode((float[]) value) :
-                                                                    value.getClass() == int[].class ? Arrays.hashCode((int[]) value) :
-                                                                            value.getClass() == long[].class ? Arrays.hashCode(
-                                                                                    (long[]) value
-                                                                            ) :
-                                                                                    value.getClass() == short[].class ? Arrays
-                                                                                            .hashCode((short[]) value) :
-                                                                                            Arrays.hashCode((Object[]) value);
-
-            hashCode += 127 * nameHashCode ^ valueHashCode;
+            hashCode += 127 * member.getKey().hashCode() ^ annotationValueHashCode(member.getValue());
         }
 
         return hashCode;
+    }
+
+    private static int annotationValueHashCode(Object value) {
+        Class<?> valueClass = value.getClass();
+        if (!valueClass.isArray()) {
+            return value.hashCode();
+        }
+        if (valueClass == boolean[].class) {
+            return Arrays.hashCode((boolean[]) value);
+        }
+        if (valueClass == byte[].class) {
+            return Arrays.hashCode((byte[]) value);
+        }
+        if (valueClass == char[].class) {
+            return Arrays.hashCode((char[]) value);
+        }
+        if (valueClass == double[].class) {
+            return Arrays.hashCode((double[]) value);
+        }
+        if (valueClass == float[].class) {
+            return Arrays.hashCode((float[]) value);
+        }
+        if (valueClass == int[].class) {
+            return Arrays.hashCode((int[]) value);
+        }
+        if (valueClass == long[].class) {
+            return Arrays.hashCode((long[]) value);
+        }
+        if (valueClass == short[].class) {
+            return Arrays.hashCode((short[]) value);
+        }
+        return Arrays.hashCode((Object[]) value);
     }
 
     /**

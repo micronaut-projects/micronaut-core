@@ -15,14 +15,17 @@
  */
 package io.micronaut.inject.writer;
 
-import io.micronaut.aop.chain.ConstructorInterceptorChain;
-import io.micronaut.aop.chain.MethodInterceptorChain;
-import io.micronaut.aop.writer.AopProxyWriter;
-import io.micronaut.context.AbstractBeanDefinitionBeanConstructor;
-import io.micronaut.context.AbstractExecutableMethod;
+import io.micronaut.aop.chain.InterceptorCandidateResolver;
+import io.micronaut.aop.chain.InterceptorChainFactory;
+import io.micronaut.aop.beandefinition.DisposableIntercepted;
+import io.micronaut.aop.beandefinition.InitializableIntercepted;
+import io.micronaut.aop.beandefinition.ParameterizedInterceptedBeanDefinition;
+import io.micronaut.aop.beandefinition.ProxyInterceptedBeanDefinition;
+import io.micronaut.aop.beandefinition.ParameterizedProxyBeanDefinition;
 import io.micronaut.context.AbstractInitializableBeanDefinition;
 import io.micronaut.context.AbstractInitializableBeanDefinitionAndReference;
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanInitializationFailure;
 import io.micronaut.context.BeanLocator;
 import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.BeanResolutionContext;
@@ -48,10 +51,28 @@ import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.PropertySource;
+import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Replaces;
 import io.micronaut.context.annotation.Requirements;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.annotation.Type;
 import io.micronaut.context.annotation.Value;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.BeanInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.BeanRegistrationInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.BeanRegistrationsInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.BeansInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.MapOfBeansInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.OptionalBeanInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.ParameterInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.PropertyInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.ProviderInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.StreamOfBeansInjectionPoint;
+import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.ValueInjectionPoint;
+import io.micronaut.context.beans.definition.ConstructorDefinition;
+import io.micronaut.context.beans.definition.FieldDefinition;
+import io.micronaut.context.beans.definition.MemberDefinition;
+import io.micronaut.context.beans.definition.MethodDefinition;
 import io.micronaut.context.condition.Condition;
 import io.micronaut.context.conditions.MatchesAbsenceOfBeansCondition;
 import io.micronaut.context.conditions.MatchesAbsenceOfClassNamesCondition;
@@ -83,7 +104,6 @@ import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.Indexed;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
-import io.micronaut.core.beans.BeanConstructor;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.ConversionServiceProvider;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
@@ -92,9 +112,9 @@ import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.naming.Named;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
-import io.micronaut.core.type.DefaultArgument;
 import io.micronaut.core.type.TypeVariableResolver;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.CollectionUtils;
@@ -105,12 +125,13 @@ import io.micronaut.inject.BeanContextConditional;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanDefinitionReference;
 import io.micronaut.inject.DisposableBeanDefinition;
-import io.micronaut.inject.ExecutableMethod;
+import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilder;
 import io.micronaut.inject.ExecutableMethodsDefinition;
 import io.micronaut.inject.InitializingBeanDefinition;
 import io.micronaut.inject.InjectableBeanDefinition;
 import io.micronaut.inject.InjectionPoint;
 import io.micronaut.inject.InstantiatableBeanDefinition;
+import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.ParametrizedInstantiatableBeanDefinition;
 import io.micronaut.inject.ProxyBeanDefinition;
 import io.micronaut.inject.ReplacesDefinition;
@@ -121,24 +142,23 @@ import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.AnnotationMetadataReference;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.ConstructorElement;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.ast.beans.BeanElement;
 import io.micronaut.inject.ast.beans.BeanElementBuilder;
-import io.micronaut.inject.configuration.builder.ConfigurationBuilderDefinition;
-import io.micronaut.inject.configuration.builder.ConfigurationBuilderOfFieldDefinition;
-import io.micronaut.inject.configuration.builder.ConfigurationBuilderOfPropertyDefinition;
-import io.micronaut.inject.configuration.builder.ConfigurationBuilderPropertyDefinition;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.qualifiers.AnyQualifier;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import io.micronaut.inject.utils.BeanInjectionUtils;
+import io.micronaut.inject.validation.RequiresValidation;
 import io.micronaut.inject.visitor.BeanElementVisitor;
 import io.micronaut.inject.visitor.BeanElementVisitorContext;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -148,7 +168,6 @@ import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.MethodDef;
-import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
@@ -158,8 +177,6 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.io.Closeable;
-import java.io.IOException;
-import java.io.OutputStream;
 import java.io.Serializable;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
@@ -179,14 +196,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 import static io.micronaut.core.util.StringUtils.EMPTY_STRING_ARRAY;
 import static io.micronaut.inject.visitor.BeanElementVisitor.VISITORS;
@@ -216,55 +231,69 @@ import static io.micronaut.inject.visitor.BeanElementVisitor.VISITORS;
  */
 @NullUnmarked
 @Internal
-public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefinitionVisitor, BeanElement, Toggleable {
+public final class BeanDefinitionWriter implements BeanElement, Toggleable, ElementBeanDefinitionBuilder<OutputObjectDef> {
+
+    /**
+     * The suffix use for generated AOP intercepted types.
+     */
+    public static final String PROXY_SUFFIX = BeanDefinitionVisitor.PROXY_SUFFIX;
+
     @NextMajorVersion("Inline as true")
     public static final String OMIT_CONFPROP_INJECTION_POINTS = "micronaut.processing.omit.confprop.injectpoints";
 
     public static final String CLASS_SUFFIX = "$Definition";
 
-    private static final Constructor<AbstractBeanDefinitionBeanConstructor> CONSTRUCTOR_ABSTRACT_CONSTRUCTOR_IP = ReflectionUtils.findConstructor(
-            AbstractBeanDefinitionBeanConstructor.class,
-            BeanDefinition.class)
-        .orElseThrow(() -> new ClassGenerationException("Invalid version of Micronaut present on the class path"));
+    private static final String BUILDER_VARIABLE_PREFIX = "builder";
+    private static final String ARGUMENT_MEMBER = "argument";
 
+    private static final Method DETACH_FAILURE = ReflectionUtils.getRequiredInternalMethod(
+        BeanInitializationFailure.class, "detach", Throwable.class);
+    private static final Method GET_BEAN_BY_ARGUMENT = ReflectionUtils.getRequiredInternalMethod(
+        BeanLocator.class, "getBean", Argument.class);
+    private static final Method GET_CANDIDATE_RESOLVER = ReflectionUtils.getRequiredInternalMethod(
+        InterceptorChainFactory.class, "candidateResolver");
+    private static final Method CAPTURE_LIFECYCLE_INTERCEPTORS = ReflectionUtils.getRequiredInternalMethod(
+        InterceptorCandidateResolver.class, "captureLifecycleCandidates", BeanResolutionContext.class, BeanDefinition.class, Object.class, boolean.class);
     private static final Method POST_CONSTRUCT_METHOD = ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanDefinition.class, "postConstruct", BeanResolutionContext.class, BeanContext.class, Object.class);
 
     private static final Method INJECT_BEAN_METHOD =
         ReflectionUtils.getRequiredInternalMethod(InjectableBeanDefinition.class, "inject", BeanResolutionContext.class, BeanContext.class, Object.class);
 
+    private static final Method SHOULD_INITIALIZE_BEAN_METHOD = ReflectionUtils.getRequiredInternalMethod(BeanResolutionContext.class, "shouldInitializeBean", BeanDefinition.class, Object.class);
+
     private static final Method PRE_DESTROY_METHOD = ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanDefinition.class, "preDestroy", BeanResolutionContext.class, BeanContext.class, Object.class);
 
     private static final Method GET_BEAN_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("getBeanForConstructorArgument", false);
 
-    private static final Method GET_BEAN_REGISTRATIONS_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("getBeanRegistrationsForConstructorArgument", true);
+    private static final Method GET_BEAN_REGISTRATIONS_FOR_CONSTRUCTOR_ARGUMENT_OBJECT = getBeanLookupMethod("getBeanRegistrationsForConstructorArgumentObject", true);
 
     private static final Method GET_BEAN_REGISTRATION_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("getBeanRegistrationForConstructorArgument", true);
 
-    private static final Method GET_BEANS_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("getBeansOfTypeForConstructorArgument", true);
+    private static final Method GET_BEANS_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT_OBJECT = getBeanLookupMethod("getBeansOfTypeForConstructorArgumentObject", true);
 
     private static final Method GET_STREAM_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("getStreamOfTypeForConstructorArgument", true);
 
-    private static final Method GET_MAP_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("getMapOfTypeForConstructorArgument", true);
+    private static final Method GET_MAP_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT_OBJECT = getBeanLookupMethod("getMapOfTypeForConstructorArgumentObject", true);
 
-    private static final Method FIND_BEAN_FOR_CONSTRUCTOR_ARGUMENT = getBeanLookupMethod("findBeanForConstructorArgument", true);
+    private static final Method FIND_BEAN_FOR_CONSTRUCTOR_ARGUMENT_OBJECT = getBeanLookupMethod("findBeanForConstructorArgumentObject", true);
 
     private static final Method GET_BEAN_FOR_FIELD = getBeanLookupMethod("getBeanForField", false);
 
     private static final Method GET_BEAN_FOR_ANNOTATION = getBeanLookupMethod("getBeanForAnnotation", false);
 
-    private static final Method GET_BEAN_REGISTRATIONS_FOR_FIELD = getBeanLookupMethod("getBeanRegistrationsForField", true);
+    private static final Method GET_BEAN_REGISTRATIONS_FOR_FIELD_OBJECT = getBeanLookupMethod("getBeanRegistrationsForFieldObject", true);
 
     private static final Method GET_BEAN_REGISTRATION_FOR_FIELD = getBeanLookupMethod("getBeanRegistrationForField", true);
 
-    private static final Method GET_BEANS_OF_TYPE_FOR_FIELD = getBeanLookupMethod("getBeansOfTypeForField", true);
+    private static final Method GET_BEANS_OF_TYPE_FOR_FIELD_OBJECT = getBeanLookupMethod("getBeansOfTypeForFieldObject", true);
 
     private static final Method GET_VALUE_FOR_FIELD = getBeanLookupMethod("getValueForField", false);
 
     private static final Method GET_STREAM_OF_TYPE_FOR_FIELD = getBeanLookupMethod("getStreamOfTypeForField", true);
 
-    private static final Method GET_MAP_OF_TYPE_FOR_FIELD = getBeanLookupMethod("getMapOfTypeForField", true);
+    private static final Method GET_MAP_OF_TYPE_FOR_FIELD_OBJECT = getBeanLookupMethod("getMapOfTypeForFieldObject", true);
 
-    private static final Method FIND_BEAN_FOR_FIELD = getBeanLookupMethod("findBeanForField", true);
+    private static final Method FIND_BEAN_FOR_FIELD_OBJECT = getBeanLookupMethod("findBeanForFieldObject", true);
 
     private static final Method GET_VALUE_FOR_PATH = ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanDefinition.class, "getValueForPath", BeanResolutionContext.class, BeanContext.class, Argument.class, String.class);
 
@@ -272,17 +301,17 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private static final Method GET_BEAN_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("getBeanForMethodArgument", false);
 
-    private static final Method GET_BEAN_REGISTRATIONS_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("getBeanRegistrationsForMethodArgument", true);
+    private static final Method GET_BEAN_REGISTRATIONS_FOR_METHOD_ARGUMENT_OBJECT = getBeanLookupMethodForArgument("getBeanRegistrationsForMethodArgumentObject", true);
 
     private static final Method GET_BEAN_REGISTRATION_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("getBeanRegistrationForMethodArgument", true);
 
-    private static final Method GET_BEANS_OF_TYPE_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("getBeansOfTypeForMethodArgument", true);
+    private static final Method GET_BEANS_OF_TYPE_FOR_METHOD_ARGUMENT_OBJECT = getBeanLookupMethodForArgument("getBeansOfTypeForMethodArgumentObject", true);
 
     private static final Method GET_STREAM_OF_TYPE_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("getStreamOfTypeForMethodArgument", true);
 
-    private static final Method GET_MAP_OF_TYPE_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("getMapOfTypeForMethodArgument", true);
+    private static final Method GET_MAP_OF_TYPE_FOR_METHOD_ARGUMENT_OBJECT = getBeanLookupMethodForArgument("getMapOfTypeForMethodArgumentObject", true);
 
-    private static final Method FIND_BEAN_FOR_METHOD_ARGUMENT = getBeanLookupMethodForArgument("findBeanForMethodArgument", true);
+    private static final Method FIND_BEAN_FOR_METHOD_ARGUMENT_OBJECT = getBeanLookupMethodForArgument("findBeanForMethodArgumentObject", true);
 
     private static final Method CHECK_INJECTED_BEAN_PROPERTY_VALUE = ReflectionUtils.getRequiredInternalMethod(
         AbstractInitializableBeanDefinition.class,
@@ -316,6 +345,44 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         "getEvaluatedExpressionValueForMethodArgument",
         int.class,
         int.class);
+
+    private static final Method GET_BEAN_FROM_PROVIDER_FOR_CONSTRUCTOR_ARGUMENT = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanDefinition.class,
+        "getBeanFromProviderForConstructorArgument",
+        BeanResolutionContext.class,
+        BeanContext.class,
+        int.class,
+        Class.class,
+        Qualifier.class);
+
+    private static final Method GET_BEAN_FROM_PROVIDER_FOR_METHOD_ARGUMENT = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanDefinition.class,
+        "getBeanFromProviderForMethodArgument",
+        BeanResolutionContext.class,
+        BeanContext.class,
+        int.class,
+        int.class,
+        Class.class,
+        Qualifier.class);
+
+    private static final Method GET_BEAN_FROM_PROVIDER_FOR_SETTER = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanDefinition.class,
+        "getBeanFromProviderForSetter",
+        BeanResolutionContext.class,
+        BeanContext.class,
+        String.class,
+        Argument.class,
+        Class.class,
+        Qualifier.class);
+
+    private static final Method GET_BEAN_FROM_PROVIDER_FOR_FIELD = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanDefinition.class,
+        "getBeanFromProviderForField",
+        BeanResolutionContext.class,
+        BeanContext.class,
+        int.class,
+        Class.class,
+        Qualifier.class);
 
     private static final Method GET_BEAN_FOR_SETTER = ReflectionUtils.getRequiredInternalMethod(
         AbstractInitializableBeanDefinition.class,
@@ -414,41 +481,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     private static final ClassTypeDef TYPE_OPTIONAL = ClassTypeDef.of(Optional.class);
     private static final Method METHOD_OPTIONAL_OF = ReflectionUtils.getRequiredMethod(Optional.class, "of", Object.class);
 
-    private static final String METHOD_NAME_INSTANTIATE = "instantiate";
-    private static final Method METHOD_BEAN_CONSTRUCTOR_INSTANTIATE = ReflectionUtils.getRequiredMethod(
-        BeanConstructor.class,
-        METHOD_NAME_INSTANTIATE,
-        Object[].class
-    );
-
-    private static final Method METHOD_DESCRIPTOR_CONSTRUCTOR_INSTANTIATE = ReflectionUtils.getRequiredMethod(ConstructorInterceptorChain.class, METHOD_NAME_INSTANTIATE,
-        BeanResolutionContext.class,
-        BeanContext.class,
-        List.class,
-        BeanDefinition.class,
-        BeanConstructor.class,
-        int.class,
-        Object[].class
-    );
-
-    private static final Method BEAN_LOCATOR_METHOD_GET_BEAN = ReflectionUtils.getRequiredInternalMethod(BeanLocator.class, "getBean", Class.class, Qualifier.class);
     private static final Method COLLECTION_TO_ARRAY = ReflectionUtils.getRequiredInternalMethod(Collection.class, "toArray", Object[].class);
-
-    private static final Method DISPOSE_INTERCEPTOR_METHOD =
-        ReflectionUtils.getRequiredInternalMethod(MethodInterceptorChain.class, "dispose",
-            BeanResolutionContext.class,
-            BeanContext.class,
-            BeanDefinition.class,
-            ExecutableMethod.class,
-            Object.class);
-
-    private static final Method INITIALIZE_INTERCEPTOR_METHOD =
-        ReflectionUtils.getRequiredInternalMethod(MethodInterceptorChain.class, "initialize",
-            BeanResolutionContext.class,
-            BeanContext.class,
-            BeanDefinition.class,
-            ExecutableMethod.class,
-            Object.class);
 
     private static final Method SET_FIELD_WITH_REFLECTION_METHOD =
         ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class, "setFieldWithReflection", BeanResolutionContext.class, BeanContext.class, int.class, Object.class, Object.class);
@@ -520,6 +553,19 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         boolean.class // hasEvaluatedExpressions
     );
 
+    private static final Constructor<?> PRECALCULATED_INFO_WITH_DECLARATION_CONSTRUCTOR = ReflectionUtils.getRequiredInternalConstructor(AbstractInitializableBeanDefinition.PrecalculatedInfo.class,
+        Optional.class, // scope
+        boolean.class, // isAbstract
+        boolean.class, // isIterable
+        boolean.class, // isSingleton
+        boolean.class, // isPrimary
+        boolean.class, // isConfigurationProperties
+        boolean.class, // isContainerType
+        boolean.class,  // requiresMethodProcessing,
+        boolean.class, // hasEvaluatedExpressions
+        Argument.class // declaredBeanType
+    );
+
     private static final String FIELD_CONSTRUCTOR = "$CONSTRUCTOR";
     private static final String FIELD_EXECUTABLE_METHODS = "$EXEC";
     private static final String FIELD_INJECTION_METHODS = "$INJECTION_METHODS";
@@ -575,7 +621,9 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private static final Method METHOD_QUALIFIER_BY_TYPE = ReflectionUtils.getRequiredMethod(Qualifiers.class, "byType", Class[].class);
 
-    private static final Method METHOD_BEAN_RESOLUTION_CONTEXT_MARK_FACTORY = ReflectionUtils.getRequiredMethod(BeanResolutionContext.class, "markDependentAsFactory");
+    private static final Method METHOD_BEAN_RESOLUTION_CONTEXT_GET_FACTORY_BEAN = ReflectionUtils.getRequiredMethod(BeanResolutionContext.class, "getFactoryBean", BeanDefinition.class, Class.class, Qualifier.class);
+
+    private static final Method METHOD_BEAN_RESOLUTION_CONTEXT_GET_FACTORY_BEAN_TARGET = ReflectionUtils.getRequiredMethod(BeanResolutionContext.class, "getFactoryBeanTarget", BeanDefinition.class, Class.class, Qualifier.class);
 
     private static final Method METHOD_PROXY_TARGET_TYPE = ReflectionUtils.getRequiredInternalMethod(ProxyBeanDefinition.class, "getTargetDefinitionType");
 
@@ -583,24 +631,35 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private static final ClassTypeDef TYPE_QUALIFIERS = ClassTypeDef.of(Qualifiers.class);
     private static final ClassTypeDef TYPE_QUALIFIER = ClassTypeDef.of(Qualifier.class);
-    private static final String MESSAGE_ONLY_SINGLE_CALL_PERMITTED = "Only a single call to visitBeanFactoryMethod(..) is permitted";
-
-    private static final int INJECT_METHOD_BEAN_RESOLUTION_CONTEXT_PARAM = 0;
-    private static final int INJECT_METHOD_BEAN_CONTEXT_PARAM = 1;
 
     private static final int INSTANTIATE_METHOD_BEAN_RESOLUTION_CONTEXT_PARAM = 0;
     private static final int INSTANTIATE_METHOD_BEAN_CONTEXT_PARAM = 1;
 
     private static final Method METHOD_BEAN_CONTEXT_GET_CONVERSION_SERVICE = ReflectionUtils.getRequiredMethod(ConversionServiceProvider.class, "getConversionService");
 
-    private static final Method METHOD_INVOKE_INTERNAL =
-        ReflectionUtils.getRequiredInternalMethod(AbstractExecutableMethod.class, "invokeInternal", Object.class, Object[].class);
-
     private static final Method METHOD_INITIALIZE =
         ReflectionUtils.getRequiredInternalMethod(InitializingBeanDefinition.class, "initialize", BeanResolutionContext.class, BeanContext.class, Object.class);
 
+    private static final Method METHOD_DO_INITIALIZE =
+        ReflectionUtils.getRequiredInternalMethod(InitializableIntercepted.class, "doInitialize", BeanResolutionContext.class, BeanContext.class, Object.class);
+
+    private static final Method METHOD_DEFAULT_INITIALIZE =
+        ReflectionUtils.getRequiredInternalMethod(InitializableIntercepted.class, "initialize", BeanResolutionContext.class, BeanContext.class, Object.class);
+
     private static final Method METHOD_DISPOSE =
         ReflectionUtils.getRequiredInternalMethod(DisposableBeanDefinition.class, "dispose", BeanResolutionContext.class, BeanContext.class, Object.class);
+
+    private static final Method METHOD_DO_DISPOSE =
+        ReflectionUtils.getRequiredInternalMethod(DisposableIntercepted.class, "doDispose", BeanResolutionContext.class, BeanContext.class, Object.class);
+
+    private static final Method METHOD_DEFAULT_DISPOSE =
+        ReflectionUtils.getRequiredInternalMethod(DisposableIntercepted.class, "dispose", BeanResolutionContext.class, BeanContext.class, Object.class);
+
+    private static final Method METHOD_INTERCEPT_POST_CONSTRUCT =
+        ReflectionUtils.getRequiredInternalMethod(InitializableIntercepted.class, "interceptPostConstruct", BeanResolutionContext.class, BeanContext.class, Object.class, int.class, Object[].class);
+
+    private static final Method METHOD_INTERCEPT_PRE_DESTROY =
+        ReflectionUtils.getRequiredInternalMethod(DisposableIntercepted.class, "interceptPreDestroy", BeanResolutionContext.class, BeanContext.class, Object.class, int.class, Object[].class);
 
     private static final Method DESTROY_INJECT_SCOPED_BEANS_METHOD = ReflectionUtils.getRequiredInternalMethod(BeanResolutionContext.class, "destroyInjectScopedBeans");
     private static final Method CHECK_IF_SHOULD_LOAD_METHOD = ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class,
@@ -610,12 +669,24 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     private static final Method GET_MAP_METHOD = ReflectionUtils.getRequiredMethod(Map.class, "get", Object.class);
     private static final Method LOAD_REFERENCE_METHOD = ReflectionUtils.getRequiredMethod(BeanDefinitionReference.class, "load");
     private static final Method IS_CONTEXT_SCOPE_METHOD = ReflectionUtils.getRequiredMethod(BeanDefinitionReference.class, "isContextScope");
+    private static final Method VALIDATE_BEAN_METHOD = ReflectionUtils.getRequiredMethod(
+        ValidatedBeanDefinition.class,
+        "validate",
+        BeanResolutionContext.class,
+        Object.class
+    );
     private static final Method IS_PROXIED_BEAN_METHOD = ReflectionUtils.getRequiredMethod(BeanDefinitionReference.class, "isProxiedBean");
     private static final Method IS_ENABLED_METHOD = ReflectionUtils.getRequiredMethod(BeanContextConditional.class, "isEnabled", BeanContext.class);
     private static final Method IS_ENABLED2_METHOD = ReflectionUtils.getRequiredMethod(BeanContextConditional.class, "isEnabled", BeanContext.class, BeanResolutionContext.class);
     private static final Method GET_INTERCEPTED_TYPE_METHOD = ReflectionUtils.getRequiredMethod(AdvisedBeanType.class, "getInterceptedType");
-    private static final Method DO_INSTANTIATE_METHOD = ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class, "doInstantiate", BeanResolutionContext.class, BeanContext.class, Map.class);
+    private static final Method PARAMETRIZED_DO_INSTANTIATE_METHOD = ReflectionUtils.getRequiredMethod(ParametrizedInstantiatableBeanDefinition.class, "doInstantiate", BeanResolutionContext.class, BeanContext.class, Map.class);
     private static final Method INSTANTIATE_METHOD = ReflectionUtils.getRequiredMethod(InstantiatableBeanDefinition.class, "instantiate", BeanResolutionContext.class, BeanContext.class);
+    private static final Method DO_INSTANTIATE_INTERCEPTED_METHOD = ReflectionUtils.getRequiredMethod(io.micronaut.aop.beandefinition.InterceptedBeanDefinition.class, "doInstantiate", BeanResolutionContext.class, BeanContext.class, Object[].class);
+    private static final Method INTERCEPTED_DEFAULT_INSTANTIATE_METHOD = ReflectionUtils.getRequiredMethod(io.micronaut.aop.beandefinition.InterceptedBeanDefinition.class, "instantiate", BeanResolutionContext.class, BeanContext.class);
+    private static final Method RESOLVE_INSTANTIATION_VALUES_METHOD = ReflectionUtils.getRequiredMethod(io.micronaut.aop.beandefinition.InterceptedBeanDefinition.class, "resolveInstantiationValues", BeanResolutionContext.class, BeanContext.class);
+    private static final Method RESOLVE_PARAMETRIZED_INSTANTIATION_VALUES_METHOD = ReflectionUtils.getRequiredMethod(ParameterizedInterceptedBeanDefinition.class, "resolveInstantiationValues", BeanResolutionContext.class, BeanContext.class, Map.class);
+    private static final Method INTERCEPTED_PARAMETRIZED_DEFAULT_INSTANTIATE_METHOD = ReflectionUtils.getRequiredMethod(ParameterizedInterceptedBeanDefinition.class, "instantiate", BeanResolutionContext.class, BeanContext.class);
+
     private static final Method COLLECTION_UTILS_ENUM_SET_METHOD = ReflectionUtils.getRequiredMethod(CollectionUtils.class, "enumSet", Enum[].class);
     private static final Method IS_INNER_CONFIGURATION_METHOD = ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class, "isInnerConfiguration", Class.class);
     private static final Method CONTAINS_METHOD = ReflectionUtils.getRequiredMethod(Collection.class, "contains", Object.class);
@@ -631,9 +702,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     private static final Method PROVIDER_GET_ANNOTATION_METADATA_METHOD = ReflectionUtils.getRequiredMethod(AnnotationMetadataProvider.class, "getAnnotationMetadata");
     private static final Method IS_PROXY_TARGET_METHOD = ReflectionUtils.getRequiredMethod(BeanDefinitionReference.class, "isProxyTarget");
     private static final Method GET_CONFIGURATION_PATH_METHOD = ReflectionUtils.getRequiredInternalMethod(BeanResolutionContext.class, "getConfigurationPath");
-    private static final Constructor<AbstractExecutableMethod> ABSTRACT_EXECUTABLE_METHOD_CONSTRUCTOR = ReflectionUtils.getRequiredInternalConstructor(AbstractExecutableMethod.class, Class.class, String.class);
     private static final Method GET_TYPE_PARAMETERS_METHOD = ReflectionUtils.getRequiredInternalMethod(TypeVariableResolver.class, "getTypeParameters");
-    private static final Method ARGUMENT_OF_METHOD = ReflectionUtils.getRequiredInternalMethod(Argument.class, "of", Class.class);
     private static final Method BD_GET_INDEXES_OF_EXECUTABLE_METHODS_FOR_PROCESSING = ReflectionUtils.getRequiredInternalMethod(AbstractInitializableBeanDefinition.class, "getIndexesOfExecutableMethodsForProcessing");
     private static final Method GET_INDEXES_METHOD = ReflectionUtils.getRequiredMethod(BeanDefinitionReference.class, "getIndexes");
     private static final Method IS_PARALLEL_METHOD = ReflectionUtils.getRequiredMethod(BeanDefinitionReference.class, "isParallel");
@@ -648,10 +717,9 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private final String beanFullClassName;
     private final String beanDefinitionName;
+    private final String beanDefinitionPackageName;
     private final TypeDef beanTypeDef;
     private final Map<String, MethodDef> loadTypeMethods = new LinkedHashMap<>();
-    private final String packageName;
-    private final String beanSimpleClassName;
     private final ClassTypeDef beanDefinitionTypeDef;
     private final boolean isInterface;
     private final boolean isAbstract;
@@ -666,22 +734,18 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     private boolean superBeanDefinition = false;
     private boolean isSuperFactory = false;
     private final AnnotationMetadata annotationMetadata;
-    private boolean preprocessMethods = false;
+    // Sometimes the original annotations are hierarchy etc and there we cannot contribute defaults easily
+    private final AnnotationMetadata annotationMetadataDefaults = new MutableAnnotationMetadata();
     private Map<String, Map<String, ClassElement>> typeArguments;
     @Nullable
     private String interceptedType;
     @Nullable
     private Set<ClassElement> exposes;
-    private final List<FieldVisitData> fieldInjectionPoints = new ArrayList<>(2);
-    private final List<MethodVisitData> methodInjectionPoints = new ArrayList<>(2);
-    private final List<MethodVisitData> postConstructMethodVisits = new ArrayList<>(2);
-    private final List<MethodVisitData> preDestroyMethodVisits = new ArrayList<>(2);
-    private final List<MethodVisitData> allMethodVisits = new ArrayList<>(2);
     private final Map<ClassElement, List<AnnotationVisitData>> annotationInjectionPoints = new LinkedHashMap<>(2);
     private final Map<String, Boolean> isLifeCycleCache = new HashMap<>(2);
     private ExecutableMethodsDefinitionWriter executableMethodsDefinitionWriter;
+    private boolean generateExecutableMethodsDefinitionWriter = true;
 
-    private Object constructor; // MethodElement or FieldElement
     private boolean disabled = false;
 
     private final boolean keepConfPropInjectPoints;
@@ -690,159 +754,150 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private String proxyBeanDefinitionName, proxyBeanTypeName;
 
-    private final OriginatingElements originatingElements;
+    private OriginatingElements originatingElements;
 
     private ClassDef.ClassDefBuilder classDefBuilder;
 
-    private BuildMethodDefinition buildMethodDefinition;
-    private final List<InjectMethodCommand> injectCommands = new ArrayList<>();
     private boolean validated;
+    /**
+     * When true, post-construct {@link ValidatedBeanDefinition#validate} runs full bean validation
+     * (configuration properties). When false, only injection-point validation via
+     * {@link ValidatedBeanDefinition#validateBeanArgument} is needed — typical for
+     * {@code @Singleton} beans with constrained {@code @Value} constructor parameters.
+     */
+    private boolean requiresPostConstructBeanValidation;
 
     private final Function<String, ExpressionDef> loadClassValueExpressionFn;
 
-    private Map<String, byte[]> output;
+    private final List<MethodDefinition<ClassElement, MethodElement>> allMethods = new ArrayList<>();
+    private final List<MethodDefinition<ClassElement, MethodElement>> postConstructMethods = new ArrayList<>();
+    private final List<MethodDefinition<ClassElement, MethodElement>> preDestroyMethods = new ArrayList<>();
+    private final List<FieldDefinition<ClassElement, FieldElement>> allFields = new ArrayList<>();
+    private boolean inheritedMethodDefinitions;
 
-    /**
-     * Creates a bean definition writer.
-     *
-     * @param classElement   The class element
-     * @param visitorContext The visitor context
-     */
-    public BeanDefinitionWriter(ClassElement classElement,
+    private final List<InjectCommand> injectCommands = new ArrayList<>();
+
+    private final MemberDefinition<ClassElement> elementProducerDefinition; // Method, Constructor, orField
+    private ConstructorDefinition<ClassElement, MethodElement> constructorDefinition;
+    private MethodDefinition<ClassElement, MethodElement> factoryMethodDefinition;
+    private FieldDefinition<ClassElement, FieldElement> factoryFieldDefinition;
+    private CustomInitializerBuilder customInitializerBuilder;
+
+    public BeanDefinitionWriter(ConstructorDefinition<ClassElement, MethodElement> constructorDefinition,
+                                @Nullable
+                                String beanDefinitionName,
+                                @Nullable
+                                AnnotationMetadata annotationMetadata,
                                 VisitorContext visitorContext) {
-        this(classElement, OriginatingElements.of(classElement), visitorContext, null);
+        this(constructorDefinition, beanDefinitionName, annotationMetadata, OriginatingElements.of(constructorDefinition.constructorElement().getOwningType()), visitorContext);
     }
 
-    /**
-     * Creates a bean definition writer.
-     *
-     * @param classElement        The class element
-     * @param originatingElements The originating elements
-     * @param visitorContext      The visitor context
-     */
-    public BeanDefinitionWriter(ClassElement classElement,
+    public BeanDefinitionWriter(ConstructorDefinition<ClassElement, MethodElement> constructorDefinition,
+                                VisitorContext visitorContext) {
+        this(constructorDefinition, OriginatingElements.of(constructorDefinition.constructorElement().getOwningType()), visitorContext);
+    }
+
+    public BeanDefinitionWriter(ConstructorDefinition<ClassElement, MethodElement> constructorDefinition,
                                 OriginatingElements originatingElements,
                                 VisitorContext visitorContext) {
-        this(classElement, originatingElements, visitorContext, null);
+        this(constructorDefinition, null, null, originatingElements, visitorContext);
     }
 
-    /**
-     * Creates a bean definition writer.
-     *
-     * @param beanProducingElement The bean producing element
-     * @param originatingElements  The originating elements
-     * @param visitorContext       The visitor context
-     * @param uniqueIdentifier     An optional unique identifier to include in the bean name
-     */
-    public BeanDefinitionWriter(Element beanProducingElement,
+    public BeanDefinitionWriter(ConstructorDefinition<ClassElement, MethodElement> constructorDefinition,
+                                @Nullable
+                                String beanDefinitionName,
+                                @Nullable
+                                AnnotationMetadata annotationMetadata,
+                                OriginatingElements originatingElements,
+                                VisitorContext visitorContext) {
+        this(constructorDefinition, beanDefinitionName, annotationMetadata, originatingElements, visitorContext,
+            !constructorDefinition.constructorElement().getOwningType().isInterface() && constructorDefinition.constructorElement().getOwningType().isAbstract());
+    }
+
+    public BeanDefinitionWriter(ConstructorDefinition<ClassElement, MethodElement> constructorDefinition,
+                                @Nullable
+                                String beanDefinitionName,
+                                @Nullable
+                                AnnotationMetadata annotationMetadata,
                                 OriginatingElements originatingElements,
                                 VisitorContext visitorContext,
-                                @Nullable Integer uniqueIdentifier) {
-        this(beanProducingElement, null, originatingElements, visitorContext, uniqueIdentifier);
+                                boolean isAbstractBean) {
+        this(
+            constructorDefinition,
+            constructorDefinition.constructorElement().getOwningType(),
+            constructorDefinition.constructorElement().getOwningType(),
+            beanDefinitionName == null ? getBeanDefinitionName(
+                constructorDefinition.constructorElement().getOwningType().getPackageName(),
+                constructorDefinition.constructorElement().getOwningType().getSimpleName()
+            ) : beanDefinitionName + CLASS_SUFFIX,
+            isAbstractBean,
+            annotationMetadata,
+            originatingElements,
+            visitorContext
+        );
+        this.constructorDefinition = constructorDefinition;
+
+        applyConfigurationInjectionIfNecessary(constructorDefinition);
+        evaluatedExpressionProcessor.processEvaluatedExpressions(constructorDefinition.constructorElement());
     }
 
-    /**
-     * Creates a bean definition writer.
-     *
-     * @param beanProducingElement     The bean producing element
-     * @param customBeanDefinitionName The custom bean definition name
-     * @param originatingElements      The originating elements
-     * @param visitorContext           The visitor context
-     * @param uniqueIdentifier         An optional unique identifier to include in the bean name
-     */
-    public BeanDefinitionWriter(Element beanProducingElement,
-                                @Nullable String customBeanDefinitionName,
-                                OriginatingElements originatingElements,
+    public BeanDefinitionWriter(FieldDefinition<ClassElement, FieldElement> factoryFieldDefinition,
+                                VisitorContext visitorContext) {
+        this(
+            factoryFieldDefinition,
+            factoryFieldDefinition.fieldElement(),
+            factoryFieldDefinition.fieldElement().getGenericField(),
+            getBeanDefinitionName(factoryFieldDefinition.fieldElement()),
+            false,
+            null,
+            OriginatingElements.of(factoryFieldDefinition.fieldElement()),
+            visitorContext
+        );
+        this.factoryFieldDefinition = factoryFieldDefinition;
+        evaluatedExpressionProcessor.processEvaluatedExpressions(factoryFieldDefinition.getAnnotationMetadata(), factoryFieldDefinition.fieldElement().getOwningType());
+    }
+
+    public BeanDefinitionWriter(MethodDefinition<ClassElement, MethodElement> factoryMethodDefinition,
                                 VisitorContext visitorContext,
-                                @Nullable Integer uniqueIdentifier) {
+                                int uniqueIdentifier) {
+        this(
+            factoryMethodDefinition,
+            factoryMethodDefinition.methodElement(),
+            factoryMethodDefinition.methodElement().getGenericReturnType(),
+            getBeanDefinitionName(factoryMethodDefinition.methodElement(), uniqueIdentifier),
+            false,
+            null,
+            OriginatingElements.of(factoryMethodDefinition.methodElement()),
+            visitorContext
+        );
+        this.factoryMethodDefinition = factoryMethodDefinition;
+        evaluatedExpressionProcessor.processEvaluatedExpressions(factoryMethodDefinition.methodElement());
+    }
+
+    private BeanDefinitionWriter(MemberDefinition<ClassElement> elementProducerDefinition,
+                                 Element beanProducingElement,
+                                 ClassElement beanType,
+                                 String beanDefinitionName,
+                                 boolean isAbstractBean,
+                                 @Nullable
+                                 AnnotationMetadata annotationMetadata,
+                                 OriginatingElements originatingElements,
+                                 VisitorContext visitorContext) {
+        this.elementProducerDefinition = elementProducerDefinition;
         this.originatingElements = originatingElements;
         this.beanProducingElement = beanProducingElement;
-        if (beanProducingElement instanceof ClassElement classElement) {
-            if (classElement.isPrimitive()) {
-                throw new IllegalArgumentException("Primitive beans can only be created from factories");
-            }
-            autoApplyNamedToBeanProducingElement(classElement);
-            this.beanTypeElement = classElement;
-            this.packageName = classElement.getPackageName();
-            this.isInterface = classElement.isInterface();
-            this.isAbstract = classElement.isAbstract();
-            this.beanFullClassName = classElement.getName();
-            this.beanSimpleClassName = classElement.getSimpleName();
-            this.beanDefinitionName = customBeanDefinitionName == null ? getBeanDefinitionName(packageName, beanSimpleClassName) : getCustomBeanDefinitionName(customBeanDefinitionName);
-        } else if (beanProducingElement instanceof MethodElement factoryMethodElement) {
-            final ClassElement producedElement = factoryMethodElement.getGenericReturnType();
-            autoApplyNamedToBeanProducingElement(beanProducingElement);
-            this.beanTypeElement = producedElement;
-            this.packageName = producedElement.getPackageName();
-            this.isInterface = producedElement.isInterface();
-            this.isAbstract = false;
-            this.beanFullClassName = producedElement.getName();
-            this.beanSimpleClassName = producedElement.getSimpleName();
-            String upperCaseMethodName = NameUtils.capitalize(factoryMethodElement.getName());
-            if (uniqueIdentifier == null) {
-                throw new IllegalArgumentException("Factory methods require passing a unique identifier");
-            }
-            final ClassElement declaringType = factoryMethodElement.getOwningType();
-            this.beanDefinitionName = customBeanDefinitionName == null ? declaringType.getPackageName() + "." + prefixClassName(declaringType.getSimpleName()) + "$" + upperCaseMethodName + uniqueIdentifier + CLASS_SUFFIX  : getCustomBeanDefinitionName(customBeanDefinitionName);
-        } else if (beanProducingElement instanceof PropertyElement factoryPropertyElement) {
-            final ClassElement producedElement = factoryPropertyElement.getGenericType();
-            autoApplyNamedToBeanProducingElement(beanProducingElement);
-            this.beanTypeElement = producedElement;
-            this.packageName = producedElement.getPackageName();
-            this.isInterface = producedElement.isInterface();
-            this.isAbstract = beanProducingElement.isAbstract();
-            this.beanFullClassName = producedElement.getName();
-            this.beanSimpleClassName = producedElement.getSimpleName();
-            String upperCaseMethodName = NameUtils.capitalize(factoryPropertyElement.getName());
-            if (uniqueIdentifier == null) {
-                throw new IllegalArgumentException("Factory methods require passing a unique identifier");
-            }
-            final ClassElement declaringType = factoryPropertyElement.getOwningType();
-            this.beanDefinitionName = customBeanDefinitionName == null ? declaringType.getPackageName() + "." + prefixClassName(declaringType.getSimpleName()) + "$" + upperCaseMethodName + uniqueIdentifier + CLASS_SUFFIX : getCustomBeanDefinitionName(customBeanDefinitionName);
-        } else if (beanProducingElement instanceof FieldElement factoryMethodElement) {
-            final ClassElement producedElement = factoryMethodElement.getGenericField();
-            autoApplyNamedToBeanProducingElement(beanProducingElement);
-            this.beanTypeElement = producedElement;
-            this.packageName = producedElement.getPackageName();
-            this.isInterface = producedElement.isInterface();
-            this.isAbstract = false;
-            this.beanFullClassName = producedElement.getName();
-            this.beanSimpleClassName = producedElement.getSimpleName();
-            String fieldName = NameUtils.capitalize(factoryMethodElement.getName());
-            if (uniqueIdentifier == null) {
-                throw new IllegalArgumentException("Factory fields require passing a unique identifier");
-            }
-            final ClassElement declaringType = factoryMethodElement.getOwningType();
-            this.beanDefinitionName = customBeanDefinitionName == null ? declaringType.getPackageName() + "." + prefixClassName(declaringType.getSimpleName()) + "$" + fieldName + uniqueIdentifier + CLASS_SUFFIX : getCustomBeanDefinitionName(customBeanDefinitionName);
-        } else if (beanProducingElement instanceof BeanElementBuilder beanElementBuilder) {
-            this.beanTypeElement = beanElementBuilder.getBeanType();
-            this.packageName = this.beanTypeElement.getPackageName();
-            this.isInterface = this.beanTypeElement.isInterface();
-            this.isAbstract = beanElementBuilder.getProducingElement() instanceof ClassElement && this.beanTypeElement.isAbstract();
-            this.beanFullClassName = this.beanTypeElement.getName();
-            this.beanSimpleClassName = this.beanTypeElement.getSimpleName();
-            if (uniqueIdentifier == null) {
-                throw new IllegalArgumentException("Beans produced by addAssociatedBean(..) require passing a unique identifier");
-            }
-            final Element originatingElement = beanElementBuilder.getOriginatingElement();
-            if (customBeanDefinitionName != null) {
-                this.beanDefinitionName = getCustomBeanDefinitionName(customBeanDefinitionName);
-            } else if (originatingElement instanceof ClassElement originatingClass) {
-                this.beanDefinitionName = getAssociatedBeanName(uniqueIdentifier, originatingClass);
-            } else if (originatingElement instanceof MethodElement methodElement) {
-                ClassElement originatingClass = methodElement.getDeclaringType();
-                this.beanDefinitionName = getAssociatedBeanName(uniqueIdentifier, originatingClass);
-            } else {
-                throw new IllegalArgumentException("Unsupported originating element");
-            }
-        } else {
-            throw new IllegalArgumentException("Unsupported element type: " + beanProducingElement.getClass().getName());
-        }
-        this.annotationMetadata = beanProducingElement.getTargetAnnotationMetadata();
+        autoApplyNamedToBeanProducingElement(beanProducingElement);
+        this.beanFullClassName = beanType.getName();
+        this.isInterface = beanType.isInterface();
+        this.isAbstract = isAbstractBean;
+        this.beanTypeElement = beanType;
+        this.annotationMetadata = annotationMetadata == null ? beanProducingElement.getTargetAnnotationMetadata() : annotationMetadata;
         this.beanDefinitionTypeDef = ClassTypeDef.of(beanDefinitionName);
         this.beanTypeDef = TypeDef.erasure(beanTypeElement);
-        this.isConfigurationProperties = isConfigurationProperties(annotationMetadata);
-        validateExposedTypes(annotationMetadata, visitorContext);
+        this.isConfigurationProperties = isConfigurationProperties(this.annotationMetadata);
+        validateExposedTypes(this.annotationMetadata, visitorContext);
+        this.beanDefinitionName = beanDefinitionName;
+        this.beanDefinitionPackageName = NameUtils.getPackageName(beanDefinitionName);
         this.visitorContext = visitorContext;
         this.evaluatedExpressionProcessor = new EvaluatedExpressionProcessor(visitorContext, getOriginatingElement());
         evaluatedExpressionProcessor.processEvaluatedExpressions(this.annotationMetadata,
@@ -850,7 +905,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
         beanTypeInnerClasses = beanTypeElement.getEnclosedElements(ElementQuery.of(ClassElement.class))
             .stream()
-            .filter(this::isConfigurationProperties)
+            .filter(BeanDefinitionWriter::isConfigurationProperties)
             .map(Element::getName)
             .toList();
         String prop = visitorContext.getOptions().get(OMIT_CONFPROP_INJECTION_POINTS);
@@ -872,6 +927,236 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             .superclass(TypeDef.parameterized(superType, argumentType));
 
         loadClassValueExpressionFn = AnnotationMetadataGenUtils.createLoadClassValueExpressionFn(beanDefinitionTypeDef, loadTypeMethods);
+
+        typeArguments = nameableTypeArguments(beanType.getAllTypeArguments());
+
+        visitAnnotationMetadata(this.annotationMetadata);
+    }
+
+    public MemberDefinition<ClassElement> getElementProducerDefinition() {
+        return elementProducerDefinition;
+    }
+
+    public ClassElement getBeanTypeElement() {
+        return beanTypeElement;
+    }
+
+    public void addTypeArguments(Map<String, Map<String, ClassElement>> typeArguments) {
+        if (typeArguments == null) {
+            this.typeArguments = typeArguments;
+        } else {
+            this.typeArguments.putAll(nameableTypeArguments(typeArguments));
+        }
+    }
+
+    /**
+     * The type arguments the definition can be written with: those of a type are left out when one of them names a
+     * class the package of the definition cannot name, a package-private class of another package or a nested class
+     * of one, which the definition could not load with. The type is then without arguments, as a raw use of it is,
+     * which is how its type hierarchy record leaves it out too.
+     *
+     * @param typeArguments The type arguments by type name
+     * @return The type arguments the definition can name
+     */
+    private Map<String, Map<String, ClassElement>> nameableTypeArguments(Map<String, Map<String, ClassElement>> typeArguments) {
+        Map<String, Map<String, ClassElement>> nameable = CollectionUtils.newLinkedHashMap(typeArguments.size());
+        for (Map.Entry<String, Map<String, ClassElement>> entry : typeArguments.entrySet()) {
+            Map<String, ClassElement> arguments = entry.getValue();
+            if (arguments.values().stream().allMatch(argument -> TypeHierarchyWriter.isNameableFrom(argument, beanDefinitionPackageName))) {
+                nameable.put(entry.getKey(), arguments);
+            }
+        }
+        return nameable;
+    }
+
+    private void visitAnnotationMetadata(AnnotationMetadata annotationMetadata) {
+        for (io.micronaut.core.annotation.AnnotationValue<Requires> annotation : annotationMetadata.getAnnotationValuesByType(Requires.class)) {
+            annotation.stringValue(RequiresCondition.MEMBER_BEAN_PROPERTY)
+                .ifPresent(beanProperty -> {
+                    annotation.annotationClassValue(RequiresCondition.MEMBER_BEAN)
+                        .flatMap(classValue -> visitorContext.getClassElement(classValue.getName(), visitorContext.getElementAnnotationMetadataFactory().readOnly()))
+                        .ifPresent(classElement -> {
+                            String requiredValue = annotation.stringValue().orElse(null);
+                            String notEqualsValue = annotation.stringValue(RequiresCondition.MEMBER_NOT_EQUALS).orElse(null);
+                            visitAnnotationMemberPropertyInjectionPoint(classElement, beanProperty, requiredValue, notEqualsValue);
+                        });
+                });
+        }
+    }
+
+    @Override
+    public BeanDefinitionWriter addPostConstruct(MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        addInjectionMethod(methodDefinition);
+        postConstructMethods.add(methodDefinition);
+        postProcessMethod(methodDefinition);
+        if (isPostConstructIntercepted()) {
+            addLifecycleExecutableMethod(methodDefinition, postConstructMethods, true);
+        }
+        return this;
+    }
+
+    @Override
+    public BeanDefinitionWriter addPreDestroy(MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        addInjectionMethod(methodDefinition);
+        preDestroyMethods.add(methodDefinition);
+        postProcessMethod(methodDefinition);
+        if (isPreDestroyIntercepted()) {
+            addLifecycleExecutableMethod(methodDefinition, preDestroyMethods, false);
+        }
+        return this;
+    }
+
+    /**
+     * Registers a callback of an intercepted phase with the executable methods definition, so that the definition
+     * can list it to lifecycle interceptors and dispatch it without reflection once the chain of the phase proceeds.
+     *
+     * <p>The executable methods definition keeps the callback out of the executable methods of the bean, which is
+     * why it can be shared with an AOP proxy of the bean without the proxy observing it either. The generated
+     * lifecycle method addresses the callback by its position in the phase, so that position has to be the one the
+     * executable methods definition reports.</p>
+     *
+     * @param methodDefinition The callback
+     * @param lifecycleMethods The callbacks of the phase, the callback being the last one
+     * @param postConstruct    {@code true} for a post-construct callback, {@code false} for a pre-destroy one
+     */
+    private void addLifecycleExecutableMethod(MethodDefinition<ClassElement, MethodElement> methodDefinition,
+                                              List<MethodDefinition<ClassElement, MethodElement>> lifecycleMethods,
+                                              boolean postConstruct) {
+        MethodElement methodElement = methodDefinition.methodElement();
+        int position = getExecutableMethodsWriter().addLifecycleMethod(methodElement.getDeclaringType(), methodElement, postConstruct);
+        if (position != lifecycleMethods.size() - 1) {
+            throw new IllegalStateException("Lifecycle callback " + methodElement + " registered at position " + position + " but invoked at position " + (lifecycleMethods.size() - 1));
+        }
+    }
+
+    /**
+     * Inherits the injection method definitions of the super bean definition.
+     *
+     * <p>A definition that extends another one reuses the method references of its super definition
+     * at runtime, so the local definitions have to mirror the super ones for the generated indexes
+     * to resolve the correct arguments.</p>
+     *
+     * @param parent The super bean definition writer
+     */
+    public void inheritMethodDefinitions(BeanDefinitionWriter parent) {
+        if (!allMethods.isEmpty()) {
+            throw new IllegalStateException("Cannot inherit the method definitions of " + parent + " after methods have been added to " + this);
+        }
+        allMethods.addAll(parent.allMethods);
+        inheritedMethodDefinitions = true;
+    }
+
+    private void addInjectionMethod(MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        if (inheritedMethodDefinitions) {
+            if (!allMethods.contains(methodDefinition)) {
+                throw new IllegalStateException("Cannot add the method definition " + methodDefinition + " to " + this + " after the method definitions of the super bean definition have been inherited");
+            }
+            // the definition is already present at the index of the super definition
+            return;
+        }
+        allMethods.add(methodDefinition);
+    }
+
+    @Override
+    public BeanDefinitionWriter addMethodInjection(MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        injectCommands.add(new InjectMethod(methodDefinition));
+        if (shouldKeepInjectionPoint(methodDefinition.annotationMetadata())) {
+            addInjectionMethod(methodDefinition);
+        }
+        postProcessMethod(methodDefinition);
+        return this;
+    }
+
+    private void postProcessMethod(MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        applyConfigurationInjectionIfNecessary(methodDefinition);
+        applyDefaultNamedToParameters(List.of(methodDefinition.methodElement().getParameters()));
+        evaluatedExpressionProcessor.processEvaluatedExpressions(methodDefinition.methodElement());
+    }
+
+    private void applyConfigurationInjectionIfNecessary(ConstructorDefinition<ClassElement, MethodElement> constructorDefinition) {
+        applyConfigurationInjectionIfNecessary(constructorDefinition.annotationMetadata(), constructorDefinition.injectionPoints());
+    }
+
+    private void applyConfigurationInjectionIfNecessary(MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        applyConfigurationInjectionIfNecessary(methodDefinition.annotationMetadata(), methodDefinition.injectionPoints());
+    }
+
+    private void applyConfigurationInjectionIfNecessary(FieldDefinition<ClassElement, FieldElement> fieldDefinition) {
+        applyConfigurationInjectionIfNecessary(fieldDefinition.annotationMetadata(), fieldDefinition.injectionPoints());
+    }
+
+    private void applyConfigurationInjectionIfNecessary(AnnotationMetadata annotationMetadata, List<BeanDefinitionInjectionPoint<ClassElement>> injectionPoints) {
+        if (annotationMetadata.hasDeclaredAnnotation(RequiresValidation.class)) {
+            List<BeanDefinitionInjectionPoint<ClassElement>> validatedPoints = injectionPoints.stream()
+                .filter(BeanDefinitionWriter::isValidationRequiredForInjectionPoint)
+                .toList();
+            if (!validatedPoints.isEmpty()) {
+                // Configuration properties need post-construct bean validation (missing props stay
+                // null until validate). Nullable bean injects with constraints (e.g. @Nullable
+                // @NotNull record params) also need post-construct validate.
+                // Injection-point-only validation is enough for constrained @Value/@Property
+                // parameters on ordinary @Singleton beans so they work without @Introspected
+                // (#12847) while keeping RecordBeansSpec / similar cases correct.
+                if (isConfigurationProperties || needsPostConstructBeanValidation(validatedPoints)) {
+                    setRequiresPostConstructBeanValidation(true);
+                } else {
+                    setValidated(true);
+                }
+            }
+        }
+    }
+
+    private static boolean isValidationRequiredForInjectionPoint(BeanDefinitionInjectionPoint<ClassElement> injectionPoint) {
+        if (!injectionPoint.annotationMetadata().hasDeclaredAnnotation(RequiresValidation.class)) {
+            return false;
+        }
+        if ((injectionPoint instanceof BeanInjectionPoint<?> || injectionPoint instanceof ProviderInjectionPoint<?>) && !injectionPoint.type().isNullable()) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Post-construct {@link ValidatedBeanDefinition#validate} is required when a validated
+     * injection point is a (nullable) bean dependency — null can be injected and only full
+     * bean validation rejects it. Pure {@code @Value}/{@code @Property} constraints on
+     * constructor parameters, fields and method parameters are covered by
+     * {@code validateBeanArgument} at inject time.
+     */
+    private boolean needsPostConstructBeanValidation(List<BeanDefinitionInjectionPoint<ClassElement>> validatedPoints) {
+        return validatedPoints.stream().anyMatch(ip ->
+            ip instanceof BeanInjectionPoint<?> || ip instanceof OptionalBeanInjectionPoint<?> || ip instanceof ProviderInjectionPoint<?>
+                || !isValueType(ip.annotationMetadata())
+        );
+    }
+
+    @Override
+    public BeanDefinitionWriter addFieldConfigurationBuilder(FieldElement fieldElement, AnnotationMetadata annotationMetadata, List<MethodDefinition<ClassElement, MethodElement>> builderMethods) {
+        injectCommands.add(new InjectFieldConfigurationBuilder(fieldElement, annotationMetadata, builderMethods));
+        return this;
+    }
+
+    @Override
+    public BeanDefinitionWriter addMethodConfigurationBuilder(MethodElement methodElement, AnnotationMetadata annotationMetadata, List<MethodDefinition<ClassElement, MethodElement>> builderMethods) {
+        injectCommands.add(new InjectMethodConfigurationBuilder(methodElement, annotationMetadata, builderMethods));
+        return this;
+    }
+
+    private boolean shouldKeepInjectionPoint(AnnotationMetadata annotationMetadata1) {
+        return keepConfPropInjectPoints || !isConfigurationProperties || !isValueType(annotationMetadata1);
+    }
+
+    @Override
+    public BeanDefinitionWriter addFieldInjection(FieldDefinition<ClassElement, FieldElement> fieldDefinition) {
+        applyConfigurationInjectionIfNecessary(fieldDefinition);
+        injectCommands.add(new InjectField(fieldDefinition));
+        if (shouldKeepInjectionPoint(fieldDefinition.annotationMetadata())) {
+            allFields.add(fieldDefinition);
+        }
+        FieldElement fieldElement = fieldDefinition.fieldElement();
+        autoApplyNamedIfPresent(fieldElement, fieldElement.getAnnotationMetadata());
+        evaluatedExpressionProcessor.processEvaluatedExpressions(fieldElement.getAnnotationMetadata(), fieldElement.getOwningType());
+        return this;
     }
 
     /**
@@ -897,13 +1182,42 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
      *
      * @return An instance of {@link ExecutableMethodsDefinitionWriter}
      */
-    @Nullable
     public ExecutableMethodsDefinitionWriter getExecutableMethodsWriter() {
+        if (executableMethodsDefinitionWriter == null) {
+            executableMethodsDefinitionWriter = createExecutableMethodsDefinitionWriter();
+        }
         return executableMethodsDefinitionWriter;
     }
 
-    private String getAssociatedBeanName(Integer uniqueIdentifier, ClassElement originatingClass) {
-        return originatingClass.getPackageName() + "." + prefixClassName(originatingClass.getSimpleName()) + prefixClassName(beanSimpleClassName) + uniqueIdentifier + CLASS_SUFFIX;
+    public void setExecutableMethodsWriter(ExecutableMethodsDefinitionWriter executableMethodsDefinitionWriter) {
+        this.executableMethodsDefinitionWriter = executableMethodsDefinitionWriter;
+        dontGenerateExecutableMethodsDefinitionWriter();
+    }
+
+    /**
+     * Adds a field to the definition, with the method accessing it.
+     *
+     * @param field  The field
+     * @param method The method
+     */
+    public void addMember(FieldDef field, MethodDef method) {
+        classDefBuilder.addField(field);
+        classDefBuilder.addMethod(method);
+    }
+
+    public void dontGenerateExecutableMethodsDefinitionWriter() {
+        // NOTE: proxied bean will reuse existing executable methods definition, the building is postponed
+        generateExecutableMethodsDefinitionWriter = false;
+    }
+
+    /**
+     * Returns {@link ExecutableMethodsDefinitionWriter} of one exists.
+     *
+     * @return An instance of {@link ExecutableMethodsDefinitionWriter} or null
+     */
+    @Nullable
+    public ExecutableMethodsDefinitionWriter findExecutableMethodsWriter() {
+        return executableMethodsDefinitionWriter;
     }
 
     private void autoApplyNamedToBeanProducingElement(Element beanProducingElement) {
@@ -921,22 +1235,55 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             .stringValues(Bean.class, "typed");
         if (ArrayUtils.isNotEmpty(types) && !beanTypeElement.isProxy()) {
             for (String name : types) {
-                final ClassElement exposedType = visitorContext.getClassElement(name).orElse(null);
+                final ClassElement exposedType = resolveExposedType(name, visitorContext).orElse(null);
                 if (exposedType == null) {
                     visitorContext.fail("Bean defines an exposed type [" + name + "] that is not on the classpath", beanProducingElement);
-                } else if (!beanTypeElement.isAssignable(exposedType)) {
+                } else if (!isExposedTypeOfBean(exposedType)) {
                     visitorContext.fail("Bean defines an exposed type [" + name + "] that is not implemented by the bean type", beanProducingElement);
                 }
             }
         }
     }
 
+    /**
+     * Resolves an exposed type by name. Primitive types are not resolvable from the classpath, but a
+     * primitive is a perfectly valid class literal and can be the type of a bean produced by a factory.
+     *
+     * @param name           The type name
+     * @param visitorContext The visitor context
+     * @return The resolved type, if any
+     */
+    private Optional<ClassElement> resolveExposedType(String name, VisitorContext visitorContext) {
+        if (ClassUtils.getPrimitiveType(name).isPresent()) {
+            return Optional.of(PrimitiveElement.valueOf(name));
+        }
+        return visitorContext.getClassElement(name);
+    }
+
+    private boolean isExposedTypeOfBean(ClassElement exposedType) {
+        if (exposedType.isPrimitive() && !exposedType.isArray()) {
+            // A primitive and the type that boxes it denote the same bean type, and how a bean type
+            // relates to a primitive is not expressed consistently across the supported languages.
+            // Whether the bean is resolvable by the exposed type is left to the runtime.
+            return true;
+        }
+        return beanTypeElement.isAssignable(exposedType);
+    }
+
     private static String getBeanDefinitionName(String packageName, String className) {
         return packageName + "." + prefixClassName(className) + CLASS_SUFFIX;
     }
 
-    private static String getCustomBeanDefinitionName(String customBeanDefinitionName) {
-        return NameUtils.getPackageName(customBeanDefinitionName) + "." + prefixClassName(NameUtils.getSimpleName(customBeanDefinitionName)) + CLASS_SUFFIX;
+    private static String getBeanDefinitionName(MethodElement methodElement, int uniqueIdentifier) {
+        return methodElement.getOwningType().getPackageName()
+            + "." + prefixClassName(methodElement.getOwningType().getSimpleName())
+            + "$" + NameUtils.capitalize(methodElement.getName()) + uniqueIdentifier + CLASS_SUFFIX;
+    }
+
+    private static String getBeanDefinitionName(FieldElement fieldElement) {
+        return fieldElement.getOwningType().getPackageName()
+            + "." + prefixClassName(fieldElement.getOwningType().getSimpleName())
+            + "$" + NameUtils.capitalize(fieldElement.getName()) + CLASS_SUFFIX;
     }
 
     private static String prefixClassName(String className) {
@@ -946,7 +1293,9 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return "$" + className;
     }
 
-    @Override
+    /**
+     * @return The type arguments
+     */
     public ClassElement[] getTypeArguments() {
         if (hasTypeArguments()) {
             final Map<String, ClassElement> args = this.typeArguments.get(this.getBeanTypeName());
@@ -954,65 +1303,70 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 return args.values().toArray(ClassElement.ZERO_CLASS_ELEMENTS);
             }
         }
-        return BeanDefinitionVisitor.super.getTypeArguments();
-    }
-
-    @Override
-    public Map<String, ClassElement> getTypeArgumentMap() {
-        if (hasTypeArguments()) {
-            Map<String, ClassElement> args = this.typeArguments.get(this.getBeanTypeName());
-            if (CollectionUtils.isNotEmpty(args)) {
-                return Collections.unmodifiableMap(args);
-            }
-        }
-        return Collections.emptyMap();
-    }
-
-
-    /**
-     * @return The name of the bean definition reference class.
-     */
-    @Override
-    public String getBeanDefinitionReferenceClassName() {
-        throw new IllegalStateException("Not supported!");
+        return ClassElement.ZERO_CLASS_ELEMENTS;
     }
 
     /**
-     * @return The data for any post construct methods that were visited
+     * @return The post construct method definitions scheduled for invocation
      */
-    public List<MethodVisitData> getPostConstructMethodVisits() {
-        return Collections.unmodifiableList(postConstructMethodVisits);
+    public List<MethodDefinition<ClassElement, MethodElement>> getPostConstructMethods() {
+        return postConstructMethods;
     }
 
-    @Override
+    /**
+     * @return The pre destroy method definitions scheduled for invocation
+     */
+    public List<MethodDefinition<ClassElement, MethodElement>> getPreDestroyMethods() {
+        return preDestroyMethods;
+    }
+
+    /**
+     * @return Is interface
+     */
     public boolean isInterface() {
         return isInterface;
     }
 
-    @Override
+    /**
+     * @param interfaceType An interface to add
+     */
     public void visitBeanDefinitionInterface(Class<? extends BeanDefinition> interfaceType) {
         this.classDefBuilder.addSuperinterface(TypeDef.of(interfaceType));
     }
 
-    @Override
+    /**
+     * @param name Visit the super bean definition
+     */
     public void visitSuperBeanDefinition(String name) {
         this.superBeanDefinition = true;
         this.superType = ClassTypeDef.of(name);
         classDefBuilder.superclass(superType);
     }
 
-    @Override
+    /**
+     * @param beanName Visit a super bean factory
+     */
     public void visitSuperBeanDefinitionFactory(String beanName) {
         this.superBeanDefinition = false;
         this.isSuperFactory = true;
     }
 
-    @Override
+    /**
+     * @return Teh bean type name
+     */
     public String getBeanTypeName() {
         return beanFullClassName;
     }
 
-    @Override
+    /**
+     * Marks the bean as a {@link ValidatedBeanDefinition} so constructor and member injection
+     * points can be validated via {@link ValidatedBeanDefinition#validateBeanArgument}.
+     * <p>
+     * Does not enable post-construct bean validation; that requires
+     * {@link #setRequiresPostConstructBeanValidation(boolean)}.
+     *
+     * @param validated If the bean is validated
+     */
     public void setValidated(boolean validated) {
         if (validated) {
             if (!this.validated) {
@@ -1026,7 +1380,26 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
     }
 
-    @Override
+    /**
+     * Marks that the bean requires post-construct bean validation (e.g. configuration
+     * properties validated via introspection). Implies {@link #setValidated(true)}.
+     * <p>
+     * Injection-point-only cases (constrained {@code @Value} on a {@code @Singleton}
+     * constructor) should use {@link #setValidated(true)} alone so the bean does not
+     * need {@code @Introspected}.
+     *
+     * @param requiresPostConstructBeanValidation whether to validate the bean after creation
+     */
+    public void setRequiresPostConstructBeanValidation(boolean requiresPostConstructBeanValidation) {
+        if (requiresPostConstructBeanValidation) {
+            setValidated(true);
+            this.requiresPostConstructBeanValidation = true;
+        }
+    }
+
+    /**
+     * @param typeName The intercepted type
+     */
     public void setInterceptedType(String typeName) {
         if (typeName != null) {
             classDefBuilder.addSuperinterface(TypeDef.of(AdvisedBeanType.class));
@@ -1034,22 +1407,23 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         this.interceptedType = typeName;
     }
 
-    @Override
+    /**
+     * @param exposes Teh exposed types
+     */
     public void setExposes(Set<ClassElement> exposes) {
         this.exposes = exposes;
     }
 
-    @Override
-    public Optional<String> getInterceptedType() {
-        return Optional.ofNullable(interceptedType);
-    }
-
-    @Override
+    /**
+     * @return Is validated
+     */
     public boolean isValidated() {
         return validated;
     }
 
-    @Override
+    /**
+     * @return The bean definition name
+     */
     public String getBeanDefinitionName() {
         return beanDefinitionName;
     }
@@ -1063,120 +1437,17 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return null;
     }
 
-    /**
-     * <p>In the case where the produced class is produced by a factory method annotated with
-     * {@link Bean} this method should be called.</p>
-     *
-     * @param factoryClass  The factory class
-     * @param factoryMethod The factory method
-     */
     @Override
-    public void visitBeanFactoryMethod(ClassElement factoryClass,
-                                       MethodElement factoryMethod) {
-        if (constructor != null) {
-            throw new IllegalStateException(MESSAGE_ONLY_SINGLE_CALL_PERMITTED);
-        } else {
-            constructor = factoryMethod;
-            // now prepare the implementation of the build method. See BeanFactory interface
-            visitBuildFactoryMethodDefinition(factoryClass, factoryMethod, factoryMethod.getParameters());
-        }
-    }
-
-    /**
-     * <p>In the case where the produced class is produced by a factory method annotated with
-     * {@link Bean} this method should be called.</p>
-     *
-     * @param factoryClass  The factory class
-     * @param factoryMethod The factory method
-     * @param parameters    The parameters
-     */
-    @Override
-    public void visitBeanFactoryMethod(ClassElement factoryClass,
-                                       MethodElement factoryMethod,
-                                       ParameterElement[] parameters) {
-        if (constructor != null) {
-            throw new IllegalStateException(MESSAGE_ONLY_SINGLE_CALL_PERMITTED);
-        } else {
-            constructor = factoryMethod;
-            // now prepare the implementation of the build method. See BeanFactory interface
-            visitBuildFactoryMethodDefinition(factoryClass, factoryMethod, parameters);
-        }
-    }
-
-    /**
-     * <p>In the case where the produced class is produced by a factory field annotated with
-     * {@link Bean} this method should be called.</p>
-     *
-     * @param factoryClass The factory class
-     * @param factoryField The factory field
-     */
-    @Override
-    public void visitBeanFactoryField(ClassElement factoryClass, FieldElement factoryField) {
-        if (constructor != null) {
-            throw new IllegalStateException(MESSAGE_ONLY_SINGLE_CALL_PERMITTED);
-        } else {
-            constructor = factoryField;
-
-            autoApplyNamedIfPresent(factoryField, factoryField.getAnnotationMetadata());
-            // now prepare the implementation of the build method. See BeanFactory interface
-            visitBuildFactoryMethodDefinition(factoryClass, factoryField);
-        }
-    }
-
-    /**
-     * Visits the constructor used to create the bean definition.
-     *
-     * @param constructor        The constructor
-     * @param requiresReflection Whether invoking the constructor requires reflection
-     * @param visitorContext     The visitor context
-     */
-    @Override
-    public void visitBeanDefinitionConstructor(MethodElement constructor,
-                                               boolean requiresReflection,
-                                               VisitorContext visitorContext) {
-        if (this.constructor == null) {
-            this.constructor = constructor;
-
-            // now prepare the implementation of the build method. See BeanFactory interface
-            visitBuildConstructorDefinition(constructor, requiresReflection);
-
-            evaluatedExpressionProcessor.processEvaluatedExpressions(constructor.getAnnotationMetadata(), null);
-            for (ParameterElement parameter : constructor.getParameters()) {
-                evaluatedExpressionProcessor.processEvaluatedExpressions(parameter.getAnnotationMetadata(), null);
-            }
-        }
-    }
-
-    @Override
-    public void visitDefaultConstructor(AnnotationMetadata annotationMetadata, VisitorContext visitorContext) {
-        if (this.constructor == null) {
-            ClassElement bean = ClassElement.of(((ClassTypeDef) beanTypeDef).getName());
-            MethodElement defaultConstructor = MethodElement.of(
-                bean,
-                annotationMetadata,
-                bean,
-                bean,
-                "<init>"
-            );
-            constructor = defaultConstructor;
-
-            // now prepare the implementation of the build method. See BeanFactory interface
-            visitBuildConstructorDefinition(defaultConstructor, false);
-        }
-    }
-
-    /**
-     * Finalize the bean definition to the given output stream.
-     */
-    @SuppressWarnings("Duplicates")
-    @Override
-    public void visitBeanDefinitionEnd() {
-        if (executableMethodsDefinitionWriter != null) {
-            // Make sure the methods are written and annotation defaults are contributed
-            executableMethodsDefinitionWriter.visitDefinitionEnd();
-        }
-
+    public List<OutputObjectDef> build() {
         processAllBeanElementVisitors();
+        if (disabled) {
+            return List.of();
+        }
+        OutputObjectDef executableMethodsClass = null;
+        if (generateExecutableMethodsDefinitionWriter && executableMethodsDefinitionWriter != null) {
+            executableMethodsClass = executableMethodsDefinitionWriter.build();
+            // Make sure the methods are written and annotation defaults are contributed
+        }
 
         evaluatedExpressionProcessor.registerExpressionForBuildTimeInit(classDefBuilder);
 
@@ -1195,6 +1466,17 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 LOAD_REFERENCE_METHOD
             ).build((aThis, methodParameters) -> aThis.type().instantiate().returning())
         );
+
+        // Injection-point constraints are validated via validateBeanArgument while the value is
+        // resolved, for constructor parameters as well as injected fields and method parameters
+        // (AbstractInitializableBeanDefinition). Skip post-construct bean validation so @Singleton
+        // beans with constrained @Value injection points do not require @Introspected (see #12847).
+        if (validated && !requiresPostConstructBeanValidation) {
+            classDefBuilder.addMethod(
+                MethodDef.override(VALIDATE_BEAN_METHOD)
+                    .build((aThis, methodParameters) -> methodParameters.get(1).returning())
+            );
+        }
 
         if (annotationMetadata.hasDeclaredAnnotation(Context.class)) {
             classDefBuilder.addMethod(
@@ -1249,69 +1531,49 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             );
         }
 
-        classDefBuilder.addMethod(
-            getBuildMethod(buildMethodDefinition)
-        );
+        addInstantiateMethod();
+
         if (!injectCommands.isEmpty()) {
             classDefBuilder.addMethod(
-                getInjectMethod(injectCommands)
+                getInjectMethod()
             );
         }
 
-        if (buildMethodDefinition.postConstruct != null) {
-            //  for "super bean definition" we only add code to trigger "initialize"
+        if (needsPostConstruct()) {
             classDefBuilder.addSuperinterface(TypeDef.of(InitializingBeanDefinition.class));
-            if (buildMethodDefinition.postConstruct.intercepted) {
-                // Create a new method that will be invoked by the intercepted chain
-                MethodDef targetInitializeMethod = buildInitializeMethod(buildMethodDefinition.postConstruct, MethodDef.builder("initialize$intercepted")
-                    .addModifiers(Modifier.PUBLIC)
-                    .addParameters(BeanResolutionContext.class, BeanContext.class, Object.class)
-                    .returns(Object.class));
-
+            if (isPostConstructIntercepted()) {
+                classDefBuilder.addSuperinterface(TypeDef.of(InitializableIntercepted.class));
+                if (superBeanDefinition) {
+                    classDefBuilder.addMethod(MethodDef.override(METHOD_INITIALIZE)
+                        .build((aThis, methodParameters) -> aThis.superRef(ClassTypeDef.of(InitializableIntercepted.class))
+                            .invoke(METHOD_DEFAULT_INITIALIZE, methodParameters).returning()));
+                }
                 classDefBuilder.addMethod(
-                    targetInitializeMethod
-                );
-
-                // Original initialize method is invoking the interceptor chain
-                classDefBuilder.addMethod(
-                    MethodDef.override(METHOD_INITIALIZE).build((aThis, methodParameters) -> {
-                        ClassTypeDef executableMethodInterceptor = createExecutableMethodInterceptor(targetInitializeMethod, "InitializeInterceptor");
-                        return interceptAndReturn(aThis, methodParameters, executableMethodInterceptor, INITIALIZE_INTERCEPTOR_METHOD);
-                    })
+                    buildInitializeMethod(MethodDef.override(METHOD_DO_INITIALIZE), METHOD_INTERCEPT_POST_CONSTRUCT)
                 );
             } else if (!superBeanDefinition) {
                 //  for "super bean definition" we only add code to trigger "initialize"
                 classDefBuilder.addMethod(
-                    buildInitializeMethod(buildMethodDefinition.postConstruct, MethodDef.override(METHOD_INITIALIZE))
+                    buildInitializeMethod(MethodDef.override(METHOD_INITIALIZE), null)
                 );
             }
         }
 
-        if (buildMethodDefinition.preDestroy != null) {
+        if (needsPreDestroy()) {
             classDefBuilder.addSuperinterface(TypeDef.of(DisposableBeanDefinition.class));
-
-            if (buildMethodDefinition.preDestroy.intercepted) {
-                // Create a new method that will be invoked by the intercepted chain
-                MethodDef targetDisposeMethod = buildDisposeMethod(buildMethodDefinition.preDestroy, MethodDef.builder("dispose$intercepted")
-                    .addModifiers(Modifier.PUBLIC)
-                    .addParameters(BeanResolutionContext.class, BeanContext.class, Object.class)
-                    .returns(Object.class));
-
+            if (isPreDestroyIntercepted()) {
+                classDefBuilder.addSuperinterface(TypeDef.of(DisposableIntercepted.class));
+                if (superBeanDefinition) {
+                    classDefBuilder.addMethod(MethodDef.override(METHOD_DISPOSE)
+                        .build((aThis, methodParameters) -> aThis.superRef(ClassTypeDef.of(DisposableIntercepted.class))
+                            .invoke(METHOD_DEFAULT_DISPOSE, methodParameters).returning()));
+                }
                 classDefBuilder.addMethod(
-                    targetDisposeMethod
+                    buildDisposeMethod(MethodDef.override(METHOD_DO_DISPOSE), METHOD_INTERCEPT_PRE_DESTROY)
                 );
-
-                // Original dispose method is invoking the interceptor chain
-                classDefBuilder.addMethod(
-                    MethodDef.override(METHOD_DISPOSE).build((aThis, methodParameters) -> {
-                        ClassTypeDef executableMethodInterceptor = createExecutableMethodInterceptor(targetDisposeMethod, "DisposeInterceptor");
-                        return interceptAndReturn(aThis, methodParameters, executableMethodInterceptor, DISPOSE_INTERCEPTOR_METHOD);
-                    })
-                );
-
             } else {
                 classDefBuilder.addMethod(
-                    buildDisposeMethod(buildMethodDefinition.preDestroy, MethodDef.override(METHOD_DISPOSE))
+                    buildDisposeMethod(MethodDef.override(METHOD_DISPOSE), null)
                 );
             }
         }
@@ -1350,10 +1612,14 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
         loadTypeMethods.values().forEach(classDefBuilder::addMethod);
 
-        if (requiresMethodProcessing() && executableMethodsDefinitionWriter != null) {
+        if (executableMethodsDefinitionWriter != null && executableMethodsDefinitionWriter.requiresMethodProcessing()) {
             int methodsCount = executableMethodsDefinitionWriter.getMethodsCount();
             List<ExpressionDef> expressions = new ArrayList<>(methodsCount);
             for (int i = 0; i < methodsCount; i++) {
+                if (executableMethodsDefinitionWriter.isLifecycleMethod(i)) {
+                    // never processed at startup: a lifecycle callback is not an executable method of the bean
+                    continue;
+                }
                 MethodElement method = executableMethodsDefinitionWriter.getMethodByIndex(i);
                 if (method.booleanValue(Executable.class, Executable.MEMBER_PROCESS_ON_STARTUP).orElse(false)) {
                     expressions.add(TypeDef.Primitive.INT.constant(i));
@@ -1363,17 +1629,23 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 .build((aThis, methodParameters) -> TypeDef.Primitive.INT.array().instantiate(expressions).returning()));
         }
 
-        output = new LinkedHashMap<>();
-        // Generate the bytecode in the round it's being invoked
-        generateFiles(classDefBuilder.build());
-        evaluatedExpressionProcessor.finish();
+        List<OutputObjectDef> classes = new ArrayList<>();
+        classes.add(new OutputObjectDef(classDefBuilder.build(), BeanDefinitionReference.class, originatingElements));
+        if (executableMethodsClass != null) {
+            classes.add(executableMethodsClass);
+        }
+        classes.addAll(evaluatedExpressionProcessor.build());
+        return classes;
     }
 
-    private void generateFiles(ObjectDef objectDef) {
-        output.put(objectDef.getName(), ByteCodeWriterUtils.writeByteCode(objectDef, visitorContext));
-        for (ObjectDef innerType : objectDef.getInnerTypes()) {
-            generateFiles(innerType);
-        }
+    private ExecutableMethodsDefinitionWriter createExecutableMethodsDefinitionWriter() {
+        return new ExecutableMethodsDefinitionWriter(
+            evaluatedExpressionProcessor,
+            annotationMetadataDefaults,
+            beanDefinitionName,
+            getBeanDefinitionName(),
+            originatingElements
+        );
     }
 
     private MethodDef getGetInterceptedType(TypeDef interceptedType) {
@@ -1381,40 +1653,151 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             .build((aThis, methodParameters) -> ExpressionDef.constant(interceptedType).returning());
     }
 
-    private MethodDef getBuildMethod(BuildMethodDefinition buildMethodDefinition) {
-        boolean isParametrized = isParametrized(buildMethodDefinition.getParameters());
+    private void addInstantiateMethod() {
+        boolean isParametrized = isParametrized();
 
-        MethodDef.MethodDefBuilder buildMethodBuilder;
-        if (isParametrized) {
-            buildMethodBuilder = MethodDef.override(DO_INSTANTIATE_METHOD);
-            classDefBuilder.addSuperinterface(TypeDef.of(ParametrizedInstantiatableBeanDefinition.class));
+        if (isConstructorIntercepted(elementProducerDefinition.annotationMetadata())) {
+            Method resolveValuesMethod;
+            Method defaultInstantiateMethod;
+            ClassTypeDef interceptedInterface;
+            // Runtime proxy creators receive only user arguments, without the generated proxy constructor tail.
+            boolean isAopProxy = StringUtils.isNotEmpty(interceptedType) && customInitializerBuilder == null;
+            if (isParametrized) {
+                resolveValuesMethod = RESOLVE_PARAMETRIZED_INSTANTIATION_VALUES_METHOD;
+                if (isAopProxy) {
+                    interceptedInterface = ClassTypeDef.of(ParameterizedProxyBeanDefinition.class);
+                    defaultInstantiateMethod = INTERCEPTED_PARAMETRIZED_DEFAULT_INSTANTIATE_METHOD;
+                } else {
+                    interceptedInterface = ClassTypeDef.of(ParameterizedInterceptedBeanDefinition.class);
+                    defaultInstantiateMethod = INTERCEPTED_PARAMETRIZED_DEFAULT_INSTANTIATE_METHOD;
+                }
+            } else {
+                resolveValuesMethod = RESOLVE_INSTANTIATION_VALUES_METHOD;
+                if (isAopProxy) {
+                    interceptedInterface = ClassTypeDef.of(ProxyInterceptedBeanDefinition.class);
+                    defaultInstantiateMethod = INTERCEPTED_DEFAULT_INSTANTIATE_METHOD;
+                } else {
+                    interceptedInterface = ClassTypeDef.of(io.micronaut.aop.beandefinition.InterceptedBeanDefinition.class);
+                    defaultInstantiateMethod = INTERCEPTED_DEFAULT_INSTANTIATE_METHOD;
+                }
+            }
+            classDefBuilder.addSuperinterface(interceptedInterface);
+
+            // The interceptor chain runs in the default method of the intercepted interface, which returns as soon
+            // as the chain has: members are injected and post-construct run here, on the instance it returned, so that
+            // neither happens before an outer construction interceptor has completed or at all when one throws
+            boolean injectsMembers = needsInjectMethod() || needsPostConstruct() || hasInterceptedLifecycle();
+
+            // Remove after AbstractInitializableBeanDefinition#doInstantiate is removed
+            classDefBuilder.addMethod(MethodDef.override(PARAMETRIZED_DO_INSTANTIATE_METHOD)
+                .build((aThis, methodParameters) -> {
+                    ExpressionDef constructed = aThis.superRef(interceptedInterface)
+                        .invoke(PARAMETRIZED_DO_INSTANTIATE_METHOD, methodParameters);
+                    if (isParametrized && injectsMembers) {
+                        return injectAndReturn(aThis, methodParameters, constructed, false);
+                    }
+                    return constructed.returning();
+                }));
+
+            if (!isParametrized && injectsMembers) {
+                classDefBuilder.addMethod(MethodDef.override(INSTANTIATE_METHOD)
+                    .build((aThis, methodParameters) ->
+                        injectAndReturn(
+                            aThis,
+                            methodParameters,
+                            aThis.superRef(interceptedInterface).invoke(defaultInstantiateMethod, methodParameters),
+                            false
+                        )));
+            } else if (superBeanDefinition) {
+                classDefBuilder.addMethod(MethodDef.override(INSTANTIATE_METHOD)
+                    .build((aThis, methodParameters) ->
+                        aThis.superRef(interceptedInterface).invoke(defaultInstantiateMethod, methodParameters).returning()));
+            }
+            classDefBuilder.addMethod(MethodDef.override(resolveValuesMethod)
+                .build((aThis, methodParameters) -> {
+                    List<StatementDef> statements = new ArrayList<>();
+                    List<? extends ExpressionDef> values = resolveConstructorValues(aThis, methodParameters, isParametrized, statements);
+                    statements.add(
+                        TypeDef.OBJECT.array().instantiate(values).returning()
+                    );
+                    return StatementDef.multi(statements);
+                }));
+            classDefBuilder.addMethod(MethodDef.override(DO_INSTANTIATE_INTERCEPTED_METHOD)
+                .build((aThis, methodParameters) -> {
+                    ExpressionDef constructorValuesArray = methodParameters.get(2);
+                    List<StatementDef> statements = new ArrayList<>(3);
+                    statements.add(invokeCheckIfShouldLoadIfNecessary(aThis, methodParameters));
+                    ParameterElement[] parameterElements = resolveConstructorParameters();
+                    List<ExpressionDef> extractedValues = IntStream.range(0, parameterElements.length)
+                        .<ExpressionDef>mapToObj(index -> constructorValuesArray.arrayElement(index).cast(TypeDef.erasure(parameterElements[index].getType())))
+                        .toList();
+                    ExpressionDef newInstance = buildNewInstance(aThis, methodParameters, statements, extractedValues);
+                    if (hasInjectScope()) {
+                        // An @InjectScope constructor argument is released as soon as the constructor has run, which is
+                        // the contract of the annotation and keeps the release on the path where an outer construction
+                        // interceptor throws after proceed() and the instance is never injected
+                        statements.add(newInstance.newLocal("constructed", constructedVar -> StatementDef.multi(
+                            destroyInjectScopeBeansIfNecessary(methodParameters),
+                            constructedVar.returning()
+                        )));
+                    } else {
+                        statements.add(newInstance.returning());
+                    }
+                    return StatementDef.multi(statements);
+                }));
         } else {
-            buildMethodBuilder = MethodDef.override(INSTANTIATE_METHOD);
-        }
+            MethodDef.MethodDefBuilder buildMethodBuilder;
+            if (isParametrized) {
+                buildMethodBuilder = MethodDef.override(PARAMETRIZED_DO_INSTANTIATE_METHOD);
+                classDefBuilder.addSuperinterface(TypeDef.of(ParametrizedInstantiatableBeanDefinition.class));
+            } else {
+                buildMethodBuilder = MethodDef.override(INSTANTIATE_METHOD);
+            }
 
-        return buildMethodBuilder.build((aThis, methodParameters) -> StatementDef.multi(
-            invokeCheckIfShouldLoadIfNecessary(aThis, methodParameters),
-            buildInstance(
-                aThis,
-                methodParameters,
-                buildMethodDefinition,
-                instance -> onBeanInstance(aThis, methodParameters, buildMethodDefinition, instance),
-                isParametrized
-            )
-        ));
+            classDefBuilder.addMethod(
+                buildMethodBuilder.build((aThis, methodParameters) -> {
+                    List<StatementDef> statements = new ArrayList<>(3);
+                    statements.add(invokeCheckIfShouldLoadIfNecessary(aThis, methodParameters));
+                    List<? extends ExpressionDef> values = resolveConstructorValues(aThis, methodParameters, isParametrized, statements);
+                    ExpressionDef newInstance = buildNewInstance(aThis, methodParameters, statements, values);
+                    statements.add(injectAndReturn(aThis, methodParameters, newInstance));
+                    return StatementDef.multi(statements);
+                })
+            );
+        }
     }
 
-    private MethodDef getInjectMethod(List<InjectMethodCommand> injectCommands) {
+    private MethodDef getInjectMethod() {
         return MethodDef.override(INJECT_BEAN_METHOD)
             .build((aThis, methodParameters) -> {
                 return methodParameters.get(2).cast(beanTypeDef).newLocal("beanInstance", instanceVar -> {
                     InjectMethodSignature injectMethodSignature = new InjectMethodSignature(aThis, methodParameters, instanceVar);
                     List<StatementDef> statements = new ArrayList<>();
                     boolean hasInjectPoint = false;
-                    for (InjectMethodCommand injectCommand : injectCommands) {
-                        statements.add(getInjectStatement(injectCommand, injectMethodSignature));
-                        hasInjectPoint |= injectCommand.hasInjectScope();
+                    for (InjectCommand injectCommand : injectCommands) {
+                        switch (injectCommand) {
+                            case InjectField(var fieldDefinition) -> {
+                                statements.add(
+                                    injectFieldOptionally(injectMethodSignature, fieldDefinition)
+                                );
+                                hasInjectPoint |= BeanDefinitionWriter.hasInjectScope(fieldDefinition.fieldElement());
+                            }
+                            case InjectMethod(var methodDefinition) -> {
+                                statements.add(injectStatement(injectMethodSignature, methodDefinition));
+                                hasInjectPoint |= BeanDefinitionWriter.hasInjectScope(methodDefinition.methodElement().getParameters());
+                            }
+                            case InjectFieldConfigurationBuilder(
+                                var fieldElement, var annotationMetadata, var builderMethods
+                            ) ->
+                                statements.add(getInjectFieldConfigurationBuilder(injectMethodSignature, fieldElement, annotationMetadata, builderMethods));
+                            case InjectMethodConfigurationBuilder(
+                                var methodElement, var annotationMetadata, var builderMethods
+                            ) ->
+                                statements.add(getInjectMethodConfigurationBuilder(injectMethodSignature, methodElement, annotationMetadata, builderMethods));
+                        }
+
                     }
+
                     List<StatementDef> returnStatements = new ArrayList<>();
                     if (hasInjectPoint) {
                         returnStatements.add(destroyInjectScopeBeansIfNecessary(methodParameters));
@@ -1439,102 +1822,61 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             });
     }
 
-    private StatementDef getInjectStatement(InjectMethodCommand injectionPoint, InjectMethodSignature injectMethodSignature) {
-        if (injectionPoint instanceof SetterInjectionInjectCommand setterInjectionInjectCommand) {
-            return setSetterValue(
+    private StatementDef injectFieldOptionally(InjectMethodSignature injectMethodSignature, FieldDefinition<ClassElement, FieldElement> injectedField) {
+        StatementDef injectFieldStatement = injectField(injectMethodSignature, injectedField);
+        if (injectedField.isOptional()) {
+            FieldElement fieldElement = injectedField.fieldElement();
+            String property = findProperty(injectedField.annotationMetadata()).orElseThrow(() -> new ProcessingException(fieldElement, "Optional field should have @Property defined"));
+            injectFieldStatement = getPropertyContainsCheck(
                 injectMethodSignature,
-                setterInjectionInjectCommand.declaringType,
-                setterInjectionInjectCommand.methodElement,
-                setterInjectionInjectCommand.annotationMetadata,
-                setterInjectionInjectCommand.requiresReflection,
-                setterInjectionInjectCommand.isOptional
-            );
+                fieldElement.getGenericField(),
+                property,
+                fieldElement.getName()
+            ).ifTrue(injectFieldStatement);
         }
-        if (injectionPoint instanceof InjectFieldInjectCommand injectFieldInjectCommand) {
-            return injectField(
-                injectMethodSignature,
-                injectFieldInjectCommand.declaringType,
-                injectFieldInjectCommand.fieldElement,
-                injectFieldInjectCommand.requiresReflection
-            );
-        }
-        if (injectionPoint instanceof InjectMethodInjectCommand injectMethodInjectCommand) {
-            return injectMethod(
-                injectMethodInjectCommand.methodElement,
-                injectMethodInjectCommand.requiresReflection,
-                injectMethodSignature.aThis,
-                injectMethodSignature.methodParameters,
-                injectMethodSignature.instanceVar,
-                injectMethodInjectCommand.methodIndex
-            );
-        }
-        if (injectionPoint instanceof InjectFieldValueInjectCommand injectFieldValueInjectCommand) {
-            return setFieldValue(
-                injectMethodSignature,
-                injectFieldValueInjectCommand.declaringType,
-                injectFieldValueInjectCommand.fieldElement,
-                injectFieldValueInjectCommand.requiresReflection,
-                injectFieldValueInjectCommand.isOptional
-            );
-        }
-        if (injectionPoint instanceof ConfigBuilderInjectCommand configBuilderInjectCommand) {
-            ConfigurationBuilderDefinition configurationBuilderDefinition = configBuilderInjectCommand.configurationBuilderDefinition;
-            if (configurationBuilderDefinition instanceof ConfigurationBuilderOfPropertyDefinition definitionList) {
-                String factoryMethod = definitionList.builderElement().getAnnotationMetadata()
-                    .stringValue(ConfigurationBuilder.class, "factoryMethod").orElse(null);
-
-                ClassTypeDef builderType = ClassTypeDef.of(definitionList.builderType());
-                PropertyElement property = definitionList.property();
-                Optional<? extends MemberElement> readMember = property.getReadMember();
-                if (readMember.isPresent()) {
-                    MemberElement memberElement = readMember.get();
-                    if (memberElement instanceof MethodElement method) {
-                        return buildMethodConfigBuilderInvocation(injectMethodSignature, factoryMethod, builderType, method.getName(), definitionList.elements());
-                    }
-                    if (memberElement instanceof FieldElement field) {
-                        return buildFieldConfigBuilderInvocation(injectMethodSignature, factoryMethod, builderType, field.getName(), definitionList.elements());
-                    }
-                }
-                throw new IllegalStateException("Unexpected configuration builder injection point: " + injectMethodSignature);
-            } else if (configurationBuilderDefinition instanceof ConfigurationBuilderOfFieldDefinition fieldDefinition) {
-                String factoryMethod = fieldDefinition.fieldElement().getAnnotationMetadata()
-                    .stringValue(ConfigurationBuilder.class, "factoryMethod").orElse(null);
-                String field = fieldDefinition.fieldElement().getName();
-                ClassTypeDef builderType = ClassTypeDef.of(fieldDefinition.builderType());
-                List<ConfigurationBuilderPropertyDefinition> elements = fieldDefinition.elements();
-                return buildFieldConfigBuilderInvocation(injectMethodSignature, factoryMethod, builderType, field, elements);
-            } else {
-                throw new IllegalStateException("Unknown configuration builder def type: " + configurationBuilderDefinition.getClass());
-            }
-        }
-        throw new IllegalStateException();
+        return injectFieldStatement;
     }
 
-    private StatementDef buildFieldConfigBuilderInvocation(InjectMethodSignature injectMethodSignature, String factoryMethod, ClassTypeDef builderType, String field, List<ConfigurationBuilderPropertyDefinition> elements) {
+    private StatementDef getInjectFieldConfigurationBuilder(InjectMethodSignature injectMethodSignature,
+                                                            FieldElement fieldElement,
+                                                            AnnotationMetadata annotationMetadata,
+                                                            List<MethodDefinition<ClassElement, MethodElement>> builderMethods) {
+        String factoryMethod = annotationMetadata
+            .stringValue(ConfigurationBuilder.class, "factoryMethod").orElse(null);
+
+        ClassTypeDef builderType = ClassTypeDef.of(fieldElement.getGenericType());
         if (StringUtils.isNotEmpty(factoryMethod)) {
-            return builderType.invokeStatic(factoryMethod, builderType).newLocal("builder" + NameUtils.capitalize(field), builderVar -> {
-                List<StatementDef> statements = getBuilderMethodStatements(injectMethodSignature, elements, (VariableDef.Local) builderVar);
+            return builderType.invokeStatic(factoryMethod, builderType).newLocal(BUILDER_VARIABLE_PREFIX + NameUtils.capitalize(fieldElement.getName()), builderVar -> {
+                List<StatementDef> statements = getBuilderMethodStatements(injectMethodSignature, builderMethods, (VariableDef.Local) builderVar);
 
                 statements.add(injectMethodSignature.instanceVar
-                    .field(field, builderType)
+                    .field(fieldElement)
                     .put(builderVar));
 
                 return StatementDef.multi(statements);
             });
         } else {
             return injectMethodSignature.instanceVar
-                .field(field, builderType)
-                .newLocal("builder" + NameUtils.capitalize(field), builderVar -> StatementDef.multi(
-                    getBuilderMethodStatements(injectMethodSignature, elements, (VariableDef.Local) builderVar)
+                .field(fieldElement)
+                .newLocal(BUILDER_VARIABLE_PREFIX + NameUtils.capitalize(fieldElement.getName()), builderVar -> StatementDef.multi(
+                    getBuilderMethodStatements(injectMethodSignature, builderMethods, (VariableDef.Local) builderVar)
                 ));
         }
     }
 
-    private StatementDef buildMethodConfigBuilderInvocation(InjectMethodSignature injectMethodSignature, String factoryMethod, ClassTypeDef builderType, String methodName, List<ConfigurationBuilderPropertyDefinition> elements) {
+    private StatementDef getInjectMethodConfigurationBuilder(InjectMethodSignature injectMethodSignature,
+                                                             MethodElement builderMethod,
+                                                             AnnotationMetadata annotationMetadata,
+                                                             List<MethodDefinition<ClassElement, MethodElement>> builderMethods) {
+        String factoryMethod = annotationMetadata
+            .stringValue(ConfigurationBuilder.class, "factoryMethod").orElse(null);
+
+        ClassTypeDef builderType = ClassTypeDef.of(builderMethod.getGenericReturnType());
+        String methodName = builderMethod.getName();
         if (StringUtils.isNotEmpty(factoryMethod)) {
-            return builderType.invokeStatic(factoryMethod, builderType).newLocal("builder" + NameUtils.capitalize(methodName), builderVar -> {
+            return builderType.invokeStatic(factoryMethod, builderType).newLocal(BUILDER_VARIABLE_PREFIX + NameUtils.capitalize(methodName), builderVar -> {
                 List<StatementDef> statements =
-                    getBuilderMethodStatements(injectMethodSignature, elements, (VariableDef.Local) builderVar);
+                    getBuilderMethodStatements(injectMethodSignature, builderMethods, (VariableDef.Local) builderVar);
 
                 String propertyName = NameUtils.getPropertyNameForGetter(methodName);
                 String setterName = NameUtils.setterNameFor(propertyName);
@@ -1547,18 +1889,19 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         } else {
             return injectMethodSignature.instanceVar
                 .invoke(methodName, builderType)
-                .newLocal("builder" + NameUtils.capitalize(methodName), builderVar -> StatementDef.multi(
-                    getBuilderMethodStatements(injectMethodSignature, elements, (VariableDef.Local) builderVar)
+                .newLocal(BUILDER_VARIABLE_PREFIX + NameUtils.capitalize(methodName), builderVar -> StatementDef.multi(
+                    getBuilderMethodStatements(injectMethodSignature, builderMethods, (VariableDef.Local) builderVar)
                 ));
         }
     }
 
     private List<StatementDef> getBuilderMethodStatements(InjectMethodSignature injectMethodSignature,
-                                                          List<ConfigurationBuilderPropertyDefinition> points, VariableDef.Local builderVar) {
-        List<StatementDef> statements = new ArrayList<>();
-        for (ConfigurationBuilderPropertyDefinition builderPoint : points) {
+                                                          List<MethodDefinition<ClassElement, MethodElement>> builderMethods,
+                                                          VariableDef.Local builderVar) {
+        List<StatementDef> statements = new ArrayList<>(builderMethods.size());
+        for (MethodDefinition<ClassElement, MethodElement> builderMethod : builderMethods) {
             statements.add(
-                getConfigBuilderPointStatement(injectMethodSignature, builderVar, builderPoint)
+                getConfigBuilderPointStatement(injectMethodSignature, builderVar, builderMethod)
             );
         }
         return statements;
@@ -1566,17 +1909,20 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private StatementDef getConfigBuilderPointStatement(InjectMethodSignature injectMethodSignature,
                                                         VariableDef.Local builderVar,
-                                                        ConfigurationBuilderPropertyDefinition builderPoint) {
-        boolean isDurationWithTimeUnit = builderPoint.parameter() == null && builderPoint.type().getName().equals(Duration.class.getName());
-        ClassElement paramType = builderPoint.type();
-        Map<String, ClassElement> generics = paramType.getTypeArguments();
-
-        boolean zeroArgs = builderPoint.parameter() == null && !isDurationWithTimeUnit;
+                                                        MethodDefinition<ClassElement, MethodElement> builderPoint) {
+        MethodElement methodElement = builderPoint.methodElement();
+        PropertyInjectionPoint<ClassElement> booleanInjectionPoint = builderPoint.booleanInjectionPoint();
+        boolean zeroArgs = booleanInjectionPoint != null;
+        PropertyInjectionPoint<ClassElement> injectionPoint = booleanInjectionPoint == null ? (PropertyInjectionPoint<ClassElement>) builderPoint.injectionPoints().get(0) : booleanInjectionPoint;
+        String propertyPath = injectionPoint.propertyPath();
+        String propertyName = injectionPoint.propertyName();
+        ClassElement propertyType = injectionPoint.type();
+        Map<String, ClassElement> generics = propertyType.getTypeArguments();
+        boolean isDurationWithTimeUnit = isDurationWithTimeUnit(methodElement, propertyType);
 
         // Optional optional = AbstractBeanDefinition.getValueForPath(...)
-        String propertyPath = builderPoint.path();
-        String localName = builderVar.name() + "_optional" + NameUtils.capitalize(builderPoint.name());
-        return getGetValueForPathCall(injectMethodSignature, paramType, builderPoint.name(), propertyPath, zeroArgs, generics)
+        String localName = builderVar.name() + "_optional" + NameUtils.capitalize(propertyName);
+        return getGetValueForPathCall(injectMethodSignature, propertyType, propertyName, propertyPath, zeroArgs, generics)
             .newLocal(localName, optionalVar -> {
                 return optionalVar.invoke(OPTIONAL_IS_PRESENT_METHOD)
                     .ifTrue(
@@ -1584,8 +1930,8 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                             if (zeroArgs) {
                                 return valueVar.cast(boolean.class).ifTrue(
                                     StatementDef.doTry(
-                                        builderVar.invoke(builderPoint.method())
-                                    ).doCatch(NoSuchMethodError.class, exceptionVar -> StatementDef.multi())
+                                        builderVar.invoke(methodElement)
+                                    ).doCatch(NoSuchMethodError.class, ignore -> StatementDef.multi())
                                 );
                             }
                             List<ExpressionDef> values = new ArrayList<>(2);
@@ -1599,88 +1945,67 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                                     timeInitType.getStaticField("MILLISECONDS", timeInitType)
                                 );
                             } else {
-                                TypeDef paramTypeDef = TypeDef.erasure(paramType);
+                                TypeDef paramTypeDef = TypeDef.erasure(propertyType);
                                 values.add(valueVar.cast(paramTypeDef));
                             }
                             return StatementDef.doTry(
-                                builderVar.invoke(builderPoint.method(), values)
-                            ).doCatch(NoSuchMethodError.class, exceptionVar -> StatementDef.multi());
+                                builderVar.invoke(methodElement, values)
+                            ).doCatch(NoSuchMethodError.class, ignore -> StatementDef.multi());
                         })
                     );
             });
     }
 
-    private StatementDef setFieldValue(InjectMethodSignature injectMethodSignature,
-                                       TypedElement declaringType,
-                                       FieldElement fieldElement,
-                                       boolean requiresReflection,
-                                       boolean isOptional) {
-        StatementDef setFieldValueStatement = setFieldValue(injectMethodSignature, fieldElement, isOptional, declaringType, requiresReflection);
-
-        if (isOptional) {
-            return getPropertyContainsCheck(
-                injectMethodSignature,
-                fieldElement.getType(),
-                fieldElement.getName(),
-                fieldElement.getAnnotationMetadata()
-            ).ifTrue(setFieldValueStatement);
-        }
-        return setFieldValueStatement;
+    private boolean isDurationWithTimeUnit(MethodElement methodElement, ClassElement propertyType) {
+        ParameterElement[] parameters = methodElement.getParameters();
+        return parameters.length == 2
+            && propertyType.getName().equals(Duration.class.getName())
+            && parameters[0].getType().getSimpleName().equalsIgnoreCase("long")
+            && parameters[1].getType().isAssignable(TimeUnit.class);
     }
 
-    private StatementDef setFieldValue(InjectMethodSignature injectMethodSignature,
-                                       FieldElement fieldElement,
-                                       boolean isOptional,
-                                       TypedElement declaringType,
-                                       boolean requiresReflection) {
-        if (isInnerType(fieldElement.getGenericType())) {
-            return injectField(injectMethodSignature, declaringType, fieldElement, requiresReflection);
-        }
-        if (!isConfigurationProperties || requiresReflection) {
-            boolean isRequired = fieldElement
-                .booleanValue(AnnotationUtil.INJECT, AnnotationUtil.MEMBER_REQUIRED)
-                .orElse(true);
-            return visitFieldInjectionPointInternal(
-                injectMethodSignature,
-                declaringType,
-                fieldElement,
-                requiresReflection,
-                GET_VALUE_FOR_FIELD,
-                isOptional,
-                false,
-                isRequired
-            );
-        }
-        fieldInjectionPoints.add(new FieldVisitData(declaringType, fieldElement, false));
-        int fieldIndex = fieldInjectionPoints.size() - 1;
-        ExpressionDef value;
-        Optional<String> property = fieldElement.getAnnotationMetadata().stringValue(Property.class, "name");
-        if (property.isPresent()) {
-            value = getInvokeGetPropertyValueForField(injectMethodSignature, fieldElement, fieldElement.getAnnotationMetadata(), property.get(), fieldIndex);
-        } else {
-            Optional<String> valueValue = fieldElement.getAnnotationMetadata().stringValue(Value.class);
-            if (valueValue.isPresent()) {
-                value = getInvokeGetPropertyPlaceholderValueForField(injectMethodSignature, fieldElement, valueValue.get(), fieldIndex);
-            } else {
-                // ???
-                value = ExpressionDef.nullValue();
-            }
-        }
-        return injectMethodSignature.instanceVar.field(fieldElement).put(value);
+    private boolean needsInjectMethod() {
+        return !injectCommands.isEmpty() || superBeanDefinition;
     }
 
-    private StatementDef onBeanInstance(VariableDef.This aThis,
-                                        List<VariableDef.MethodParameter> methodParameters,
-                                        BuildMethodDefinition buildMethodDefinition,
-                                        ExpressionDef beanInstance) {
-        boolean needsInjectMethod = !injectCommands.isEmpty() || superBeanDefinition;
-        boolean needsInjectScope = hasInjectScope(buildMethodDefinition.getParameters());
-        boolean needsPostConstruct = buildMethodDefinition.postConstruct != null;
-        if (!needsInjectScope && !needsInjectMethod && !needsPostConstruct) {
+    private StatementDef injectAndReturn(VariableDef.This aThis,
+                                         List<VariableDef.MethodParameter> methodParameters,
+                                         ExpressionDef beanInstance) {
+        return injectAndReturn(aThis, methodParameters, beanInstance, true);
+    }
+
+    /**
+     * Injects the members of the instance and runs its post-construct callbacks.
+     *
+     * @param aThis                   The definition
+     * @param methodParameters        The parameters of the method being built, the resolution context first and the
+     *                                bean context second
+     * @param beanInstance            The instance
+     * @param destroyInjectScopeBeans Whether to release the {@link io.micronaut.context.annotation.InjectScope}
+     *                                arguments of the constructor here. False for an intercepted construction, where
+     *                                the generated {@code doInstantiate} releases them as soon as the constructor has
+     *                                run, rather than after the interceptor chain has returned
+     * @return The statement
+     */
+    private StatementDef injectAndReturn(VariableDef.This aThis,
+                                         List<VariableDef.MethodParameter> methodParameters,
+                                         ExpressionDef beanInstance,
+                                         boolean destroyInjectScopeBeans) {
+        boolean needsInjectMethod = needsInjectMethod();
+        boolean needsInjectScope = destroyInjectScopeBeans && hasInjectScope();
+        boolean needsPostConstruct = needsPostConstruct();
+        boolean needsInterceptorCandidates = hasInterceptedLifecycle();
+        if (!needsInjectScope && !needsInjectMethod && !needsPostConstruct && !needsInterceptorCandidates) {
             return beanInstance.returning();
         }
         return beanInstance.newLocal("instance", instanceVar -> {
             List<StatementDef> statements = new ArrayList<>();
+            if (needsInterceptorCandidates) {
+                statements.add(methodParameters.get(1).invoke(GET_BEAN_BY_ARGUMENT,
+                    ClassTypeDef.of(InterceptorChainFactory.class).getStaticField("ARGUMENT", TypeDef.of(Argument.class)))
+                    .cast(InterceptorChainFactory.class).invoke(GET_CANDIDATE_RESOLVER).invoke(CAPTURE_LIFECYCLE_INTERCEPTORS,
+                        methodParameters.get(0), aThis, instanceVar, ExpressionDef.constant(isPostConstructIntercepted())));
+            }
             if (needsInjectMethod) {
                 statements.add(
                     aThis.invoke(INJECT_BEAN_METHOD, methodParameters.get(0), methodParameters.get(1), instanceVar)
@@ -1703,29 +2028,65 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             } else {
                 statements.add(instanceVar.returning());
             }
-            return StatementDef.multi(statements);
+            StatementDef initializeBean = StatementDef.multi(statements);
+            if (needsInjectMethod || needsPostConstruct) {
+                return methodParameters.get(0).invoke(SHOULD_INITIALIZE_BEAN_METHOD, aThis, instanceVar)
+                    .ifTrue(initializeBean, instanceVar.returning());
+            }
+            return initializeBean;
         });
     }
 
-    private MethodDef buildDisposeMethod(BuildMethodLifecycleDefinition def, MethodDef.MethodDefBuilder override) {
-        return buildLifeCycleMethod(override, PRE_DESTROY_METHOD, def);
+    private boolean needsPostConstruct() {
+        return !postConstructMethods.isEmpty() || isPostConstructIntercepted();
     }
 
-    private MethodDef buildInitializeMethod(BuildMethodLifecycleDefinition def, MethodDef.MethodDefBuilder override) {
-        return buildLifeCycleMethod(override, POST_CONSTRUCT_METHOD, def);
+    private boolean needsPreDestroy() {
+        return !preDestroyMethods.isEmpty() || isPreDestroyIntercepted();
     }
 
+    private MethodDef buildDisposeMethod(MethodDef.MethodDefBuilder override, @Nullable Method interceptMethod) {
+        return buildLifeCycleMethod(override, PRE_DESTROY_METHOD, preDestroyMethods, interceptMethod);
+    }
+
+    private MethodDef buildInitializeMethod(MethodDef.MethodDefBuilder override, @Nullable Method interceptMethod) {
+        return buildLifeCycleMethod(override, POST_CONSTRUCT_METHOD, postConstructMethods, interceptMethod);
+    }
+
+    /**
+     * Builds a lifecycle method: the inherited hook first, then every callback in order, then the release of the
+     * inject-scoped beans the callbacks received.
+     *
+     * <p>When the phase is intercepted, one interceptor chain runs for the phase and proceeding it reaches the
+     * method built here. Each callback is then handed to the given entry point together with its resolved
+     * arguments, which dispatches it through the executable methods definition rather than by a direct call, so a
+     * private callback needs no reflection of its own.</p>
+     *
+     * @param methodDefBuilder The method to build
+     * @param superMethod      The inherited hook
+     * @param lifecycleMethods The callbacks
+     * @param interceptMethod  The callback entry point of the phase, or {@code null} when it is not intercepted
+     * @return The method
+     */
     private MethodDef buildLifeCycleMethod(MethodDef.MethodDefBuilder methodDefBuilder,
                                            Method superMethod,
-                                           BuildMethodLifecycleDefinition lifeCycleDefinition) {
+                                           List<MethodDefinition<ClassElement, MethodElement>> lifecycleMethods,
+                                           @Nullable Method interceptMethod) {
         return methodDefBuilder.build((aThis, methodParameters) -> {
             return aThis.invoke(superMethod, methodParameters).cast(beanTypeDef).newLocal("beanInstance", beanInstance -> {
                 List<StatementDef> statements = new ArrayList<>();
                 boolean hasInjectScope = false;
-                for (InjectMethodBuildCommand injectionPoint : lifeCycleDefinition.injectionPoints) {
-                    statements.add(injectMethod(injectionPoint.methodElement, injectionPoint.requiresReflection, aThis, methodParameters, beanInstance, injectionPoint.methodIndex));
+                InjectMethodSignature injectMethodSignature = new InjectMethodSignature(aThis, methodParameters, beanInstance);
+
+                for (int position = 0; position < lifecycleMethods.size(); position++) {
+                    MethodDefinition<ClassElement, MethodElement> lifecycleMethod = lifecycleMethods.get(position);
+                    if (interceptMethod == null) {
+                        statements.add(injectStatement(injectMethodSignature, lifecycleMethod));
+                    } else {
+                        statements.add(interceptedLifecycleStatement(injectMethodSignature, lifecycleMethod, interceptMethod, position));
+                    }
                     if (!hasInjectScope) {
-                        for (ParameterElement parameter : injectionPoint.methodElement.getSuspendParameters()) {
+                        for (ParameterElement parameter : lifecycleMethod.methodElement().getSuspendParameters()) {
                             if (hasInjectScope(parameter)) {
                                 hasInjectScope = true;
                                 break;
@@ -1744,151 +2105,156 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         });
     }
 
-    private StatementDef buildInstance(VariableDef.This aThis,
-                                       List<VariableDef.MethodParameter> methodParameters,
-                                       BuildMethodDefinition buildMethodDefinition,
-                                       Function<ExpressionDef, StatementDef> onBeanInstance,
-                                       boolean isParametrized) {
-        StatementDef.DefineAndAssign[] constructorDef = new StatementDef.DefineAndAssign[]{null};
-        Supplier<VariableDef> constructorDefSupplier = new Supplier<VariableDef>() {
+    /**
+     * Invokes one callback of an intercepted lifecycle phase through the entry point of the phase.
+     *
+     * <p>The arguments are resolved here, by the definition, exactly as for a direct invocation; the callback itself
+     * is dispatched by the executable methods definition, so a private callback needs no reflection of its own. The
+     * entry point returns the bean, which replaces the local instance.</p>
+     *
+     * @param injectMethodSignature The signature of the lifecycle method being built
+     * @param methodDefinition      The callback
+     * @param interceptMethod       The callback entry point of the phase
+     * @param position              The position of the callback in the phase
+     * @return The statement
+     */
+    private StatementDef interceptedLifecycleStatement(InjectMethodSignature injectMethodSignature,
+                                                       MethodDefinition<ClassElement, MethodElement> methodDefinition,
+                                                       Method interceptMethod,
+                                                       int position) {
+        VariableDef.This aThis = injectMethodSignature.aThis;
+        MethodElement methodElement = methodDefinition.methodElement();
+        int methodIndex = allMethods.indexOf(methodDefinition);
+        List<ExpressionDef> invocationValues = injectMethodValues(aThis, injectMethodSignature.methodParameters, methodDefinition.injectionPoints(), methodIndex);
+        boolean isRequiredInjection = InjectionPoint.isInjectionRequired(methodDefinition.annotationMetadata());
+        return TypeDef.OBJECT.array().instantiate(invocationValues).newLocal("values" + position, valuesVar -> {
+            StatementDef intercept = injectMethodSignature.instanceVar.assign(
+                aThis.invoke(
+                    interceptMethod,
+                    injectMethodSignature.beanResolutionContext,
+                    injectMethodSignature.beanContext,
+                    injectMethodSignature.instanceVar,
+                    ExpressionDef.constant(position),
+                    valuesVar
+                ).cast(beanTypeDef)
+            );
+            if (!isRequiredInjection && methodElement.hasParameters()) {
+                return aThis.invoke(IS_METHOD_RESOLVED, ExpressionDef.constant(methodIndex), valuesVar).ifTrue(intercept);
+            }
+            return intercept;
+        });
+    }
+
+    private List<? extends ExpressionDef> resolveConstructorValues(VariableDef.This aThis,
+                                                                   List<VariableDef.MethodParameter> methodParameters,
+                                                                   boolean isParametrized,
+                                                                   List<StatementDef> additionalStatements) {
+        if (elementProducerDefinition instanceof FieldDefinition<?, ?>) {
+            return Collections.emptyList();
+        }
+        Supplier<VariableDef> constructorDefSupplier = new Supplier<>() {
+
+            VariableDef constructorDef;
 
             @Override
             public VariableDef get() {
-                if (constructorDef[0] == null) {
+                if (constructorDef == null) {
                     Class<?> constructorType;
-                    if (constructor instanceof MethodElement) {
+                    if (BeanDefinitionWriter.this.elementProducerDefinition instanceof MethodDefinition<?, ?> ||
+                        BeanDefinitionWriter.this.elementProducerDefinition instanceof ConstructorDefinition<?, ?>) {
                         constructorType = AbstractInitializableBeanDefinition.MethodReference.class;
                     } else {
                         constructorType = AbstractInitializableBeanDefinition.FieldReference.class;
                     }
-                    constructorDef[0] = aThis.type()
+                    StatementDef.DefineAndAssign defineAndAssign = aThis.type()
                         .getStaticField(FIELD_CONSTRUCTOR, ClassTypeDef.of(AbstractInitializableBeanDefinition.MethodOrFieldReference.class))
                         .cast(constructorType)
                         .newLocal("constructorDef");
+                    additionalStatements.add(defineAndAssign);
+                    constructorDef = defineAndAssign.variable();
                 }
-                return constructorDef[0].variable();
+                return constructorDef;
             }
         };
-        if (buildMethodDefinition instanceof FactoryBuildMethodDefinition factoryBuildMethodDefinition) {
-            if (factoryBuildMethodDefinition.parameters.length > 0) {
-                List<? extends ExpressionDef> values = getConstructorArgumentValues(aThis, methodParameters,
-                    List.of(buildMethodDefinition.getParameters()), isParametrized, constructorDefSupplier);
-                StatementDef statement = buildFactoryGet(aThis, methodParameters, onBeanInstance, factoryBuildMethodDefinition, values);
-                if (constructorDef[0] != null) {
-                    return StatementDef.multi(
-                        constructorDef[0],
-                        statement
-                    );
-                }
-                return statement;
-            }
-            return buildFactoryGet(aThis, methodParameters, onBeanInstance, factoryBuildMethodDefinition, List.of());
-        }
-        if (buildMethodDefinition instanceof ConstructorBuildMethodDefinition constructorBuildMethodDefinition) {
-            if (constructorBuildMethodDefinition.constructor.hasParameters()) {
-                List<? extends ExpressionDef> values = getConstructorArgumentValues(aThis, methodParameters,
-                    List.of(buildMethodDefinition.getParameters()), isParametrized, constructorDefSupplier);
-                StatementDef statement = buildConstructorInstantiate(aThis, methodParameters, onBeanInstance, constructorBuildMethodDefinition, values);
-                if (constructorDef[0] != null) {
-                    return StatementDef.multi(
-                        constructorDef[0],
-                        statement
-                    );
-                }
-                return statement;
-            }
-            return buildConstructorInstantiate(aThis, methodParameters, onBeanInstance, constructorBuildMethodDefinition, List.of());
-        }
-        if (buildMethodDefinition instanceof CustomBuildMethodDefinition customBuildMethodDefinition) {
-            List<? extends ExpressionDef> values = getConstructorArgumentValues(aThis, methodParameters,
-                List.of(buildMethodDefinition.getParameters()), isParametrized, constructorDefSupplier);
-            return buildCustomInstantiate(aThis, methodParameters, onBeanInstance, customBuildMethodDefinition, values);
-        }
-        throw new IllegalStateException("Unknown build method definition: " + buildMethodDefinition);
+        return getConstructorArgumentValues(aThis, methodParameters, elementProducerDefinition.injectionPoints(), isParametrized, constructorDefSupplier);
     }
 
-    private StatementDef buildConstructorInstantiate(VariableDef.This aThis,
-                                                     List<VariableDef.MethodParameter> methodParameters,
-                                                     Function<ExpressionDef, StatementDef> onBeanInstance,
-                                                     ConstructorBuildMethodDefinition constructorBuildMethodDefinition,
-                                                     List<? extends ExpressionDef> values) {
-        List<ParameterElement> parameters = List.of(constructorBuildMethodDefinition.constructor.getSuspendParameters());
-        if (isConstructorIntercepted(constructorBuildMethodDefinition.constructor)) {
-            ClassTypeDef factoryInterceptor = createConstructorInterceptor(constructorBuildMethodDefinition);
-            return onBeanInstance.apply(
-                invokeConstructorChain(
-                    aThis,
-                    methodParameters,
-                    factoryInterceptor.instantiate(CONSTRUCTOR_ABSTRACT_CONSTRUCTOR_IP, aThis),
-                    TypeDef.OBJECT.array().instantiate(values),
-                    parameters)
-            );
-        }
-        return onBeanInstance.apply(
-            initializeBean(aThis, methodParameters, constructorBuildMethodDefinition, values)
-        );
+    private ParameterElement[] resolveConstructorParameters() {
+        return switch (elementProducerDefinition) {
+            case ConstructorDefinition<?, ?> ignored ->
+                constructorDefinition.constructorElement().getParameters();
+            case FieldDefinition<?, ?> ignored -> new ParameterElement[0];
+            case MethodDefinition<?, ?> ignored ->
+                factoryMethodDefinition.methodElement().getParameters();
+        };
     }
 
-    private StatementDef buildCustomInstantiate(VariableDef.This aThis,
+    private ExpressionDef buildNewInstance(VariableDef.This aThis,
+                                           List<VariableDef.MethodParameter> methodParameters,
+                                           List<StatementDef> additionalStatements,
+                                           List<? extends ExpressionDef> values) {
+        if (customInitializerBuilder != null) {
+            return customInitializerBuilder.build(additionalStatements, aThis, methodParameters, values);
+        }
+        return switch (elementProducerDefinition) {
+            case ConstructorDefinition<?, ?> cd -> {
+                ConstructorDefinition<ClassElement, MethodElement> constructorDefinition = (ConstructorDefinition<ClassElement, MethodElement>) cd;
+                yield initializeBean(aThis, methodParameters, constructorDefinition, values, additionalStatements);
+            }
+            case FieldDefinition<?, ?> fd -> {
+                FieldDefinition<ClassElement, FieldElement> fieldDefinition = (FieldDefinition<ClassElement, FieldElement>) fd;
+                yield buildFactoryFieldCall(aThis, methodParameters, additionalStatements, fieldDefinition);
+            }
+            case MethodDefinition<?, ?> md -> {
+                MethodDefinition<ClassElement, MethodElement> methodDefinition = (MethodDefinition<ClassElement, MethodElement>) md;
+                yield buildFactoryMethodCall(aThis, methodParameters, methodDefinition, additionalStatements, values);
+            }
+        };
+    }
+
+    private ExpressionDef buildFactoryMethodCall(VariableDef.This aThis,
                                                  List<VariableDef.MethodParameter> methodParameters,
-                                                 Function<ExpressionDef, StatementDef> onBeanInstance,
-                                                 CustomBuildMethodDefinition constructorBuildMethodDefinition,
+                                                 MethodDefinition<ClassElement, MethodElement> factorMethodDefinition,
+                                                 List<StatementDef> additionalStatements,
                                                  List<? extends ExpressionDef> values) {
-        List<StatementDef> statements = new ArrayList<>();
-        statements.add(onBeanInstance.apply(
-            constructorBuildMethodDefinition.builder.build(statements, aThis, methodParameters, values)
-        ));
-        return StatementDef.multi(statements);
+        MethodElement methodElement = factorMethodDefinition.methodElement();
+        ExpressionDef factoryBean = getFactoryBean(aThis, methodParameters, methodElement.getOwningType(), methodElement.isStatic(), methodElement.isFinal() || methodElement.isPrivate(), additionalStatements);
+        return getBeanFromFactoryMethod(factorMethodDefinition, factoryBean, values);
     }
 
-    private StatementDef buildFactoryGet(VariableDef.This aThis,
-                                         List<VariableDef.MethodParameter> methodParameters,
-                                         Function<ExpressionDef, StatementDef> onBeanInstance,
-                                         FactoryBuildMethodDefinition factoryBuildMethodDefinition, List<? extends ExpressionDef> values) {
-        return withGetFactoryBean(methodParameters, factoryBuildMethodDefinition, factoryVar -> {
-            List<ParameterElement> parameters = List.of(factoryBuildMethodDefinition.parameters);
-            if (isConstructorIntercepted(factoryBuildMethodDefinition.factoryElement)) {
-                ClassTypeDef factoryInterceptor = createFactoryInterceptor(factoryBuildMethodDefinition);
-                return onBeanInstance.apply(
-                    invokeConstructorChain(
-                        aThis,
-                        methodParameters,
-                        factoryInterceptor.instantiate(
-                            List.of(
-                                ClassTypeDef.of(BeanDefinition.class),
-                                factoryVar.type()
-                            ), aThis, factoryVar),
-                        TypeDef.OBJECT.array().instantiate(values),
-                        parameters)
-                );
-            }
-            return onBeanInstance.apply(
-                getBeanFromFactory(factoryBuildMethodDefinition, factoryVar, values)
+    private ExpressionDef buildFactoryFieldCall(VariableDef.This aThis,
+                                                List<VariableDef.MethodParameter> methodParameters,
+                                                List<StatementDef> additionalStatements,
+                                                FieldDefinition<ClassElement, FieldElement> factoryFieldDefinition) {
+        FieldElement fieldElement = factoryFieldDefinition.fieldElement();
+        ExpressionDef factoryBean = getFactoryBean(aThis, methodParameters, fieldElement.getDeclaringType(), fieldElement.isStatic(), true, additionalStatements);
+        return getBeanFromFactoryField(factoryFieldDefinition, factoryBean);
+    }
+
+    private ExpressionDef getBeanFromFactoryMethod(MethodDefinition<ClassElement, MethodElement> factoryBuildMethodDefinition,
+                                                   ExpressionDef factoryVar,
+                                                   List<? extends ExpressionDef> values) {
+        MethodElement methodElement = factoryBuildMethodDefinition.methodElement();
+        ClassTypeDef factoryType = ClassTypeDef.of(methodElement.getDeclaringType());
+        if (methodElement.isReflectionRequired()) {
+            return TYPE_REFLECTION_UTILS.invokeStatic(
+                METHOD_INVOKE_INACCESSIBLE_METHOD,
+
+                methodElement.isStatic() ? ExpressionDef.nullValue() : factoryVar,
+                DispatchWriter.getTypeUtilsGetRequiredMethod(factoryType, methodElement),
+                TypeDef.OBJECT.array().instantiate(values)
             );
-        });
+        }
+        if (methodElement.isStatic()) {
+            return factoryType.invokeStatic(methodElement, values);
+        }
+        return factoryVar.invoke(methodElement, values);
     }
 
-    private ExpressionDef getBeanFromFactory(FactoryBuildMethodDefinition factoryBuildMethodDefinition,
-                                             ExpressionDef factoryVar,
-                                             List<? extends ExpressionDef> values) {
-        ClassTypeDef factoryType = ClassTypeDef.of(factoryBuildMethodDefinition.factoryClass);
-        Element factoryElement = factoryBuildMethodDefinition.factoryElement;
-        if (factoryElement instanceof MethodElement methodElement) {
-            if (methodElement.isReflectionRequired()) {
-                return TYPE_REFLECTION_UTILS.invokeStatic(
-                    METHOD_INVOKE_INACCESSIBLE_METHOD,
-
-                    methodElement.isStatic() ? ExpressionDef.nullValue() : factoryVar,
-                    DispatchWriter.getTypeUtilsGetRequiredMethod(factoryType, methodElement),
-                    TypeDef.OBJECT.array().instantiate(values)
-                );
-            }
-            if (methodElement.isStatic()) {
-                return factoryType.invokeStatic(methodElement, values);
-            }
-            return factoryVar.invoke(methodElement, values);
-        }
-        FieldElement fieldElement = (FieldElement) factoryElement;
+    private ExpressionDef getBeanFromFactoryField(FieldDefinition<ClassElement, FieldElement> factoryBuildMethodDefinition,
+                                                  ExpressionDef factoryVar) {
+        FieldElement fieldElement = factoryBuildMethodDefinition.fieldElement();
+        ClassTypeDef factoryType = ClassTypeDef.of(fieldElement.getDeclaringType());
         if (fieldElement.isReflectionRequired()) {
             return TYPE_REFLECTION_UTILS.invokeStatic(
                 GET_FIELD_WITH_REFLECTION_METHOD,
@@ -1899,45 +2265,62 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             );
         }
         if (fieldElement.isStatic()) {
-            return factoryType.getStaticField(factoryElement.getName(), beanTypeDef);
+            return factoryType.getStaticField(fieldElement.getName(), beanTypeDef);
         }
-        return factoryVar.field(factoryElement.getName(), beanTypeDef);
+        return factoryVar.field(fieldElement.getName(), beanTypeDef);
     }
 
     private ExpressionDef initializeBean(VariableDef.This aThis,
-                                         List<VariableDef.MethodParameter> methodParameters,
-                                         ConstructorBuildMethodDefinition constructorBuildMethodDefinition,
-                                         List<? extends ExpressionDef> values) {
-        MethodElement constructor = constructorBuildMethodDefinition.constructor;
-        List<ExpressionDef> hasValuesExpressions;
-        if (values == null) {
-            hasValuesExpressions = null;
-        } else {
-            hasValuesExpressions = new ArrayList<>();
-            ParameterElement[] parameters = constructorBuildMethodDefinition.getParameters();
+                                         List<? extends ExpressionDef> methodParameters,
+                                         ConstructorDefinition<ClassElement, MethodElement> constructorDefinition,
+                                         List<? extends ExpressionDef> values,
+                                         List<StatementDef> additionalStatements) {
+        MethodElement constructor = constructorDefinition.constructorElement();
+        if (interceptedType == null && MethodGenUtils.hasDefaultsParameters(List.of(constructor.getParameters()))) {
+            // NOTE: Proxies will handle the default constructor call
+            List<ExpressionDef> variables = new ArrayList<>(values.size());
+            List<TypeDef> types = new ArrayList<>(values.size());
+            int k = 0;
+            for (ExpressionDef value : values) {
+                TypeDef type = value.type();
+                value = value.cast(TypeDef.OBJECT); // Avoid casting objects before null checks
+                types.add(type);
+                StatementDef.DefineAndAssign defineAndAssign = value.newLocal("p" + k++);
+                additionalStatements.add(defineAndAssign);
+                variables.add(defineAndAssign.variable());
+            }
+            values = variables;
+
+            List<ExpressionDef> hasValuesExpressions = new ArrayList<>();
             for (int i = 0; i < values.size(); i++) {
                 ExpressionDef value = values.get(i);
-                ParameterElement parameter = parameters[i];
-                if (parameter.hasAnnotation(Property.class)) {
+                BeanDefinitionInjectionPoint<ClassElement> parameter = constructorDefinition.injectionPoints().get(i);
+                if (parameter.getAnnotationMetadata().hasAnnotation(Property.class)) {
                     hasValuesExpressions.add(
-                        getContainsPropertyCheck(aThis, methodParameters, parameter)
+                        getContainsPropertyCheck(aThis, methodParameters, parameter.type(), parameter.getAnnotationMetadata())
                     );
                 } else {
                     hasValuesExpressions.add(value.isNonNull());
                 }
             }
-
+            List<ExpressionDef> newValues = new ArrayList<>(values.size());
+            for (int i = 0; i < values.size(); i++) {
+                newValues.add(values.get(i).cast(types.get(i)));
+            }
+            values = newValues;
+            return MethodGenUtils.invokeBeanConstructor(constructor, constructorDefinition.requiresReflection(), true, values, hasValuesExpressions, additionalStatements);
         }
-        return MethodGenUtils.invokeBeanConstructor(constructor, constructorBuildMethodDefinition.requiresReflection, true, values, hasValuesExpressions);
+        return MethodGenUtils.invokeBeanConstructor(constructor, constructorDefinition.requiresReflection(), false, values, null, additionalStatements);
     }
 
     private ExpressionDef getContainsPropertyCheck(VariableDef.This aThis,
-                                                   List<VariableDef.MethodParameter> methodParameters,
-                                                   ParameterElement parameterElement) {
-        String propertyName = parameterElement.stringValue(Property.class, "name").orElseThrow();
+                                                   List<? extends ExpressionDef> methodParameters,
+                                                   ClassElement type,
+                                                   AnnotationMetadata annotationMetadata) {
+        String propertyName = findProperty(annotationMetadata).orElseThrow();
 
         return aThis.invoke(
-            isMultiValueProperty(parameterElement.getType()) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
+            isMultiValueProperty(type) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
 
             methodParameters.get(0),
             methodParameters.get(1),
@@ -1945,118 +2328,47 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         );
     }
 
-    private StatementDef withGetFactoryBean(List<VariableDef.MethodParameter> parameters,
-                                            FactoryBuildMethodDefinition factoryBuildMethodDefinition,
-                                            Function<ExpressionDef, StatementDef> fn) {
-        if (factoryBuildMethodDefinition.factoryElement.isStatic()) {
-            return fn.apply(ExpressionDef.nullValue());
+    private static Optional<String> findProperty(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.stringValue(Property.class, "name");
+    }
+
+    private ExpressionDef getFactoryBean(VariableDef.This aThis,
+                                         List<VariableDef.MethodParameter> parameters,
+                                         ClassElement factoryClass,
+                                         boolean isStaticMember,
+                                         boolean isNotDispatchedByProxy,
+                                         List<StatementDef> additionalStatements) {
+        if (isStaticMember) {
+            return ExpressionDef.nullValue();
         }
 
         // for Factory beans first we need to look up the factory bean
         // before invoking the method to instantiate
         // the below code looks up the factory bean.
 
-        TypeDef factoryTypeDef = TypeDef.erasure(factoryBuildMethodDefinition.factoryClass);
+        TypeDef factoryTypeDef = TypeDef.erasure(factoryClass);
 
         ExpressionDef argumentExpression = ClassTypeDef.of(Argument.class).invokeStatic(ArgumentExpUtils.METHOD_CREATE_ARGUMENT_SIMPLE,
             ExpressionDef.constant(factoryTypeDef),
             ExpressionDef.constant("factory")
         );
 
-        return StatementDef.multi(
-            parameters.get(0)
-                .invoke(BEAN_LOCATOR_METHOD_GET_BEAN,
-                    // first argument is the bean type
-                    ExpressionDef.constant(factoryTypeDef),
-                    // second argument is the qualifier for the factory if any
-                    getQualifier(factoryBuildMethodDefinition.factoryClass, argumentExpression)
-                ).cast(factoryTypeDef).newLocal("factoryBean", factoryBeanVar -> StatementDef.multi(
-                    parameters.get(0).invoke(METHOD_BEAN_RESOLUTION_CONTEXT_MARK_FACTORY),
-                    fn.apply(factoryBeanVar)
-                ))
-        );
-    }
-
-    private ClassTypeDef createConstructorInterceptor(ConstructorBuildMethodDefinition constructorBuildMethodDefinition) {
-        String interceptedConstructorWriterName = "ConstructorInterceptor";
-        ClassDef.ClassDefBuilder innerClassBuilder = ClassDef.builder(interceptedConstructorWriterName)
-            .synthetic()
-            .addModifiers(Modifier.FINAL)
-            .superclass(ClassTypeDef.of(AbstractBeanDefinitionBeanConstructor.class))
-            .addAnnotation(Generated.class);
-
-        innerClassBuilder.addMethod(
-            MethodDef.constructor()
-                .addModifiers(Modifier.PUBLIC)
-                .addParameters(CONSTRUCTOR_ABSTRACT_CONSTRUCTOR_IP.getParameterTypes())
-                .build((aThis, methodParameters)
-                    -> aThis.superRef().invokeConstructor(CONSTRUCTOR_ABSTRACT_CONSTRUCTOR_IP, methodParameters.get(0)))
-        );
-
-        innerClassBuilder.addMethod(
-            MethodDef.override(METHOD_BEAN_CONSTRUCTOR_INSTANTIATE)
-                .build((aThis, methodParameters) -> {
-                    ParameterElement[] parameters = constructorBuildMethodDefinition.constructor.getSuspendParameters();
-                    List<ExpressionDef> values = IntStream.range(0, parameters.length)
-                        .<ExpressionDef>mapToObj(index -> methodParameters.get(0).arrayElement(index).cast(TypeDef.erasure(parameters[index].getType())))
-                        .toList();
-                    return MethodGenUtils.invokeBeanConstructor(ClassElement.of(beanDefinitionName), constructorBuildMethodDefinition.constructor, true, values)
-                        .returning();
-                })
-        );
-
-        classDefBuilder.addInnerType(innerClassBuilder.build());
-
-        return ClassTypeDef.of(beanDefinitionName + "$" + interceptedConstructorWriterName);
-    }
-
-    private ClassTypeDef createFactoryInterceptor(FactoryBuildMethodDefinition factoryBuildMethodDefinition) {
-        String interceptedConstructorWriterName = "ConstructorInterceptor";
-
-        ClassDef.ClassDefBuilder innerClassBuilder = ClassDef.builder(interceptedConstructorWriterName)
-            .synthetic()
-            .addModifiers(Modifier.FINAL)
-            .superclass(ClassTypeDef.of(AbstractBeanDefinitionBeanConstructor.class))
-            .addAnnotation(Generated.class);
-
-        // for factory methods we have to store the factory instance in a field and modify the constructor pass the factory instance
-        ClassTypeDef factoryType = ClassTypeDef.of(factoryBuildMethodDefinition.factoryClass);
-
-        FieldDef factoryField = FieldDef.builder("$factory", factoryType)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL)
-            .build();
-
-        innerClassBuilder.addField(factoryField);
-
-        innerClassBuilder.addMethod(
-            MethodDef.constructor()
-                .addModifiers(Modifier.PROTECTED)
-                .addParameters(CONSTRUCTOR_ABSTRACT_CONSTRUCTOR_IP.getParameterTypes())
-                .addParameters(factoryType)
-                .build((aThis, methodParameters)
-                    -> StatementDef.multi(
-                    aThis.superRef().invokeConstructor(CONSTRUCTOR_ABSTRACT_CONSTRUCTOR_IP, methodParameters.get(0)),
-                    aThis.field(factoryField).put(methodParameters.get(1))
-                ))
-        );
-
-        // now we need to implement the invoke method to execute the actual instantiation
-
-        innerClassBuilder.addMethod(
-            MethodDef.override(METHOD_BEAN_CONSTRUCTOR_INSTANTIATE)
-                .build((aThis, methodParameters) -> {
-                    List<ExpressionDef> values = IntStream.range(0, factoryBuildMethodDefinition.parameters.length)
-                        .<ExpressionDef>mapToObj(index -> methodParameters.get(0)
-                            .arrayElement(index)
-                            .cast(TypeDef.erasure(factoryBuildMethodDefinition.parameters[index].getType())))
-                        .toList();
-                    return getBeanFromFactory(factoryBuildMethodDefinition, aThis.field(factoryField), values).returning();
-                })
-        );
-
-        classDefBuilder.addInnerType(innerClassBuilder.build());
-
-        return ClassTypeDef.of(beanDefinitionName + "$" + interceptedConstructorWriterName);
+        ExpressionDef beanResolutionContxt = parameters.getFirst();
+        // the factory is marked as the dependent factory; a context recording the dependency graph also attributes
+        // the lookup to the produced definition, so the graph records the factory as a dependency of the bean it produces
+        // a member no proxy can dispatch - a field, or a final or private method such as the getter of a Kotlin
+        // property - is read off the instance a proxy of the factory targets: the proxy's own state is never initialized
+        StatementDef.DefineAndAssign defineAndAssign = beanResolutionContxt
+            .invoke(isNotDispatchedByProxy ? METHOD_BEAN_RESOLUTION_CONTEXT_GET_FACTORY_BEAN_TARGET : METHOD_BEAN_RESOLUTION_CONTEXT_GET_FACTORY_BEAN,
+                // the definition of the produced bean
+                aThis,
+                // the factory type
+                ExpressionDef.constant(factoryTypeDef),
+                // the qualifier for the factory if any
+                getQualifier(factoryClass, argumentExpression)
+            ).cast(factoryTypeDef).newLocal("factoryBean");
+        additionalStatements.add(defineAndAssign);
+        return defineAndAssign.variable();
     }
 
     private StaticBlock getStaticInitializer() {
@@ -2088,7 +2400,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         FieldDef typeArgumentsField = null;
         FieldDef executableMethodsField = null;
 
-        boolean hasMethodInjection = !superBeanDefinition && !allMethodVisits.isEmpty();
+        boolean hasMethodInjection = !superBeanDefinition && !allMethods.isEmpty();
         if (hasMethodInjection) {
 
             TypeDef.Array methodReferenceArray = ClassTypeDef.of(AbstractInitializableBeanDefinition.MethodReference.class).array();
@@ -2098,12 +2410,22 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
             classDefBuilder.addField(injectionMethodsField);
             initStatements.add(beanDefinitionTypeDef.getStaticField(injectionMethodsField)
-                .put(methodReferenceArray.instantiate(allMethodVisits.stream()
-                    .map(md -> getNewMethodReference(md.beanType, md.methodElement, md.annotationMetadata, md.postConstruct, md.preDestroy))
+                .put(methodReferenceArray.instantiate(allMethods.stream()
+                    .map(md -> {
+                        boolean postConstructMethod = postConstructMethods.contains(md);
+                        boolean preDestroyMethod = preDestroyMethods.contains(md);
+                        return getNewMethodReference(
+                            getMethodReferenceDeclaringType(md.methodElement(), postConstructMethod, preDestroyMethod),
+                            md.methodElement(),
+                            md.annotationMetadata(),
+                            postConstructMethod,
+                            preDestroyMethod
+                        );
+                    })
                     .toList())));
             failStatements.add(beanDefinitionTypeDef.getStaticField(injectionMethodsField).put(ExpressionDef.nullValue()));
         }
-        boolean hasFieldInjection = !fieldInjectionPoints.isEmpty();
+        boolean hasFieldInjection = !allFields.isEmpty();
         if (hasFieldInjection) {
 
             TypeDef.Array fieldReferenceArray = ClassTypeDef.of(AbstractInitializableBeanDefinition.FieldReference.class).array();
@@ -2113,8 +2435,8 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             classDefBuilder.addField(injectionFieldsField);
 
             initStatements.add(beanDefinitionTypeDef.getStaticField(injectionFieldsField)
-                .put(fieldReferenceArray.instantiate(fieldInjectionPoints.stream()
-                    .map(fd -> getNewFieldReference(fd.beanType, fd.fieldElement))
+                .put(fieldReferenceArray.instantiate(allFields.stream()
+                    .map(fd -> getNewFieldReference(fd.fieldElement().getDeclaringType(), fd.fieldElement()))
                     .toList())));
             failStatements.add(beanDefinitionTypeDef.getStaticField(injectionFieldsField).put(ExpressionDef.nullValue()));
         }
@@ -2144,7 +2466,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             initStatements.add(beanDefinitionTypeDef.getStaticField(typeArgumentsField)
                 .put(GenUtils.stringMapOf(
                     typeArguments, true, null, el -> ArgumentExpUtils.pushTypeArgumentElements(
-                        annotationMetadata,
+                        annotationMetadataDefaults,
                         beanDefinitionTypeDef,
                         ClassElement.of(beanDefinitionName),
                         el,
@@ -2168,42 +2490,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
 
         ClassTypeDef precalculatedInfoType = ClassTypeDef.of(AbstractInitializableBeanDefinition.PrecalculatedInfo.class);
-        FieldDef precalculatedInfoField = FieldDef.builder(FIELD_PRECALCULATED_INFO, precalculatedInfoType)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
-            .build();
-
-        classDefBuilder.addField(precalculatedInfoField);
         String scope = annotationMetadata.getAnnotationNameByStereotype(AnnotationUtil.SCOPE).orElse(null);
-
-        statements.add(
-            beanDefinitionTypeDef.getStaticField(precalculatedInfoField)
-                .put(
-                    precalculatedInfoType.instantiate(
-                        PRECALCULATED_INFO_CONSTRUCTOR,
-
-                        // 1: `Optional` scope
-                        scope == null ? TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_EMPTY)
-                            : TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_OF, ExpressionDef.constant(scope)),
-                        // 2: `boolean` isAbstract
-                        ExpressionDef.constant(isAbstract),
-                        // 3: `boolean` isIterable
-                        ExpressionDef.constant(isIterable(annotationMetadata)),
-                        // 4: `boolean` isSingleton
-                        ExpressionDef.constant(isSingleton(scope)),
-                        // 5: `boolean` isPrimary
-                        ExpressionDef.constant(annotationMetadata.hasDeclaredStereotype(Primary.class)),
-                        // 6: `boolean` isConfigurationProperties
-                        ExpressionDef.constant(isConfigurationProperties),
-                        // 7: isContainerType
-                        ExpressionDef.constant(isContainerType()),
-                        // 8: preprocessMethods
-                        ExpressionDef.constant(preprocessMethods),
-                        // 9: hasEvaluatedExpressions
-                        ExpressionDef.constant(evaluatedExpressionProcessor.hasEvaluatedExpressions())
-
-                    )
-                )
-        );
 
         AnnotationMetadata declaredAnnotationMetadata;
         if (beanProducingElement instanceof MethodElement methodElement) {
@@ -2219,20 +2506,22 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 .ofType(arrayOfClasses)
                 .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
                 .build();
-            initStatements.add(
-                beanDefinitionTypeDef.getStaticField(indexesField).put(
-                    arrayOfClasses.instantiate(
-                        indexes.stream().map(av -> asClassExpression(av.stringValue().orElseThrow())).toArray(ExpressionDef[]::new)
+            VariableDef.StaticField staticFieldIndexes = beanDefinitionTypeDef.getStaticField(indexesField);
+            // Like the exposed types, the indexes only make the bean enumerable, so a missing type does not fail the bean
+            statements.add(StatementDef.doTry(
+                    staticFieldIndexes.put(
+                        arrayOfClasses.instantiate(
+                            indexes.stream().map(av -> asClassExpression(av.stringValue().orElseThrow())).toArray(ExpressionDef[]::new)
+                        )
                     )
-                )
+                ).doCatch(Throwable.class,
+                    exceptionVar -> staticFieldIndexes.put(arrayOfClasses.instantiate()))
             );
 
             classDefBuilder.addField(indexesField);
             classDefBuilder.addMethod(
                 MethodDef.override(GET_INDEXES_METHOD).build((aThis, methodParameters) -> aThis.type().getStaticField(indexesField).returning())
             );
-
-            failStatements.add(beanDefinitionTypeDef.getStaticField(indexesField).put(arrayOfClasses.instantiate()));
         }
 
         statements.add(
@@ -2241,10 +2530,79 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                     initStatements
                 )
             ).doCatch(Throwable.class, exceptionVar -> StatementDef.multi(
-                beanDefinitionTypeDef.getStaticField(failedInitializationField).put(exceptionVar),
+                beanDefinitionTypeDef.getStaticField(failedInitializationField).put(
+                    ClassTypeDef.of(BeanInitializationFailure.class).invokeStatic(DETACH_FAILURE, exceptionVar)
+                ),
                 StatementDef.multi(failStatements)
             ))
         );
+
+        // the declaration is written only where the type arguments cannot say it, through the constructor that
+        // takes it, so that a definition that has none to write costs nothing more
+        ExpressionDef declaredBeanType = declaredBeanTypeArgument();
+        boolean isIterable = isIterable(annotationMetadata);
+        boolean isSingleton = isSingleton(scope);
+        boolean isPrimary = annotationMetadata.hasDeclaredStereotype(Primary.class);
+        boolean isContainerType = isContainerType();
+        boolean requiresMethodProcessing = hasExecutableMethods && executableMethodsDefinitionWriter.requiresMethodProcessing();
+        boolean hasEvaluatedExpressions = evaluatedExpressionProcessor.hasEvaluatedExpressions();
+        ExpressionDef precalculatedInfoExpr = findSharedPrecalculatedInfo(
+            precalculatedInfoType,
+            scope,
+            isAbstract,
+            isIterable,
+            isSingleton,
+            isPrimary,
+            isConfigurationProperties,
+            isContainerType,
+            requiresMethodProcessing,
+            hasEvaluatedExpressions,
+            declaredBeanType
+        );
+        if (precalculatedInfoExpr == null) {
+            FieldDef precalculatedInfoField = FieldDef.builder(FIELD_PRECALCULATED_INFO, precalculatedInfoType)
+                .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
+                .build();
+            classDefBuilder.addField(precalculatedInfoField);
+            List<ExpressionDef> precalculatedInfoValues = new ArrayList<>(List.of(
+
+                            // 1: `Optional` scope
+                            scope == null ? TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_EMPTY)
+                                : TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_OF, ExpressionDef.constant(scope)),
+                            // 2: `boolean` isAbstract
+                            ExpressionDef.constant(isAbstract),
+                            // 3: `boolean` isIterable
+                            ExpressionDef.constant(isIterable),
+                            // 4: `boolean` isSingleton
+                            ExpressionDef.constant(isSingleton),
+                            // 5: `boolean` isPrimary
+                            ExpressionDef.constant(isPrimary),
+                            // 6: `boolean` isConfigurationProperties
+                            ExpressionDef.constant(isConfigurationProperties),
+                            // 7: isContainerType
+                            ExpressionDef.constant(isContainerType),
+                            // 8: preprocessMethods
+                            requiresMethodProcessing
+                                ? beanDefinitionTypeDef.getStaticField(executableMethodsField).isNonNull()
+                                : ExpressionDef.constant(false),
+                            // 9: hasEvaluatedExpressions
+                            ExpressionDef.constant(hasEvaluatedExpressions)
+            ));
+            if (declaredBeanType != null) {
+                // 10: declaredBeanType
+                precalculatedInfoValues.add(declaredBeanType);
+            }
+            statements.add(
+                beanDefinitionTypeDef.getStaticField(precalculatedInfoField)
+                    .put(
+                        precalculatedInfoType.instantiate(
+                            declaredBeanType == null ? PRECALCULATED_INFO_CONSTRUCTOR : PRECALCULATED_INFO_WITH_DECLARATION_CONSTRUCTOR,
+                            precalculatedInfoValues.toArray(ExpressionDef[]::new)
+                        )
+                    )
+            );
+            precalculatedInfoExpr = beanDefinitionTypeDef.getStaticField(precalculatedInfoField);
+        }
 
         statements.add(addInnerConfigurationMethod());
         statements.add(addGetExposedTypes());
@@ -2270,7 +2628,8 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
 
         // Defaults can be contributed by other static initializers, it should be at the end
-        AnnotationMetadataGenUtils.addAnnotationDefaults(statements, annotationMetadata, loadClassValueExpressionFn);
+        MutableAnnotationMetadata.contributeDefaults(annotationMetadataDefaults, annotationMetadata);
+        AnnotationMetadataGenUtils.addAnnotationDefaults(statements, annotationMetadataDefaults, loadClassValueExpressionFn);
 
         return new StaticBlock(
             StatementDef.multi(statements),
@@ -2282,24 +2641,64 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             annotationInjectionsFieldType,
             typeArgumentsField,
             executableMethodsField,
-            precalculatedInfoField,
+            precalculatedInfoExpr,
             preStartConditionsField,
             postStartConditionsField
         );
     }
 
-    private ExpressionDef getConstructorRef() {
-        if (constructor instanceof MethodElement methodElement) {
-            ParameterElement[] parameters = methodElement.getParameters();
-            List<ParameterElement> parameterList = Arrays.asList(parameters);
-            applyDefaultNamedToParameters(parameterList);
-
-            return getNewMethodReference(methodElement.getDeclaringType(), methodElement, methodElement.getAnnotationMetadata(), false, false);
-        } else if (constructor instanceof FieldElement fieldConstructor) {
-            return getNewFieldReference(fieldConstructor.getDeclaringType(), fieldConstructor);
-        } else {
-            throw new IllegalArgumentException("Unexpected constructor: " + constructor);
+    @Nullable
+    private static ExpressionDef findSharedPrecalculatedInfo(ClassTypeDef precalculatedInfoType,
+                                                             @Nullable String scope,
+                                                             boolean isAbstract,
+                                                             boolean isIterable,
+                                                             boolean isSingleton,
+                                                             boolean isPrimary,
+                                                             boolean isConfigurationProperties,
+                                                             boolean isContainerType,
+                                                             boolean requiresMethodProcessing,
+                                                             boolean hasEvaluatedExpressions,
+                                                             @Nullable ExpressionDef declaredBeanType) {
+        if (isAbstract || isIterable || isConfigurationProperties || isContainerType
+            || requiresMethodProcessing || hasEvaluatedExpressions || declaredBeanType != null) {
+            return null;
         }
+        if (scope == null) {
+            return !isSingleton && !isPrimary
+                ? precalculatedInfoType.getStaticField("UNSCOPED", precalculatedInfoType)
+                : null;
+        }
+        if (AnnotationUtil.SINGLETON.equals(scope) && isSingleton) {
+            return precalculatedInfoType.getStaticField(isPrimary ? "PRIMARY_SINGLETON" : "SINGLETON", precalculatedInfoType);
+        }
+        if (!isPrimary) {
+            if (Prototype.class.getName().equals(scope) && !isSingleton) {
+                return precalculatedInfoType.getStaticField("PROTOTYPE", precalculatedInfoType);
+            }
+            if (Context.class.getName().equals(scope) && isSingleton) {
+                return precalculatedInfoType.getStaticField("CONTEXT", precalculatedInfoType);
+            }
+        }
+        return null;
+    }
+
+    private ExpressionDef getConstructorRef() {
+        if (factoryFieldDefinition != null) {
+            return getNewFieldReference(factoryFieldDefinition.fieldElement().getDeclaringType(), factoryFieldDefinition.fieldElement());
+        }
+        MethodElement methodElement;
+        if (factoryMethodDefinition != null) {
+            methodElement = factoryMethodDefinition.methodElement();
+        } else if (constructorDefinition != null) {
+            methodElement = constructorDefinition.constructorElement();
+        } else {
+            throw new IllegalArgumentException("Unexpected constructor: " + elementProducerDefinition);
+        }
+        ParameterElement[] parameters = methodElement.getParameters();
+        List<ParameterElement> parameterList = Arrays.asList(parameters);
+        applyDefaultNamedToParameters(parameterList);
+
+        return getNewMethodReference(methodElement.getDeclaringType(), methodElement, methodElement.getAnnotationMetadata(), false, false);
     }
 
     private StatementDef addConditions(List<AnnotationValue<Requires>> requirements, FieldDef preStartConditionsField, FieldDef postStartConditionsField) {
@@ -2517,6 +2916,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             exposedTypeNames = new LinkedHashSet<>();
             if (interceptedType != null) {
                 collectExposedTypes(exposedTypeNames, visitorContext.getClassElement(interceptedType).orElseThrow(() -> new IllegalStateException("Intercepted type not found: " + interceptedType)));
+                exposedTypeNames.add(interceptedType);
                 exposedTypeNames.add(beanProducingElement.getName()); // Allow finding the proxy by it's name
             } else if (exposes != null) {
                 exposes.forEach(name -> exposedTypeNames.add(name.getName()));
@@ -2527,9 +2927,9 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                     collectExposedTypes(exposedTypeNames, beanTypeElement.getFirstTypeArgument()
                         .orElseThrow(() -> new IllegalStateException("No type argument found for array type: " + beanTypeElement.getType())));
                 }
-                collectExposedTypes(exposedTypeNames, beanTypeElement);
+                collectBeanTypeAndExposedTypes(exposedTypeNames, beanTypeElement);
             } else {
-                collectExposedTypes(exposedTypeNames, beanTypeElement);
+                collectBeanTypeAndExposedTypes(exposedTypeNames, beanTypeElement);
             }
         }
         if (exposedTypeNames.isEmpty()) {
@@ -2654,12 +3054,30 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private void collectExposedTypes(Set<String> exposedTypeNames, ClassElement element) {
-        String className = getClassName(element);
-        if (!exposedTypeNames.add(className) || IGNORED_EXPOSED_INTERFACES.contains(className)) {
-            return;
+        collectExposedTypes(exposedTypeNames, element, true);
+    }
+
+    private void collectExposedTypes(Set<String> exposedTypeNames, ClassElement element, boolean rootType) {
+        if (rootType || isAccessibleFromBeanDefinition(element)) {
+            String className = getClassName(element);
+            if (!exposedTypeNames.add(className) || IGNORED_EXPOSED_INTERFACES.contains(className)) {
+                return;
+            }
         }
-        element.getSuperType().ifPresent(superType -> collectExposedTypes(exposedTypeNames, superType));
-        element.getInterfaces().forEach(iface -> collectExposedTypes(exposedTypeNames, iface));
+        element.getSuperType().ifPresent(superType -> collectExposedTypes(exposedTypeNames, superType, false));
+        element.getInterfaces().forEach(iface -> collectExposedTypes(exposedTypeNames, iface, false));
+    }
+
+    private void collectBeanTypeAndExposedTypes(Set<String> exposedTypeNames, ClassElement element) {
+        collectExposedTypes(exposedTypeNames, element);
+    }
+
+    private boolean isAccessibleFromBeanDefinition(ClassElement element) {
+        if (element.isArray()) {
+            return isAccessibleFromBeanDefinition(element.fromArray());
+        }
+        return element.isPublic() ||
+            (!element.isPrivate() && element.getPackageName().equals(beanDefinitionPackageName));
     }
 
     private String getClassName(ClassElement element) {
@@ -2732,258 +3150,45 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
     }
 
-    /**
-     * @return The bytes of the class
-     */
-    public byte[] toByteArray() {
-        if (output == null) {
-            throw new IllegalStateException("Bean definition not finalized. Call visitBeanDefinitionEnd() first.");
-        }
-        return ByteCodeWriterUtils.writeByteCode(classDefBuilder.build(), visitorContext);
-    }
-
-    @Override
-    public void accept(ClassWriterOutputVisitor visitor) throws IOException {
-        if (disabled) {
-            return;
-        }
-        visitor.visitServiceDescriptor(
-            BeanDefinitionReference.class,
-            beanDefinitionName,
-            getOriginatingElement()
-        );
-        for (Map.Entry<String, byte[]> e1 : output.entrySet()) {
-            try (OutputStream out = visitor.visitClass(e1.getKey(), getOriginatingElements())) {
-                out.write(e1.getValue());
-            }
-        }
-        try {
-            if (executableMethodsDefinitionWriter != null) {
-                executableMethodsDefinitionWriter.accept(visitor);
-            }
-        } catch (RuntimeException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof IOException exception) {
-                throw exception;
-            } else {
-                throw e;
-            }
-        }
-        evaluatedExpressionProcessor.writeEvaluatedExpressions(visitor);
-    }
-
-    @Override
-    public void visitSetterValue(
-        TypedElement declaringType,
-        MethodElement methodElement,
-        AnnotationMetadata annotationMetadata,
-        boolean requiresReflection,
-        boolean isOptional) {
-
-        injectCommands.add(new SetterInjectionInjectCommand(declaringType, methodElement, annotationMetadata, requiresReflection, isOptional));
-    }
-
-    private StatementDef setSetterValue(InjectMethodSignature injectMethodSignature,
-                                        TypedElement declaringType,
-                                        MethodElement methodElement,
-                                        AnnotationMetadata annotationMetadata,
-                                        boolean requiresReflection,
-                                        boolean isOptional) {
-
-        if (!requiresReflection) {
-
-            ParameterElement parameter = methodElement.getParameters()[0];
-
-            StatementDef setValueStatement = setSetterValue(injectMethodSignature, declaringType, methodElement, annotationMetadata, parameter);
-            if (isOptional) {
-                return getPropertyContainsCheck(
-                    injectMethodSignature,
-                    parameter.getType(),
-                    parameter.getName(),
-                    annotationMetadata
-                ).ifTrue(setValueStatement);
-            }
-            return setValueStatement;
-        }
-        final MethodVisitData methodVisitData = new MethodVisitData(
-            declaringType,
-            methodElement,
-            false,
-            annotationMetadata);
-        methodInjectionPoints.add(methodVisitData);
-        allMethodVisits.add(methodVisitData);
-        return StatementDef.multi();
-    }
-
-    private StatementDef setSetterValue(InjectMethodSignature injectMethodSignature,
-                                        TypedElement declaringType,
-                                        MethodElement methodElement,
-                                        AnnotationMetadata annotationMetadata,
-                                        ParameterElement parameter) {
-        ClassElement genericType = parameter.getGenericType();
-        if (isConfigurationProperties && isValueType(annotationMetadata)) {
-
-            int methodIndex = -1;
-            if (keepConfPropInjectPoints) {
-                final MethodVisitData methodVisitData = new MethodVisitData(
-                    declaringType,
-                    methodElement,
-                    false,
-                    annotationMetadata);
-                methodInjectionPoints.add(methodVisitData);
-                allMethodVisits.add(methodVisitData);
-                methodIndex = allMethodVisits.size() - 1;
-            }
-
-            Function<ExpressionDef, StatementDef> onValue = value -> injectMethodSignature
-                .instanceVar.invoke(methodElement, value);
-
-            Optional<String> valueValue = annotationMetadata.stringValue(Value.class);
-            if (isInnerType(genericType)) {
-                boolean isArray = genericType.isArray();
-                boolean isCollection = genericType.isAssignable(Collection.class);
-                if (isCollection || isArray) {
-                    ClassElement typeArgument = genericType.isArray() ? genericType.fromArray() : genericType.getFirstTypeArgument().orElse(null);
-                    if (typeArgument != null && !typeArgument.isPrimitive()) {
-                        return getInvokeGetBeansOfTypeForSetter(injectMethodSignature, methodElement.getName(), parameter, annotationMetadata, onValue, methodIndex);
-                    }
-                    return onValue.apply(
-                        getInvokeGetBeanForSetter(injectMethodSignature, methodElement.getName(), parameter, annotationMetadata, methodIndex)
-                    );
-                }
-                return onValue.apply(
-                    getInvokeGetBeanForSetter(injectMethodSignature, methodElement.getName(), parameter, annotationMetadata, methodIndex)
-                );
-            }
-            Optional<String> property = annotationMetadata.stringValue(Property.class, "name");
-            if (property.isPresent()) {
-                return onValue.apply(
-                    getInvokeGetPropertyValueForSetter(injectMethodSignature, methodElement.getName(), parameter, property.get(), annotationMetadata, methodIndex)
-                );
-            }
-            if (valueValue.isPresent()) {
-                return onValue.apply(
-                    getInvokeGetPropertyPlaceholderValueForSetter(injectMethodSignature, methodElement.getName(), parameter, valueValue.get(), annotationMetadata, methodIndex)
-                );
-            }
-            throw new IllegalStateException();
-        } else {
-            final MethodVisitData methodVisitData = new MethodVisitData(
-                declaringType,
-                methodElement,
-                false,
-                annotationMetadata);
-            methodInjectionPoints.add(methodVisitData);
-            allMethodVisits.add(methodVisitData);
-            return injectMethod(
-                methodElement,
-                false,
-                injectMethodSignature.aThis,
-                injectMethodSignature.methodParameters,
-                injectMethodSignature.instanceVar,
-                allMethodVisits.size() - 1
-            );
-        }
-    }
-
-    @Override
-    public void visitPostConstructMethod(TypedElement declaringType,
-                                         MethodElement methodElement,
-                                         boolean requiresReflection,
-                                         VisitorContext visitorContext) {
-        buildMethodDefinition.postConstruct(false);
-        // for "super bean definitions" we just delegate to super
-        if (!superBeanDefinition || isInterceptedLifeCycleByType(this.annotationMetadata, "POST_CONSTRUCT")) {
-            MethodVisitData methodVisitData = new MethodVisitData(declaringType, methodElement, requiresReflection, methodElement.getAnnotationMetadata(), true, false);
-            postConstructMethodVisits.add(methodVisitData);
-            allMethodVisits.add(methodVisitData);
-            buildMethodDefinition.postConstruct.injectionPoints.add(new
-                    InjectMethodBuildCommand(
-                    declaringType,
-                    methodElement,
-                    requiresReflection,
-                    allMethodVisits.size() - 1
-                )
-            );
-        }
-    }
-
-    @Override
-    public void visitPreDestroyMethod(TypedElement declaringType,
-                                      MethodElement methodElement,
-                                      boolean requiresReflection,
-                                      VisitorContext visitorContext) {
-        // for "super bean definitions" we just delegate to super
-        if (!superBeanDefinition || isInterceptedLifeCycleByType(this.annotationMetadata, "PRE_DESTROY")) {
-            buildMethodDefinition.preDestroy(false);
-
-            MethodVisitData methodVisitData = new MethodVisitData(declaringType, methodElement, requiresReflection, methodElement.getAnnotationMetadata(), false, true);
-            preDestroyMethodVisits.add(methodVisitData);
-            allMethodVisits.add(methodVisitData);
-            buildMethodDefinition.preDestroy.injectionPoints.add(new InjectMethodBuildCommand(
-                declaringType,
-                methodElement,
-                requiresReflection,
-                allMethodVisits.size() - 1
-            ));
-        }
-    }
-
-    @Override
-    public void visitMethodInjectionPoint(TypedElement declaringType,
-                                          MethodElement methodElement,
-                                          boolean requiresReflection,
-                                          VisitorContext visitorContext) {
-        MethodVisitData methodVisitData = new MethodVisitData(declaringType, methodElement, requiresReflection, methodElement.getAnnotationMetadata());
-        evaluatedExpressionProcessor.processEvaluatedExpressions(methodElement.getAnnotationMetadata(), this.beanTypeElement);
-        methodInjectionPoints.add(methodVisitData);
-        allMethodVisits.add(methodVisitData);
-        injectCommands.add(new InjectMethodInjectCommand(
-            declaringType,
-            methodElement,
-            requiresReflection,
-            visitorContext,
-            allMethodVisits.size() - 1)
-        );
-    }
-
-    @Override
-    public int visitExecutableMethod(TypedElement declaringBean,
-                                     MethodElement methodElement, VisitorContext visitorContext) {
-        return visitExecutableMethod(
-            declaringBean,
-            methodElement,
-            null,
-            null
-        );
+    private boolean isPostConstructIntercepted() {
+        return isInterceptedLifeCycleByType(this.annotationMetadata, "POST_CONSTRUCT");
     }
 
     /**
-     * Visit a method that is to be made executable allow invocation of said method without reflection.
+     * Whether this bean definition generates intercepted post-construct or pre-destroy handling.
      *
-     * @param declaringType                The declaring type of the method. Either a Class or a string representing the
-     *                                     name of the type
-     * @param methodElement                The method element
-     * @param interceptedProxyType         The intercepted proxy type
-     * @param interceptedProxyBridgeMethod The intercepted proxy bridge method name
-     * @return The index of a new method.
+     * <p>Proxy generation uses this to include lifecycle bindings in the retained interceptor candidates.
+     * Instantiation also uses it to capture candidates before initializing the bean. Both decisions must agree
+     * with lifecycle method generation, including its proxy-target, factory-method and interceptor-bean rules.</p>
+     *
+     * @return {@code true} if this definition intercepts either lifecycle phase
+     * @since 5.2.0
      */
-    public int visitExecutableMethod(TypedElement declaringType,
-                                     MethodElement methodElement,
-                                     ClassTypeDef interceptedProxyType,
-                                     MethodDef interceptedProxyBridgeMethod) {
+    public boolean hasInterceptedLifecycle() {
+        return isPostConstructIntercepted() || isPreDestroyIntercepted();
+    }
 
-        if (executableMethodsDefinitionWriter == null) {
-            executableMethodsDefinitionWriter = new ExecutableMethodsDefinitionWriter(
-                evaluatedExpressionProcessor,
-                annotationMetadata,
-                beanDefinitionName,
-                getBeanDefinitionName(),
-                originatingElements,
-                visitorContext
-            );
-        }
-        return executableMethodsDefinitionWriter.visitExecutableMethod(declaringType, methodElement, interceptedProxyType, interceptedProxyBridgeMethod);
+    private static MethodDefinition<ClassElement, MethodElement> createMethodDefinition(ClassElement beanType,
+                                                                                        MethodElement methodElement,
+                                                                                        AnnotationMetadata annotationMetadata,
+                                                                                        boolean requiresReflection,
+                                                                                        VisitorContext visitorContext) {
+        return new MethodDefinition<>(
+            methodElement,
+            annotationMetadata,
+            Arrays.stream(methodElement.getSuspendParameters()).map(p -> BeanInjectionUtils.getInjectionPoint(beanType, p.getGenericType(), p, p.getName(), visitorContext)).toList(),
+            requiresReflection
+        );
+    }
+
+    private boolean isPreDestroyIntercepted() {
+        return isInterceptedLifeCycleByType(this.annotationMetadata, "PRE_DESTROY");
+    }
+
+    @Override
+    public BeanDefinitionWriter addExecutableMethod(MethodElement methodElement, boolean requiresReflection) {
+        getExecutableMethodsWriter().addExecutableMethod(methodElement.getDeclaringType(), methodElement);
+        return this;
     }
 
     @Override
@@ -2994,154 +3199,82 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     @Override
-    public String getPackageName() {
-        return packageName;
-    }
-
-    @Override
-    public String getBeanSimpleName() {
-        return beanSimpleClassName;
-    }
-
-    @Override
     public AnnotationMetadata getAnnotationMetadata() {
         return annotationMetadata;
     }
 
-    @Override
-    public void visitConfigBuilder(ConfigurationBuilderDefinition builderDefinition) {
-        injectCommands.add(new ConfigBuilderInjectCommand(builderDefinition));
-    }
-
-    @Override
-    public void visitConfigBuilderField(ClassElement type, String field, AnnotationMetadata annotationMetadata, boolean isInterface) {
-    }
-
-    @Override
-    public void visitConfigBuilderMethod(ClassElement type, String methodName, AnnotationMetadata annotationMetadata, boolean isInterface) {
-    }
-
-    @Override
-    public void visitConfigBuilderMethod(String propertyName, ClassElement returnType, String methodName, ClassElement paramType, Map<String, ClassElement> generics, String path) {
-    }
-
-    @Override
-    public void visitConfigBuilderDurationMethod(String propertyName, ClassElement returnType, String methodName, String path) {
-    }
-
-    @Override
-    public void visitConfigBuilderEnd() {
-    }
-
-    @Override
-    public void setRequiresMethodProcessing(boolean shouldPreProcess) {
-        this.preprocessMethods = shouldPreProcess;
-    }
-
-    @Override
-    public void visitTypeArguments(Map<String, Map<String, ClassElement>> typeArguments) {
-        this.typeArguments = typeArguments;
-    }
-
-    @Override
-    public boolean requiresMethodProcessing() {
-        return this.preprocessMethods;
-    }
-
-    @Override
-    public void visitFieldInjectionPoint(
-        TypedElement declaringType,
-        FieldElement fieldElement,
-        boolean requiresReflection,
-        VisitorContext visitorContext) {
-        injectCommands.add(new InjectFieldInjectCommand(declaringType, fieldElement, requiresReflection));
-    }
-
     private StatementDef injectField(InjectMethodSignature injectMethodSignature,
-                                     TypedElement declaringType,
-                                     FieldElement fieldElement,
-                                     boolean requiresReflection) {
+                                     FieldDefinition<ClassElement, FieldElement> fieldDefinition) {
 
-        boolean isRequired = fieldElement
+        boolean isRequired = fieldDefinition.annotationMetadata()
             .booleanValue(AnnotationUtil.INJECT, AnnotationUtil.MEMBER_REQUIRED)
             .orElse(true);
-        boolean requiresGenericType = false;
-        Method methodToInvoke;
-        final ClassElement genericType = fieldElement.getGenericType();
+        FieldElement fieldElement = fieldDefinition.fieldElement();
+        ClassElement genericType = fieldElement.getGenericType();
         boolean isArray = genericType.isArray();
-        boolean isCollection = genericType.isAssignable(Collection.class);
-        boolean isMap = isInjectableMap(genericType);
-        if (isMap) {
-            requiresGenericType = true;
-            methodToInvoke = GET_MAP_OF_TYPE_FOR_FIELD;
-        } else if (isCollection || isArray) {
-            requiresGenericType = true;
-            ClassElement typeArgument = genericType.isArray() ? genericType.fromArray() : genericType.getFirstTypeArgument().orElse(null);
-            if (typeArgument != null && !typeArgument.isPrimitive()) {
-                if (typeArgument.isAssignable(BeanRegistration.class)) {
-                    methodToInvoke = GET_BEAN_REGISTRATIONS_FOR_FIELD;
-                } else {
-                    methodToInvoke = GET_BEANS_OF_TYPE_FOR_FIELD;
+
+        int fieldIndex = allFields.indexOf(fieldDefinition);
+
+        ExpressionDef valueExpression = getValueBypassingBeanContext(fieldElement.getGenericField(), injectMethodSignature.methodParameters);
+        if (valueExpression == null) {
+            valueExpression = switch (fieldDefinition.injectionPoint()) {
+                case BeanRegistrationInjectionPoint<ClassElement> ignore ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, GET_BEAN_REGISTRATION_FOR_FIELD, isArray, true, fieldIndex);
+
+                case BeanRegistrationsInjectionPoint<ClassElement> v ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, GET_BEAN_REGISTRATIONS_FOR_FIELD_OBJECT, v.beanType(), isArray, true, fieldIndex);
+
+                case BeansInjectionPoint<ClassElement> v ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, GET_BEANS_OF_TYPE_FOR_FIELD_OBJECT, v.beanType(), isArray, true, fieldIndex);
+
+                case MapOfBeansInjectionPoint<ClassElement> v ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, GET_MAP_OF_TYPE_FOR_FIELD_OBJECT, v.beanType(), isArray, true, fieldIndex);
+
+                case OptionalBeanInjectionPoint<ClassElement> v ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, FIND_BEAN_FOR_FIELD_OBJECT, v.beanType(), isArray, true, fieldIndex);
+
+                case StreamOfBeansInjectionPoint<ClassElement> ignore ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, GET_STREAM_OF_TYPE_FOR_FIELD, isArray, true, fieldIndex);
+
+                case ProviderInjectionPoint<ClassElement> v -> injectMethodSignature.aThis.invoke(
+                    GET_BEAN_FROM_PROVIDER_FOR_FIELD,
+                    injectMethodSignature.beanResolutionContext,
+                    injectMethodSignature.beanContext,
+                    ExpressionDef.constant(fieldIndex),
+                    ExpressionDef.constant(TypeDef.erasure(v.providerType())),
+                    getQualifier(fieldElement, resolveFieldArgument(fieldIndex))
+                ).cast(TypeDef.erasure(fieldElement.getType()));
+
+                case ParameterInjectionPoint<ClassElement> ignore -> {
+                    throw new IllegalArgumentException("Field injection doesn't support @Parameter");
                 }
-            } else {
-                requiresGenericType = false;
-                methodToInvoke = GET_BEAN_FOR_FIELD;
-            }
-        } else if (genericType.isAssignable(Stream.class)) {
-            requiresGenericType = true;
-            methodToInvoke = GET_STREAM_OF_TYPE_FOR_FIELD;
-        } else if (genericType.isAssignable(Optional.class)) {
-            requiresGenericType = true;
-            methodToInvoke = FIND_BEAN_FOR_FIELD;
-        } else if (genericType.isAssignable(BeanRegistration.class)) {
-            requiresGenericType = true;
-            methodToInvoke = GET_BEAN_REGISTRATION_FOR_FIELD;
-        } else {
-            methodToInvoke = GET_BEAN_FOR_FIELD;
+                case PropertyInjectionPoint<ClassElement> v ->
+                    getInvokeGetPropertyValueForField(injectMethodSignature, fieldElement, fieldElement.getAnnotationMetadata(), v.propertyPath(), fieldIndex);
+
+                case ValueInjectionPoint<ClassElement> v -> {
+                    if (v.hasExpression()) {
+                        yield resolveFieldValue(injectMethodSignature, fieldElement, GET_VALUE_FOR_FIELD, isArray, false, fieldIndex);
+                    }
+                    yield getInvokeGetPropertyPlaceholderValueForField(injectMethodSignature, fieldElement, v.value(), fieldIndex);
+                }
+                default ->
+                    resolveFieldValue(injectMethodSignature, fieldElement, GET_BEAN_FOR_FIELD, isArray, false, fieldIndex);
+            };
         }
-        return visitFieldInjectionPointInternal(
-            injectMethodSignature,
-            declaringType,
-            fieldElement,
-            requiresReflection,
-            methodToInvoke,
-            isArray,
-            requiresGenericType,
-            isRequired
-        );
+
+        if (!isRequired) {
+            return valueExpression.newLocal(fieldElement.getName() + "Value", valueVar ->
+                valueVar.ifNonNull(
+                    putField(fieldElement, fieldDefinition.requiresReflection(), injectMethodSignature, valueVar, fieldIndex)
+                ));
+        }
+        return putField(fieldElement, fieldDefinition.requiresReflection(), injectMethodSignature, valueExpression, fieldIndex);
     }
 
-    private static boolean isInjectableMap(ClassElement genericType) {
-        boolean typeMatches = Stream.of(Map.class, HashMap.class, LinkedHashMap.class, TreeMap.class)
-            .anyMatch(t -> genericType.getName().equals(t.getName()));
-        if (typeMatches) {
-
-            Map<String, ClassElement> typeArgs = genericType.getTypeArguments();
-            if (typeArgs.size() == 2) {
-                ClassElement k = typeArgs.get("K");
-                return k != null && k.isAssignable(CharSequence.class);
-            }
-        }
-        return false;
-    }
-
-    private boolean isInnerType(ClassElement genericType) {
-        String type;
-        if (genericType.isContainerType()) {
-            type = genericType.getFirstTypeArgument().map(Element::getName).orElse("");
-        } else if (genericType.isArray()) {
-            type = genericType.fromArray().getName();
-        } else {
-            type = genericType.getName();
-        }
-        return beanTypeInnerClasses.contains(type);
-    }
-
-    @Override
-    public void visitAnnotationMemberPropertyInjectionPoint(TypedElement annotationMemberBeanType,
-                                                            String annotationMemberProperty,
-                                                            @Nullable String requiredValue,
-                                                            @Nullable String notEqualsValue) {
+    private void visitAnnotationMemberPropertyInjectionPoint(TypedElement annotationMemberBeanType,
+                                                             String annotationMemberProperty,
+                                                             @Nullable String requiredValue,
+                                                             @Nullable String notEqualsValue) {
         ClassElement annotationMemberClassElement = annotationMemberBeanType.getType();
         MethodElement memberPropertyGetter = annotationMemberClassElement.getBeanProperties()
             .stream()
@@ -3170,14 +3303,6 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             annotationInjectionPoints.computeIfAbsent(annotationMemberClassElement, type -> new ArrayList<>(2))
                 .add(new AnnotationVisitData(annotationMemberBeanType, annotationMemberProperty, memberPropertyGetter, requiredValue, notEqualsValue));
         }
-    }
-
-    @Override
-    public void visitFieldValue(TypedElement declaringType,
-                                FieldElement fieldElement,
-                                boolean requiresReflection,
-                                boolean isOptional) {
-        injectCommands.add(new InjectFieldValueInjectCommand(declaringType, fieldElement, requiresReflection, isOptional));
     }
 
     private ExpressionDef getInvokeGetPropertyValueForField(InjectMethodSignature injectMethodSignature,
@@ -3248,6 +3373,31 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             );
     }
 
+    /**
+     * The bean type as declared, written only where the type arguments recorded for it cannot say it: a raw
+     * type, whose arguments are the ones its type declares, and a type variable, which erases to its bound.
+     *
+     * @return The expression, or {@code null} when the declaration is rebuilt from the type arguments
+     */
+    @Nullable
+    private ExpressionDef declaredBeanTypeArgument() {
+        ClassElement declared = beanTypeElement;
+        if (declared.getName().contains(BeanDefinitionVisitor.PROXY_SUFFIX)
+            || !ArgumentExpUtils.isRawType(declared) && !ArgumentExpUtils.isUnresolvedVariable(declared)) {
+            return null;
+        }
+        return ArgumentExpUtils.pushCreateArgument(
+            annotationMetadataDefaults,
+            declared,
+            beanDefinitionTypeDef,
+            ArgumentExpUtils.isUnresolvedVariable(declared) ? ((GenericPlaceholderElement) declared).getVariableName() : declared.getSimpleName(),
+            declared,
+            AnnotationMetadata.EMPTY_METADATA,
+            declared.getTypeArguments(),
+            loadClassValueExpressionFn
+        );
+    }
+
     private ExpressionDef getValueBypassingBeanContext(ClassElement type, List<VariableDef.MethodParameter> methodParameters) {
         // Used in instantiate and inject methods
         if (type.isAssignable(BeanResolutionContext.class)) {
@@ -3268,55 +3418,44 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return null;
     }
 
-    private StatementDef visitFieldInjectionPointInternal(InjectMethodSignature injectMethodSignature,
-                                                          TypedElement declaringType,
-                                                          FieldElement fieldElement,
-                                                          boolean requiresReflection,
-                                                          Method methodToInvoke,
-                                                          boolean isArray,
-                                                          boolean requiresGenericType,
-                                                          boolean isRequired) {
-        evaluatedExpressionProcessor.processEvaluatedExpressions(fieldElement.getAnnotationMetadata(), null);
+    private ExpressionDef resolveFieldValue(InjectMethodSignature injectMethodSignature,
+                                            FieldElement fieldElement,
+                                            Method methodToInvoke,
+                                            boolean isArray,
+                                            boolean requiresGenericType,
+                                            int fieldIndex) {
+        return resolveFieldValue(injectMethodSignature, fieldElement, methodToInvoke, null, isArray, requiresGenericType, fieldIndex);
+    }
 
-        autoApplyNamedIfPresent(fieldElement, fieldElement.getAnnotationMetadata());
-
-        fieldInjectionPoints.add(new FieldVisitData(declaringType, fieldElement, requiresReflection));
-
-        int fieldIndex = fieldInjectionPoints.size() - 1;
-
-        ExpressionDef valueExpression = getValueBypassingBeanContext(fieldElement.getGenericField(), injectMethodSignature.methodParameters);
-        if (valueExpression == null) {
-            List<ExpressionDef> valueExpressions = new ArrayList<>(
-                List.of(
-                    injectMethodSignature.beanResolutionContext,
-                    injectMethodSignature.beanContext,
-                    ExpressionDef.constant(fieldIndex)
-                )
-            );
-            if (requiresGenericType) {
-                valueExpressions.add(
-                    resolveFieldArgumentGenericType(fieldElement.getGenericType(), fieldIndex)
-                );
-            }
-            valueExpressions.add(
-                getQualifier(fieldElement, resolveFieldArgument(fieldIndex))
-            );
-            valueExpression = injectMethodSignature.aThis
-                .invoke(methodToInvoke, valueExpressions);
-
-            if (isArray && requiresGenericType) {
-                valueExpression = convertToArray(fieldElement.getType().fromArray(), valueExpression);
-            }
-            valueExpression = valueExpression.cast(TypeDef.erasure(fieldElement.getType()));
+    private ExpressionDef resolveFieldValue(InjectMethodSignature injectMethodSignature,
+                                            FieldElement fieldElement,
+                                            Method methodToInvoke,
+                                            @Nullable ClassElement genericType,
+                                            boolean isArray,
+                                            boolean requiresGenericType,
+                                            int fieldIndex) {
+        ExpressionDef valueExpression;
+        List<ExpressionDef> valueExpressions = new ArrayList<>(
+            List.of(
+                injectMethodSignature.beanResolutionContext,
+                injectMethodSignature.beanContext,
+                ExpressionDef.constant(fieldIndex)
+            )
+        );
+        if (requiresGenericType) {
+            valueExpressions.add(resolveFieldArgumentGenericType(fieldElement.getGenericType(), genericType, fieldIndex));
         }
+        valueExpressions.add(
+            getQualifier(fieldElement, resolveFieldArgument(fieldIndex))
+        );
+        valueExpression = injectMethodSignature.aThis
+            .invoke(methodToInvoke, valueExpressions);
 
-        if (!isRequired) {
-            return valueExpression.newLocal(fieldElement.getName() + "Value", valueVar ->
-                valueVar.ifNonNull(
-                    putField(fieldElement, requiresReflection, injectMethodSignature, valueVar, fieldIndex)
-                ));
+        if (isArray && requiresGenericType) {
+            valueExpression = convertToArray(fieldElement.getType().fromArray(), valueExpression);
         }
-        return putField(fieldElement, requiresReflection, injectMethodSignature, valueExpression, fieldIndex);
+        valueExpression = valueExpression.cast(TypeDef.erasure(fieldElement.getType()));
+        return valueExpression;
     }
 
     private StatementDef putField(FieldElement fieldElement,
@@ -3345,9 +3484,8 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private ExpressionDef getPropertyContainsCheck(InjectMethodSignature injectMethodSignature,
                                                    ClassElement propertyType,
-                                                   String propertyName,
-                                                   AnnotationMetadata annotationMetadata) {
-        String propertyValue = annotationMetadata.stringValue(Property.class, "name").orElse(propertyName);
+                                                   String propertyValue,
+                                                   String propertyName) {
 
         ExpressionDef.InvokeInstanceMethod containsProperty = injectMethodSignature.aThis.invoke(
             isMultiValueProperty(propertyType) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
@@ -3383,16 +3521,27 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return type.isAssignable(Map.class) || type.isAssignable(Collection.class) || isConfigurationProperties(type);
     }
 
-    private ExpressionDef getQualifier(Element element, ExpressionDef argumentExpression) {
+    private ExpressionDef getQualifier(AnnotationMetadata element, ExpressionDef argumentExpression) {
         return getQualifier(element, () -> argumentExpression);
     }
 
-    private ExpressionDef getQualifier(Element element, Supplier<ExpressionDef> argumentExpressionSupplier) {
+    private ExpressionDef getQualifier(AnnotationMetadata element, Supplier<ExpressionDef> argumentExpressionSupplier) {
         final List<String> qualifierNames = element.getAnnotationNamesByStereotype(AnnotationUtil.QUALIFIER);
         if (!qualifierNames.isEmpty()) {
-            if (qualifierNames.size() == 1) {
+            // @Primary narrows nothing: it breaks the tie between candidates that already qualify, which is why
+            // it is written as no qualifier at all. Where it is written beside another qualifier it takes no part
+            // in the composite either, and leaving it in would put a null in the array the composite is built
+            // from, which the composite then dereferences
+            final List<String> narrowing = qualifierNames.stream()
+                .filter(name -> !name.equals(Primary.NAME))
+                .toList();
+            if (narrowing.isEmpty()) {
+                // nothing but @Primary was declared, which is the same as no qualifier
+                return ExpressionDef.nullValue();
+            }
+            if (narrowing.size() == 1) {
                 // simple qualifier
-                final String annotationName = qualifierNames.iterator().next();
+                final String annotationName = narrowing.iterator().next();
                 return getQualifierForAnnotation(element, annotationName, argumentExpressionSupplier.get());
             }
             // composite qualifier
@@ -3400,7 +3549,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 METHOD_QUALIFIER_BY_QUALIFIERS,
 
                 TYPE_QUALIFIER.array().instantiate(
-                    qualifierNames.stream().map(name -> getQualifierForAnnotation(element, name, argumentExpressionSupplier.get())).toList()
+                    narrowing.stream().map(name -> getQualifierForAnnotation(element, name, argumentExpressionSupplier.get())).toList()
                 )
             );
         }
@@ -3410,7 +3559,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 getAnnotationMetadataFromProvider(argumentExpressionSupplier.get())
             );
         }
-        String[] byType = element.hasDeclaredAnnotation(io.micronaut.context.annotation.Type.NAME) ? element.stringValues(io.micronaut.context.annotation.Type.NAME) : null;
+        String[] byType = element.hasDeclaredAnnotation(Type.NAME) ? element.stringValues(Type.NAME) : null;
         if (byType != null && byType.length > 0) {
             return TYPE_QUALIFIERS.invokeStatic(
                 METHOD_QUALIFIER_BY_TYPE,
@@ -3425,7 +3574,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return argumentExpression.invoke(PROVIDER_GET_ANNOTATION_METADATA_METHOD);
     }
 
-    private ExpressionDef getQualifierForAnnotation(Element element,
+    private ExpressionDef getQualifierForAnnotation(AnnotationMetadata element,
                                                     String annotationName,
                                                     ExpressionDef argumentExpression) {
         if (annotationName.equals(Primary.NAME)) {
@@ -3433,7 +3582,13 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             return ExpressionDef.nullValue();
         }
         if (annotationName.equals(AnnotationUtil.NAMED)) {
-            final String n = element.stringValue(AnnotationUtil.NAMED).orElse(element.getName());
+            Optional<String> named = element.stringValue(AnnotationUtil.NAMED);
+            final String n = named.orElseGet(() -> {
+                if (element instanceof Named nmd) {
+                    return nmd.getName();
+                }
+                throw new IllegalStateException("Named annotation not found on element: " + element);
+            });
             if (!n.contains("$")) {
                 return TYPE_QUALIFIERS.invokeStatic(METHOD_QUALIFIER_BY_NAME, ExpressionDef.constant(n));
             }
@@ -3505,41 +3660,51 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
     }
 
-    private StatementDef injectMethod(MethodElement methodElement,
-                                      boolean requiresReflection,
-                                      VariableDef.This aThis,
-                                      List<VariableDef.MethodParameter> parameters,
-                                      VariableDef instanceVar,
-                                      int methodIndex) {
-
-
-        final List<ParameterElement> argumentTypes = Arrays.asList(methodElement.getParameters());
-        applyDefaultNamedToParameters(argumentTypes);
-        for (ParameterElement value : argumentTypes) {
-            evaluatedExpressionProcessor.processEvaluatedExpressions(value.getAnnotationMetadata(), null);
+    private StatementDef injectStatement(InjectMethodSignature injectMethodSignature,
+                                         MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        StatementDef injectStatement = doInjectMethod(injectMethodSignature, methodDefinition);
+        if (methodDefinition.isOptional()) {
+            MethodElement methodElement = methodDefinition.methodElement();
+            String property = findProperty(methodDefinition.annotationMetadata()).orElseThrow(() -> new ProcessingException(methodElement, "Optional method should have @Property defined"));
+            return getPropertyContainsCheck(
+                injectMethodSignature,
+                methodElement.getParameters()[0].getGenericType(),
+                property,
+                ""
+            ).ifTrue(injectStatement);
         }
-
-        return injectStatement(aThis, parameters, methodElement, requiresReflection, instanceVar, methodIndex);
+        return injectStatement;
     }
 
-    private StatementDef injectStatement(VariableDef.This aThis,
-                                         List<VariableDef.MethodParameter> parameters,
-                                         MethodElement methodElement,
-                                         boolean requiresReflection,
-                                         VariableDef instanceVar,
-                                         int methodIndex) {
-        final List<ParameterElement> argumentTypes = Arrays.asList(methodElement.getParameters());
-        boolean isRequiredInjection = InjectionPoint.isInjectionRequired(methodElement);
-        List<ExpressionDef> invocationValues = IntStream.range(0, argumentTypes.size())
-            .mapToObj(index -> getBeanForMethodParameter(aThis, parameters, index, argumentTypes.get(index), methodIndex))
-            .toList();
+    private StatementDef doInjectMethod(InjectMethodSignature injectMethodSignature,
+                                        MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+        VariableDef.This aThis = injectMethodSignature.aThis;
+        List<VariableDef.MethodParameter> parameters = injectMethodSignature.methodParameters;
+        int methodIndex = allMethods.indexOf(methodDefinition);
+
+        List<StatementDef> statements = new ArrayList<>();
+        List<ExpressionDef> invocationValues;
+        if (methodDefinition.isSetter()) {
+            invocationValues = injectSetterValues(aThis, parameters, methodDefinition, methodIndex, statements);
+        } else {
+            invocationValues = injectMethodValues(aThis, parameters, methodDefinition.injectionPoints(), methodIndex);
+        }
+        statements.add(doInvokeMethod(injectMethodSignature, methodDefinition, invocationValues, methodIndex));
+        return StatementDef.multi(statements);
+    }
+
+    private StatementDef doInvokeMethod(InjectMethodSignature injectMethodSignature, MethodDefinition<ClassElement, MethodElement> methodDefinition, List<ExpressionDef> invocationValues, int methodIndex) {
+        VariableDef.This aThis = injectMethodSignature.aThis;
+        VariableDef instanceVar = injectMethodSignature.instanceVar;
+        MethodElement methodElement = methodDefinition.methodElement();
+        boolean isRequiredInjection = InjectionPoint.isInjectionRequired(methodDefinition.annotationMetadata());
         if (!isRequiredInjection && methodElement.hasParameters()) {
             // store parameter values in local object[]
 
             return TypeDef.OBJECT.array().instantiate(invocationValues).newLocal("values", valuesVar -> {
                 // invoke isMethodResolved with method parameters
-                List<? extends ExpressionDef> values = IntStream.range(0, argumentTypes.size())
-                    .mapToObj(index -> valuesVar.arrayElement(index).cast(TypeDef.erasure(argumentTypes.get(index).getType())))
+                List<? extends ExpressionDef> values = IntStream.range(0, methodDefinition.injectionPoints().size())
+                    .mapToObj(index -> valuesVar.arrayElement(index).cast(TypeDef.erasure(methodDefinition.injectionPoints().get(index).type())))
                     .toList();
 
                 return aThis.invoke(
@@ -3553,14 +3718,14 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             });
 
         }
-        if (!requiresReflection) {
+        if (!methodDefinition.requiresReflection()) {
             return instanceVar.invoke(methodElement, invocationValues);
         }
         return aThis.invoke(
             INVOKE_WITH_REFLECTION_METHOD,
 
-            parameters.get(INJECT_METHOD_BEAN_RESOLUTION_CONTEXT_PARAM),
-            parameters.get(INJECT_METHOD_BEAN_CONTEXT_PARAM),
+            injectMethodSignature.beanResolutionContext,
+            injectMethodSignature.beanContext,
             ExpressionDef.constant(methodIndex),
             instanceVar,
             TypeDef.OBJECT.array().instantiate(invocationValues)
@@ -3568,70 +3733,41 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private StatementDef destroyInjectScopeBeansIfNecessary(List<VariableDef.MethodParameter> parameters) {
-        return parameters.get(0).invoke(DESTROY_INJECT_SCOPED_BEANS_METHOD);
+        return parameters.getFirst().invoke(DESTROY_INJECT_SCOPED_BEANS_METHOD);
     }
 
-    private ExpressionDef getBeanForMethodParameter(VariableDef.This aThis,
-                                                    List<VariableDef.MethodParameter> methodParameters,
-                                                    int i,
-                                                    ParameterElement entry,
-                                                    int methodIndex) {
-        AnnotationMetadata argMetadata = entry.getAnnotationMetadata();
-        ExpressionDef expressionDef = getValueBypassingBeanContext(entry.getGenericType(), methodParameters);
-        if (expressionDef != null) {
-            return expressionDef;
-        }
-        boolean requiresGenericType = false;
-        final ClassElement genericType = entry.getGenericType();
-        Method methodToInvoke;
-        boolean isCollection = genericType.isAssignable(Collection.class);
-        boolean isMap = isInjectableMap(genericType);
-        boolean isArray = genericType.isArray();
+    private ExpressionDef.Cast injectMethodParameter(Method methodToInvoke,
+                                                     boolean hasGenericType,
+                                                     ClassElement resultType,
+                                                     VariableDef.This aThis,
+                                                     List<VariableDef.MethodParameter> methodParameters,
+                                                     int methodIndex,
+                                                     int parameterIndex,
+                                                     AnnotationMetadata annotationMetadata) {
+        return injectMethodParameter(methodToInvoke, null, hasGenericType, resultType, aThis, methodParameters, methodIndex, parameterIndex, annotationMetadata);
+    }
 
-        if (isValueType(argMetadata) && !isInnerType(entry.getGenericType())) {
-            Optional<String> property = argMetadata.stringValue(Property.class, "name");
-            if (property.isPresent()) {
-                return getInvokeGetPropertyValueForMethod(aThis, methodParameters, i, entry, property.get(), methodIndex);
-            } else {
-                if (entry.getAnnotationMetadata().getValue(Value.class, EvaluatedExpressionReference.class).isPresent()) {
-                    return getInvokeGetEvaluatedExpressionValueForMethodArgument(aThis, i, entry, methodIndex);
-                } else {
-                    Optional<String> valueValue = entry.getAnnotationMetadata().stringValue(Value.class);
-                    if (valueValue.isPresent()) {
-                        return getInvokeGetPropertyPlaceholderValueForMethod(aThis, methodParameters, i, entry, valueValue.get(), methodIndex);
-                    }
-                }
-                return ExpressionDef.nullValue();
-            }
-        } else if (isCollection || isArray) {
-            requiresGenericType = true;
-            ClassElement typeArgument = genericType.isArray() ? genericType.fromArray() : genericType.getFirstTypeArgument().orElse(null);
-            if (typeArgument != null && !typeArgument.isPrimitive()) {
-                if (typeArgument.isAssignable(BeanRegistration.class)) {
-                    methodToInvoke = GET_BEAN_REGISTRATIONS_FOR_METHOD_ARGUMENT;
-                } else {
-                    methodToInvoke = GET_BEANS_OF_TYPE_FOR_METHOD_ARGUMENT;
-                }
-            } else {
-                methodToInvoke = GET_BEAN_FOR_METHOD_ARGUMENT;
-                requiresGenericType = false;
-            }
-        } else if (isMap) {
-            requiresGenericType = true;
-            methodToInvoke = GET_MAP_OF_TYPE_FOR_METHOD_ARGUMENT;
-        } else if (genericType.isAssignable(Stream.class)) {
-            requiresGenericType = true;
-            methodToInvoke = GET_STREAM_OF_TYPE_FOR_METHOD_ARGUMENT;
-        } else if (genericType.isAssignable(Optional.class)) {
-            requiresGenericType = true;
-            methodToInvoke = FIND_BEAN_FOR_METHOD_ARGUMENT;
-        } else if (genericType.isAssignable(BeanRegistration.class)) {
-            requiresGenericType = true;
-            methodToInvoke = GET_BEAN_REGISTRATION_FOR_METHOD_ARGUMENT;
-        } else {
-            methodToInvoke = GET_BEAN_FOR_METHOD_ARGUMENT;
-        }
+    private ExpressionDef.Cast injectMethodParameter(Method methodToInvoke,
+                                                     ClassElement genericType,
+                                                     ClassElement resultType,
+                                                     VariableDef.This aThis,
+                                                     List<VariableDef.MethodParameter> methodParameters,
+                                                     int methodIndex,
+                                                     int parameterIndex,
+                                                     AnnotationMetadata annotationMetadata) {
+        return injectMethodParameter(methodToInvoke, genericType, true, resultType, aThis, methodParameters, methodIndex, parameterIndex, annotationMetadata);
+    }
 
+    private ExpressionDef.Cast injectMethodParameter(Method methodToInvoke,
+                                                     @Nullable ClassElement genericType,
+                                                     boolean hasGenericType,
+                                                     ClassElement resultType,
+                                                     VariableDef.This aThis,
+                                                     List<VariableDef.MethodParameter> methodParameters,
+                                                     int methodIndex,
+                                                     int parameterIndex,
+                                                     AnnotationMetadata annotationMetadata) {
+        boolean isArray = resultType.isArray();
         List<ExpressionDef> values = new ArrayList<>(
             List.of(
                 // 1st argument load BeanResolutionContext
@@ -3641,36 +3777,37 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 // 3rd argument the method index
                 ExpressionDef.constant(methodIndex),
                 // 4th argument the argument index
-                ExpressionDef.constant(i)
+                ExpressionDef.constant(parameterIndex)
             )
         );
 
         // invoke getBeanForField
-        if (requiresGenericType) {
+        if (hasGenericType) {
             values.add(
-                resolveMethodArgumentGenericType(genericType, methodIndex, i)
+                resolveMethodArgumentGenericType(resultType, genericType, methodIndex, parameterIndex)
             );
         }
-        ExpressionDef argumentExpression = resolveMethodArgument(methodIndex, i);
+        ExpressionDef argumentExpression = resolveMethodArgument(methodIndex, parameterIndex);
         values.add(
-            getQualifier(entry, argumentExpression)
+            getQualifier(annotationMetadata, argumentExpression)
         );
 
         ExpressionDef result = aThis.invoke(methodToInvoke, values);
 
-        if (isArray && requiresGenericType) {
-            result = convertToArray(genericType.fromArray(), result);
+        if (isArray && hasGenericType) {
+            result = convertToArray(resultType.fromArray(), result);
         }
         // cast the return value to the correct type
-        return result.cast(TypeDef.erasure(entry.getType()));
+        return result.cast(TypeDef.erasure(resultType));
     }
 
     private ExpressionDef getInvokeGetPropertyValueForMethod(VariableDef.This aThis,
                                                              List<VariableDef.MethodParameter> methodParameters,
-                                                             int i,
-                                                             ParameterElement entry,
-                                                             String value,
-                                                             int methodIndex) {
+                                                             int methodIndex,
+                                                             int parameterIndex,
+                                                             String parameterName,
+                                                             ClassElement type,
+                                                             String value) {
         return aThis.invoke(
             GET_PROPERTY_VALUE_FOR_METHOD_ARGUMENT,
             // 1st argument load BeanResolutionContext
@@ -3680,34 +3817,34 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             // 3rd argument the method index
             ExpressionDef.constant(methodIndex),
             // 4th argument the argument index
-            ExpressionDef.constant(i),
+            ExpressionDef.constant(parameterIndex),
             // 5th property value
             ExpressionDef.constant(value),
             // 6 cli property name
-            ExpressionDef.constant(getCliPrefix(entry.getName()))
-        ).cast(TypeDef.erasure(entry.getType()));
+            ExpressionDef.constant(getCliPrefix(parameterName))
+        ).cast(TypeDef.erasure(type));
     }
 
     private ExpressionDef getInvokeGetEvaluatedExpressionValueForMethodArgument(VariableDef.This aThis,
-                                                                                int i,
-                                                                                ParameterElement entry,
-                                                                                int methodIndex) {
+                                                                                int methodIndex,
+                                                                                int parameterIndex,
+                                                                                ClassElement type) {
         return aThis.invoke(
             GET_EVALUATED_EXPRESSION_VALUE_FOR_METHOD_ARGUMENT,
 
             // 1st argument the method index
             ExpressionDef.constant(methodIndex),
             // 2nd argument the argument index
-            ExpressionDef.constant(i)
-        ).cast(TypeDef.erasure(entry.getType()));
+            ExpressionDef.constant(parameterIndex)
+        ).cast(TypeDef.erasure(type));
     }
 
     private ExpressionDef getInvokeGetPropertyPlaceholderValueForMethod(VariableDef.This aThis,
                                                                         List<VariableDef.MethodParameter> methodParameters,
-                                                                        int i,
-                                                                        ParameterElement entry,
-                                                                        String value,
-                                                                        int methodIndex) {
+                                                                        int methodIndex,
+                                                                        int parameterIndex,
+                                                                        ClassElement type,
+                                                                        String value) {
         return aThis.invoke(
             GET_PROPERTY_PLACEHOLDER_VALUE_FOR_METHOD_ARGUMENT,
             // 1st argument load BeanResolutionContext
@@ -3717,13 +3854,14 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             // 3rd argument the method index
             ExpressionDef.constant(methodIndex),
             // 4th argument the argument index
-            ExpressionDef.constant(i),
+            ExpressionDef.constant(parameterIndex),
             // 5th property value
             ExpressionDef.constant(value)
-        ).cast(TypeDef.erasure(entry.getType()));
+        ).cast(TypeDef.erasure(type));
     }
 
-    private ExpressionDef getInvokeGetPropertyValueForSetter(InjectMethodSignature injectMethodSignature,
+    private ExpressionDef getInvokeGetPropertyValueForSetter(VariableDef.This aThis,
+                                                             List<VariableDef.MethodParameter> methodParameters,
                                                              String setterName,
                                                              ParameterElement entry,
                                                              String value,
@@ -3732,13 +3870,13 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         annotationMetadata = MutableAnnotationMetadata.of(annotationMetadata);
         removeAnnotations(annotationMetadata, PropertySource.class.getName(), Property.class.getName());
 
-        return injectMethodSignature.aThis.invoke(
+        return aThis.invoke(
             GET_PROPERTY_VALUE_FOR_SETTER,
 
             // 1st argument load BeanResolutionContext
-            injectMethodSignature.beanResolutionContext,
+            methodParameters.get(0),
             // 2nd argument load BeanContext
-            injectMethodSignature.beanContext,
+            methodParameters.get(1),
             // 3rd argument the method name
             ExpressionDef.constant(setterName),
             // 4th argument the argument
@@ -3751,22 +3889,25 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private ExpressionDef getMethodArgument(ParameterElement entry, AnnotationMetadata annotationMetadata, int methodIndex) {
-        return keepConfPropInjectPoints ? resolveMethodArgument(methodIndex, 0) : ArgumentExpUtils.pushCreateArgument(
-            this.annotationMetadata,
-            ClassElement.of(beanFullClassName),
-            beanDefinitionTypeDef,
-            entry.getName(),
-            entry.getGenericType(),
-            annotationMetadata,
-            entry.getGenericType().getTypeArguments(),
-            loadClassValueExpressionFn
-        );
+        if (methodIndex == -1) {
+            return ArgumentExpUtils.pushCreateArgument(
+                this.annotationMetadataDefaults,
+                ClassElement.of(beanFullClassName),
+                beanDefinitionTypeDef,
+                entry.getName(),
+                entry.getGenericType(),
+                annotationMetadata,
+                entry.getGenericType().getTypeArguments(),
+                loadClassValueExpressionFn
+            );
+        }
+        return resolveMethodArgument(methodIndex, 0);
     }
 
     private ExpressionDef getFieldArgument(FieldElement fieldElement, AnnotationMetadata annotationMetadata, int fieldIndex) {
-        if (!keepConfPropInjectPoints) {
+        if (fieldIndex == -1) {
             return ArgumentExpUtils.pushCreateArgument(
-                this.annotationMetadata,
+                this.annotationMetadataDefaults,
                 ClassElement.of(beanFullClassName),
                 beanDefinitionTypeDef,
                 fieldElement.getName(),
@@ -3779,7 +3920,8 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return resolveFieldArgument(fieldIndex);
     }
 
-    private ExpressionDef getInvokeGetBeanForSetter(InjectMethodSignature injectMethodSignature,
+    private ExpressionDef getInvokeGetBeanForSetter(VariableDef.This aThis,
+                                                    List<VariableDef.MethodParameter> methodParameters,
                                                     String setterName,
                                                     ParameterElement entry,
                                                     AnnotationMetadata annotationMetadata,
@@ -3788,13 +3930,12 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         annotationMetadata = MutableAnnotationMetadata.of(annotationMetadata);
         removeAnnotations(annotationMetadata, PropertySource.class.getName(), Property.class.getName());
 
-        return injectMethodSignature.aThis.invoke(
+        return aThis.invoke(
             GET_BEAN_FOR_SETTER,
-
             // 1st argument load BeanResolutionContext
-            injectMethodSignature.beanResolutionContext,
+            methodParameters.get(0),
             // 2nd argument load BeanContext
-            injectMethodSignature.beanContext,
+            methodParameters.get(1),
             // 3rd argument the method name
             ExpressionDef.constant(setterName),
             // 4th argument the argument
@@ -3804,38 +3945,59 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         ).cast(TypeDef.erasure(entry.getType()));
     }
 
-    private StatementDef getInvokeGetBeansOfTypeForSetter(InjectMethodSignature injectMethodSignature,
-                                                          String setterName,
-                                                          ParameterElement entry,
-                                                          AnnotationMetadata annotationMetadata,
-                                                          Function<ExpressionDef, StatementDef> onValue,
-                                                          int methodIndex) {
+    private ExpressionDef getInvokeGetBeanFromProviderForSetter(VariableDef.This aThis,
+                                                                List<VariableDef.MethodParameter> methodParameters,
+                                                                String setterName,
+                                                                ParameterElement entry,
+                                                                ProviderInjectionPoint<ClassElement> injectionPoint,
+                                                                int methodIndex) {
+
+        AnnotationMetadata annotationMetadata = MutableAnnotationMetadata.of(injectionPoint.annotationMetadata());
+        removeAnnotations(annotationMetadata, PropertySource.class.getName(), Property.class.getName());
+
+        return aThis.invoke(
+            GET_BEAN_FROM_PROVIDER_FOR_SETTER,
+            methodParameters.get(0),
+            methodParameters.get(1),
+            ExpressionDef.constant(setterName),
+            getMethodArgument(entry, annotationMetadata, methodIndex),
+            ExpressionDef.constant(TypeDef.erasure(injectionPoint.providerType())),
+            getQualifier(entry.getGenericType(), getMethodArgument(entry, annotationMetadata, methodIndex))
+        ).cast(TypeDef.erasure(entry.getType()));
+    }
+
+    private ExpressionDef getInvokeGetBeansOfTypeForSetter(VariableDef.This aThis,
+                                                           List<VariableDef.MethodParameter> methodParameters,
+                                                           String setterName,
+                                                           ParameterElement entry,
+                                                           AnnotationMetadata annotationMetadata,
+                                                           int methodIndex,
+                                                           List<StatementDef> additionalStatements) {
 
         annotationMetadata = MutableAnnotationMetadata.of(annotationMetadata);
         removeAnnotations(annotationMetadata, PropertySource.class.getName(), Property.class.getName());
 
         // 4th argument the argument
         ClassElement genericType = entry.getGenericType();
+        StatementDef.DefineAndAssign defineAndAssign = getMethodArgument(entry, annotationMetadata, methodIndex).newLocal(ARGUMENT_MEMBER);
+        additionalStatements.add(defineAndAssign);
+        VariableDef.Local argumentVar = defineAndAssign.variable();
+        return aThis.invoke(
+            GET_BEANS_OF_TYPE_FOR_SETTER,
 
-        return getMethodArgument(entry, annotationMetadata, methodIndex).newLocal("argument", argumentVar -> {
-            ExpressionDef value = injectMethodSignature.aThis.invoke(
-                GET_BEANS_OF_TYPE_FOR_SETTER,
-
-                // 1st argument load BeanResolutionContext
-                injectMethodSignature.beanResolutionContext,
-                // 2nd argument load BeanContext
-                injectMethodSignature.beanContext,
-                // 3rd argument the method name
-                ExpressionDef.constant(setterName),
-                // 4th argument the argument
-                argumentVar,
-                // generic type
-                resolveGenericType(argumentVar, genericType),
-                // push qualifier
-                getQualifier(entry.getGenericType(), argumentVar)
-            ).cast(TypeDef.erasure(entry.getType()));
-            return onValue.apply(value);
-        });
+            // 1st argument load BeanResolutionContext
+            methodParameters.get(0),
+            // 2nd argument load BeanContext
+            methodParameters.get(1),
+            // 3rd argument the method name
+            ExpressionDef.constant(setterName),
+            // 4th argument the argument
+            argumentVar,
+            // generic type
+            resolveGenericType(argumentVar, genericType),
+            // push qualifier
+            getQualifier(entry.getGenericType(), argumentVar)
+        ).cast(TypeDef.erasure(entry.getType()));
     }
 
     private ExpressionDef resolveGenericType(VariableDef argumentVar, ClassElement genericType) {
@@ -3847,7 +4009,8 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return argumentExpression;
     }
 
-    private ExpressionDef getInvokeGetPropertyPlaceholderValueForSetter(InjectMethodSignature injectMethodSignature,
+    private ExpressionDef getInvokeGetPropertyPlaceholderValueForSetter(VariableDef.This aThis,
+                                                                        List<VariableDef.MethodParameter> methodParameters,
                                                                         String setterName,
                                                                         ParameterElement entry,
                                                                         String value,
@@ -3856,14 +4019,14 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         annotationMetadata = MutableAnnotationMetadata.of(annotationMetadata);
         removeAnnotations(annotationMetadata, PropertySource.class.getName(), Property.class.getName());
 
-        return injectMethodSignature.aThis
+        return aThis
             .invoke(
                 GET_PROPERTY_PLACEHOLDER_VALUE_FOR_SETTER,
 
                 // 1st argument load BeanResolutionContext
-                injectMethodSignature.beanResolutionContext,
+                methodParameters.get(0),
                 // 2nd argument load BeanContext
-                injectMethodSignature.beanContext,
+                methodParameters.get(1),
                 // 3rd argument the method name
                 ExpressionDef.constant(setterName),
                 // 4th argument the argument
@@ -3890,164 +4053,16 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
     }
 
-    @SuppressWarnings("MagicNumber")
-    private ClassTypeDef createExecutableMethodInterceptor(MethodDef interceptMethod, String name) {
-        // if there is method interception in place we need to construct an inner executable method class that invokes the "initialize"
-        // method and apply interception
-
-        ClassDef.ClassDefBuilder innerClassBuilder = ClassDef.builder(name)
-            .synthetic()
-            .addModifiers(Modifier.FINAL)
-            .superclass(ClassTypeDef.of(AbstractExecutableMethod.class))
-            .addAnnotation(Generated.class);
-
-        FieldDef fieldBeanDef = FieldDef.builder("$beanDef", beanDefinitionTypeDef)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL)
-            .build();
-
-        FieldDef fieldResContext = FieldDef.builder("$resolutionContext", BeanResolutionContext.class)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL)
-            .build();
-
-        FieldDef fieldBeanContext = FieldDef.builder("$beanContext", BeanContext.class)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL)
-            .build();
-
-        FieldDef fieldBean = FieldDef.builder("$bean", beanTypeDef)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL)
-            .build();
-
-        innerClassBuilder.addField(fieldBeanDef);
-        innerClassBuilder.addField(fieldResContext);
-        innerClassBuilder.addField(fieldBeanContext);
-        innerClassBuilder.addField(fieldBean);
-
-        // constructor will be AbstractExecutableMethod(BeanDefinition, BeanResolutionContext, BeanContext, T beanType)
-
-        innerClassBuilder.addMethod(
-            MethodDef.constructor()
-                .addParameters(beanDefinitionTypeDef)
-                .addParameters(BeanResolutionContext.class, BeanContext.class)
-                .addParameters(beanTypeDef)
-                .build((aThis, methodParameters) -> StatementDef.multi(
-                    aThis.superRef().invokeConstructor(
-                        ABSTRACT_EXECUTABLE_METHOD_CONSTRUCTOR,
-
-                        ExpressionDef.constant(beanTypeDef),
-                        ExpressionDef.constant(interceptMethod.getName())
-                    ),
-                    aThis.field(fieldBeanDef).put(methodParameters.get(0)),
-                    aThis.field(fieldResContext).put(methodParameters.get(1)),
-                    aThis.field(fieldBeanContext).put(methodParameters.get(2)),
-                    aThis.field(fieldBean).put(methodParameters.get(3))
-                ))
-        );
-
-        innerClassBuilder.addMethod(
-            MethodDef.override(PROVIDER_GET_ANNOTATION_METADATA_METHOD)
-                .build((aThis, methodParameters) ->
-                    beanDefinitionTypeDef.getStaticField(AnnotationMetadataGenUtils.FIELD_ANNOTATION_METADATA)
-                        .returning())
-        );
-
-        innerClassBuilder.addMethod(
-            MethodDef.override(METHOD_INVOKE_INTERNAL)
-                .build((aThis, methodParameters) ->
-                    aThis.field(fieldBeanDef).invoke(interceptMethod,
-
-                        aThis.field(fieldResContext),
-                        aThis.field(fieldBeanContext),
-                        aThis.field(fieldBean)
-                    ).returning())
-        );
-
-        classDefBuilder.addInnerType(innerClassBuilder.build());
-
-        return ClassTypeDef.of(beanDefinitionName + "$" + name);
-    }
-
-    private StatementDef interceptAndReturn(VariableDef.This aThis,
-                                            List<VariableDef.MethodParameter> methodParameters,
-                                            ClassTypeDef innerTypeDef,
-                                            Method interceptorMethod) {
-        ExpressionDef localInstance = methodParameters.get(2).cast(beanTypeDef);
-
-        // now instantiate the inner class
-        ExpressionDef executableMethodInstance = innerTypeDef.instantiate(
-            // 1st argument: pass outer class instance to constructor
-            aThis,
-            // 2nd argument: resolution context
-            methodParameters.get(0),
-            // 3rd argument: bean context
-            methodParameters.get(1),
-            // 4th argument: bean instance
-            localInstance
-        );
-        // now invoke MethodInterceptorChain.initialize or dispose
-        return ClassTypeDef.of(MethodInterceptorChain.class)
-            .invokeStatic(
-                interceptorMethod,
-
-                List.of(
-                    // 1st argument: resolution context
-                    methodParameters.get(0),
-                    // 2nd argument: bean context
-                    methodParameters.get(1),
-                    // 3rd argument: this definition
-                    aThis,
-                    // 4th argument: executable method instance
-                    executableMethodInstance,
-                    // 5th argument: the bean instance
-                    localInstance
-                )
-            ).cast(beanTypeDef).returning();
-    }
-
     public void visitBuildCustomMethodDefinition(CustomInitializerBuilder builder) {
-        BuildMethodDefinition previous = buildMethodDefinition;
-        if (!(previous instanceof ConstructorBuildMethodDefinition constructorBuildMethodDefinition)) {
-            throw new ProcessingException(beanProducingElement, "Only constructor build method is supported");
-        }
-        buildMethodDefinition = new CustomBuildMethodDefinition(builder, constructorBuildMethodDefinition.constructor);
-        buildMethodDefinition.postConstruct = previous.postConstruct;
-        buildMethodDefinition.preDestroy = previous.preDestroy;
+        customInitializerBuilder = builder;
     }
 
-    private void visitBuildFactoryMethodDefinition(ClassElement factoryClass, Element factoryElement, ParameterElement... parameters) {
-        if (buildMethodDefinition == null) {
-            buildMethodDefinition = new FactoryBuildMethodDefinition(factoryClass, factoryElement, parameters);
-            onBuild(factoryElement, parameters);
-        }
-    }
-
-    private void visitBuildConstructorDefinition(MethodElement constructor, boolean requiresReflection) {
-        if (buildMethodDefinition == null) {
-            buildMethodDefinition = new ConstructorBuildMethodDefinition(constructor, requiresReflection);
-            onBuild(constructor, constructor.getParameters());
-        }
-    }
-
-    private void onBuild(Element factoryElement, ParameterElement[] parameters) {
-        evaluatedExpressionProcessor.processEvaluatedExpressions(factoryElement.getAnnotationMetadata(), null);
-        for (ParameterElement parameterElement : parameters) {
-            evaluatedExpressionProcessor.processEvaluatedExpressions(parameterElement.getAnnotationMetadata(), null);
-        }
-        if (isInterceptedLifeCycleByType(this.annotationMetadata, "POST_CONSTRUCT")) {
-            buildMethodDefinition.postConstruct(true);
-        }
-        if (!superBeanDefinition && isInterceptedLifeCycleByType(this.annotationMetadata, "PRE_DESTROY")) {
-            buildMethodDefinition.preDestroy(true);
-        }
-    }
-
-    @Nullable
     private StatementDef invokeCheckIfShouldLoadIfNecessary(VariableDef.This aThis, List<VariableDef.MethodParameter> parameters) {
-        AnnotationValue<Requires> requiresAnnotation = annotationMetadata.getAnnotation(Requires.class);
-        if (requiresAnnotation != null
-            && requiresAnnotation.stringValue(RequiresCondition.MEMBER_BEAN).isPresent()
-            && requiresAnnotation.stringValue(RequiresCondition.MEMBER_BEAN_PROPERTY).isPresent()) {
-
-
+        boolean hasBeanPropertyRequires = annotationMetadata.getAnnotationValuesByType(Requires.class)
+            .stream()
+            .anyMatch(requiresAnnotation -> requiresAnnotation.annotationClassValue(RequiresCondition.MEMBER_BEAN).isPresent()
+                && requiresAnnotation.stringValue(RequiresCondition.MEMBER_BEAN_PROPERTY).isPresent());
+        if (hasBeanPropertyRequires) {
             MethodDef checkIfShouldLoad = buildCheckIfShouldLoadMethod();
 
             classDefBuilder.addMethod(
@@ -4125,37 +4140,10 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         ).cast(TypeDef.erasure(memberType));
     }
 
-    private ExpressionDef invokeConstructorChain(VariableDef.This aThis,
-                                                 List<VariableDef.MethodParameter> methodParameters,
-                                                 ExpressionDef beanConstructor,
-                                                 ExpressionDef constructorValue,
-                                                 List<ParameterElement> parameters) {
-        return ClassTypeDef.of(ConstructorInterceptorChain.class)
-            .invokeStatic(
-                METHOD_DESCRIPTOR_CONSTRUCTOR_INSTANTIATE,
-                // 1st argument: The resolution context
-                methodParameters.get(0),
-                // 2nd argument: The bean context
-                methodParameters.get(1),
-                // 3rd argument: The interceptors if present
-                StringUtils.isNotEmpty(interceptedType) ?
-                    constructorValue.arrayElement(AopProxyWriter.findInterceptorsListParameterIndex(parameters)).cast(List.class)
-                    : ExpressionDef.nullValue(),
-                // 4th argument: the bean definition
-                aThis,
-                // 5th argument: The constructor
-                beanConstructor,
-                // 6th argument:  additional proxy parameters count
-                interceptedType != null ? ExpressionDef.constant(AopProxyWriter.ADDITIONAL_PARAMETERS_COUNT) : ExpressionDef.constant(0),
-                // 7th argument:  load the Object[] for the parameters
-                constructorValue
-            );
-    }
-
-    private boolean isConstructorIntercepted(Element constructor) {
+    private boolean isConstructorIntercepted(AnnotationMetadata constructorAnnotationMetadata) {
         // a constructor is intercepted when this bean is an advised type but not proxied
         // and any AROUND_CONSTRUCT annotations are present
-        AnnotationMetadataHierarchy annotationMetadata = new AnnotationMetadataHierarchy(this.annotationMetadata, constructor.getAnnotationMetadata());
+        AnnotationMetadataHierarchy annotationMetadata = new AnnotationMetadataHierarchy(this.annotationMetadata, constructorAnnotationMetadata);
         final String interceptType = "AROUND_CONSTRUCT";
         // for beans that are @Around(proxyTarget=true) only the constructor of the proxy target should be intercepted. Beans returned from factories are always proxyTarget=true
 
@@ -4168,8 +4156,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 // interceptor beans cannot have lifecycle methods intercepted
                 return false;
             }
-            final Element originatingElement = getOriginatingElements()[0];
-            final boolean isFactoryMethod = (originatingElement instanceof MethodElement && !(originatingElement instanceof ConstructorElement));
+            final boolean isFactoryMethod = isSuperFactory || elementProducerDefinition instanceof MethodDefinition<?, ?>;
             final boolean isProxyTarget = annotationMetadata.booleanValue(AnnotationUtil.ANN_AROUND, "proxyTarget").orElse(false) || isFactoryMethod;
             // for beans that are @Around(proxyTarget = false) only the generated AOP impl should be intercepted
             final boolean isAopType = StringUtils.isNotEmpty(interceptedType);
@@ -4214,17 +4201,61 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private List<? extends ExpressionDef> getConstructorArgumentValues(VariableDef.This aThis,
                                                                        List<VariableDef.MethodParameter> methodParameters,
-                                                                       List<ParameterElement> parameters,
+                                                                       List<BeanDefinitionInjectionPoint<ClassElement>> parameters,
                                                                        boolean isParametrized,
                                                                        Supplier<VariableDef> constructorMethodVarSupplier) {
         List<ExpressionDef> values = new ArrayList<>();
         for (int i = 0; i < parameters.size(); i++) {
-            ParameterElement parameter = parameters.get(i);
+            BeanDefinitionInjectionPoint<ClassElement> parameter = parameters.get(i);
             values.add(
-                getConstructorArgument(aThis, methodParameters, parameter, i, isParametrized, constructorMethodVarSupplier)
+                injectConstructorParameterExpression(aThis, methodParameters, parameter, i, isParametrized, constructorMethodVarSupplier)
             );
         }
         return values;
+    }
+
+    private List<ExpressionDef> injectMethodValues(VariableDef.This aThis,
+                                                   List<VariableDef.MethodParameter> methodParameters,
+                                                   List<BeanDefinitionInjectionPoint<ClassElement>> parameters,
+                                                   int methodIndex) {
+        List<ExpressionDef> values = new ArrayList<>(parameters.size());
+        for (int parameterIndex = 0; parameterIndex < parameters.size(); parameterIndex++) {
+            BeanDefinitionInjectionPoint<ClassElement> parameter = parameters.get(parameterIndex);
+            values.add(
+                injectMethodParameterExpression(aThis, methodParameters, methodIndex, parameterIndex, parameter)
+            );
+        }
+        return values;
+    }
+
+    private List<ExpressionDef> injectSetterValues(VariableDef.This aThis,
+                                                   List<VariableDef.MethodParameter> methodParameters,
+                                                   MethodDefinition<ClassElement, MethodElement> methodDefinition,
+                                                   int methodIndex,
+                                                   List<StatementDef> additionalStatements) {
+        List<BeanDefinitionInjectionPoint<ClassElement>> injectionPoints = methodDefinition.injectionPoints();
+        List<ExpressionDef> values = new ArrayList<>(injectionPoints.size());
+        for (int parameterIndex = 0; parameterIndex < injectionPoints.size(); parameterIndex++) {
+            BeanDefinitionInjectionPoint<ClassElement> injectionPoint = injectionPoints.get(parameterIndex);
+            values.add(
+                injectSetterParameterExpression(aThis, methodParameters, methodIndex, parameterIndex, methodDefinition, injectionPoint, additionalStatements)
+            );
+        }
+        return values;
+    }
+
+    private boolean hasInjectScope() {
+        if (factoryMethodDefinition != null) {
+            MethodElement methodElement = factoryMethodDefinition.methodElement();
+            return hasInjectScope((AnnotationMetadata) methodElement)
+                || hasInjectScope(methodElement.getSuspendParameters());
+        }
+        if (constructorDefinition != null) {
+            MethodElement constructorElement = constructorDefinition.constructorElement();
+            return hasInjectScope((AnnotationMetadata) constructorElement)
+                || hasInjectScope(constructorElement.getSuspendParameters());
+        }
+        return false;
     }
 
     private static boolean hasInjectScope(ParameterElement[] parameters) {
@@ -4240,73 +4271,201 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return annotationMetadata.hasDeclaredAnnotation(InjectScope.class);
     }
 
-    private ExpressionDef getConstructorArgument(VariableDef.This aThis,
-                                                 List<VariableDef.MethodParameter> methodParameters,
-                                                 ParameterElement parameter,
-                                                 int index,
-                                                 boolean isParametrized,
-                                                 Supplier<VariableDef> constructorMethodVarSupplier) {
-        AnnotationMetadata annotationMetadata = parameter.getAnnotationMetadata();
-        if (isAnnotatedWithParameter(annotationMetadata) && isParametrized) {
-            // load the args
-            return methodParameters.get(2)
-                .invoke(
-                    GET_MAP_METHOD,
-                    ExpressionDef.constant(parameter.getName())
-                );
-        }
-        ExpressionDef expression = getValueBypassingBeanContext(parameter.getGenericType(), methodParameters);
+    private ExpressionDef injectConstructorParameterExpression(VariableDef.This aThis,
+                                                               List<VariableDef.MethodParameter> methodParameters,
+                                                               BeanDefinitionInjectionPoint<ClassElement> parameter,
+                                                               int index,
+                                                               boolean isParametrized,
+                                                               Supplier<VariableDef> constructorMethodVarSupplier) {
+        ExpressionDef expression = getValueBypassingBeanContext(parameter.type(), methodParameters);
         if (expression != null) {
             return expression;
         }
-
-        boolean hasGenericType = false;
-        boolean isArray;
-        Method methodToInvoke;
-        final ClassElement genericType = parameter.getGenericType();
-        if (isValueType(annotationMetadata) && !isInnerType(genericType)) {
-            Optional<String> property = parameter.stringValue(Property.class, "name");
-            if (property.isPresent()) {
-                return getInvokeGetPropertyValueForConstructor(aThis, methodParameters, index, parameter, property.get());
-            }
-            if (parameter.getValue(Value.class, EvaluatedExpressionReference.class).isPresent()) {
-                return getInvokeGetEvaluatedExpressionValueForConstructorArgument(aThis, index, parameter);
-            }
-            Optional<String> valueValue = parameter.stringValue(Value.class);
-            if (valueValue.isPresent()) {
-                return getInvokeGetPropertyPlaceholderValueForConstructor(aThis, methodParameters, index, parameter, valueValue.get());
-            }
-            return ExpressionDef.nullValue();
-        }
-        isArray = genericType.isArray();
-        if (genericType.isAssignable(Collection.class) || isArray) {
-            hasGenericType = true;
-            ClassElement typeArgument = genericType.isArray() ? genericType.fromArray() : genericType.getFirstTypeArgument().orElse(null);
-            if (typeArgument != null && !typeArgument.isPrimitive()) {
-                if (typeArgument.isAssignable(BeanRegistration.class)) {
-                    methodToInvoke = GET_BEAN_REGISTRATIONS_FOR_CONSTRUCTOR_ARGUMENT;
-                } else {
-                    methodToInvoke = GET_BEANS_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT;
+        return switch (parameter) {
+            case BeanInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(GET_BEAN_FOR_CONSTRUCTOR_ARGUMENT, false, v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case BeanRegistrationInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(GET_BEAN_REGISTRATION_FOR_CONSTRUCTOR_ARGUMENT, true, v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case BeanRegistrationsInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(GET_BEAN_REGISTRATIONS_FOR_CONSTRUCTOR_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case BeansInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(GET_BEANS_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case MapOfBeansInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(GET_MAP_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case OptionalBeanInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(FIND_BEAN_FOR_CONSTRUCTOR_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case StreamOfBeansInjectionPoint<ClassElement> v ->
+                injectConstructorParameter(GET_STREAM_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT, true, v.type(), aThis, methodParameters, index, constructorMethodVarSupplier, v.annotationMetadata());
+            case ProviderInjectionPoint<ClassElement> v -> aThis.superRef().invoke(
+                GET_BEAN_FROM_PROVIDER_FOR_CONSTRUCTOR_ARGUMENT,
+                methodParameters.get(0),
+                methodParameters.get(1),
+                ExpressionDef.constant(index),
+                ExpressionDef.constant(TypeDef.erasure(v.providerType())),
+                getQualifier(v.annotationMetadata(), () -> resolveConstructorArgument(index, constructorMethodVarSupplier.get()))
+            ).cast(TypeDef.erasure(v.type()));
+            case ParameterInjectionPoint<ClassElement> v -> {
+                if (!isParametrized) {
+                    throw new IllegalArgumentException("Cannot resolve constructor argument for parameter [" + v.name() + "] of type [" + v.type() + "] because it is not parametrized");
                 }
-            } else {
-                methodToInvoke = GET_BEAN_FOR_CONSTRUCTOR_ARGUMENT;
-                hasGenericType = false;
+                yield methodParameters.get(2).invoke(
+                    GET_MAP_METHOD,
+                    ExpressionDef.constant(v.name())
+                );
             }
-        } else if (isInjectableMap(genericType)) {
-            hasGenericType = true;
-            methodToInvoke = GET_MAP_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT;
-        } else if (genericType.isAssignable(Stream.class)) {
-            hasGenericType = true;
-            methodToInvoke = GET_STREAM_OF_TYPE_FOR_CONSTRUCTOR_ARGUMENT;
-        } else if (genericType.isAssignable(Optional.class)) {
-            hasGenericType = true;
-            methodToInvoke = FIND_BEAN_FOR_CONSTRUCTOR_ARGUMENT;
-        } else if (genericType.isAssignable(BeanRegistration.class)) {
-            hasGenericType = true;
-            methodToInvoke = GET_BEAN_REGISTRATION_FOR_CONSTRUCTOR_ARGUMENT;
-        } else {
-            methodToInvoke = GET_BEAN_FOR_CONSTRUCTOR_ARGUMENT;
+            case PropertyInjectionPoint<ClassElement> v ->
+                getInvokeGetPropertyValueForConstructor(aThis, methodParameters, index, v.type(), v.propertyName(), v.propertyPath());
+            case ValueInjectionPoint<ClassElement> v -> {
+                if (v.hasExpression()) {
+                    yield getInvokeGetEvaluatedExpressionValueForConstructorArgument(aThis, index, v.type());
+                }
+                yield getInvokeGetPropertyPlaceholderValueForConstructor(aThis, methodParameters, index, v.type(), v.value());
+            }
+        };
+    }
+
+    private ExpressionDef injectMethodParameterExpression(VariableDef.This aThis,
+                                                          List<VariableDef.MethodParameter> methodParameters,
+                                                          int methodIndex,
+                                                          int parameterIndex,
+                                                          BeanDefinitionInjectionPoint<ClassElement> injectionPoint) {
+        ExpressionDef expressionDef = getValueBypassingBeanContext(injectionPoint.type(), methodParameters);
+        if (expressionDef != null) {
+            return expressionDef;
         }
+
+        ExpressionDef expression = getValueBypassingBeanContext(injectionPoint.type(), methodParameters);
+        if (expression != null) {
+            return expression;
+        }
+        return switch (injectionPoint) {
+            case BeanInjectionPoint<ClassElement> v ->
+                injectMethodParameter(GET_BEAN_FOR_METHOD_ARGUMENT, false, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+
+            case BeanRegistrationInjectionPoint<ClassElement> v ->
+                injectMethodParameter(GET_BEAN_REGISTRATION_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case BeanRegistrationsInjectionPoint<ClassElement> v ->
+                injectMethodParameter(GET_BEAN_REGISTRATIONS_FOR_METHOD_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case BeansInjectionPoint<ClassElement> v ->
+                injectMethodParameter(GET_BEANS_OF_TYPE_FOR_METHOD_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case MapOfBeansInjectionPoint<ClassElement> v ->
+                injectMethodParameter(GET_MAP_OF_TYPE_FOR_METHOD_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case OptionalBeanInjectionPoint<ClassElement> v ->
+                injectMethodParameter(FIND_BEAN_FOR_METHOD_ARGUMENT_OBJECT, v.beanType(), v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case StreamOfBeansInjectionPoint<ClassElement> v ->
+                injectMethodParameter(GET_STREAM_OF_TYPE_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case ProviderInjectionPoint<ClassElement> v -> aThis.invoke(
+                GET_BEAN_FROM_PROVIDER_FOR_METHOD_ARGUMENT,
+                methodParameters.get(0),
+                methodParameters.get(1),
+                ExpressionDef.constant(methodIndex),
+                ExpressionDef.constant(parameterIndex),
+                ExpressionDef.constant(TypeDef.erasure(v.providerType())),
+                getQualifier(v.annotationMetadata(), () -> resolveMethodArgument(methodIndex, parameterIndex))
+            ).cast(TypeDef.erasure(v.type()));
+            case ParameterInjectionPoint<ClassElement> ignore ->
+                throw new IllegalStateException("Methods cannot have @Parameter");
+            case PropertyInjectionPoint<ClassElement> v ->
+                getInvokeGetPropertyValueForMethod(aThis, methodParameters, methodIndex, parameterIndex, v.propertyName(), v.type(), v.propertyPath());
+            case ValueInjectionPoint<ClassElement> v -> {
+                if (v.hasExpression()) {
+                    yield getInvokeGetEvaluatedExpressionValueForMethodArgument(aThis, methodIndex, parameterIndex, v.type());
+                }
+                yield getInvokeGetPropertyPlaceholderValueForMethod(aThis, methodParameters, methodIndex, parameterIndex, v.type(), v.value());
+            }
+        };
+    }
+
+    private ExpressionDef injectSetterParameterExpression(VariableDef.This aThis,
+                                                          List<VariableDef.MethodParameter> methodParameters,
+                                                          int methodIndex,
+                                                          int parameterIndex,
+                                                          MethodDefinition<ClassElement, MethodElement> methodDefinition,
+                                                          BeanDefinitionInjectionPoint<ClassElement> injectionPoint,
+                                                          List<StatementDef> additionalStatements) {
+        ExpressionDef expressionDef = getValueBypassingBeanContext(injectionPoint.type(), methodParameters);
+        if (expressionDef != null) {
+            return expressionDef;
+        }
+        MethodElement methodElement = methodDefinition.methodElement();
+        String setterName = methodElement.getName();
+        final ParameterElement parameter = methodElement.getParameters()[parameterIndex];
+        return switch (injectionPoint) {
+            case BeanInjectionPoint<ClassElement> v ->
+                getInvokeGetBeanForSetter(aThis, methodParameters, setterName, parameter, v.annotationMetadata(), methodIndex);
+            case ProviderInjectionPoint<ClassElement> v ->
+                getInvokeGetBeanFromProviderForSetter(aThis, methodParameters, setterName, parameter, v, methodIndex);
+
+//            case BeanRegistrationInjectionPoint<ClassElement> v ->
+//                injectMethodParameter(GET_BEAN_REGISTRATION_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+//            case BeanRegistrationsInjectionPoint<ClassElement> v ->
+//                injectMethodParameter(GET_BEAN_REGISTRATIONS_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case BeansInjectionPoint<ClassElement> v ->
+                getInvokeGetBeansOfTypeForSetter(aThis, methodParameters, setterName, parameter, v.annotationMetadata(), methodIndex, additionalStatements);
+//            case MapOfBeansInjectionPoint<ClassElement> v ->
+//                injectMethodParameter(GET_MAP_OF_TYPE_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+//            case OptionalBeanInjectionPoint<ClassElement> v ->
+//                injectMethodParameter(FIND_BEAN_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+//            case StreamOfBeansInjectionPoint<ClassElement> v ->
+//                injectMethodParameter(GET_STREAM_OF_TYPE_FOR_METHOD_ARGUMENT, true, v.type(), aThis, methodParameters, methodIndex, parameterIndex, v.annotationMetadata());
+            case ParameterInjectionPoint<ClassElement> ignore ->
+                throw new IllegalStateException("Methods cannot have @Parameter");
+            case PropertyInjectionPoint<ClassElement> v -> getInvokeGetPropertyValueForSetter(aThis,
+                methodParameters,
+                methodElement.getName(),
+                parameter,
+                v.propertyPath(),
+                methodDefinition.annotationMetadata(),
+                methodIndex);
+            case ValueInjectionPoint<ClassElement> v -> {
+                // Looks like we don't support expressions for a setter
+//                if (v.hasExpression()) {
+//                    yield getInvokeGetEvaluatedExpressionValueForMethodArgument(aThis, methodIndex, parameterIndex, v.type());
+//                }
+                yield getInvokeGetPropertyPlaceholderValueForSetter(aThis,
+                    methodParameters,
+                    methodElement.getName(),
+                    parameter,
+                    v.value(),
+                    methodDefinition.annotationMetadata(),
+                    methodIndex);
+            }
+            default ->
+                throw new IllegalStateException("Unsupported injection point for a setter: " + injectionPoint);
+        };
+    }
+
+    private ExpressionDef.Cast injectConstructorParameter(Method methodToInvoke,
+                                                          boolean hasGenericType,
+                                                          ClassElement resultType,
+                                                          VariableDef.This aThis,
+                                                          List<VariableDef.MethodParameter> methodParameters,
+                                                          int index,
+                                                          Supplier<VariableDef> constructorMethodVarSupplier,
+                                                          AnnotationMetadata am) {
+        return injectConstructorParameter(methodToInvoke, null, hasGenericType, resultType, aThis, methodParameters, index, constructorMethodVarSupplier, am);
+    }
+
+    private ExpressionDef.Cast injectConstructorParameter(Method methodToInvoke,
+                                                          ClassElement genericType,
+                                                          ClassElement resultType,
+                                                          VariableDef.This aThis,
+                                                          List<VariableDef.MethodParameter> methodParameters,
+                                                          int index,
+                                                          Supplier<VariableDef> constructorMethodVarSupplier,
+                                                          AnnotationMetadata am) {
+        return injectConstructorParameter(methodToInvoke, genericType, true, resultType, aThis, methodParameters, index, constructorMethodVarSupplier, am);
+    }
+
+    private ExpressionDef.Cast injectConstructorParameter(Method methodToInvoke,
+                                                          @Nullable ClassElement genericType,
+                                                          boolean hasGenericType,
+                                                          ClassElement resultType,
+                                                          VariableDef.This aThis,
+                                                          List<VariableDef.MethodParameter> methodParameters,
+                                                          int index,
+                                                          Supplier<VariableDef> constructorMethodVarSupplier,
+                                                          AnnotationMetadata am) {
         List<ExpressionDef> values = new ArrayList<>();
         // load the first two arguments of the method (the BeanResolutionContext and the BeanContext) to be passed to the method
         values.add(methodParameters.get(0));
@@ -4315,23 +4474,26 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         values.add(ExpressionDef.constant(index));
         if (hasGenericType) {
             values.add(
-                resolveConstructorArgumentGenericType(parameter.getGenericType(), index, constructorMethodVarSupplier)
+                resolveConstructorArgumentGenericType(resultType, genericType, index, constructorMethodVarSupplier)
             );
         }
         // push qualifier
         values.add(
-            getQualifier(parameter, () -> resolveConstructorArgument(index, constructorMethodVarSupplier.get()))
+            getQualifier(am, () -> resolveConstructorArgument(index, constructorMethodVarSupplier.get()))
         );
         ExpressionDef result = aThis.superRef().invoke(methodToInvoke, values);
-        if (isArray && hasGenericType) {
-            result = convertToArray(parameter.getGenericType().fromArray(), result);
+        if (resultType.isArray() && hasGenericType) {
+            result = convertToArray(resultType.fromArray(), result);
         }
-        return result.cast(TypeDef.erasure(parameter.getType()));
+        return result.cast(TypeDef.erasure(resultType));
     }
 
     private ExpressionDef getInvokeGetPropertyValueForConstructor(VariableDef.This aThis,
                                                                   List<VariableDef.MethodParameter> methodParameters,
-                                                                  int i, ParameterElement entry, String value) {
+                                                                  int i,
+                                                                  ClassElement type,
+                                                                  String propertyName,
+                                                                  String value) {
 
         return aThis.superRef().invoke(
             GET_PROPERTY_VALUE_FOR_CONSTRUCTOR_ARGUMENT,
@@ -4345,14 +4507,16 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             // 5th property value
             ExpressionDef.constant(value),
             // 6 cli property name
-            ExpressionDef.constant(getCliPrefix(entry.getName()))
+            ExpressionDef.constant(getCliPrefix(propertyName))
 
-        ).cast(TypeDef.erasure(entry.getType()));
+        ).cast(TypeDef.erasure(type));
     }
 
     private ExpressionDef getInvokeGetPropertyPlaceholderValueForConstructor(VariableDef.This aThis,
                                                                              List<VariableDef.MethodParameter> methodParameters,
-                                                                             int i, ParameterElement entry, String value) {
+                                                                             int i,
+                                                                             ClassElement type,
+                                                                             String value) {
 
         return aThis.superRef().invoke(
             GET_PROPERTY_PLACEHOLDER_VALUE_FOR_CONSTRUCTOR_ARGUMENT,
@@ -4365,17 +4529,35 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             ExpressionDef.constant(i),
             // 5th property value
             ExpressionDef.constant(value)
-        ).cast(TypeDef.erasure(entry.getType()));
+        ).cast(TypeDef.erasure(type));
     }
 
     private ExpressionDef getInvokeGetEvaluatedExpressionValueForConstructorArgument(VariableDef.This aThis,
-                                                                                     int i, ParameterElement entry) {
+                                                                                     int i,
+                                                                                     ClassElement type) {
         return aThis.superRef()
             .invoke(GET_EVALUATED_EXPRESSION_VALUE_FOR_CONSTRUCTOR_ARGUMENT, ExpressionDef.constant(i))
-            .cast(TypeDef.erasure(entry.getType()));
+            .cast(TypeDef.erasure(type));
     }
 
     private ExpressionDef resolveConstructorArgumentGenericType(ClassElement type, int argumentIndex, Supplier<VariableDef> constructorMethodVarSupplier) {
+        return resolveConstructorArgumentGenericType(type, null, argumentIndex, constructorMethodVarSupplier);
+    }
+
+    private ExpressionDef resolveConstructorArgumentGenericType(ClassElement type,
+                                                                @Nullable ClassElement genericType,
+                                                                int argumentIndex,
+                                                                Supplier<VariableDef> constructorMethodVarSupplier) {
+        if (requiresDeclaredGenericType(type, genericType)) {
+            return ArgumentExpUtils.pushCreateArgument(
+                annotationMetadataDefaults,
+                beanTypeElement,
+                beanDefinitionTypeDef,
+                genericType.getName(),
+                genericType,
+                loadClassValueExpressionFn
+            );
+        }
         ExpressionDef expressionDef = resolveArgumentGenericType(type);
         if (expressionDef != null) {
             return expressionDef;
@@ -4396,6 +4578,23 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private ExpressionDef resolveMethodArgumentGenericType(ClassElement type, int methodIndex, int argumentIndex) {
+        return resolveMethodArgumentGenericType(type, null, methodIndex, argumentIndex);
+    }
+
+    private ExpressionDef resolveMethodArgumentGenericType(ClassElement type,
+                                                           @Nullable ClassElement genericType,
+                                                           int methodIndex,
+                                                           int argumentIndex) {
+        if (requiresDeclaredGenericType(type, genericType)) {
+            return ArgumentExpUtils.pushCreateArgument(
+                annotationMetadataDefaults,
+                beanTypeElement,
+                beanDefinitionTypeDef,
+                genericType.getName(),
+                genericType,
+                loadClassValueExpressionFn
+            );
+        }
         ExpressionDef expressionDef = resolveArgumentGenericType(type);
         if (expressionDef != null) {
             return expressionDef;
@@ -4418,6 +4617,22 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private ExpressionDef resolveFieldArgumentGenericType(ClassElement type, int fieldIndex) {
+        return resolveFieldArgumentGenericType(type, null, fieldIndex);
+    }
+
+    private ExpressionDef resolveFieldArgumentGenericType(ClassElement type,
+                                                          @Nullable ClassElement genericType,
+                                                          int fieldIndex) {
+        if (requiresDeclaredGenericType(type, genericType)) {
+            return ArgumentExpUtils.pushCreateArgument(
+                annotationMetadataDefaults,
+                beanTypeElement,
+                beanDefinitionTypeDef,
+                genericType.getName(),
+                genericType,
+                loadClassValueExpressionFn
+            );
+        }
         ExpressionDef argumentExpression = resolveArgumentGenericType(type);
         if (argumentExpression != null) {
             return argumentExpression;
@@ -4434,13 +4649,63 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     private ExpressionDef resolveAnnotationArgument(int index) {
         return beanDefinitionTypeDef.getStaticField(FIELD_ANNOTATION_INJECTIONS, TypeDef.of(AbstractInitializableBeanDefinition.AnnotationReference[].class))
             .arrayElement(index)
-            .field("argument", TypeDef.of(Argument.class));
+            .field(ARGUMENT_MEMBER, TypeDef.of(Argument.class));
     }
 
     private ExpressionDef resolveFieldArgument(int fieldIndex) {
         return beanDefinitionTypeDef.getStaticField(FIELD_INJECTION_FIELDS, TypeDef.of(AbstractInitializableBeanDefinition.FieldReference[].class))
             .arrayElement(fieldIndex)
-            .field("argument", TypeDef.of(Argument.class));
+            .field(ARGUMENT_MEMBER, TypeDef.of(Argument.class));
+    }
+
+    /**
+     * Whether the generic type reported by the injection point has to be written out as a new
+     * {@link Argument}, rather than derived from the injection point argument at runtime.
+     *
+     * <p>The runtime derivation is cheaper - it reads a type parameter off the argument that is
+     * already generated for the injection point - and it is what Core has always emitted for the
+     * Java type model. It is only unusable when a language model reports a bean type that the
+     * derivation would not arrive at, for example a map type that is not a {@link Map}, where the
+     * derivation would pick the key type.</p>
+     *
+     * @param type        The injection point type
+     * @param genericType The generic type reported by the injection point, or {@code null}
+     * @return True if the generic type has to be written out explicitly
+     */
+    private boolean requiresDeclaredGenericType(ClassElement type, @Nullable ClassElement genericType) {
+        if (genericType == null) {
+            return false;
+        }
+        ClassElement derived = runtimeDerivedGenericType(type);
+        return derived == null || !derived.getName().equals(genericType.getName());
+    }
+
+    /**
+     * The generic type that {@link #resolveArgumentGenericType(ClassElement)} and the argument type
+     * parameter fallback would resolve for the given injection point type.
+     *
+     * @param type The injection point type
+     * @return The derived generic type, or {@code null} if it cannot be determined
+     */
+    @Nullable
+    private ClassElement runtimeDerivedGenericType(ClassElement type) {
+        if (type.isArray()) {
+            ClassElement componentType = type.fromArray();
+            // arrays of BeanRegistration fall back to the argument type parameters
+            return isInternalGenericTypeContainer(componentType) ? null : componentType;
+        }
+        Collection<ClassElement> typeArguments = type.getTypeArguments().values();
+        if (typeArguments.isEmpty()) {
+            return null;
+        }
+        ClassElement derived = type.isAssignable(Map.class)
+            ? typeArguments.stream().skip(1).findFirst().orElse(null)
+            : typeArguments.iterator().next();
+        if (derived != null && isInternalGenericTypeContainer(type.getFirstTypeArgument().orElse(null))) {
+            // mirrors resolveInnerTypeArgumentIfNeeded
+            return derived.getFirstTypeArgument().orElse(null);
+        }
+        return derived;
     }
 
     @Nullable
@@ -4495,7 +4760,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         return false;
     }
 
-    private boolean isAnnotatedWithParameter(AnnotationMetadata annotationMetadata) {
+    private static boolean isAnnotatedWithParameter(AnnotationMetadata annotationMetadata) {
         if (annotationMetadata != null) {
             return annotationMetadata.hasDeclaredAnnotation(Parameter.class);
         }
@@ -4504,6 +4769,16 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     private boolean isParametrized(ParameterElement... parameters) {
         return Arrays.stream(parameters).anyMatch(p -> isAnnotatedWithParameter(p.getAnnotationMetadata()));
+    }
+
+    private boolean isParametrized() {
+        if (factoryMethodDefinition != null) {
+            return isParametrized(factoryMethodDefinition.methodElement().getParameters());
+        }
+        if (constructorDefinition != null) {
+            return isParametrized(constructorDefinition.constructorElement().getParameters());
+        }
+        return false;
     }
 
     private void addConstructor(StaticBlock staticBlock) {
@@ -4570,14 +4845,18 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                         values.add(beanDefinitionTypeDef.getStaticField(staticBlock.typeArgumentsField));
                     }
                     // 9: `PrecalculatedInfo`
-                    values.add(beanDefinitionTypeDef.getStaticField(staticBlock.precalculatedInfoField));
+                    values.add(staticBlock.precalculatedInfoExpr);
 
                     if (BEAN_DEFINITION_CLASS_CONSTRUCTOR2.isPresent()) {
                         if (staticBlock.preStartConditionsField == null) {
+                            ExpressionDef emptyConditions = TYPE_ABSTRACT_BEAN_DEFINITION_AND_REFERENCE.getStaticField(
+                                "EMPTY_CONDITIONS",
+                                ClassTypeDef.of(Condition.class).array()
+                            );
                             // 10: Pre conditions
-                            values.add(ClassTypeDef.of(Condition.class).array().instantiate());
+                            values.add(emptyConditions);
                             // 11: Post conditions
-                            values.add(ClassTypeDef.of(Condition.class).array().instantiate());
+                            values.add(emptyConditions);
                         } else {
                             // 10: Pre conditions
                             values.add(beanDefinitionTypeDef.getStaticField(staticBlock.preStartConditionsField));
@@ -4609,14 +4888,14 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private boolean isContainerType() {
-        return beanTypeElement.isArray() || DefaultArgument.CONTAINER_TYPES.stream().anyMatch(c -> c.equals(beanFullClassName));
+        return beanTypeElement.isArray() || beanTypeElement.isContainerType();
     }
 
-    private boolean isConfigurationProperties(AnnotationMetadata annotationMetadata) {
+    private static boolean isConfigurationProperties(AnnotationMetadata annotationMetadata) {
         return isIterable(annotationMetadata) || annotationMetadata.hasStereotype(ConfigurationReader.class);
     }
 
-    private boolean isIterable(AnnotationMetadata annotationMetadata) {
+    private static boolean isIterable(AnnotationMetadata annotationMetadata) {
         return annotationMetadata.hasDeclaredStereotype(EachProperty.class) || annotationMetadata.hasDeclaredStereotype(EachBean.class);
     }
 
@@ -4637,7 +4916,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 ExpressionDef.constant(methodElement.getName()),
                 // 3: arguments
                 !methodElement.hasParameters() ? ExpressionDef.nullValue() : ArgumentExpUtils.pushBuildArgumentsForMethod(
-                    this.annotationMetadata,
+                    this.annotationMetadataDefaults,
                     ClassElement.of(beanFullClassName),
                     beanDefinitionTypeDef,
                     Arrays.asList(methodElement.getParameters()),
@@ -4665,7 +4944,20 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
     }
 
+    private ClassElement getMethodReferenceDeclaringType(MethodElement methodElement,
+                                                        boolean isPostConstructMethod,
+                                                        boolean isPreDestroyMethod) {
+        ClassElement declaringType = methodElement.getDeclaringType();
+        if ((isPostConstructMethod || isPreDestroyMethod) &&
+            methodElement.isPublic() &&
+            !isAccessibleFromBeanDefinition(declaringType)) {
+            return beanTypeElement;
+        }
+        return declaringType;
+    }
+
     private ExpressionDef getNewFieldReference(TypedElement declaringType, FieldElement fieldElement) {
+        ClassElement genericField = fieldElement.getGenericField();
         MutableAnnotationMetadata fieldAnnotationMetadata = MutableAnnotationMetadata.of(
             new AnnotationMetadataHierarchy(
                 fieldElement.getType().getTypeAnnotationMetadata(),
@@ -4680,13 +4972,13 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
                 ExpressionDef.constant(TypeDef.erasure(declaringType)),
                 // 2: argument
                 ArgumentExpUtils.pushCreateArgument(
-                    this.annotationMetadata,
+                    this.annotationMetadataDefaults,
                     ClassElement.of(beanFullClassName),
                     beanDefinitionTypeDef,
                     fieldElement.getName(),
-                    fieldElement.getGenericType(),
+                    genericField,
                     fieldAnnotationMetadata,
-                    fieldElement.getGenericType().getTypeArguments(),
+                    genericField.getTypeArguments(),
                     loadClassValueExpressionFn
                 )
             );
@@ -4697,22 +4989,21 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
             .instantiate(
                 ANNOTATION_REFERENCE_CONSTRUCTOR,
 
-                ClassTypeDef.of(Argument.class)
-                    .invokeStatic(
-                        ARGUMENT_OF_METHOD,
-
-                        ExpressionDef.constant(TypeDef.erasure(referencedType))
-                    )
+                ArgumentExpUtils.pushCreateArgument(
+                    referencedType.getAnnotationMetadata(),
+                    ClassElement.of(beanFullClassName),
+                    beanDefinitionTypeDef,
+                    referencedType.getName(),
+                    referencedType.getType(),
+                    referencedType.getAnnotationMetadata(),
+                    referencedType.getType().getTypeArguments(),
+                    loadClassValueExpressionFn
+                )
             );
     }
 
     private ExpressionDef getAnnotationMetadataExpression(AnnotationMetadata annotationMetadata) {
         annotationMetadata = annotationMetadata.getTargetAnnotationMetadata();
-//
-//        MutableAnnotationMetadata.contributeDefaults(
-//            this.annotationMetadata,
-//            annotationMetadata
-//        );
 
         if (annotationMetadata == AnnotationMetadata.EMPTY_METADATA || annotationMetadata.isEmpty()) {
             return ExpressionDef.nullValue();
@@ -4791,15 +5082,15 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     @Override
     public Collection<Element> getInjectionPoints() {
-        if (fieldInjectionPoints.isEmpty() && methodInjectionPoints.isEmpty()) {
+        if (allFields.isEmpty() && allMethods.isEmpty()) {
             return Collections.emptyList();
         } else {
             Collection<Element> injectionPoints = new ArrayList<>();
-            for (FieldVisitData fieldInjectionPoint : fieldInjectionPoints) {
-                injectionPoints.add(fieldInjectionPoint.fieldElement);
+            for (FieldDefinition<ClassElement, FieldElement> fieldInjectionPoint : allFields) {
+                injectionPoints.add(fieldInjectionPoint.fieldElement());
             }
-            for (MethodVisitData methodInjectionPoint : methodInjectionPoints) {
-                injectionPoints.add(methodInjectionPoint.methodElement);
+            for (MethodDefinition<ClassElement, MethodElement> methodInjectionPoint : allMethods) {
+                injectionPoints.add(methodInjectionPoint.methodElement());
             }
             return Collections.unmodifiableCollection(injectionPoints);
         }
@@ -4863,7 +5154,7 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         if (ArrayUtils.isNotEmpty(types)) {
             HashSet<ClassElement> classElements = new HashSet<>();
             for (String type : types) {
-                visitorContext.getClassElement(type).ifPresent(classElements::add);
+                resolveExposedType(type, visitorContext).ifPresent(classElements::add);
             }
             return Collections.unmodifiableSet(classElements);
         } else {
@@ -4931,6 +5222,16 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     /**
+     * Makes the given element the only originating element of the definition. The executable methods and the proxies
+     * of the definition take the originating elements when they are created, so this has to be called before.
+     *
+     * @param element The originating element
+     */
+    void setOriginatingElement(Element element) {
+        originatingElements = OriginatingElements.of(element);
+    }
+
+    /**
      * Sets whether this bean is a proxied type.
      *
      * @param proxiedBean   True if it proxied
@@ -4940,17 +5241,6 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         this.proxiedBean = proxiedBean;
         this.isProxyTarget = isProxyTarget;
     }
-
-    @Override
-    public boolean isProxyTarget() {
-        return isProxyTarget;
-    }
-
-    @Override
-    public boolean isProxiedBean() {
-        return proxiedBean;
-    }
-
 
     /**
      * Finish any work writing beans.
@@ -4983,23 +5273,6 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
         }
     }
 
-    @Internal
-    private static final class FieldVisitData {
-        final TypedElement beanType;
-        final FieldElement fieldElement;
-        final boolean requiresReflection;
-
-        FieldVisitData(
-            TypedElement beanType,
-            FieldElement fieldElement,
-            boolean requiresReflection) {
-            this.beanType = beanType;
-            this.fieldElement = fieldElement;
-            this.requiresReflection = requiresReflection;
-        }
-
-    }
-
     /**
      * The custom initializer builder.
      */
@@ -5021,232 +5294,6 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
 
     }
 
-    /**
-     * Data used when visiting method.
-     */
-    @Internal
-    public static final class MethodVisitData {
-        private final TypedElement beanType;
-        private final boolean requiresReflection;
-        private final MethodElement methodElement;
-        private final AnnotationMetadata annotationMetadata;
-        private final boolean postConstruct;
-        private final boolean preDestroy;
-
-        /**
-         * Default constructor.
-         *
-         * @param beanType           The declaring type
-         * @param methodElement      The method element
-         * @param requiresReflection Whether reflection is required
-         * @param annotationMetadata The annotation metadata
-         */
-        MethodVisitData(
-            TypedElement beanType,
-            MethodElement methodElement,
-            boolean requiresReflection,
-            AnnotationMetadata annotationMetadata) {
-            this.beanType = beanType;
-            this.requiresReflection = requiresReflection;
-            this.methodElement = methodElement;
-            this.annotationMetadata = annotationMetadata;
-            this.postConstruct = false;
-            this.preDestroy = false;
-        }
-
-        MethodVisitData(
-            TypedElement beanType,
-            MethodElement methodElement,
-            boolean requiresReflection,
-            AnnotationMetadata annotationMetadata,
-            boolean postConstruct,
-            boolean preDestroy) {
-            this.beanType = beanType;
-            this.requiresReflection = requiresReflection;
-            this.methodElement = methodElement;
-            this.annotationMetadata = annotationMetadata;
-            this.postConstruct = postConstruct;
-            this.preDestroy = preDestroy;
-        }
-
-        /**
-         * @return The method element
-         */
-        public MethodElement getMethodElement() {
-            return methodElement;
-        }
-
-        /**
-         * @return The annotationMetadata
-         */
-        public AnnotationMetadata getAnnotationMetadata() {
-            return annotationMetadata;
-        }
-
-        /**
-         * @return The declaring type object.
-         */
-        public TypedElement getBeanType() {
-            return beanType;
-        }
-
-        /**
-         * @return is reflection required
-         */
-        public boolean isRequiresReflection() {
-            return requiresReflection;
-        }
-
-        public boolean isPostConstruct() {
-            return postConstruct;
-        }
-
-        public boolean isPreDestroy() {
-            return preDestroy;
-        }
-    }
-
-    private static final class FactoryBuildMethodDefinition extends BuildMethodDefinition {
-        private final ClassElement factoryClass;
-        private final Element factoryElement;
-        private final ParameterElement[] parameters;
-
-        private FactoryBuildMethodDefinition(ClassElement factoryClass, Element factoryElement, ParameterElement[] parameters) {
-            this.factoryClass = factoryClass;
-            this.factoryElement = factoryElement;
-            this.parameters = parameters;
-        }
-
-        @Override
-        public ParameterElement[] getParameters() {
-            return parameters;
-        }
-    }
-
-    private static final class CustomBuildMethodDefinition extends BuildMethodDefinition {
-        private final CustomInitializerBuilder builder;
-        private final MethodElement constructor;
-
-        private CustomBuildMethodDefinition(CustomInitializerBuilder builder, MethodElement constructor) {
-            this.builder = builder;
-            this.constructor = constructor;
-        }
-
-        @Override
-        ParameterElement[] getParameters() {
-            return constructor.getParameters();
-        }
-    }
-
-    private static final class ConstructorBuildMethodDefinition extends BuildMethodDefinition {
-        private final MethodElement constructor;
-        private final boolean requiresReflection;
-
-        private ConstructorBuildMethodDefinition(MethodElement constructor, boolean requiresReflection) {
-            this.constructor = constructor;
-            this.requiresReflection = requiresReflection;
-        }
-
-        @Override
-        ParameterElement[] getParameters() {
-            return constructor.getParameters();
-        }
-    }
-
-    private abstract static sealed class BuildMethodDefinition {
-
-        private BuildMethodLifecycleDefinition postConstruct;
-        private BuildMethodLifecycleDefinition preDestroy;
-
-        abstract ParameterElement[] getParameters();
-
-        void postConstruct(boolean intercepted) {
-            if (postConstruct == null) {
-                postConstruct = new BuildMethodLifecycleDefinition(intercepted);
-            }
-        }
-
-        void preDestroy(boolean intercepted) {
-            if (preDestroy == null) {
-                preDestroy = new BuildMethodLifecycleDefinition(intercepted);
-            }
-        }
-    }
-
-    private static final class BuildMethodLifecycleDefinition {
-        private final boolean intercepted;
-        private final List<InjectMethodBuildCommand> injectionPoints = new ArrayList<>();
-
-        private BuildMethodLifecycleDefinition(boolean intercepted) {
-            this.intercepted = intercepted;
-        }
-    }
-
-    private record SetterInjectionInjectCommand(TypedElement declaringType,
-                                                MethodElement methodElement,
-                                                AnnotationMetadata annotationMetadata,
-                                                boolean requiresReflection,
-                                                boolean isOptional) implements InjectMethodCommand {
-
-        @Override
-        public boolean hasInjectScope() {
-            return BeanDefinitionWriter.hasInjectScope(methodElement.getParameters());
-        }
-
-    }
-
-    private record InjectMethodInjectCommand(TypedElement declaringType,
-                                             MethodElement methodElement,
-                                             boolean requiresReflection,
-                                             VisitorContext visitorContext,
-                                             int methodIndex) implements InjectMethodCommand {
-
-        @Override
-        public boolean hasInjectScope() {
-            return BeanDefinitionWriter.hasInjectScope(methodElement.getParameters());
-        }
-
-    }
-
-    private record ConfigBuilderInjectCommand(
-        ConfigurationBuilderDefinition configurationBuilderDefinition) implements InjectMethodCommand {
-        @Override
-        public boolean hasInjectScope() {
-            return false;
-        }
-    }
-
-    private record InjectFieldInjectCommand(TypedElement declaringType,
-                                            FieldElement fieldElement,
-                                            boolean requiresReflection) implements InjectMethodCommand {
-
-        @Override
-        public boolean hasInjectScope() {
-            return BeanDefinitionWriter.hasInjectScope(fieldElement);
-        }
-    }
-
-    private record InjectFieldValueInjectCommand(TypedElement declaringType,
-                                                 FieldElement fieldElement,
-                                                 boolean requiresReflection,
-                                                 boolean isOptional) implements InjectMethodCommand {
-
-        @Override
-        public boolean hasInjectScope() {
-            return BeanDefinitionWriter.hasInjectScope(fieldElement);
-        }
-    }
-
-    private interface InjectMethodCommand {
-
-        boolean hasInjectScope();
-
-    }
-
-    private record InjectMethodBuildCommand(TypedElement declaringType, MethodElement methodElement,
-                                            boolean requiresReflection, int methodIndex) {
-    }
-
     private record InjectMethodSignature(
         VariableDef.This aThis,
         List<VariableDef.MethodParameter> methodParameters,
@@ -5262,25 +5309,46 @@ public final class BeanDefinitionWriter implements ClassOutputWriter, BeanDefini
     }
 
     private record StaticBlock(
-                               StatementDef statement,
-                               FieldDef annotationMetadataField,
-                               FieldDef failedInitializationField,
-                               FieldDef constructorRefField,
-                               @Nullable
-                               FieldDef injectionMethodsField,
-                               @Nullable
-                               FieldDef injectionFieldsField,
-                               @Nullable
-                               FieldDef annotationInjectionsFieldType,
-                               @Nullable
-                               FieldDef typeArgumentsField,
-                               @Nullable
-                               FieldDef executableMethodsField,
-                               FieldDef precalculatedInfoField,
-                               @Nullable
-                               FieldDef preStartConditionsField,
-                               @Nullable
-                               FieldDef postStartConditionsField) {
+        StatementDef statement,
+        FieldDef annotationMetadataField,
+        FieldDef failedInitializationField,
+        FieldDef constructorRefField,
+        @Nullable
+        FieldDef injectionMethodsField,
+        @Nullable
+        FieldDef injectionFieldsField,
+        @Nullable
+        FieldDef annotationInjectionsFieldType,
+        @Nullable
+        FieldDef typeArgumentsField,
+        @Nullable
+        FieldDef executableMethodsField,
+        ExpressionDef precalculatedInfoExpr,
+        @Nullable
+        FieldDef preStartConditionsField,
+        @Nullable
+        FieldDef postStartConditionsField) {
+    }
+
+    sealed interface InjectCommand {
+    }
+
+    record InjectField(
+        FieldDefinition<ClassElement, FieldElement> fieldDefinition) implements InjectCommand {
+    }
+
+    record InjectMethod(
+        MethodDefinition<ClassElement, MethodElement> methodDefinition) implements InjectCommand {
+    }
+
+    record InjectMethodConfigurationBuilder(MethodElement methodElement,
+                                            AnnotationMetadata annotationMetadata,
+                                            List<MethodDefinition<ClassElement, MethodElement>> builderMethods) implements InjectCommand {
+    }
+
+    record InjectFieldConfigurationBuilder(FieldElement fieldElement,
+                                           AnnotationMetadata annotationMetadata,
+                                           List<MethodDefinition<ClassElement, MethodElement>> builderMethods) implements InjectCommand {
     }
 
 }

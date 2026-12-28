@@ -17,6 +17,8 @@ package io.micronaut.http.cookie;
 
 import io.micronaut.core.annotation.Internal;
 
+import java.util.Objects;
+
 /**
  * @author Sergio del Amo
  * @since 4.3.0
@@ -27,6 +29,12 @@ public final class DefaultClientCookieEncoder implements ClientCookieEncoder {
     
     @Override
     public String encode(Cookie cookie) {
-        return cookie.getName() + EQUAL + (cookie.getValue() != null ? cookie.getValue() : "");
+        String name = cookie.getName();
+        // the value is non-null by the contract of Cookie, and an implementation that breaks it must
+        // not encode the four characters of "null": the fallback keeps what this encoder always emitted
+        String value = Objects.requireNonNullElse(cookie.getValue(), "");
+        CookieUtils.verifyCookieName(name);
+        CookieUtils.verifyCookieValue(value);
+        return name + EQUAL + value;
     }
 }

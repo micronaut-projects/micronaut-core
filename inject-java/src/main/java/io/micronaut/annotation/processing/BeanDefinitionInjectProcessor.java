@@ -26,14 +26,16 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Vetoed;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.CollectionUtils;
+import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
+import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder;
 import io.micronaut.inject.ast.UnresolvedTypeKind;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
-import io.micronaut.inject.processing.BeanDefinitionCreator;
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.JavaModelUtils;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.BeanElementVisitor;
+import io.micronaut.inject.visitor.util.ProcessorOptionsSystemProperties;
 import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder;
 import io.micronaut.inject.writer.BeanDefinitionVisitor;
 import io.micronaut.inject.writer.BeanDefinitionWriter;
@@ -46,7 +48,6 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.Name;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
-import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -73,14 +74,13 @@ import static javax.lang.model.element.ElementKind.ENUM;
 @SupportedOptions({AbstractInjectAnnotationProcessor.MICRONAUT_PROCESSING_INCREMENTAL, AbstractInjectAnnotationProcessor.MICRONAUT_PROCESSING_ANNOTATIONS, BeanDefinitionWriter.OMIT_CONFPROP_INJECTION_POINTS})
 public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProcessor {
 
+    private static final String CLASS_IMPORT_REPEATED = ClassImport.Repeated.class.getName().replace('$', '.');
+
     private static final String[] ANNOTATION_STEREOTYPES = new String[] {
         AnnotationUtil.POST_CONSTRUCT,
         AnnotationUtil.PRE_DESTROY,
         "jakarta.annotation.PreDestroy",
         "jakarta.annotation.PostConstruct",
-        "jakarta.inject.Inject",
-        "jakarta.inject.Qualifier",
-        "jakarta.inject.Singleton",
         "jakarta.inject.Inject",
         "jakarta.inject.Qualifier",
         "jakarta.inject.Singleton",
@@ -118,6 +118,12 @@ public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProce
 
     @Override
     public final boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        // keep the options exposed as system properties until the bean element visitors are finished
+        return ProcessorOptionsSystemProperties.process(processingEnv.getElementUtils(), this, roundEnv.processingOver(), () -> processRound(annotations, roundEnv));
+    }
+
+    private boolean processRound(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        javaVisitorContext.newRound();
         boolean processingOver = roundEnv.processingOver();
         if (!processingOver) {
             JavaAnnotationMetadataBuilder annotationMetadataBuilder = javaVisitorContext.getAnnotationMetadataBuilder();
@@ -128,7 +134,11 @@ public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProce
                     String packageName = NameUtils.getPackageName(name);
                     return !name.equals(AnnotationUtil.KOTLIN_METADATA) && !AnnotationUtil.STEREOTYPE_EXCLUDES.contains(packageName);
                 })
-                .filter(ann -> annotationMetadataBuilder.lookupOrBuildForType(ann).hasStereotype(ANNOTATION_STEREOTYPES)
+                .filter(ann -> ClassImport.class.getName().equals(ann.getQualifiedName().toString())
+                    || CLASS_IMPORT_REPEATED.equals(ann.getQualifiedName().toString())
+                    // the import annotation is processed for what it names rather than for a stereotype it
+                    // carries; the stereotype check below can never see it on itself
+                    || annotationMetadataBuilder.lookupOrBuildForType(ann).hasStereotype(ANNOTATION_STEREOTYPES)
                     || isProcessedAnnotation(ann.getQualifiedName().toString()))
                 .collect(Collectors.toSet());
 
@@ -140,7 +150,8 @@ public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProce
                         roundEnv.getElementsAnnotatedWith(annotation)
                     )
                     .flatMap(typeElement -> {
-                        if (annotation.getQualifiedName().toString().equals(ClassImport.class.getName())) {
+                        if (annotation.getQualifiedName().toString().equals(ClassImport.class.getName())
+                            || annotation.getQualifiedName().toString().equals(CLASS_IMPORT_REPEATED)) {
                             ElementAnnotationMetadataFactory annotationMetadataFactory = javaVisitorContext.getElementAnnotationMetadataFactory().readOnly();
                             JavaClassElement classElement = javaVisitorContext.getElementFactory()
                                 .newClassElement(typeElement, annotationMetadataFactory);
@@ -230,13 +241,15 @@ public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProce
                                     classElement.getName()
                                 );
                             }
-                            BeanDefinitionCreator beanDefinitionCreator = BeanDefinitionCreatorFactory.produce(classElement, javaVisitorContext);
-                            for (BeanDefinitionVisitor writer : beanDefinitionCreator.build()) {
-                                if (processed.contains(writer.getBeanDefinitionName())) {
-                                    throw new IllegalStateException("Already processed: " + writer.getBeanDefinitionName());
+                            DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactoryWriter = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+                            List<OutputObjectDef> files = BeanDefinitionCreatorFactory.produce(classElement, beanDefinitionBuilderFactoryWriter, javaVisitorContext);
+                            for (OutputObjectDef file : files) {
+                                String fileName = file.objectDef().getName();
+                                if (processed.contains(fileName)) {
+                                    throw new IllegalStateException("Already processed: " + fileName);
                                 } else {
-                                    processBeanDefinitions(writer);
-                                    processed.add(writer.getBeanDefinitionName());
+                                    write(file, javaVisitorContext);
+                                    processed.add(fileName);
                                 }
                             }
                         } catch (ProcessingException ex) {
@@ -278,9 +291,13 @@ public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProce
                 }
                 final List<AbstractBeanDefinitionBuilder> beanElementBuilders = javaVisitorContext.getBeanElementBuilders();
                 if (CollectionUtils.isNotEmpty(beanElementBuilders)) {
+                    DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
                     try {
-                        AbstractBeanDefinitionBuilder.writeBeanDefinitionBuilders(classWriterOutputVisitor, beanElementBuilders);
-                    } catch (IOException e) {
+                        List<OutputObjectDef> outputObjectDefs = AbstractBeanDefinitionBuilder.build(beanElementBuilders, beanDefinitionBuilderFactory);
+                        for (OutputObjectDef outputObjectDef : outputObjectDefs) {
+                            write(outputObjectDef, javaVisitorContext);
+                        }
+                    } catch (Exception e) {
                         // raise a compile error
                         String message = e.getMessage();
                         error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
@@ -293,19 +310,6 @@ public class BeanDefinitionInjectProcessor extends AbstractInjectAnnotationProce
         }
 
         return false;
-    }
-
-    private void processBeanDefinitions(BeanDefinitionVisitor beanDefinitionWriter) {
-        try {
-            beanDefinitionWriter.visitBeanDefinitionEnd();
-            if (beanDefinitionWriter.isEnabled()) {
-                beanDefinitionWriter.accept(classWriterOutputVisitor);
-            }
-        } catch (IOException e) {
-            // raise a compile error
-            String message = e.getMessage();
-            error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
-        }
     }
 
 }

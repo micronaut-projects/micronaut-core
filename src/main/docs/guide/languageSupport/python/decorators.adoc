@@ -1,0 +1,178 @@
+Java annotations are applied to Python classes, functions and parameters as decorators, and as `Annotated[...]` metadata.
+
+A decorator can be applied with or without parentheses if the target annotation itself doesn't accept any arguments: `@Singleton` and `@Singleton()` are the same annotation, and every argument of a call is an annotation value. A single positional argument is the `value` member, whatever its type:
+
+[source,python]
+----
+from org.junit.jupiter.api import MethodOrderer, Test, TestMethodOrder
+
+@TestMethodOrder(MethodOrderer.OrderAnnotation)  # <1>
+class OrderedTest:
+
+    @Test  # <2>
+    def first(self):
+        pass
+----
+
+<1> The class `MethodOrderer.OrderAnnotation` is the `value` of the annotation, as `@TestMethodOrder(MethodOrderer.OrderAnnotation.class)` is in Java
+<2> A bare decorator is the annotation without members
+
+== Decorators Are Read at Compile Time
+
+The compiler reads decorators from source, so it sees a decorator only where it is applied with `@` to a function or class defined at module level or in a class body. A route or bean registered while the code runs is ignored, and the compiler reports a `dynamic-decorator` warning instead of leaving a route that answers 404:
+
+[source,python]
+----
+from micronaut.http.annotation import Controller, Get
+
+def items():
+    return "items"
+
+for path in ("/items", "/products"):
+    Get(path)(items)  # <1>
+
+@Controller("/")
+class CatalogController:
+
+    @Get("/items")  # <2>
+    def items(self) -> str:
+        return "items"
+
+    @Get("/products")
+    def products(self) -> str:
+        return "products"
+----
+
+<1> Called as a function in a loop, the decorator registers nothing, and the compiler warns with `dynamic-decorator`
+<2> Applied with `@` in a class body, each route is generated
+
+The same warning is reported for a decorated function or class defined inside a function body, a loop, or an `if`, `try` or `with` block.
+
+== Dataclass Field Validation
+
+The compiler generates introspection for every Python dataclass automatically. An explicit `@Introspected(...)` is only needed to customize its configuration; introspection alone does not enable serialization or database mapping.
+
+Declare validation constraints with standard `typing.Annotated` and Jakarta Validation constraints (or the curated typed markers exported by `pyronaut.validation` when using Pyronaut tooling):
+
+[source,python]
+----
+from dataclasses import dataclass
+from typing import Annotated
+from pyronaut import validation
+
+@dataclass
+class Contact:
+    name: Annotated[str,
+        validation.NotBlank,
+        validation.Size(min=1, max=80, message="Use 1 to 80 characters")]
+----
+
+Bare markers and calls without options have the same annotation meaning. Marker calls expose their supported members through the generated Python type stubs, instead of introducing a separate string-key dictionary schema. The same `Annotated[...]` syntax works for fields and method parameters, and constraints can be reused through annotated type aliases.
+
+Use Micronaut Validation to enforce constraints at validation boundaries; ordinary Python construction such as `Contact("")` does not run validation automatically. An annotated field without a default remains a required constructor argument. Explicit `default` and `default_factory` values keep their dataclass meaning. Standard-library `field(metadata=...)` remains available to other Python libraries and is not interpreted as a Micronaut validation DSL.
+
+The markers use the existing Jakarta validation constraints and their members. For example, `validation.Min(0)` supplies an inclusive minimum of zero, `validation.DecimalMin("0.01", inclusive=False)` sets an exclusive decimal bound, and `validation.AssertFalse` requires a false value. Omit a marker when no constraint is wanted.
+
+Constraint options also include `message`, `groups`, and `payload`. Regular expressions and flags retain Jakarta/Java semantics, not Python `re` semantics; use enum members such as `validation.Pattern.Flag.CASE_INSENSITIVE`. Temporal, null, and whitespace checks likewise use the existing validators, without coercing or stripping Python values.
+
+Use `Annotated[Address, validation.Valid]` for cascaded validation of an introspected nested object. Annotation members are read from source and supported compile-time constants, not arbitrary evaluated expressions: use a literal, a module or class attribute bound to a literal, or a Java constant. Only annotation arguments have this limit. Other module-level code, such as `STATE = Path(os.environ.get("STATE", "/tmp/state"))`, runs when the module loads and the compiler does not read its arguments.
+
+== Dataclass Persistence
+
+With Micronaut Data configured, a dataclass declares its identity using Micronaut Data annotations (or the curated typed markers in `pyronaut.data` when using Pyronaut tooling) inside `Annotated[...]`:
+
+[source,python]
+----
+from dataclasses import dataclass
+from typing import Annotated
+from pyronaut import data
+
+@dataclass
+class Fruit:
+    name: str
+    id: Annotated[int | None, data.Id, data.GeneratedValue] = None
+----
+
+An explicit `data.Id` or `data.GeneratedValue` field annotation opts the dataclass into Micronaut Data entity mapping. The existing Data processors provide identity indexes and repository behavior. A field named `id` alone, validation annotations, and unrelated dataclass field metadata do not opt a class into persistence.
+
+Use `data.GeneratedValue` for Data's default `AUTO` strategy, or call the annotation to supply its existing `value`, `definition`, and `ref` members. For example:
+
+[source,python]
+----
+id: Annotated[int | None, data.Id, data.GeneratedValue(data.GeneratedValue.Type.IDENTITY)] = None
+----
+
+Generation strategy, property type and database support must agree. A generated value does not implicitly mark a field as the identity. Bare and called annotations, import aliases, and existing composed stereotypes use the same annotation parser. Explicit `@data.MappedEntity(...)` and introspection configuration retain their customization.
+
+Defaults, nullable identities, and `field(default_factory=...)` retain their Python meaning. Persistence annotations do not enable JSON serialization of ordinary dataclasses; serialization remains an explicit, separate choice.
+
+== Custom Annotations
+
+A custom annotation is a function returning a decorator, itself decorated with the annotations that make up its stereotype. Its parameters are the annotation members and their defaults the member defaults. It is applied like a generated decorator, bare or called, in the module that defines it and in modules that import it:
+
+[source,python]
+----
+from jakarta.inject import Qualifier
+
+@Qualifier
+def Cylinders(value: int = 4):
+    def decorator(target):
+        return target
+    return decorator
+
+@Cylinders        # value = 4
+class FourCylinderEngine:
+    pass
+
+@Cylinders(8)
+class V8Engine:
+    pass
+----
+
+A function with exactly one required positional parameter (or only `*args`) receives the decorated target when it is applied bare, as any Python decorator does; it is never rewritten to a call. That is the plain decorator returning the target (`def Timed(target): return target`), the wrapping decorator below, and an annotation whose member has no default (`def Tagged(value: str)`), which is written `@Tagged("x")`:
+
+[source,python]
+----
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Traced(func):
+    def wrapper(*args, **kwargs):
+        return "traced:" + func(*args, **kwargs)
+    return wrapper
+
+@Traced   # Traced(hello), never Traced()(hello)
+def hello(self) -> str:
+    return "ok"
+----
+
+A custom annotation function whose members are only `*args` (`def Tags(*values: str)`) is likewise a function with only `*args`: written `@Tags("a", "b")` or `@Tags()` it is the annotation with those values, but applied bare it receives the decorated target as its only value, like any Python decorator, and the compiler does not rewrite it. Give such an annotation a regular member with a default instead when it is meant to be applied bare.
+
+A generated decorator applied bare through a name the compiler cannot see as the annotation (`Bean = Singleton` in another module, `getattr`) receives the class or function as its single argument; unless the annotation's `value` member holds a class, it raises a `TypeError` naming the annotation rather than replacing the target with the decorator.
+
+== Placeholder Bodies
+
+A method whose body is only `...` is abstract where Python itself would not instantiate the class, and where the method is implemented by Micronaut:
+
+* in a class extending `abc.ABC` or `typing.Protocol`, or when decorated with `@abstractmethod`;
+* in a class carrying an ann:aop.Introduction[] stereotype, such as a declarative HTTP client, a Micronaut Data repository or an AI service, whose methods are implemented by the introduction advice.
+
+A docstring before the `...` documents the declared method and keeps the body a placeholder:
+
+snippet::micronaut.docs.placeholders.BookClient[tags="imports,class", indent=0, title="A documented placeholder method"]
+
+A body of `pass`, or one raising `NotImplementedError`, is not a placeholder: such a method is a concrete method with that body.
+
+In any other class the placeholder is a method body that returns `None`, so a concrete bean whose methods are placeholders, such as a messaging listener written before its handlers, is a concrete, injectable bean:
+
+[source,python]
+----
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+
+@Singleton
+class MessageListener:
+    @Executable
+    def on_message(self, message: str) -> None:
+        ...
+----

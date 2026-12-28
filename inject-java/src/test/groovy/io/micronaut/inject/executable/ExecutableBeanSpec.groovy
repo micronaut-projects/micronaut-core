@@ -280,7 +280,8 @@ class MyBean {
             def saveAll2 = definition.findMethod("saveAll2", List.class).get()
             def listTypeArgument2 = saveAll2.getArguments()[0].getTypeParameters()[0]
         then:
-            listTypeArgument2.getAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
+            // The annotations of the type parameter declaration don't apply to its uses
+            !listTypeArgument2.getAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
 
             !saveAll2.hasAnnotation(RequiresValidation)
             !saveAll2.hasStereotype(RequiresValidation)
@@ -294,7 +295,8 @@ class MyBean {
             def saveAll3 = definition.findMethod("saveAll3", List.class).get()
             def listTypeArgument3 = saveAll3.getArguments()[0].getTypeParameters()[0]
         then:
-            listTypeArgument3.getAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
+            // The annotations of the type parameter declaration don't apply to its uses
+            !listTypeArgument3.getAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
 
             !saveAll3.hasAnnotation(RequiresValidation)
             !saveAll3.hasStereotype(RequiresValidation)
@@ -322,7 +324,8 @@ class MyBean {
             def save3 = definition.findMethod("save3", Book.class).get()
             def parameter3 = save3.getArguments()[0]
         then:
-            parameter3.getAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
+            // The annotations of the type parameter declaration don't apply to its uses
+            !parameter3.getAnnotationMetadata().hasAnnotation(TypeUseRuntimeAnn.class)
 
             !save3.hasAnnotation(RequiresValidation)
             !save3.hasStereotype(RequiresValidation)
@@ -413,13 +416,13 @@ class MyBean {
             def saveAll2 = bd.findMethod("saveAll2", List).get()
             def listTypeArgument2 = saveAll2.getArguments()[0].getTypeParameters()[0]
         then:
-            validateBookArgument(listTypeArgument2)
+            validateBookArgumentOfAnnotatedTypeParameter(listTypeArgument2)
 
         when:
             def saveAll3 = bd.findMethod("saveAll3", List).get()
             def listTypeArgument3 = saveAll3.getArguments()[0].getTypeParameters()[0]
         then:
-            validateBookArgument(listTypeArgument3)
+            validateBookArgumentOfAnnotatedTypeParameter(listTypeArgument3)
 
         when:
             def saveAll4 = bd.findMethod("saveAll4", List).get()
@@ -443,7 +446,7 @@ class MyBean {
             def save3 = bd.findMethod("save3", Book).get()
             def parameter3 = save3.getArguments()[0]
         then:
-            validateBookArgument(parameter3)
+            validateBookArgumentOfAnnotatedTypeParameter(parameter3)
 
         when:
             def save4 = bd.findMethod("save4", Book).get()
@@ -468,6 +471,14 @@ class MyBean {
             // + Class annotations
             assert am.hasStereotype(AnnotationUtil.SINGLETON)
             assert am.hasStereotype(Executable)
+    }
+
+    void validateBookArgumentOfAnnotatedTypeParameter(Argument argument) {
+        // The annotations of the type parameter declaration don't apply to its uses
+        def am = argument.getAnnotationMetadata();
+        assert !am.hasAnnotation(TypeUseRuntimeAnn.class)
+        assert !am.hasAnnotation(MyEntity.class)
+        assert !am.hasAnnotation(Introspected.class)
     }
 
     void validateBookArgument(Argument argument) {
@@ -502,5 +513,144 @@ class MyBean  {
         definition != null
         definition.findMethod("run").isPresent()
     }
-}
 
+    void "test @Executable on a constructor does not produce an executable method"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.ExecutableConstructorBean','''\
+package test;
+
+import io.micronaut.context.annotation.Executable;
+import jakarta.inject.Singleton;
+
+@Singleton
+class ExecutableConstructorBean {
+
+    private final String name;
+
+    @Executable
+    ExecutableConstructorBean() {
+        this.name = "none";
+    }
+
+    @Executable
+    public String describe() {
+        return name;
+    }
+}
+''')
+        expect: 'the executable method is the method, not the constructor'
+        definition != null
+        definition.executableMethods.size() == 1
+        definition.executableMethods[0].methodName == 'describe'
+
+        and: 'no executable method was produced for the constructor'
+        definition.executableMethods.every { it.methodName != '<init>' }
+        definition.findMethod('<init>').isEmpty()
+        definition.findMethod('describe').isPresent()
+    }
+
+    void "test executable method is created for a static method"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.StaticExecutableBean','''\
+package test;
+
+import io.micronaut.context.annotation.Executable;
+import jakarta.inject.Singleton;
+
+@Singleton
+class StaticExecutableBean {
+
+    @Executable
+    public static String staticMethod(String name) {
+        return "static " + name;
+    }
+
+    @Executable
+    public String instanceMethod(String name) {
+        return "instance " + name;
+    }
+}
+''')
+        expect:
+        definition != null
+        definition.findMethod('staticMethod', String).isPresent()
+        definition.findMethod('staticMethod', String).get().declaringType == definition.beanType
+        definition.findMethod('staticMethod', String).get().returnType.type == String
+
+        and: 'the static method can be invoked without an instance'
+        definition.findMethod('staticMethod', String).get().invoke(null, 'foo') == 'static foo'
+        definition.findMethod('instanceMethod', String).isPresent()
+    }
+
+    void "test executable method is created for a static method meta-annotated as executable"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.StaticMetaExecutableBean','''\
+package test;
+
+import io.micronaut.inject.executable.RepeatableExecutable;
+import jakarta.inject.Singleton;
+
+@Singleton
+class StaticMetaExecutableBean {
+
+    @RepeatableExecutable("a")
+    public static String staticMethod(String name) {
+        return "static " + name;
+    }
+}
+''')
+        expect:
+        definition != null
+        definition.findMethod('staticMethod', String).isPresent()
+        definition.findMethod('staticMethod', String).get().invoke(null, 'foo') == 'static foo'
+    }
+
+    void "test @Executable on the class does not make static methods executable"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.ClassExecutableBean','''\
+package test;
+
+import io.micronaut.context.annotation.Executable;
+import jakarta.inject.Singleton;
+
+@Singleton
+@Executable
+class ClassExecutableBean {
+
+    public static String staticMethod(String name) {
+        return "static " + name;
+    }
+
+    public String instanceMethod(String name) {
+        return "instance " + name;
+    }
+}
+''')
+        expect:
+        definition != null
+        definition.findMethod('instanceMethod', String).isPresent()
+        definition.findMethod('staticMethod', String).isEmpty()
+    }
+
+    void "test a static method with adapter advice is still ignored"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.StaticEventListenerBean','''\
+package test;
+
+import io.micronaut.context.event.StartupEvent;
+import io.micronaut.runtime.event.annotation.EventListener;
+import jakarta.inject.Singleton;
+
+@Singleton
+class StaticEventListenerBean {
+
+    @EventListener
+    public static void onStartup(StartupEvent event) {
+    }
+}
+''')
+        expect: 'adapter advice needs a bean instance to adapt, so the static method is not executable'
+        definition != null
+        definition.findMethod('onStartup', io.micronaut.context.event.StartupEvent).isEmpty()
+    }
+}

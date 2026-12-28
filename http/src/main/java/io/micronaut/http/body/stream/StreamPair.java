@@ -89,6 +89,7 @@ final class StreamPair {
         return (old & mask) != mask && ((old | flag) & mask) == mask;
     }
 
+    @SuppressWarnings("java:S2095") // streams are returned to the caller through Pair
     static Pair createStreamPair(ExtendedInputStream upstream, ByteBody.SplitBackpressureMode backpressureMode) {
         StreamPair pair = new StreamPair(upstream);
         return switch (backpressureMode) {
@@ -148,6 +149,10 @@ final class StreamPair {
         @Override
         @SuppressWarnings("LabelledBreakTarget")
         public int read(byte[] b, int off, int len) throws IOException {
+            Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
+                return 0;
+            }
             lock.lock();
             lockBody: try {
                 SlowestDemand theirDemand = slowestDemand;
@@ -328,6 +333,10 @@ final class StreamPair {
 
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
+            Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
+                return 0;
+            }
             lock.lock();
             try {
                 while (true) {

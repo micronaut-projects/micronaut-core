@@ -23,8 +23,14 @@ import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilder;
+import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilderFactory;
+import io.micronaut.inject.processing.definition.ElementProxyBuilder;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
@@ -36,53 +42,57 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.visitor.VisitorContext;
-import io.micronaut.inject.writer.BeanDefinitionVisitor;
-import io.micronaut.inject.writer.BeanDefinitionWriter;
-import io.micronaut.inject.writer.OriginatingElements;
-import io.micronaut.inject.writer.ProxyingBeanDefinitionVisitor;
 
+import java.lang.annotation.Annotation;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Set;
 
 /**
  * Factory bean builder.
  *
+ * @param <R> The builder result type
  * @author Denis Stepanov
  * @since 4.0.0
  */
 @Internal
-final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
+final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
 
-    private final AtomicInteger factoryMethodIndex = new AtomicInteger();
+    private static final String MEMBER_PRE_DESTROY = "preDestroy";
 
-    FactoryBeanElementCreator(ClassElement classElement, VisitorContext visitorContext, boolean isAopProxy) {
-        super(classElement, visitorContext, isAopProxy);
+    FactoryBeanElementCreator(ClassElement classElement, VisitorContext visitorContext, boolean isAopProxy, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder) {
+        super(classElement, visitorContext, isAopProxy, beanDefinitionBuilder);
     }
 
     @Override
-    protected boolean visitMethod(BeanDefinitionVisitor visitor, MethodElement methodElement) {
+    protected boolean visitMethod(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, MethodElement methodElement) {
         if (methodElement.hasDeclaredStereotype(Bean.class.getName(), AnnotationUtil.SCOPE)) {
-            visitBeanFactoryElement(visitor, methodElement.getGenericReturnType(), methodElement);
+            visitBeanFactoryElement(beanDefinitionBuilder, methodElement.getGenericReturnType(), methodElement);
             return true;
         }
-        return super.visitMethod(visitor, methodElement);
+        return super.visitMethod(beanDefinitionBuilder, methodElement);
     }
 
     @Override
-    protected boolean visitField(BeanDefinitionVisitor visitor, FieldElement fieldElement) {
+    protected boolean visitField(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, FieldElement fieldElement) {
         if (fieldElement.hasDeclaredStereotype(Bean.class.getName())) {
             if (!fieldElement.isAccessible(classElement)) {
                 throw new ProcessingException(fieldElement, "Beans produced from fields cannot be private");
             }
-            visitBeanFactoryElement(visitor, fieldElement.getType(), fieldElement);
+            visitBeanFactoryElement(beanDefinitionBuilder, fieldElement.getType(), fieldElement);
             return true;
         }
-        return super.visitField(visitor, fieldElement);
+        return super.visitField(beanDefinitionBuilder, fieldElement);
     }
 
     @Override
-    protected boolean visitPropertyReadElement(BeanDefinitionVisitor visitor, PropertyElement propertyElement, MemberElement readElement) {
+    protected boolean visitPropertyReadElement(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, PropertyElement propertyElement, MemberElement readElement) {
         if (readElement.hasDeclaredStereotype(Bean.class.getName())) {
             ClassElement beanType;
             if (readElement instanceof MethodElement methodElement) {
@@ -92,22 +102,22 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
             } else {
                 throw new IllegalStateException();
             }
-            visitBeanFactoryElement(visitor, beanType, readElement);
+            visitBeanFactoryElement(beanDefinitionBuilder, beanType, readElement);
             return true;
         }
-        return super.visitPropertyReadElement(visitor, propertyElement, readElement);
+        return super.visitPropertyReadElement(beanDefinitionBuilder, propertyElement, readElement);
     }
 
     @Override
-    protected boolean visitPropertyWriteElement(BeanDefinitionVisitor visitor, PropertyElement propertyElement, MemberElement writeElement) {
+    protected boolean visitPropertyWriteElement(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, PropertyElement propertyElement, MemberElement writeElement) {
         if (writeElement.hasDeclaredStereotype(Bean.class.getName())) {
             // Ignore bean producer accessor
             return true;
         }
-        return super.visitPropertyWriteElement(visitor, propertyElement, writeElement);
+        return super.visitPropertyWriteElement(beanDefinitionBuilder, propertyElement, writeElement);
     }
 
-    void visitBeanFactoryElement(BeanDefinitionVisitor visitor, ClassElement producedType, MemberElement producingElement) {
+    void visitBeanFactoryElement(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, ClassElement producedType, MemberElement producingElement) {
         if (producedType.isPrimitive()) {
             buildProducedBeanDefinition(producedType, producedType, producingElement, producingElement.getAnnotationMetadata());
         } else {
@@ -120,10 +130,10 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
             buildProducedBeanDefinition(newProducedType, producedType, producingElement, newProducedType.getAnnotationMetadata());
 
             if (producingElement instanceof MethodElement methodElement) {
-                if (isAopProxy && visitAopMethod(visitor, methodElement)) {
+                if (isAopProxy && visitAopMethod(beanDefinitionBuilder, methodElement)) {
                     return;
                 }
-                visitExecutableMethod(visitor, methodElement);
+                visitExecutableMethod(beanDefinitionBuilder, methodElement);
             }
         }
     }
@@ -170,35 +180,39 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
             producingElement.annotate(ConfigurationReader.class, builder -> builder.member(ConfigurationReader.PREFIX, ConfigurationUtils.getRequiredTypePath(producedType)));
         }
 
-        BeanDefinitionWriter producedBeanDefinitionWriter = new BeanDefinitionWriter(
-                producingElement,
-                OriginatingElements.of(producingElement),
-                visitorContext,
-                factoryMethodIndex.getAndIncrement()
-        );
-
-        beanDefinitionWriters.add(producedBeanDefinitionWriter);
-
-        visitAnnotationMetadata(producedBeanDefinitionWriter, producedAnnotationMetadata);
-        producedBeanDefinitionWriter.visitTypeArguments(producedType.getAllTypeArguments());
-
+        ElementBeanDefinitionBuilder<R> beanDefinitionBuilder;
         if (producingElement instanceof PropertyElement propertyElement) {
             MethodElement readMethod = propertyElement.getReadMethod().orElse(null);
             if (readMethod != null) {
-                producedBeanDefinitionWriter.visitBeanFactoryMethod(classElement, readMethod);
+                beanDefinitionBuilder = beanDefinitionBuilderFactory.factoryMethod(readMethod);
             } else {
                 FieldElement fieldElement = propertyElement.getField().orElse(null);
                 if (fieldElement != null && fieldElement.isAccessible()) {
-                    producedBeanDefinitionWriter.visitBeanFactoryField(classElement, fieldElement);
+                    beanDefinitionBuilder = beanDefinitionBuilderFactory.factoryField(fieldElement);
                 } else {
                     throw new ProcessingException(producingElement, "A property element that defines the @Bean annotation must have an accessible getter or field");
                 }
             }
         } else if (producingElement instanceof MethodElement methodElement) {
-            producedBeanDefinitionWriter.visitBeanFactoryMethod(classElement, methodElement);
+            beanDefinitionBuilder = beanDefinitionBuilderFactory.factoryMethod(methodElement);
         } else {
-            producedBeanDefinitionWriter.visitBeanFactoryField(classElement, (FieldElement) producingElement);
+            beanDefinitionBuilder = beanDefinitionBuilderFactory.factoryField((FieldElement) producingElement);
         }
+
+        if (producedAnnotationMetadata.hasStereotype(ConfigurationReader.class)
+            && !producedType.isPrimitive() && !producedType.isArray()) {
+            for (PropertyElement propertyElement : producedType.getBeanProperties()) {
+                if (!propertyElement.isExcluded()) {
+                    ConfigurationReaderBeanElementCreator.visitPropertyValue(beanDefinitionBuilder, producedType, visitorContext, propertyElement);
+                }
+            }
+        }
+
+        // The pre-destroy callback the producing element names is a lifecycle callback of the produced bean, not an
+        // executable method of it, so the AOP proxy below must not advise it. This is the same rule a bean that
+        // declares @PreDestroy on its own method gets from DeclaredBeanElementCreator, where the callback is claimed
+        // as a lifecycle method before any around advice is applied to it.
+        String preDestroyMethodName = resolvePreDestroyMethodName(producedType, producedAnnotationMetadata);
 
         if (InterceptedMethodUtil.hasAroundStereotype(producedAnnotationMetadata) && !producedType.isAssignable("io.micronaut.aop.Interceptor")) {
             if (producedType.isArray()) {
@@ -207,19 +221,23 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
             if (producedType.isPrimitive()) {
                 throw new ProcessingException(producingElement, "Cannot apply AOP advice to primitive beans");
             }
-            if (originalProducedType.isFinal()) { // Test on the original type to avoid KSP annotations isFinal bypass, because of the new merged annotations
-                throw new ProcessingException(producingElement, "Cannot apply AOP advice to final class. Class must be made non-final to support proxying: " + producedType.getName());
-            }
+            // Validate the original type to avoid KSP annotations isFinal bypass, because of the new merged annotations
+            ProxyableTypeValidator.validateProxyable(originalProducedType, producingElement);
 
             MethodElement constructorElement = producedType.getPrimaryConstructor().orElse(null);
-            if (!producedType.isInterface() && constructorElement != null && constructorElement.getParameters().length > 0) {
+            MethodElement defaultConstructor = producedType.getDefaultConstructor().orElse(null);
+            if (!producedType.isInterface() && constructorElement != null && defaultConstructor == null) {
                 final String proxyTargetMode = producedAnnotationMetadata.stringValue(AnnotationUtil.ANN_AROUND, "proxyTargetMode").orElse("ERROR");
                 switch (proxyTargetMode) {
                     case "ALLOW":
-                        allowProxyConstruction(constructorElement);
+                        if (constructorElement != null) {
+                            allowProxyConstruction(constructorElement);
+                        }
                         break;
                     case "WARN":
-                        allowProxyConstruction(constructorElement);
+                        if (constructorElement != null) {
+                            allowProxyConstruction(constructorElement);
+                        }
                         visitorContext.warn("The produced type of a @Factory method has constructor arguments and is proxied. " +
                             "This can lead to unexpected behaviour. See the javadoc for Around.ProxyTargetConstructorMode for more information: " + producingElement.getName(), producingElement);
                         break;
@@ -229,33 +247,27 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
                             "Proxying types with constructor arguments can lead to unexpected behaviour. See the javadoc for for Around.ProxyTargetConstructorMode for more information and possible solutions: " + producingElement.getName());
                 }
             }
-
-            ProxyingBeanDefinitionVisitor aopProxyWriter = createAroundAopProxyWriter(producedType, producedBeanDefinitionWriter, producedAnnotationMetadata, visitorContext, true);
-            if (constructorElement != null) {
-                aopProxyWriter.visitBeanDefinitionConstructor(constructorElement, constructorElement.isReflectionRequired(), visitorContext);
-            } else {
-                aopProxyWriter.visitDefaultConstructor(AnnotationMetadata.EMPTY_METADATA, visitorContext);
-            }
-            aopProxyWriter.visitSuperBeanDefinitionFactory(producedBeanDefinitionWriter.getBeanDefinitionName());
-            aopProxyWriter.visitTypeArguments(producedType.getAllTypeArguments());
-            beanDefinitionWriters.add(aopProxyWriter);
+            ElementProxyBuilder<R> proxyBuilder = beanDefinitionBuilderFactory.aroundProxy(producedType, producedAnnotationMetadata, beanDefinitionBuilder);
+            additionalBuilders.add(proxyBuilder);
 
             List<MethodElement> methodElements = producedType.getEnclosedElements(ElementQuery.ALL_METHODS)
                 .stream()
-                .filter(m -> m.isPublic() && !m.isFinal() && !m.isStatic()).toList();
+                .filter(m -> m.isPublic() && !m.isFinal() && !m.isStatic())
+                .filter(m -> !isPreDestroyCallback(m, preDestroyMethodName))
+                .toList();
             methodElements
-                .forEach(methodElement -> visitAroundMethod(aopProxyWriter, methodElement.getDeclaringType(), methodElement));
+                .forEach(methodElement -> visitAroundMethod(proxyBuilder, methodElement.getDeclaringType(), methodElement));
             List<PropertyElement> syntheticBeanProperties = producedType.getSyntheticBeanProperties();
             for (PropertyElement syntheticBeanProperty : syntheticBeanProperties) {
                 syntheticBeanProperty.getReadMethod().ifPresent(m -> {
-                        if (!m.isFinal()) {
-                            visitAroundMethod(aopProxyWriter, m.getDeclaringType(), m);
+                        if (!m.isFinal() && !isPreDestroyCallback(m, preDestroyMethodName)) {
+                            visitAroundMethod(proxyBuilder, m.getDeclaringType(), m);
                         }
                     }
                 );
                 syntheticBeanProperty.getWriteMethod().ifPresent(m -> {
                         if (!m.isFinal()) {
-                            visitAroundMethod(aopProxyWriter, m.getDeclaringType(), m);
+                            visitAroundMethod(proxyBuilder, m.getDeclaringType(), m);
                         }
                     }
                 );
@@ -269,10 +281,11 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
                 throw new ProcessingException(producingElement, "Using '@Executable' is not allowed on primitive type beans");
             }
             producedType.getEnclosedElements(ElementQuery.ALL_METHODS)
-                .forEach(methodElement -> producedBeanDefinitionWriter.visitExecutableMethod(methodElement.getDeclaringType(), methodElement, visitorContext));
+                .forEach(methodElement -> beanDefinitionBuilder.addExecutableMethod(
+                    methodElement, methodElement.isReflectionRequired(producingElement.getDeclaringType())));
         }
 
-        if (producedAnnotationMetadata.isPresent(Bean.class, "preDestroy")) {
+        if (producedAnnotationMetadata.isPresent(Bean.class, MEMBER_PRE_DESTROY)) {
             if (producedType.isArray()) {
                 throw new ProcessingException(producingElement, "Using 'preDestroy' is not allowed on array type beans");
             }
@@ -280,7 +293,7 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
                 throw new ProcessingException(producingElement, "Using 'preDestroy' is not allowed on primitive type beans");
             }
 
-            producedType.getValue(Bean.class, "preDestroy", String.class).ifPresent(destroyMethodName -> {
+            producedType.getValue(Bean.class, MEMBER_PRE_DESTROY, String.class).ifPresent(destroyMethodName -> {
                 if (StringUtils.isNotEmpty(destroyMethodName)) {
                     final Optional<MethodElement> destroyMethod = producedType.getEnclosedElement(ElementQuery.ALL_METHODS.onlyAccessible(classElement)
                         .onlyInstance()
@@ -288,13 +301,40 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
                         .filter((e) -> !e.hasParameters()));
                     if (destroyMethod.isPresent()) {
                         MethodElement destroyMethodElement = destroyMethod.get();
-                        producedBeanDefinitionWriter.visitPreDestroyMethod(producedType, destroyMethodElement, false, visitorContext);
+                        beanDefinitionBuilder.addPreDestroy(destroyMethodElement, false, visitorContext);
                     } else {
                         throw new ProcessingException(producingElement, "@Bean method defines a preDestroy method that does not exist or is not public: " + destroyMethodName);
                     }
                 }
             });
         }
+
+        additionalBuilders.add(beanDefinitionBuilder);
+    }
+
+    /**
+     * The name of the pre-destroy callback the producing element declares with {@link Bean#preDestroy()}, when the
+     * produced type can have one.
+     *
+     * @param producedType               The produced type
+     * @param producedAnnotationMetadata The annotation metadata of the produced bean
+     * @return The method name, or {@code null} when none is declared
+     */
+    @Nullable
+    private String resolvePreDestroyMethodName(ClassElement producedType, AnnotationMetadata producedAnnotationMetadata) {
+        if (producedType.isArray() || producedType.isPrimitive() || !producedAnnotationMetadata.isPresent(Bean.class, MEMBER_PRE_DESTROY)) {
+            // The validation of those cases belongs to the pre-destroy handling itself
+            return null;
+        }
+        return producedType.getValue(Bean.class, MEMBER_PRE_DESTROY, String.class)
+            .filter(StringUtils::isNotEmpty)
+            .orElse(null);
+    }
+
+    private static boolean isPreDestroyCallback(MethodElement methodElement, @Nullable String preDestroyMethodName) {
+        return preDestroyMethodName != null
+            && !methodElement.hasParameters()
+            && methodElement.getName().equals(preDestroyMethodName);
     }
 
     private void allowProxyConstruction(MethodElement constructor) {
@@ -319,10 +359,19 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
         // If the producing element defines a scope don't inherit it from the type
         if (producingElementAnnotationMetadata.hasStereotype(AnnotationUtil.SCOPE) || producingElementAnnotationMetadata.hasStereotype(AnnotationUtil.QUALIFIER)) {
             // The producing element is declaring the scope then we should remove the scope defined by the type
-            for (String scope : producedTypeAnnotationMetadata.getAnnotationNamesByStereotype(AnnotationUtil.SCOPE)) {
+            List<String> typeScopes = producedTypeAnnotationMetadata.getAnnotationNamesByStereotype(AnnotationUtil.SCOPE);
+            Set<String> removedScopes = CollectionUtils.newLinkedHashSet(typeScopes.size());
+            for (String scope : typeScopes) {
                 if (!producingElementAnnotationMetadata.hasStereotype(scope)) {
                     producedAnnotationMetadata.removeAnnotation(scope);
+                    // An annotation that a mapper turned into the scope still carries the scope as its stereotype
+                    producedAnnotationMetadata.removeStereotype(scope);
+                    removedScopes.add(scope);
                 }
+            }
+            if (!removedScopes.isEmpty()) {
+                removeInterceptorBindingsOf(removedScopes, producedAnnotationMetadata);
+                removeAroundMembersOf(removedScopes, producedAnnotationMetadata, producedTypeAnnotationMetadata, producingElementAnnotationMetadata);
             }
             // Remove any qualifier coming from the type
             for (String qualifier : producedTypeAnnotationMetadata.getAnnotationNamesByStereotype(AnnotationUtil.QUALIFIER)) {
@@ -331,6 +380,123 @@ final class FactoryBeanElementCreator extends DeclaredBeanElementCreator {
                 }
             }
         }
+    }
+
+    /**
+     * Removes the interceptor bindings that the removed scopes of the produced type declare, such as the around binding
+     * of a scoped proxy. An annotation that a mapper turned into the scope is a parent of those bindings too, so they
+     * outlive the scope and would make the produced bean a proxy of a scope it does not have.
+     *
+     * @param removedScopes              The scopes removed from the produced bean
+     * @param producedAnnotationMetadata The annotation metadata of the produced bean
+     */
+    private static void removeInterceptorBindingsOf(Set<String> removedScopes, MutableAnnotationMetadata producedAnnotationMetadata) {
+        List<AnnotationValue<Annotation>> bindings = producedAnnotationMetadata.getAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
+        if (bindings.stream().noneMatch(binding -> isBindingOf(binding, removedScopes))) {
+            return;
+        }
+        List<AnnotationValue<Annotation>> declaredBindings = producedAnnotationMetadata.getDeclaredAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
+        // Bindings written directly are no stereotype and stay as they are
+        Collection<?> directBindings = directBindingsOf(producedAnnotationMetadata);
+        List<String> parents = new ArrayList<>(producedAnnotationMetadata.getAnnotationNamesByStereotype(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS));
+        producedAnnotationMetadata.removeStereotype(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS);
+        for (AnnotationValue<Annotation> binding : bindings) {
+            if (isBindingOf(binding, removedScopes) || directBindings.contains(binding)) {
+                continue;
+            }
+            if (declaredBindings.contains(binding)) {
+                producedAnnotationMetadata.addDeclaredRepeatableStereotype(parents, AnnotationUtil.ANN_INTERCEPTOR_BINDINGS, binding);
+            } else {
+                producedAnnotationMetadata.addRepeatableStereotype(parents, AnnotationUtil.ANN_INTERCEPTOR_BINDINGS, binding);
+            }
+        }
+    }
+
+    private static Collection<?> directBindingsOf(AnnotationMetadata annotationMetadata) {
+        if (!annotationMetadata.hasAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS)) {
+            return List.of();
+        }
+        // The values of an annotation written directly take precedence over those of the stereotype
+        Object bindings = annotationMetadata.getValues(AnnotationUtil.ANN_INTERCEPTOR_BINDINGS).get(AnnotationMetadata.VALUE_MEMBER);
+        if (bindings instanceof Object[] array) {
+            return Arrays.asList(array);
+        }
+        return bindings instanceof Collection<?> collection ? collection : List.of();
+    }
+
+    private static boolean isBindingOf(AnnotationValue<Annotation> binding, Set<String> annotationNames) {
+        return binding.stringValue().filter(annotationNames::contains).isPresent();
+    }
+
+    /**
+     * Removes the {@link io.micronaut.aop.Around} members that the removed scopes of the produced type declare, such as
+     * the proxy target of a scoped proxy, when other around advice keeps the stereotype on the produced bean. A member
+     * the producing element declares is kept, the other members keep the values they have, and a removed member is
+     * given again by the first remaining advice whose annotation type declares it.
+     *
+     * @param removedScopes                      The scopes removed from the produced bean
+     * @param producedAnnotationMetadata         The annotation metadata of the produced bean
+     * @param producedTypeAnnotationMetadata     The annotation metadata of the produced type
+     * @param producingElementAnnotationMetadata The annotation metadata of the producing element
+     */
+    private void removeAroundMembersOf(Set<String> removedScopes,
+                                       MutableAnnotationMetadata producedAnnotationMetadata,
+                                       AnnotationMetadata producedTypeAnnotationMetadata,
+                                       AnnotationMetadata producingElementAnnotationMetadata) {
+        if (!producedAnnotationMetadata.hasStereotype(AnnotationUtil.ANN_AROUND) || producedAnnotationMetadata.hasAnnotation(AnnotationUtil.ANN_AROUND)) {
+            // The advice went with the scopes, or it is declared directly
+            return;
+        }
+        List<String> contributors = new ArrayList<>(producedAnnotationMetadata.getAnnotationNamesByStereotype(AnnotationUtil.ANN_AROUND));
+        Set<String> removedMembers = removedAroundMembers(removedScopes, producedTypeAnnotationMetadata);
+        for (CharSequence producerMember : producingElementAnnotationMetadata.getValues(AnnotationUtil.ANN_AROUND).keySet()) {
+            removedMembers.remove(producerMember.toString());
+        }
+        if (contributors.isEmpty() || removedMembers.isEmpty()) {
+            return;
+        }
+        Map<CharSequence, Object> members = new LinkedHashMap<>(producedAnnotationMetadata.getValues(AnnotationUtil.ANN_AROUND));
+        members.keySet().removeIf(member -> removedMembers.contains(member.toString()));
+        for (String contributor : contributors) {
+            // The first advice that gives a member wins, as when the metadata was built
+            aroundMembersOf(contributor).forEach((member, value) -> {
+                if (removedMembers.contains(member.toString())) {
+                    members.putIfAbsent(member, value);
+                }
+            });
+        }
+        boolean declared = producedAnnotationMetadata.hasDeclaredStereotype(AnnotationUtil.ANN_AROUND);
+        producedAnnotationMetadata.removeStereotype(AnnotationUtil.ANN_AROUND);
+        for (String contributor : contributors) {
+            if (declared) {
+                producedAnnotationMetadata.addDeclaredStereotype(List.of(contributor), AnnotationUtil.ANN_AROUND, members);
+            } else {
+                producedAnnotationMetadata.addStereotype(List.of(contributor), AnnotationUtil.ANN_AROUND, members);
+            }
+        }
+    }
+
+    /**
+     * The names of the {@link io.micronaut.aop.Around} members that the removed scopes of the produced type declare.
+     *
+     * @param removedScopes                  The scopes removed from the produced bean
+     * @param producedTypeAnnotationMetadata The annotation metadata of the produced type
+     * @return The member names
+     */
+    private Set<String> removedAroundMembers(Set<String> removedScopes, AnnotationMetadata producedTypeAnnotationMetadata) {
+        Set<String> members = new HashSet<>();
+        for (String contributor : producedTypeAnnotationMetadata.getAnnotationNamesByStereotype(AnnotationUtil.ANN_AROUND)) {
+            if (removedScopes.contains(contributor)) {
+                aroundMembersOf(contributor).keySet().forEach(member -> members.add(member.toString()));
+            }
+        }
+        return members;
+    }
+
+    private Map<CharSequence, Object> aroundMembersOf(String annotationName) {
+        return visitorContext.getClassElement(annotationName)
+            .map(annotationType -> annotationType.getValues(AnnotationUtil.ANN_AROUND))
+            .orElse(Map.of());
     }
 
 }

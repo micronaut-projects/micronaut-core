@@ -19,6 +19,7 @@ import io.micronaut.context.condition.Condition;
 import io.micronaut.context.condition.ConditionContext;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.TypeHint;
 import io.netty.util.internal.PlatformDependent;
 import org.jspecify.annotations.NullUnmarked;
 
@@ -39,6 +40,13 @@ import java.util.concurrent.ForkJoinPool;
 @Internal
 @Experimental
 @NullUnmarked
+@TypeHint(
+    typeNames = {
+        "java.lang.VirtualThread",
+        "java.lang.ThreadBuilders$VirtualThreadBuilder"
+    },
+    accessType = TypeHint.AccessType.ALL_DECLARED_FIELDS
+)
 public final class PrivateLoomSupport {
     private static final MethodHandle DEFAULT_SCHEDULER;
     private static final MethodHandle BUILDER_SCHEDULER;
@@ -137,9 +145,22 @@ public final class PrivateLoomSupport {
         return THREAD_SCHEDULER != null;
     }
 
+    /**
+     * @return {@code true} if {@link #getCarrierThread(Thread)} can be used
+     */
+    static boolean isCarrierThreadSupported() {
+        return CARRIER_THREAD != null;
+    }
+
     static final class PrivateLoomCondition implements Condition {
         @Override
         public boolean matches(ConditionContext context) {
+            if (!Thread.class.getModule().isOpen("java.lang", PrivateLoomCondition.class.getModule())
+                && !LoomBranchSupport.isSupported()) {
+                // answered without initializing PrivateLoomSupport, which initializes the virtual thread scheduler
+                context.fail("Failed to access loom internals. Please make sure to add the `--add-opens=java.base/java.lang=ALL-UNNAMED` JVM argument.");
+                return false;
+            }
             if (!isSupported() && !LoomBranchSupport.isSupported()) {
                 context.fail("Failed to access loom internals. Please make sure to add the `--add-opens=java.base/java.lang=ALL-UNNAMED` JVM argument. (" + FAILURE + ")");
                 return false;

@@ -504,6 +504,11 @@ final class EmptyAnnotationMetadata implements AnnotationMetadata {
     }
 
     @Override
+    public boolean hasStereotypeNonRepeating(@Nullable Class<? extends Annotation> annotation) {
+        return false;
+    }
+
+    @Override
     public boolean hasStereotype(Class<? extends Annotation> @Nullable ... annotations) {
         return false;
     }

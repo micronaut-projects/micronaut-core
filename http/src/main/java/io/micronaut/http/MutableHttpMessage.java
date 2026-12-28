@@ -17,6 +17,7 @@ package io.micronaut.http;
 
 import io.micronaut.http.body.MessageBodyWriter;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -68,11 +69,14 @@ public interface MutableHttpMessage<B> extends HttpMessage<B> {
     }
 
     /**
-     * Set a response header.
+     * Adds a header value to this message.
+     * <p>
+     * To replace any existing value for the same header, use {@link #getHeaders()} and
+     * {@link MutableHttpHeaders#set(CharSequence, CharSequence)} instead.
      *
      * @param name  The name of the header
      * @param value The value of the header
-     * @return This response
+     * @return This message
      */
     default MutableHttpMessage<B> header(CharSequence name, CharSequence value) {
         getHeaders().add(name, value);
@@ -94,7 +98,7 @@ public interface MutableHttpMessage<B> extends HttpMessage<B> {
         final StringBuilder value = new StringBuilder();
         value.append(HttpHeaderValues.AUTHORIZATION_PREFIX_BASIC);
         value.append(" ");
-        value.append(new String(Base64.getEncoder().encode(sb.toString().getBytes())));
+        value.append(Base64.getEncoder().encodeToString(sb.toString().getBytes(StandardCharsets.UTF_8)));
         header(HttpHeaders.AUTHORIZATION, value.toString());
         return this;
     }

@@ -16,6 +16,7 @@
 package io.micronaut.core.util;
 
 import io.micronaut.core.annotation.Internal;
+import org.graalvm.nativeimage.ImageSingletons;
 
 /**
  * Utility class to retrieve information about the context in which code gets executed.
@@ -50,9 +51,19 @@ public final class NativeImageUtils {
 
     /**
      * Native image produces an error at runtime if a JFR event class is initialized, even if that
-     * event is not enabled. This flag guards class initialization of any JFR events.
+     * event is not enabled. On the JVM, the {@code jdk.jfr} module can be left out of the runtime
+     * (a jlink image, {@code --limit-modules}), and loading a JFR event class then fails with a
+     * {@link NoClassDefFoundError}. This flag guards class initialization of any JFR events.
+     * <p>
+     * The check is on the boot layer, so it also applies to an application launched on the module
+     * path ({@code java -m}): if its resolved module graph does not contain {@code jdk.jfr}, the
+     * flag is {@code false} and no JFR event is emitted. Adding {@code jdk.jfr} to the runtime
+     * (for a jlink image, {@code jlink --add-modules jdk.jfr}) turns the events back on.
      */
-    public static final boolean JFR_AVAILABLE = !inImageCode();
+    public static final boolean JFR_AVAILABLE = !inImageCode()
+        && ModuleLayer.boot().findModule("jdk.jfr").isPresent();
+
+    private static final String GRAALVM_IMAGESINGLETONS_ENABLED = "micronaut.graalvm.imagesingletons.enabled";
 
     private NativeImageUtils() {
     }
@@ -85,5 +96,30 @@ public final class NativeImageUtils {
      */
     public static boolean inImageBuildtimeCode() {
         return PROPERTY_IMAGE_CODE_VALUE_BUILDTIME.equals(System.getProperty(PROPERTY_IMAGE_CODE_KEY));
+    }
+
+    /**
+     * Checks whether GraalVM {@link ImageSingletons} APIs are available and enabled.
+     *
+     * <p>When {@code micronaut.graalvm.imagesingletons.enabled} is set to
+     * {@code false}, this method returns {@code false} without attempting to
+     * access the {@link ImageSingletons} class. This is useful for runtimes
+     * where the class is available but its methods are not reachable from
+     * interpreted code.</p>
+     *
+     * @return {@code true} if ImageSingletons are available and enabled
+     */
+    @SuppressWarnings("java:S1181")
+    public static boolean hasImageSingletons() {
+        if (StringUtils.FALSE.equalsIgnoreCase(System.getProperty(GRAALVM_IMAGESINGLETONS_ENABLED))) {
+            return false;
+        }
+        try {
+            //noinspection ConstantValue
+            return ImageSingletons.class != null;
+        } catch (Throwable e) {
+            // not present or not a GraalVM JDK
+            return false;
+        }
     }
 }

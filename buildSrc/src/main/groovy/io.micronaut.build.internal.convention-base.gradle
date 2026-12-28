@@ -1,5 +1,8 @@
 import io.micronaut.build.internal.ext.MicronautCoreExtension
 import io.micronaut.build.internal.ext.DefaultMicronautCoreExtension
+import io.micronaut.build.compat.AcceptedApiChangesRule
+import me.champeau.gradle.japicmp.JapicmpTask
+import org.gradle.api.tasks.PathSensitivity
 
 plugins {
     id "io.micronaut.build.internal.common"
@@ -8,10 +11,7 @@ plugins {
 micronautBuild {
     enableBom = false
     enableProcessing = false
-}
-
-repositories {
-    mavenCentral()
+    javaVersion.set(25)
 }
 
 configurations.all {
@@ -25,11 +25,58 @@ def micronautBuild = (ExtensionAware) project.extensions.getByName("micronautBui
 def micronautCore = micronautBuild.extensions.create(MicronautCoreExtension, "core", DefaultMicronautCoreExtension, extensions.findByType(VersionCatalogsExtension))
 micronautCore.documented.convention(true)
 
+// CI runs on Oracle GraalVM, whose default top tier JIT is the Graal compiler. C2 compiles the
+// test JVMs and the forked compilers with less CPU; on other JDKs the arguments change nothing.
+def C2_JVM_ARGS = ["-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler"]
+
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
     jvmArgs '-Xmx2048m'
     systemProperty "micronaut.cloud.platform", "OTHER"
     jvmArgs "--enable-preview"
+    if (!project.path.contains("python")) {
+        // GraalPy needs the Graal compiler for Python code
+        jvmArgs C2_JVM_ARGS
+    }
+}
+
+if (System.getenv("CI")) {
+    // The CI log keeps the failed tests with their output and stack traces: a line for every passed
+    // or skipped test makes it too long to read on GitHub
+    pluginManager.withPlugin("com.adarshr.test-logger") {
+        testlogger {
+            showPassed false
+            showSkipped false
+        }
+    }
+}
+
+def hasTestLogging = ["logback.xml", "logback-test.xml"].any { project.file("src/test/resources/$it").exists() }
+if (!hasTestLogging && !project.name.contains("logback")) {
+    // A default logging configuration for the tests of a module without one of its own: logback
+    // logs everything at DEBUG without any. Only then, since logback warns of a logback.xml that
+    // occurs twice on the classpath and prints its whole status at every start. The logback test
+    // suites check what logback does without one.
+    pluginManager.withPlugin("java") {
+        dependencies {
+            testRuntimeOnly files(rootProject.layout.projectDirectory.dir("config/test-logging"))
+        }
+    }
+}
+
+pluginManager.withPlugin("jacoco") {
+    tasks.withType(Test).configureEach {
+        // The agent instruments every class a test loads by default, including the Java, Groovy and
+        // Kotlin compilers the annotation processing tests run, while coverage only reports our classes
+        jacoco {
+            includes = ["io.micronaut.*"]
+        }
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -38,6 +85,7 @@ tasks.withType(JavaCompile).configureEach {
     options.compilerArgs.add("-Amicronaut.processing.module=micronaut-$project.name")
     options.compilerArgs.add("-Amicronaut.processing.omit.confprop.injectpoints=true")
     options.forkOptions.memoryMaximumSize = "2g"
+    options.forkOptions.jvmArgs.addAll(C2_JVM_ARGS)
 }
 
 tasks.withType(GroovyCompile).configureEach {
@@ -45,6 +93,20 @@ tasks.withType(GroovyCompile).configureEach {
     options.compilerArgs.add("-Amicronaut.processing.group=$project.group")
     options.compilerArgs.add("-Amicronaut.processing.module=micronaut-$project.name")
     groovyOptions.forkOptions.memoryMaximumSize = "2g"
+    groovyOptions.forkOptions.jvmArgs.addAll(C2_JVM_ARGS)
+}
+
+tasks.withType(JapicmpTask).configureEach {
+    def acceptedApiChanges = rootProject.layout.projectDirectory.file("config/accepted-api-changes.json")
+    inputs.file(acceptedApiChanges)
+        .withPropertyName("accepted-api-changes-root")
+        .withPathSensitivity(PathSensitivity.NONE)
+    richReport {
+        addViolationTransformer(
+            AcceptedApiChangesRule.class,
+            [(AcceptedApiChangesRule.CHANGES_FILE): acceptedApiChanges.asFile.absolutePath]
+        )
+    }
 }
 
 // This is for reproducible builds
@@ -113,4 +175,3 @@ spotless {
         targetExclude '**/io/micronaut/http/netty/stream/package-info.java'
     }
 }
-

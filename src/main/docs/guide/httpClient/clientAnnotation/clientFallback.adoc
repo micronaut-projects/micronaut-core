@@ -17,3 +17,19 @@ TIP: If you only need fallbacks to help with testing against external Microservi
 As you can see the fallback does not perform any network operations and is quite simple, hence will provide a successful result in the case of an external system being down.
 
 Of course, the actual behaviour of the fallback is up to you. You can for example implement a fallback that pulls data from a local cache when real data is not available, and sends alert emails or other notifications to operations about downtime.
+
+By default a fallback handles every exception. Set the `includes` or `excludes` member of ann:retry.annotation.Fallback[], on the fallback class or on one of its methods, to select the exceptions it handles. Any other exception is passed on to the caller. A member set on a method replaces the same member of the class, and a member that the method does not set is taken from the class:
+
+[source,java]
+----
+@Fallback(excludes = IllegalArgumentException.class)
+public class PetFallback implements PetOperations {
+
+    @Override
+    @Fallback(includes = HttpClientException.class) // <1>
+    public Publisher<Pet> save(String name, int age) {
+        return Mono.just(new Pet());
+    }
+}
+----
+<1> Handles only `HttpClientException`. The `excludes` of the class still apply.
