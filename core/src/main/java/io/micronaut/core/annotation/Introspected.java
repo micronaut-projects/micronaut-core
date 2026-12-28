@@ -92,7 +92,7 @@ public @interface Introspected {
      * @return The access type. Defaults to {@link AccessKind#METHOD}
      * @since 3.0
      */
-    AccessKind[] accessKind() default { AccessKind.METHOD };
+    Introspected.AccessKind[] accessKind() default { Introspected.AccessKind.METHOD };
 
     /**
      * Allows specifying the visibility policy to use to control which fields and methods are included.
@@ -151,6 +151,29 @@ public @interface Introspected {
     boolean annotationMetadata() default true;
 
     /**
+     * Whether the individual members (the field, the read method and the write method) that each property is composed
+     * of should be included in the introspection.
+     *
+     * <p>A {@link io.micronaut.core.beans.BeanProperty} normally merges its members, and what the super types
+     * declare on them, into a single element with a single merged {@link AnnotationMetadata}. When this is set to
+     * {@code true} {@link io.micronaut.core.beans.BeanProperty#getMembers()} additionally exposes each member
+     * separately - the field, and the read and write method of every type of the hierarchy declaring one - with
+     * its own annotation metadata, its own {@link io.micronaut.core.type.Argument} and its own accessor, and
+     * {@link io.micronaut.core.beans.BeanIntrospection#separatesDeclarations()} reports it. This is required by
+     * specifications such as Jakarta Bean Validation that treat a field and a getter as two distinct constrained
+     * elements, and attribute a constraint to the type declaring it.</p>
+     *
+     * <p>Defaults to {@code false} since the additional metadata increases the size of the generated
+     * introspection. Has no effect when {@link #annotationMetadata()} is {@code false}, since the members carry
+     * nothing but their own annotation metadata.</p>
+     *
+     * @return True if the property members should be included.
+     * @since 5.2.0
+     */
+    @Experimental
+    boolean members() default false;
+
+    /**
      * The annotation types that should be indexed for lookup via {@link io.micronaut.core.beans.BeanIntrospection#getIndexedProperties(Class)} or {@link io.micronaut.core.beans.BeanIntrospection#getIndexedProperty(Class, String)} if {@link IndexedAnnotation#member()} is specified.
      *
      * <p>Property lookup indexing allows building indexes at compilation time for performing reverse property lookups. Consider for example a property with an annotation such as {@code @Column(name = "foo_bar"}. To lookup the property by "foo_bar" you can specify:</p>
@@ -206,6 +229,57 @@ public @interface Introspected {
     IntrospectionBuilder builder() default @IntrospectionBuilder();
 
     /**
+     * Whether fields and methods that are injection points, annotated with {@code jakarta.inject.Inject},
+     * {@code io.micronaut.context.annotation.Value} or {@code io.micronaut.context.annotation.Property},
+     * should be included as bean properties of the introspection.
+     *
+     * <p>By default, injection points are excluded since they are populated by the bean context. Including them
+     * allows an instance that isn't a bean, for example one registered by the application, to have its injection
+     * points populated through the introspection.</p>
+     *
+     * @return True if injection points should be included as bean properties
+     * @since 5.3.0
+     */
+    @Experimental
+    boolean includeInjected() default false;
+
+    /**
+     * Whether every declared constructor of the type should be described by the introspection and
+     * exposed via {@link io.micronaut.core.beans.BeanIntrospection#getConstructors()}, including
+     * each constructor's annotation metadata and the annotation metadata of its parameters.
+     *
+     * <p>The default is {@code false} so that only the constructor used to instantiate beans is
+     * described. Individual constructors can also be opted in by annotating them with
+     * {@code io.micronaut.context.annotation.Executable}.</p>
+     *
+     * @return True if all declared constructors should be described
+     * @since 5.2.0
+     */
+    boolean constructors() default false;
+
+    /**
+     * Whether the introspection describes the hierarchy of the type, exposed via
+     * {@link io.micronaut.core.beans.BeanIntrospection#getTypeHierarchy()}: every super class and interface the
+     * type has, with the super class and the interfaces each of them declares, and which of the bean methods the
+     * type declares itself rather than inherits.
+     *
+     * <p>This is required by specifications such as Jakarta Bean Validation that apply what a super type or an
+     * interface declares on its own terms, and need to know whether a type declares a method or inherits it,
+     * without reading the classes reflectively.</p>
+     *
+     * <p>Defaults to {@code false} since the generated introspection grows by the code describing the
+     * hierarchy. The hierarchy is built when it is first asked for.</p>
+     *
+     * <p>As with {@link #constructors()}, a type introspected through {@link #classes()} or {@link #packages()} that
+     * carries its own {@code @Introspected} annotation follows that annotation, not the one importing it.</p>
+     *
+     * @return True if the hierarchy of the type should be described
+     * @since 5.3.0
+     */
+    @Experimental
+    boolean hierarchy() default false;
+
+    /**
      * Configuration for an introspection builder.
      */
     @Documented
@@ -257,6 +331,62 @@ public @interface Introspected {
          * @return The member
          */
         String member() default "";
+    }
+
+    /**
+     * Allows a field or method to be treated as an introspected property.
+     *
+     * @since 5.1.0
+     */
+    @Documented
+    @Retention(RUNTIME)
+    @Target({ElementType.FIELD, ElementType.METHOD, ElementType.ANNOTATION_TYPE})
+    @interface Property {
+        /**
+         * Returns the external property name as a shorthand for {@link #name()}.
+         *
+         * @return The external property name.
+         */
+        String value() default "";
+
+        /**
+         * Returns the external property name.
+         *
+         * @return The external property name.
+         */
+        String name() default "";
+
+        /**
+         * Returns the property access values.
+         *
+         * @return The property access values.
+         */
+        Introspected.Property.Access[] accessKind() default {
+            Introspected.Property.Access.READ,
+            Introspected.Property.Access.WRITE
+        };
+
+        /**
+         * Returns whether this property member should ignore other accessors for the same property.
+         *
+         * @return True if other accessors should be ignored.
+         */
+        boolean ignoreOtherAccessors() default false;
+
+        /**
+         * The access values for introspected properties.
+         */
+        enum Access {
+            /**
+             * The property can be read.
+             */
+            READ,
+
+            /**
+             * The property can be written.
+             */
+            WRITE
+        }
     }
 
     /**

@@ -21,6 +21,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.value.PropertyCatalog;
 import io.micronaut.inject.ast.ClassElement;
 import org.jspecify.annotations.Nullable;
 
@@ -64,14 +65,48 @@ public final class ConfigurationUtils {
             return classElement.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX);
         }
         String path = getPath(classElement);
-        path = prependSuperclasses(classElement, path);
+        if (!redeclaresSuperclassIterablePrefix(classElement, path)) {
+            path = prependSuperclasses(classElement, path);
+        }
         path = prependInners(classElement, path);
-        String finalPath = path;
+        // Hyphenate the complete path, as the property keys are: hyphenating the segments one by one can give another result.
+        // The entries of the raw catalog keep the names of the keys, so the declared prefix has to be kept to find them.
+        String finalPath = usesRawCatalog(classElement) ? path : NameUtils.hyphenate(path);
         classElement.annotate(ConfigurationReader.class, builder ->
             builder.member(ConfigurationReader.PREFIX, finalPath)
                    .member(ConfigurationReader.PREFIX_CALCULATED, true)
         );
-        return Optional.of(path);
+        return Optional.of(finalPath);
+    }
+
+    /**
+     * Whether the type, or a configuration it is nested in or extends, iterates the raw property catalog.
+     */
+    private static boolean usesRawCatalog(ClassElement classElement) {
+        if (classElement.stringValue(EachProperty.class, "catalog").filter(PropertyCatalog.RAW.name()::equals).isPresent()) {
+            return true;
+        }
+        return classElement.getSuperType().filter(ConfigurationUtils::usesRawCatalog).isPresent()
+            || classElement.getInterfaces().stream().anyMatch(ConfigurationUtils::usesRawCatalog)
+            || classElement.isInner() && classElement.getEnclosingType().filter(ConfigurationUtils::usesRawCatalog).isPresent();
+    }
+
+    /**
+     * Whether the type declares {@link EachProperty} with the iterable prefix of the configuration
+     * superclass it extends, e.g. a subclass that replaces an {@link EachProperty} configuration:
+     * the prefix is then the same as the superclass one rather than nested in it.
+     */
+    private static boolean redeclaresSuperclassIterablePrefix(ClassElement classElement, String path) {
+        if (classElement.isInterface() || !classElement.hasDeclaredAnnotation(EachProperty.class)) {
+            return false;
+        }
+        Optional<ClassElement> superType = classElement.getSuperType();
+        while (superType.isPresent() && !superType.get().hasStereotype(ConfigurationReader.class)) {
+            superType = superType.get().getSuperType();
+        }
+        return superType.isPresent()
+            && superType.get().hasDeclaredAnnotation(EachProperty.class)
+            && getTypePath(superType.get()).map(NameUtils::hyphenate).map(NameUtils.hyphenate(path)::equals).orElse(false);
     }
 
     private static String combinePaths(String p1, String p2) {
@@ -103,18 +138,7 @@ public final class ConfigurationUtils {
         if (prefix == null) {
             return StringUtils.EMPTY_STRING;
         }
-        return normalizeConfigurationPrefix(prefix);
-    }
-
-    private static String normalizeConfigurationPrefix(String prefix) {
-        String[] segments = prefix.split("\\.");
-        for (int i = 0; i < segments.length; i++) {
-            String segment = segments[i];
-            if (!segment.isEmpty() && !segment.endsWith(EACH_PROPERTY_LIST_SUFFIX) && !segment.endsWith(EACH_PROPERTY_MAP_SUFFIX)) {
-                segments[i] = NameUtils.hyphenate(segment, true);
-            }
-        }
-        return String.join(".", segments);
+        return prefix;
     }
 
     private static String computeIterablePrefix(AnnotationMetadata annotationMetadata, @Nullable String prefix) {
@@ -149,7 +173,9 @@ public final class ConfigurationUtils {
             } else {
                 String parentPrefix = getPath(enclosingType);
                 path = combinePaths(parentPrefix, path);
-                path = prependSuperclasses(enclosingType, path);
+                if (!redeclaresSuperclassIterablePrefix(enclosingType, parentPrefix)) {
+                    path = prependSuperclasses(enclosingType, path);
+                }
             }
             inner = enclosingType.getEnclosingType();
         }

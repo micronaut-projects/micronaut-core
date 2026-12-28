@@ -1,0 +1,97 @@
+A Python class can extend a Java exception class, for example `RuntimeException` or a library base such as an `AbstractThrowableProblem`. The Python compiler generates a Java class for it that extends the Java base, so Micronaut exception handlers and `@Error` methods declared for the Python type, or for its Java base, match the exception when it is raised from Python code:
+
+[source,python]
+----
+from java.lang import RuntimeException
+
+
+class NotEligibleException(RuntimeException):
+
+    def __init__(self, message: str):
+        super().__init__(message)
+----
+
+At runtime the Python class is a plain Python exception; the arguments of its `super().__init__(...)` call are kept in `args`, as for any Python exception. When the exception crosses into Java, the generated Java class forwards those arguments to the matching Java super constructor. A message passed to the super constructor is therefore the Java `getMessage()`, and a Java exception given as the cause (`raise NotEligibleException("...") from e`) is the Java `getCause()`. A subclass without an `__init__` method passes `str(exception)` to the message constructor of the Java base, or calls its no-argument constructor when there is no message constructor. The same applies to a constructor that calls `super().__init__(...)` more than once with different arguments (for example in the branches of an `if`), or that passes its own `*args`/`**kwargs` through, since no single Java constructor can be picked for it.
+
+The Java constructor is picked at compile time from the number of arguments of the `super().__init__(...)` call and their types as far as the compiler can tell them: literals and f-strings, constructor parameters through their annotations, module constants and constructor calls of Java classes. An argument of unknown type accepts any parameter, with a preference for a `String` parameter. Compilation fails when no constructor of the Java base accepts the call, when more than one does, or when the call uses keyword arguments. A primitive parameter of the Java constructor (an `int` status, say) cannot take `None`: raising the exception with `None` for it fails when the exception crosses into Java.
+
+[source,python]
+----
+from java.net import URI
+from micronaut.http import HttpStatus
+from micronaut.problem import HttpStatusType
+from org.zalando.problem import AbstractThrowableProblem
+
+TYPE = URI.create("https://example.org/not-found")
+
+
+class TaskNotFoundProblem(AbstractThrowableProblem):
+
+    def __init__(self, task_id: int):
+        super().__init__(TYPE, "Not found", HttpStatusType(HttpStatus.NOT_FOUND), f"Task '{task_id}' not found")
+----
+
+The call above resolves to the `(URI, String, StatusType, String)` constructor of the base: the second and last arguments are strings, the third is an `HttpStatusType`, and `TYPE` (a call of a static method) accepts any parameter.
+
+== Python exception classes
+
+A Python class extending a builtin exception (`Exception`, `ValueError`, `KeyError`, `RuntimeError`, ... any builtin subclass of `Exception`) stays a plain Python exception at runtime, with its builtin ancestry. Its generated Java class extends `RuntimeException` and wraps the Python exception: when the exception reaches Java code, the runtime creates the generated class through its `Value` constructor, so Micronaut exception handlers and `@Error` methods declared for the Python type match it, and Java code catches it as a `RuntimeException`. The Java message is `str(exception)` (null for an exception raised without arguments), a Java exception given as the cause (`raise ... from e`) or handled when the exception was raised is the Java `getCause()`, and `asPolyglotValue()` returns the Python exception itself:
+
+[source,python]
+----
+class EmailAlreadyUsed(Exception):
+    """Raised when an email address is already registered."""
+
+
+@Singleton
+class UserService:
+    def create(self, data: UserCreate) -> User:
+        if self.users.existsByEmail(data.email):
+            raise EmailAlreadyUsed(data.email)
+        ...
+----
+
+The arguments the class is created with stay the `args` of the Python exception, whether it declares an `__init__` (a hinted `__init__` also gives the generated class a Java constructor taking its parameters) or takes those of its builtin base. A class extending a Python exception class of the compilation extends its generated class, as long as that class is its first base: the generated class extends one class only, so for `class E(Exception, Mixin)` or `class E(Other, Base)` it extends `RuntimeException` or the generated class of `Other`, and Java code does not see the other bases. A class extending only `BaseException` (or `KeyboardInterrupt`, `SystemExit`, ...) is not mapped to a `Throwable`.
+
+When Python code calls an intercepted method (such as an AOP-advised bean) in the same GraalPy context and that method raises a Python exception, Micronaut restores and re-raises the original Python exception object so `except NotEligibleException` matches the Python class directly.
+
+However, once an exception crosses into non-proxy Java code, or originates from a different GraalPy context (such as a pooled bean), Python code calling back into Java catches the generated Java class rather than the Python class:
+
+[source,python]
+----
+import java
+
+NotEligibleException = java.type("example.NotEligibleException")
+
+try:
+    java_caller.invoke_service(customer)
+except NotEligibleException as rejected:
+    print(rejected.getMessage())
+----
+
+== Java exceptions thrown from Python code
+
+A Java `RuntimeException` thrown by Java code that Python called, such as an `IndexOutOfBoundsException` from a `java.util.ArrayList`, keeps its own stack trace, which ends in the GraalPy and Truffle classes the call went through. Micronaut adds the Python frames of the call to it as a suppressed exception named `Python call site`, so a log of the exception shows which Python code made the call. Only runtime exceptions get the entry: a checked exception, such as an `IOException`, does not, and neither does a runtime exception created with suppression disabled, which keeps no suppressed exceptions:
+
+[source,python]
+.routes.py
+----
+from java.util import ArrayList
+
+def handle():
+    return ArrayList().get(5)
+----
+
+[source]
+----
+java.lang.IndexOutOfBoundsException: Index 5 out of bounds for length 0
+	at java.base/java.util.Objects.checkIndex(Objects.java:365)
+	at java.base/java.util.ArrayList.get(ArrayList.java:428)
+	at com.oracle.truffle.host.HostMethodDesc$SingleMethod$MHBase.invokeHandle(HostMethodDesc.java:394)
+	...
+	Suppressed: io.micronaut.context.python.GraalPyExceptionHandler$PythonCallSite: Python call site <1>
+		at <python>.handle(routes.py:4) <2>
+----
+
+<1> The entry is added once, however many Python calls the exception passes through, and is not an exception the application suppressed
+<2> The Python frames, innermost first: the function `handle` of `routes.py` called `ArrayList.get` at line 4

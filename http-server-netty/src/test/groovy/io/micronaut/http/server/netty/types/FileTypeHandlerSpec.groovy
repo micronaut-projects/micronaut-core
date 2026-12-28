@@ -5,6 +5,8 @@ import tools.jackson.databind.node.JsonNodeFactory
 import tools.jackson.databind.node.ObjectNode
 import groovy.transform.CompileStatic
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.type.Argument
+import io.micronaut.core.type.MutableHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
@@ -12,14 +14,18 @@ import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpRequest
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.Produces
+import io.micronaut.http.body.MessageBodyWriter
 import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.codec.CodecException
 import io.micronaut.http.server.netty.AbstractMicronautSpec
 import io.micronaut.http.server.types.files.FileCustomizableResponseType
 import io.micronaut.http.server.types.files.StreamedFile
 import io.micronaut.http.server.types.files.SystemFile
 import jakarta.inject.Inject
 import jakarta.inject.Named
+import jakarta.inject.Singleton
 import reactor.core.publisher.Mono
 import spock.lang.IgnoreIf
 
@@ -28,8 +34,10 @@ import java.nio.file.Path
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.ExecutorService
+import java.io.OutputStream
 
 import static io.micronaut.http.HttpHeaders.ACCEPT_RANGES
 import static io.micronaut.http.HttpHeaders.CACHE_CONTROL
@@ -39,6 +47,7 @@ import static io.micronaut.http.HttpHeaders.CONTENT_RANGE
 import static io.micronaut.http.HttpHeaders.CONTENT_TYPE
 import static io.micronaut.http.HttpHeaders.DATE
 import static io.micronaut.http.HttpHeaders.EXPIRES
+import static io.micronaut.http.HttpHeaders.IF_RANGE
 import static io.micronaut.http.HttpHeaders.LAST_MODIFIED
 import static io.micronaut.http.HttpHeaders.RANGE
 
@@ -51,6 +60,11 @@ class FileTypeHandlerSpec extends AbstractMicronautSpec {
         tempFile = File.createTempFile("fileTypeHandlerSpec", ".html")
         tempFile.write(tempFileContents)
         tempFile
+    }
+
+    @Override
+    Map<String, Object> getConfiguration() {
+        super.getConfiguration() << ['micronaut.server.error-response-include-message': 'always']
     }
 
     void "test returning a file from a controller"() {
@@ -76,6 +90,7 @@ class FileTypeHandlerSpec extends AbstractMicronautSpec {
 
         then:
         response.code() == HttpStatus.NOT_MODIFIED.code
+        response.headers.getAll(DATE).size() == 1
         response.header(DATE)
     }
 
@@ -98,13 +113,63 @@ class FileTypeHandlerSpec extends AbstractMicronautSpec {
         "bytes"        | 200            | null                                                     | tempFileContents
         "bytes="       | 200            | null                                                     | tempFileContents
         "bytes=2"      | 200            | null                                                     | tempFileContents
-        "bytes=9000-"  | 200            | null                                                     | tempFileContents
         "bytes=0-9000" | 200            | null                                                     | tempFileContents
         "bytes=abc-10" | 200            | null                                                     | tempFileContents
         "bytes=0-def"  | 200            | null                                                     | tempFileContents
         "bytes=0-"     | 206            | "bytes 0-${tempFile.length() - 1}/${tempFile.length()}"  | tempFileContents
         "bytes=10-"    | 206            | "bytes 10-${tempFile.length() - 1}/${tempFile.length()}" | tempFileContents.substring(10)
         "bytes=1-2"    | 206            | "bytes 1-2/${tempFile.length()}"                         | tempFileContents.substring(1, 3)
+        "bytes=0-0"    | 206            | "bytes 0-0/${tempFile.length()}"                         | tempFileContents.substring(0, 1)
+        "bytes=5-5"    | 206            | "bytes 5-5/${tempFile.length()}"                         | tempFileContents.substring(5, 6)
+        "bytes=-5"     | 206            | "bytes ${tempFile.length() - 5}-${tempFile.length() - 1}/${tempFile.length()}" | tempFileContents.substring(tempFileContents.length() - 5)
+        "bytes=-9000"  | 206            | "bytes 0-${tempFile.length() - 1}/${tempFile.length()}"  | tempFileContents
+    }
+
+    void "test If-Range is evaluated before a Range request"() {
+        when:
+        MutableHttpRequest<?> request = HttpRequest.GET('/test/html')
+        request.headers.add(RANGE, "bytes=1-2")
+        request.headers.add(IF_RANGE, ifRange(validator))
+        def response = httpClient.toBlocking().exchange(request, String)
+
+        then:
+        response.code() == expectedStatus
+        response.header(CONTENT_RANGE) == expectedContentRange
+        response.body() == expectedContent
+
+        where:
+        validator | expectedStatus | expectedContentRange              | expectedContent
+        "match"   | 206            | "bytes 1-2/${tempFile.length()}"  | tempFileContents.substring(1, 3)
+        "stale"   | 200            | null                              | tempFileContents
+        "etag"    | 200            | null                              | tempFileContents
+    }
+
+    private static String ifRange(String validator) {
+        long seconds = tempFile.lastModified().intdiv(1000L)
+        switch (validator) {
+            case "match":
+                return DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.ofInstant(Instant.ofEpochSecond(seconds), ZoneId.of("GMT")))
+            case "stale":
+                return DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.ofInstant(Instant.ofEpochSecond(seconds - 3600), ZoneId.of("GMT")))
+            default:
+                return '"abc"'
+        }
+    }
+
+    void "test 416 is returned for a range that starts past the end of the file"() {
+        when:
+        MutableHttpRequest<?> request = HttpRequest.GET('/test/html')
+        request.headers.add(RANGE, range)
+        httpClient.toBlocking().exchange(request, String)
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.response.code() == HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE.code
+        e.response.header(ACCEPT_RANGES) == "bytes"
+        e.response.header(CONTENT_RANGE) == "bytes */${tempFile.length()}".toString()
+
+        where:
+        range << ["bytes=9000-", "bytes=9000-9100", "bytes=${tempFile.length()}-".toString(), "bytes=-0"]
     }
 
     void "test cache control can be overridden"() {
@@ -237,6 +302,37 @@ class FileTypeHandlerSpec extends AbstractMicronautSpec {
 
         cleanup:
         file.delete()
+    }
+
+    void "test when HttpResponse FileCustomizableResponseType returns StreamedFile with JSON media type"() {
+        when:
+        def response = httpClient.toBlocking().exchange('/test-stream/response-json-stream', String)
+
+        then:
+        response.code() == HttpStatus.OK.code
+        response.header(CONTENT_TYPE) == MediaType.APPLICATION_JSON
+        response.body() == tempFileContents
+    }
+
+    void "test when HttpResponse FileCustomizableResponseType returns SystemFile with JSON media type"() {
+        when:
+        def response = httpClient.toBlocking().exchange('/test-stream/response-json-system', String)
+
+        then:
+        response.code() == HttpStatus.OK.code
+        response.header(CONTENT_TYPE) == MediaType.APPLICATION_JSON
+        Integer.parseInt(response.header(CONTENT_LENGTH)) > 0
+        response.body() == tempFileContents
+    }
+
+    void "test when HttpResponse FileCustomizableResponseType returns custom type with custom writer"() {
+        when:
+        def response = httpClient.toBlocking().exchange('/test-stream/response-json-custom', String)
+
+        then:
+        response.code() == HttpStatus.OK.code
+        response.header(CONTENT_TYPE) == MediaType.APPLICATION_JSON
+        response.body() == "custom-body"
     }
 
     void "test when an attached file is returned with a name"() {
@@ -420,6 +516,60 @@ class FileTypeHandlerSpec extends AbstractMicronautSpec {
         @Get('/reactive-system')
         Mono<FileCustomizableResponseType> reactiveStream(@QueryValue Path path) {
             Mono.just(new SystemFile(path.toFile(), MediaType.TEXT_PLAIN_TYPE))
+        }
+
+        @Get('/response-json-stream')
+        HttpResponse<FileCustomizableResponseType> responseJsonStream() {
+            def stream = new ByteArrayInputStream(tempFileContents.bytes)
+            HttpResponse.ok(new StreamedFile(stream, MediaType.APPLICATION_JSON_TYPE))
+        }
+
+        @Get('/response-json-system')
+        HttpResponse<FileCustomizableResponseType> responseJsonSystem() {
+            HttpResponse.ok(new SystemFile(tempFile, MediaType.APPLICATION_JSON_TYPE))
+        }
+
+        @Get('/response-json-custom')
+        HttpResponse<FileCustomizableResponseType> responseJsonCustom() {
+            HttpResponse.ok(new CustomFileResponseType("custom-body")).contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'FileTypeHandlerSpec')
+    @Singleton
+    @Produces(MediaType.APPLICATION_JSON)
+    static class CustomFileResponseTypeBodyWriter implements MessageBodyWriter<CustomFileResponseType> {
+
+        @Override
+        void writeTo(Argument<CustomFileResponseType> type,
+                     MediaType mediaType,
+                     CustomFileResponseType object,
+                     MutableHeaders outgoingHeaders,
+                     OutputStream outputStream) throws CodecException {
+            outputStream.write(object.content.bytes)
+        }
+    }
+
+    static class CustomFileResponseType implements FileCustomizableResponseType {
+        final String content
+
+        CustomFileResponseType(String content) {
+            this.content = content
+        }
+
+        @Override
+        long getLastModified() {
+            return 0
+        }
+
+        @Override
+        long getLength() {
+            return content.bytes.length
+        }
+
+        @Override
+        MediaType getMediaType() {
+            return MediaType.APPLICATION_JSON_TYPE
         }
     }
 

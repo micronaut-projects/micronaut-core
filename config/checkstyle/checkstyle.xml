@@ -99,7 +99,6 @@
             <property name="accessModifiers" value="public, protected"/>
         </module>
         <module name="JavadocType"/>
-        <module name="JavadocStyle"/>
         <module name="MissingJavadocType">
             <property name="severity" value="warning"/>
         </module>
@@ -116,7 +115,7 @@
 
         <!-- Checks for imports                              -->
         <!-- See https://checkstyle.org/config_import.html -->
-        <!-- <module name="AvoidStarImport"/> -->
+        <module name="AvoidStarImport"/>
         <module name="IllegalImport"/> <!-- defaults to sun.* packages -->
         <module name="RedundantImport"/>
         <module name="UnusedImports">

@@ -76,6 +76,69 @@ public class ClassUtils {
     public static final String CLASS_EXTENSION = ".class";
 
     /**
+     * The primitive {@code boolean} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_BOOLEAN = "boolean";
+
+    /**
+     * The primitive {@code byte} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_BYTE = "byte";
+
+    /**
+     * The primitive {@code short} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_SHORT = "short";
+
+    /**
+     * The primitive {@code char} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_CHAR = "char";
+
+    /**
+     * The primitive {@code int} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_INT = "int";
+
+    /**
+     * The primitive {@code long} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_LONG = "long";
+
+    /**
+     * The primitive {@code float} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_FLOAT = "float";
+
+    /**
+     * The primitive {@code double} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_DOUBLE = "double";
+
+    /**
+     * The primitive {@code void} type name.
+     *
+     * @since 5.2.0
+     */
+    public static final String PRIMITIVE_TYPE_NAME_VOID = "void";
+
+    /**
      * A logger that should be used for any reflection access.
      */
     public static final Logger REFLECTION_LOGGER;
@@ -91,27 +154,27 @@ public class ClassUtils {
 
     @SuppressWarnings("unchecked")
     private static final Map<String, Class<?>> PRIMITIVE_TYPE_MAP = CollectionUtils.mapOf(
-        "int", Integer.TYPE,
-        "boolean", Boolean.TYPE,
-        "long", Long.TYPE,
-        "byte", Byte.TYPE,
-        "double", Double.TYPE,
-        "float", Float.TYPE,
-        "char", Character.TYPE,
-        "short", Short.TYPE,
-        "void", void.class
+        PRIMITIVE_TYPE_NAME_INT, Integer.TYPE,
+        PRIMITIVE_TYPE_NAME_BOOLEAN, Boolean.TYPE,
+        PRIMITIVE_TYPE_NAME_LONG, Long.TYPE,
+        PRIMITIVE_TYPE_NAME_BYTE, Byte.TYPE,
+        PRIMITIVE_TYPE_NAME_DOUBLE, Double.TYPE,
+        PRIMITIVE_TYPE_NAME_FLOAT, Float.TYPE,
+        PRIMITIVE_TYPE_NAME_CHAR, Character.TYPE,
+        PRIMITIVE_TYPE_NAME_SHORT, Short.TYPE,
+        PRIMITIVE_TYPE_NAME_VOID, void.class
     );
 
     @SuppressWarnings("unchecked")
     private static final Map<String, Class<?>> PRIMITIVE_ARRAY_MAP = CollectionUtils.mapOf(
-        "int", int[].class,
-        "boolean", boolean[].class,
-        "long", long[].class,
-        "byte", byte[].class,
-        "double", double[].class,
-        "float", float[].class,
-        "char", char[].class,
-        "short", short[].class
+        PRIMITIVE_TYPE_NAME_INT, int[].class,
+        PRIMITIVE_TYPE_NAME_BOOLEAN, boolean[].class,
+        PRIMITIVE_TYPE_NAME_LONG, long[].class,
+        PRIMITIVE_TYPE_NAME_BYTE, byte[].class,
+        PRIMITIVE_TYPE_NAME_DOUBLE, double[].class,
+        PRIMITIVE_TYPE_NAME_FLOAT, float[].class,
+        PRIMITIVE_TYPE_NAME_CHAR, char[].class,
+        PRIMITIVE_TYPE_NAME_SHORT, short[].class
     );
 
     static {
@@ -229,8 +292,26 @@ public class ClassUtils {
      * @return True if it is
      */
     public static boolean isJavaLangType(Class<?> type) {
-        String typeName = type.getName();
-        return isJavaLangType(typeName);
+        if (type == String.class
+            || type == Boolean.class
+            || type == Integer.class
+            || type == Long.class
+            || type == Double.class
+            || type == Float.class
+            || type == Short.class
+            || type == Byte.class
+            || type == Character.class
+            || type == CharSequence.class) {
+            return true;
+        }
+        if (type.isPrimitive()) {
+            return type != void.class;
+        }
+        if (type.isArray()) {
+            Class<?> component = type.getComponentType();
+            return component.isPrimitive() && component != void.class;
+        }
+        return false;
     }
 
     /**
@@ -331,22 +412,35 @@ public class ClassUtils {
     public static List<Class<?>> resolveHierarchy(Class<?> type) {
         Class<?> superclass = type.getSuperclass();
         List<Class<?>> hierarchy = new ArrayList<>();
-        List<Class<?>> interfaces = new ArrayList<>();
         if (superclass != null) {
             hierarchy.add(type);
-            populateHierarchyInterfaces(type, interfaces);
+            List<Class<?>> interfaces = null;
+            Class<?>[] directInterfaces = type.getInterfaces();
+            if (directInterfaces.length > 0) {
+                interfaces = new ArrayList<>();
+                populateHierarchyInterfaces(directInterfaces, interfaces);
+            }
 
             while (superclass != Object.class) {
-                if (!hierarchy.contains(superclass)) {
-                    hierarchy.add(superclass);
+                hierarchy.add(superclass);
+                Class<?>[] superInterfaces = superclass.getInterfaces();
+                if (superInterfaces.length > 0) {
+                    if (interfaces == null) {
+                        interfaces = new ArrayList<>();
+                    }
+                    populateHierarchyInterfaces(superInterfaces, interfaces);
                 }
-                populateHierarchyInterfaces(superclass, interfaces);
                 superclass = superclass.getSuperclass();
             }
-            hierarchy.addAll(interfaces);
+            if (interfaces != null) {
+                hierarchy.addAll(interfaces);
+            }
         } else if (type.isInterface()) {
             hierarchy.add(type);
-            populateHierarchyInterfaces(type, hierarchy);
+            Class<?>[] directInterfaces = type.getInterfaces();
+            if (directInterfaces.length > 0) {
+                populateHierarchyInterfaces(directInterfaces, hierarchy);
+            }
         }
 
         if (type.isArray()) {
@@ -361,12 +455,15 @@ public class ClassUtils {
         return hierarchy;
     }
 
-    private static void populateHierarchyInterfaces(Class<?> superclass, List<Class<?>> hierarchy) {
-        for (Class<?> aClass : superclass.getInterfaces()) {
+    private static void populateHierarchyInterfaces(Class<?>[] directInterfaces, List<Class<?>> hierarchy) {
+        for (Class<?> aClass : directInterfaces) {
             if (!hierarchy.contains(aClass)) {
                 hierarchy.add(aClass);
             }
-            populateHierarchyInterfaces(aClass, hierarchy);
+            Class<?>[] nested = aClass.getInterfaces();
+            if (nested.length > 0) {
+                populateHierarchyInterfaces(nested, hierarchy);
+            }
         }
     }
 

@@ -19,8 +19,10 @@ import com.google.devtools.ksp.symbol.KSValueParameter
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.inject.ast.ArrayableClassElement
 import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.ConstructorElement
 import io.micronaut.inject.ast.ParameterElement
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory
+import java.util.Optional
 
 internal class KotlinParameterElement(
     private val presetType: ClassElement?,
@@ -38,7 +40,7 @@ internal class KotlinParameterElement(
         parameter.name!!.asString()
     }
     private val internalType: ClassElement by lazy {
-        presetType ?: newClassElement(nativeType, parameter.type.resolve(), emptyMap())
+        presetType ?: varargArray(newClassElement(nativeType, parameter.type.resolve(), emptyMap()))
     }
     private val internalGenericType: ClassElement by lazy {
         if (presetType != null) {
@@ -53,9 +55,15 @@ internal class KotlinParameterElement(
                 presetType
             }
         } else {
-            newClassElement(nativeType, parameter.type.resolve(), methodElement.typeArguments)
+            varargArray(newClassElement(nativeType, parameter.type.resolve(), methodElement.typeArguments))
         }
     }
+
+    /**
+     * A vararg parameter is declared with the type of its elements, and compiled to an array of them: one of a
+     * primitive type for a non-null primitive element (IntArray for `vararg values: Int`).
+     */
+    private fun varargArray(type: ClassElement) = if (parameter.isVararg) type.toArray() else type
 
     override fun isNonNull() = !hasDefault() && super<AbstractKotlinElement>.isNonNull()
 
@@ -78,6 +86,15 @@ internal class KotlinParameterElement(
     override fun getMethodElement() = methodElement
 
     override fun getName() = internalName
+
+    override fun getDocumentation(parse: Boolean): Optional<String> {
+        // A KSValueParameter is not a KSDeclaration and carries no docString of its own; a Kotlin
+        // constructor parameter is documented by the owning class KDoc's @property/@param tag.
+        if (!parse || methodElement !is ConstructorElement) {
+            return Optional.empty()
+        }
+        return Optional.ofNullable(methodElement.getOwningType().parsedKDoc.parameterDoc(internalName))
+    }
 
     override fun withAnnotationMetadata(annotationMetadata: AnnotationMetadata) =
         super<AbstractKotlinElement>.withAnnotationMetadata(annotationMetadata) as ParameterElement

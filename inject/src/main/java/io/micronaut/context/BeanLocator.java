@@ -39,6 +39,12 @@ public interface BeanLocator {
     /**
      * Obtains a Bean for the given bean definition.
      *
+     * <p>A definition declared with {@link io.micronaut.context.annotation.Any @Any} is resolved for no qualifier, as a
+     * lookup by type without a qualifier resolves it when it picks the definition: a factory of it sees no qualifier,
+     * and its scope holds the bean under no qualifier, so a singleton is the one that lookup returns. Since 5.3.0;
+     * before, it was resolved for the any qualifier, and a singleton of it was held apart from the one of that
+     * lookup.</p>
+     *
      * @param definition  The bean type
      * @param <T>       The bean type parameter
      * @return An instanceof said bean
@@ -206,6 +212,11 @@ public interface BeanLocator {
     /**
      * Get all beans of the given type.
      *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
+     *
      * @param beanType The bean type
      * @param <T>      The bean type parameter
      * @return The found beans
@@ -214,6 +225,11 @@ public interface BeanLocator {
 
     /**
      * Get all beans of the given type.
+     *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
      *
      * @param beanType  The bean type
      * @param qualifier The qualifier
@@ -224,6 +240,11 @@ public interface BeanLocator {
 
     /**
      * Get all beans of the given type.
+     *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
      *
      * @param beanType The potenitally parameterized bean type
      * @param <T>      The bean type parameter
@@ -237,6 +258,11 @@ public interface BeanLocator {
 
     /**
      * Get all beans of the given type.
+     *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
      *
      * @param beanType  The potenitally parameterized bean type
      * @param qualifier The qualifier
@@ -252,6 +278,11 @@ public interface BeanLocator {
     /**
      * Obtain a stream of beans of the given type.
      *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
+     *
      * @param beanType  The bean type
      * @param qualifier The qualifier
      * @param <T>       The bean concrete type
@@ -262,6 +293,11 @@ public interface BeanLocator {
 
     /**
      * Obtain a stream of beans of the given type.
+     *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
      *
      * @param beanType  The potentially parameterized bean type
      * @param qualifier The qualifier
@@ -279,6 +315,11 @@ public interface BeanLocator {
 
     /**
      * Obtain a stream of beans of the given type.
+     *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
      *
      * @param beanType  The potentially parameterized bean type
      * @param <T>       The bean concrete type
@@ -372,6 +413,11 @@ public interface BeanLocator {
 
     /**
      * Obtain a stream of beans of the given type.
+     *
+     * <p>The beans are sorted by {@link io.micronaut.core.order.Ordered#getOrder() order}, as for an injected
+     * {@code List}: a bean implementing {@link io.micronaut.core.order.Ordered} supplies its own order, otherwise
+     * the {@link io.micronaut.core.annotation.Order} of its definition is used. Beans with the same order keep
+     * their definition order, which depends on the class path.</p>
      *
      * @param beanType The bean type
      * @param <T>      The bean concrete type

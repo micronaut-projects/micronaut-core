@@ -41,6 +41,13 @@ import java.util.stream.Stream;
 public interface ClassPathResourceLoader extends ResourceLoader {
 
     /**
+     * The resource name prefix.
+     *
+     * @since 5.3.0
+     */
+    String PREFIX = "classpath:";
+
+    /**
      * Hook to handle duplicate resources for {@link ResourceLoadStrategyType#FIRST_MATCH}.
      * Default implementation is a no-op.
      *
@@ -66,7 +73,7 @@ public interface ClassPathResourceLoader extends ResourceLoader {
      */
     @Override
     default boolean supportsPrefix(String path) {
-        return path.startsWith("classpath:");
+        return path.startsWith(PREFIX);
     }
 
     /**
@@ -76,6 +83,18 @@ public interface ClassPathResourceLoader extends ResourceLoader {
      * @return The default loader
      */
     static ClassPathResourceLoader defaultLoader(@Nullable ClassLoader classLoader) {
+        return defaultLoader(classLoader, true);
+    }
+
+    /**
+     * Return the default resource loader with the specified logging setting.
+     *
+     * @param classLoader The classloader
+     * @param logEnabled Whether logging is enabled
+     * @return The default loader
+     * @since 5.2.24
+     */
+    static ClassPathResourceLoader defaultLoader(@Nullable ClassLoader classLoader, boolean logEnabled) {
         if (classLoader == null) {
             classLoader = Thread.currentThread().getContextClassLoader();
         }
@@ -85,7 +104,7 @@ public interface ClassPathResourceLoader extends ResourceLoader {
         if (classLoader == null) {
             classLoader = ClassLoader.getSystemClassLoader();
         }
-        return new DefaultClassPathResourceLoader(classLoader);
+        return new DefaultClassPathResourceLoader(classLoader, null, false, logEnabled);
     }
 
     /**

@@ -23,6 +23,8 @@ dependencies {
     api(projects.micronautCoreProcessor)
 
     testImplementation(projects.micronautContext)
+    // the reload harness of the development mode guide
+    testImplementation(projects.micronautDevTck)
     testImplementation(libs.managed.netty.codec.http)
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(projects.micronautJacksonDatabind)
@@ -106,18 +108,15 @@ dependencies {
 
     testCompileOnly(projects.micronautInjectJavaHelper2)
 
-    testImplementation(platform(libs.test.boms.micronaut.rxjava2))
     testImplementation(platform(libs.test.boms.micronaut.rxjava3))
 
-    testImplementation("io.micronaut.rxjava2:micronaut-rxjava2") {
-        exclude(group = "io.micronaut")
-    }
     testImplementation("io.micronaut.rxjava3:micronaut-rxjava3") {
         exclude(group = "io.micronaut")
     }
     testImplementation("io.micronaut.rxjava3:micronaut-rxjava3-http-client") {
         exclude(group = "io.micronaut")
     }
+
     testImplementation(libs.junit.jupiter.params)
 }
 

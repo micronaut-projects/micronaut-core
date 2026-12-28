@@ -16,9 +16,10 @@
 package io.micronaut.core.type;
 
 import io.micronaut.core.annotation.AnnotationMetadataProvider;
-import io.micronaut.core.util.CollectionUtils;
 
 import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -73,9 +74,16 @@ public interface ReturnType<T> extends TypeInformation<T>, AnnotationMetadataPro
      * @return A {@link ReturnType}
      */
     static <T1> ReturnType<T1> of(Class<T1> type, Argument<?>... typeArguments) {
-        Map<String, Argument<?>> argumentMap = CollectionUtils.newLinkedHashMap(typeArguments.length);
-        for (Argument<?> argument : typeArguments) {
-            argumentMap.put(argument.getName(), argument);
+        Map<String, Argument<?>> argumentMap;
+        if (typeArguments.length == 0) {
+            argumentMap = Collections.emptyMap();
+        } else if (typeArguments.length == 1) {
+            argumentMap = Collections.singletonMap(typeArguments[0].getName(), typeArguments[0]);
+        } else {
+            argumentMap = LinkedHashMap.newLinkedHashMap(typeArguments.length);
+            for (Argument<?> argument : typeArguments) {
+                argumentMap.put(argument.getName(), argument);
+            }
         }
         return new ReturnType<>() {
             @Override
