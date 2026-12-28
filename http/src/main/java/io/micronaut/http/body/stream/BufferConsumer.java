@@ -42,6 +42,21 @@ public interface BufferConsumer {
     void complete();
 
     /**
+     * Send a final buffer to this consumer and signal normal completion of the stream, in one
+     * operation. Ownership of the buffer transfers to the consumer.
+     * <p>This is semantically identical to {@link #add(ReadBuffer)} followed by
+     * {@link #complete()}. Implementations may override it to combine the two into a single
+     * downstream message, e.g. to write the trailing bytes of a response as part of the message
+     * that terminates it.
+     *
+     * @param rb The final buffer
+     */
+    default void addAndComplete(ReadBuffer rb) {
+        add(rb);
+        complete();
+    }
+
+    /**
      * Signal that the upstream has discarded the remaining data, as requested by {@link Upstream#allowDiscard()}.
      */
     default void discard() {
@@ -54,6 +69,20 @@ public interface BufferConsumer {
      * @param e The error
      */
     void error(Throwable e);
+
+    /**
+     * Whether this consumer streams the bytes without holding them, e.g. to decode them piece by
+     * piece with limits of its own: only the backpressure of the upstream bounds the bytes it has
+     * not consumed yet. A body does not hold such a consumer to its buffer limit for the bytes
+     * that arrived before the consumer subscribed, see
+     * {@link BaseSharedBuffer#setKeepInitialBytes()}.
+     *
+     * @return Whether this consumer streams the bytes without holding them
+     * @since 5.3.0
+     */
+    default boolean isUnbuffered() {
+        return false;
+    }
 
     /**
      * This interface manages the backpressure for data consumptions. It is highly concurrent:

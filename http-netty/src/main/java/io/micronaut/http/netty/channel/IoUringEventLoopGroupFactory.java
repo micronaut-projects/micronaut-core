@@ -24,7 +24,9 @@ import io.netty.channel.Channel;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.uring.IoUring;
 import io.netty.channel.uring.IoUringDatagramChannel;
+import io.netty.channel.uring.IoUringDomainSocketChannel;
 import io.netty.channel.uring.IoUringIoHandler;
+import io.netty.channel.uring.IoUringServerDomainSocketChannel;
 import io.netty.channel.uring.IoUringServerSocketChannel;
 import io.netty.channel.uring.IoUringSocketChannel;
 import jakarta.inject.Named;
@@ -41,7 +43,8 @@ import jakarta.inject.Singleton;
 @Internal
 @Named(IoUringEventLoopGroupFactory.NAME)
 @BootstrapContextCompatible
-// avoid collision with epoll. we prefer epoll because it supports more features (domain socket).
+// avoid collision with epoll. we prefer epoll because it supports more features (channels from an existing file
+// descriptor, i.e. the fd and accepted-fd listener options for socket activation).
 @Order(200)
 public class IoUringEventLoopGroupFactory implements EventLoopGroupFactory {
     public static final String NAME = "io_uring";
@@ -61,8 +64,9 @@ public class IoUringEventLoopGroupFactory implements EventLoopGroupFactory {
         return switch (type) {
             case SERVER_SOCKET -> IoUringServerSocketChannel.class;
             case CLIENT_SOCKET -> IoUringSocketChannel.class;
+            case DOMAIN_SOCKET -> IoUringDomainSocketChannel.class;
+            case DOMAIN_SERVER_SOCKET -> IoUringServerDomainSocketChannel.class;
             case DATAGRAM_SOCKET -> IoUringDatagramChannel.class;
-            default -> throw new UnsupportedOperationException("Channel type not supported");
         };
     }
 
@@ -76,8 +80,9 @@ public class IoUringEventLoopGroupFactory implements EventLoopGroupFactory {
         return switch (type) {
             case SERVER_SOCKET -> new IoUringServerSocketChannel();
             case CLIENT_SOCKET -> new IoUringSocketChannel();
+            case DOMAIN_SOCKET -> new IoUringDomainSocketChannel();
+            case DOMAIN_SERVER_SOCKET -> new IoUringServerDomainSocketChannel();
             case DATAGRAM_SOCKET -> new IoUringDatagramChannel();
-            default -> throw new UnsupportedOperationException("Channel type not supported");
         };
     }
 }

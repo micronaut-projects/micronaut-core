@@ -147,9 +147,13 @@ public interface HttpRequest<B> extends HttpMessage<B> {
     }
 
     /**
-     * @return Obtain the remote address
+     * The address of the peer of the connection that the request came in on.
+     *
+     * @return The remote address, or {@code null} if the peer has no IP address, e.g. on a UNIX
+     * domain socket. Behind a load balancer this is the load balancer: see
+     * {@code HttpClientAddressResolver} in the server module for the address of the client.
      */
-    default InetSocketAddress getRemoteAddress() {
+    default @Nullable InetSocketAddress getRemoteAddress() {
         return getServerAddress();
     }
 
@@ -227,6 +231,26 @@ public interface HttpRequest<B> extends HttpMessage<B> {
      */
     default Optional<String> getOrigin() {
         return getHeaders().getOrigin();
+    }
+
+    /**
+     * Gets the Fetch Metadata request headers.
+     *
+     * <p>Individual components of the result are {@code null} when the corresponding header is
+     * absent or carries an unrecognised value; the headers that did parse stay readable.
+     *
+     * @return The Fetch Metadata, or {@code null} if the request carries none of the
+     * {@code Sec-Fetch-*} headers.
+     * <p><strong>A {@code null} return means only that the client sent no Fetch Metadata</strong>
+     * — an older browser, or a non-browser client — and is not an indication that the request is
+     * safe. Resource isolation policies should decide deliberately what to do with unclassified
+     * requests rather than treating {@code null} as an implicit allow
+     * @see SecFetch#of(HttpHeaders)
+     * @see SecFetch
+     * @since 5.1.12
+     */
+    default @Nullable SecFetch getSecFetch() {
+        return SecFetch.of(getHeaders());
     }
 
     /**
@@ -378,6 +402,35 @@ public interface HttpRequest<B> extends HttpMessage<B> {
     static <T> MutableHttpRequest<T> PATCH(String uri, T body) {
         Objects.requireNonNull(uri, "Argument [uri] is required");
         return HttpRequestFactory.INSTANCE.patch(uri, body);
+    }
+
+    /**
+     * Return a {@link MutableHttpRequest} that executes an {@link HttpMethod#QUERY} request for the given URI.
+     *
+     * @param uri  The URI
+     * @param body The body of the request (content type defaults to {@link MediaType#APPLICATION_JSON})
+     * @param <T>  The body type
+     * @return The {@link MutableHttpRequest} instance
+     * @see HttpRequestFactory
+     * @since 5.2.0
+     */
+    static <T> MutableHttpRequest<T> QUERY(URI uri, T body) {
+        return QUERY(uri.toString(), body);
+    }
+
+    /**
+     * Return a {@link MutableHttpRequest} that executes an {@link HttpMethod#QUERY} request for the given URI.
+     *
+     * @param uri  The URI
+     * @param body The body of the request (content type defaults to {@link MediaType#APPLICATION_JSON})
+     * @param <T>  The body type
+     * @return The {@link MutableHttpRequest} instance
+     * @see HttpRequestFactory
+     * @since 5.2.0
+     */
+    static <T> MutableHttpRequest<T> QUERY(String uri, T body) {
+        Objects.requireNonNull(uri, "Argument [uri] is required");
+        return HttpRequestFactory.INSTANCE.query(uri, body);
     }
 
     /**

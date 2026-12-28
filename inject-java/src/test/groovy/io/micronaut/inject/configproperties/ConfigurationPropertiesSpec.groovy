@@ -21,6 +21,7 @@ import io.micronaut.context.env.PropertySource
 import io.micronaut.core.util.CollectionUtils
 import spock.lang.Issue
 import spock.lang.Specification
+import spock.lang.Unroll
 
 class ConfigurationPropertiesSpec extends Specification {
 
@@ -109,6 +110,31 @@ class ConfigurationPropertiesSpec extends Specification {
         config.primitiveDefaultValue == 9999
     }
 
+    @Unroll
+    void "test configuration properties list binding accepts every spelling of an indexed key inner segment #key"() {
+        given: "the same indexed key written with a differently cased or separated inner segment"
+        ApplicationContext applicationContext = ApplicationContext.builder("test").build()
+        applicationContext.environment.addPropertySource(PropertySource.of(
+            'test',
+            [(key): 123]
+        ))
+        applicationContext.start()
+
+        expect: "every spelling binds to the same property of the object in the List"
+        applicationContext.getBean(MyConfig).innerVals[0].expireUnsignedSeconds == 123
+
+        cleanup:
+        applicationContext.close()
+
+        where:
+        key << [
+            'foo.bar.innerVals[0].expireUnsignedSeconds',
+            'foo.bar.innerVals[0].expire-unsigned-seconds',
+            'foo.bar.innerVals[0].expire_unsigned_seconds',
+            'foo.bar.innerVals[0].EXPIRE_UNSIGNED_SECONDS',
+        ]
+    }
+
     void "test configuration inner class properties binding"() {
         given:
         ApplicationContext applicationContext = ApplicationContext.builder("test").build()
@@ -181,29 +207,67 @@ class ConfigurationPropertiesSpec extends Specification {
     }
 
     @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10215")
-    void "test configuration properties binding for kebab/snake case names containing digits"() {
+    void "test configuration properties binding of the number in #key"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([('configuration-example.' + key): 3])
+
+        expect:
+        context.getBean(DigitsConfigurationExample)[property] == 3
+
+        cleanup:
+        context.close()
+
+        where:
+        key                    | property
+        'foo123Bar'            | 'foo123Bar'
+        'foo123-bar'           | 'foo123Bar'
+        'foo-123-bar'          | 'foo123Bar'
+        'snake_case1234_prop'  | 'snakeCase1234Prop'
+        'snake_case_1234_prop' | 'snakeCase1234Prop'
+        'kebab-case1234-prop'  | 'kebabCase1234Prop'
+        'kebab-case-1234-prop' | 'kebabCase1234Prop'
+    }
+
+    void "test a key that matches the property name wins over one with a separated number"() {
         given:
         ApplicationContext context = ApplicationContext.run([
-                'configuration-example.camelCaseProp': 1,
-                'configuration-example.camelCase1234Prop': 2,
-                'configuration-example.foo-123-bar': 3,
-                'configuration-example.snake_case_prop': 5,
-                'configuration-example.snake_case1234_prop': 6,
-                'configuration-example.kebab-case-prop': 7,
-                'configuration-example.kebab-case1234-prop': 8,
+                'configuration-example.foo-123-bar': 1,
+                'configuration-example.foo123-bar': 2,
         ])
 
-        when:
-        DigitsConfigurationExample cfg = context.getBean(DigitsConfigurationExample)
+        expect:
+        context.getBean(DigitsConfigurationExample).foo123Bar == 2
 
-        then:
-        cfg.camelCaseProp == 1
-        cfg.camelCase1234Prop == 2
-        cfg.foo123Bar == 3
-        cfg.snakeCaseProp == 5
-        cfg.snakeCase1234Prop == 6
-        cfg.kebabCaseProp == 7
-        cfg.kebabCase1234Prop == 8
+        cleanup:
+        context.close()
+    }
+
+    void "test a separated number in the key of a list and of an interface"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'configuration-example.values-1[0]': 'a',
+                'configuration-example.values-1[1]': 'b',
+                'configuration-interface.foo-123-bar': 3,
+        ])
+
+        expect:
+        context.getBean(DigitsConfigurationExample).values1 == ['a', 'b']
+        context.getBean(DigitsConfigurationInterface).foo123Bar == 3
+
+        cleanup:
+        context.close()
+    }
+
+    void "test a separated number is only found for configuration beans"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'configuration-example.foo-123-bar': '${configuration-example.foo123-bar:5}',
+        ])
+
+        expect: 'the placeholder refers to the other form, which is not configured'
+        context.getBean(DigitsConfigurationExample).foo123Bar == 5
+        !context.containsProperty('configuration-example.foo123-bar')
+        !context.getProperty('configuration-example.foo123-bar', Integer).present
 
         cleanup:
         context.close()

@@ -2,14 +2,20 @@ package io.micronaut.inject.configproperties;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
 
+import java.util.List;
+
 @ConfigurationProperties("configuration-example")
 class DigitsConfigurationExample {
-    int camelCaseProp;
-    int camelCase1234Prop;
     int foo123Bar;
-    int snakeCaseProp;
     int snakeCase1234Prop;
-    int kebabCaseProp;
     int kebabCase1234Prop;
+    private List<String> values1;
 
+    public List<String> getValues1() {
+        return values1;
+    }
+
+    public void setValues1(List<String> values1) {
+        this.values1 = values1;
+    }
 }

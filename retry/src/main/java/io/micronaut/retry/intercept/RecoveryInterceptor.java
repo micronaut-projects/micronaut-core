@@ -20,10 +20,12 @@ import io.micronaut.aop.InterceptedMethod;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.context.BeanContext;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.MethodExecutionHandle;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import io.micronaut.retry.annotation.DefaultRetryPredicate;
 import io.micronaut.retry.annotation.Fallback;
 import io.micronaut.retry.annotation.Recoverable;
 import io.micronaut.retry.exception.FallbackException;
@@ -34,6 +36,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -116,7 +119,8 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
     @SuppressWarnings("unchecked")
     private Publisher<?> fallbackForReactiveType(MethodInvocationContext<Object, Object> context, Publisher<?> publisher) {
         return Flux.from(publisher).onErrorResume(throwable -> {
-            Optional<? extends MethodExecutionHandle<?, Object>> fallbackMethod = findFallbackMethod(context);
+            Optional<? extends MethodExecutionHandle<?, Object>> fallbackMethod = findFallbackMethod(context)
+                .filter(handle -> canFallback(handle, throwable));
             if (fallbackMethod.isPresent()) {
                 MethodExecutionHandle<?, Object> fallbackHandle = fallbackMethod.get();
                 if (LOG.isDebugEnabled()) {
@@ -147,7 +151,8 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
      * @return The fallback method if it is present
      */
     public Optional<? extends MethodExecutionHandle<?, Object>> findFallbackMethod(MethodInvocationContext<Object, Object> context) {
-        Class<?> declaringType = context.classValue(Recoverable.class, "api").orElseGet(context::getDeclaringType);
+        // The type the fallback implements is kept by the method; the fallback itself is resolved from the context
+        Class<?> declaringType = context.getCachedValue(FallbackApi.class, FallbackApi::of).type();
         BeanDefinition<?> beanDefinition = beanContext.findBeanDefinition(declaringType, Qualifiers.byStereotype(Fallback.class)).orElse(null);
         if (beanDefinition != null) {
             ExecutableMethod<?, Object> fallBackMethod =
@@ -161,6 +166,25 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
         return Optional.empty();
     }
 
+    /**
+     * Whether the {@link Fallback#includes()} and {@link Fallback#excludes()} of a fallback method let it handle an
+     * exception. A member that the method does not set is taken from the annotation of the fallback class.
+     *
+     * @param fallbackMethod The fallback method
+     * @param exception The exception
+     * @return Whether to invoke the fallback
+     */
+    private static boolean canFallback(MethodExecutionHandle<?, ?> fallbackMethod, Throwable exception) {
+        AnnotationValue<Fallback> fallback = fallbackMethod.getExecutableMethod().getAnnotation(Fallback.class);
+        return fallback == null
+            || new DefaultRetryPredicate(exceptionTypes(fallback, "includes"), exceptionTypes(fallback, "excludes")).test(exception);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Class<? extends Throwable>> exceptionTypes(AnnotationValue<Fallback> fallback, String member) {
+        return List.of((Class<? extends Throwable>[]) fallback.classValues(member));
+    }
+
     @SuppressWarnings("unchecked")
     private CompletionStage<?> fallbackForFuture(MethodInvocationContext<Object, Object> context, CompletionStage<?> result) {
         CompletableFuture<Object> newFuture = new CompletableFuture<>();
@@ -168,7 +192,8 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
             if (throwable == null) {
                 newFuture.complete(o);
             } else {
-                Optional<? extends MethodExecutionHandle<?, Object>> fallbackMethod = findFallbackMethod(context);
+                Optional<? extends MethodExecutionHandle<?, Object>> fallbackMethod = findFallbackMethod(context)
+                    .filter(handle -> canFallback(handle, DefaultRetryRunner.unwrapCompletionException(throwable)));
                 if (fallbackMethod.isPresent()) {
                     MethodExecutionHandle<?, Object> fallbackHandle = fallbackMethod.get();
                     if (LOG.isDebugEnabled()) {
@@ -211,7 +236,8 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
             if (throwable == null) {
                 newFuture.complete(o);
             } else {
-                Optional<? extends MethodExecutionHandle<?, Object>> fallbackMethod = findFallbackMethod(context);
+                Optional<? extends MethodExecutionHandle<?, Object>> fallbackMethod = findFallbackMethod(context)
+                    .filter(handle -> canFallback(handle, DefaultRetryRunner.unwrapCompletionException(throwable)));
                 if (fallbackMethod.isPresent()) {
                     MethodExecutionHandle<?, Object> fallbackHandle = fallbackMethod.get();
                     if (LOG.isDebugEnabled()) {
@@ -240,11 +266,8 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
      */
     @Nullable
     protected Object resolveFallback(MethodInvocationContext<Object, Object> context, RuntimeException exception) {
-        if (LOG.isErrorEnabled()) {
-            LOG.error("Type [{}] executed with error: {}", context.getTarget().getClass().getName(), exception.getMessage(), exception);
-        }
-
-        Optional<? extends MethodExecutionHandle<?, Object>> fallback = findFallbackMethod(context);
+        Optional<? extends MethodExecutionHandle<?, Object>> fallback = findFallbackMethod(context)
+            .filter(handle -> canFallback(handle, exception));
         if (fallback.isPresent()) {
             MethodExecutionHandle<?, Object> fallbackMethod = fallback.get();
             try {
@@ -253,10 +276,31 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
                 }
                 return fallbackMethod.invoke(context.getParameterValues());
             } catch (Exception e) {
-                throw new FallbackException("Error invoking fallback for type [" + context.getTarget().getClass().getName() + "]: " + e.getMessage(), e);
+                if (LOG.isErrorEnabled()) {
+                    LOG.error("Type [{}] executed with error: {}", context.getTarget().getClass().getName(), exception.getMessage(), exception);
+                }
+                FallbackException fallbackException = new FallbackException("Error invoking fallback for type [" + context.getTarget().getClass().getName() + "]: " + e.getMessage(), e);
+                fallbackException.addSuppressed(exception);
+                throw fallbackException;
             }
         } else {
+            if (LOG.isErrorEnabled()) {
+                LOG.error("Type [{}] executed with error: {}", context.getTarget().getClass().getName(), exception.getMessage(), exception);
+            }
             throw exception;
         }
     }
+
+    /**
+     * The type a fallback of a recoverable method implements.
+     *
+     * @param type The type
+     */
+    private record FallbackApi(Class<?> type) {
+
+        static FallbackApi of(ExecutableMethod<?, ?> method) {
+            return new FallbackApi(method.classValue(Recoverable.class, "api").orElseGet(method::getDeclaringType));
+        }
+    }
+
 }

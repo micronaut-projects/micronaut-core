@@ -45,6 +45,7 @@ public class AnnotationValueBuilder<T extends Annotation> {
     private List<AnnotationValue<?>> stereotypes;
     @Nullable
     private Map<CharSequence, Object> defaultValues;
+    private boolean retainedStereotypes;
 
     /**
      * Default constructor.
@@ -88,9 +89,14 @@ public class AnnotationValueBuilder<T extends Annotation> {
     AnnotationValueBuilder(AnnotationValue<T> value, @Nullable RetentionPolicy retentionPolicy) {
         this.annotationName = value.getAnnotationName();
         this.values.putAll(value.getValues());
-        this.defaultValues = value.getDefaultValues();
+        Map<CharSequence, Object> existingDefaults = value.getDefaultValues();
+        // copy, so that defaultValues(Map) never writes into the source value's map, which may be immutable or shared
+        this.defaultValues = existingDefaults == null ? null : new LinkedHashMap<>(existingDefaults);
         this.stereotypes = value.getStereotypes() == null ? null : new ArrayList<>(value.getStereotypes());
         this.retentionPolicy = retentionPolicy != null ? retentionPolicy : RetentionPolicy.RUNTIME;
+        // getValues() hides the reserved member, so remember that the value being copied persisted its
+        // tree there and put it back when building, rather than leaving it only in the transient field
+        this.retainedStereotypes = value.contains(AnnotationUtil.STEREOTYPES_MEMBER);
     }
 
     /**
@@ -99,6 +105,11 @@ public class AnnotationValueBuilder<T extends Annotation> {
      * @return The {@link AnnotationValue}
      */
     public AnnotationValue<T> build() {
+        if (retainedStereotypes && stereotypes != null) {
+            Map<CharSequence, Object> retaining = new LinkedHashMap<>(values);
+            retaining.put(AnnotationUtil.STEREOTYPES_MEMBER, stereotypes.toArray(new AnnotationValue<?>[0]));
+            return new AnnotationValue<>(annotationName, retaining, defaultValues, retentionPolicy, stereotypes);
+        }
         return new AnnotationValue<>(annotationName, values, defaultValues, retentionPolicy, stereotypes);
     }
 
@@ -170,6 +181,36 @@ public class AnnotationValueBuilder<T extends Annotation> {
             stereotypes = new ArrayList<>(10);
         }
         stereotypes.addAll(newStereotypes);
+        return this;
+    }
+
+    /**
+     * Replaces the stereotypes of the annotation and retains them: they are stored, copied and written with the
+     * value, and read back through {@link AnnotationValue#getStereotypes()} at runtime, as the
+     * {@link Retainable} annotations an annotation composes are.
+     *
+     * @param retained The stereotypes to retain
+     * @return This builder
+     * @since 5.3.0
+     */
+    public AnnotationValueBuilder<T> retainStereotypes(Collection<? extends AnnotationValue<?>> retained) {
+        stereotypes = new ArrayList<>(retained);
+        retainedStereotypes = true;
+        return this;
+    }
+
+    /**
+     * Drops the stereotypes of the annotation, retained or not.
+     * They are cleared to an empty list rather than left unknown, so the annotation processing does not compute
+     * them again from the annotation type.
+     *
+     * @return This builder
+     * @since 5.3.0
+     */
+    public AnnotationValueBuilder<T> withoutStereotypes() {
+        stereotypes = new ArrayList<>(0);
+        retainedStereotypes = false;
+        values.remove(AnnotationUtil.STEREOTYPES_MEMBER);
         return this;
     }
 
@@ -727,28 +768,8 @@ public class AnnotationValueBuilder<T extends Annotation> {
         }
         for (Map.Entry<CharSequence, Object> entry : members.entrySet()) {
             Object value = entry.getValue();
-            if (value != null) {
-                Class<?> clazz = value.getClass();
-                boolean isArray = clazz.isArray();
-                if (isArray) {
-                    clazz = clazz.getComponentType();
-                }
-                boolean isValid = !clazz.isArray() &&
-                    (
-                        clazz.isPrimitive() ||
-                            (ReflectionUtils.getPrimitiveType(clazz).isPrimitive() && !isArray) ||
-                            clazz.isEnum() ||
-                            clazz == Class.class ||
-                            clazz == String.class ||
-                            clazz == Enum.class ||
-                            clazz == AnnotationClassValue.class ||
-                            clazz == AnnotationValue.class ||
-                            clazz == EvaluatedExpressionReference.class ||
-                            clazz == EvaluatedExpression.class
-                    );
-                if (!isValid) {
-                    throw new IllegalArgumentException("The member named [" + entry.getKey().toString() + "] with type [" + value.getClass().getName() + "] is not a valid member type");
-                }
+            if (value != null && !isValidMemberValue(value)) {
+                throw new IllegalArgumentException("The member named [" + entry.getKey().toString() + "] with type [" + value.getClass().getName() + "] is not a valid member type");
             }
         }
         for (Map.Entry<CharSequence, Object> entry : members.entrySet()) {
@@ -766,5 +787,26 @@ public class AnnotationValueBuilder<T extends Annotation> {
             }
         }
         return this;
+    }
+
+    private static boolean isValidMemberValue(Object value) {
+        Class<?> clazz = value.getClass();
+        boolean isArray = clazz.isArray();
+        if (isArray) {
+            clazz = clazz.getComponentType();
+        }
+        return !clazz.isArray() &&
+            (
+                clazz.isPrimitive() ||
+                    (ReflectionUtils.getPrimitiveType(clazz).isPrimitive() && !isArray) ||
+                    clazz.isEnum() ||
+                    clazz == Class.class ||
+                    clazz == String.class ||
+                    clazz == Enum.class ||
+                    clazz == AnnotationClassValue.class ||
+                    clazz == AnnotationValue.class ||
+                    clazz == EvaluatedExpressionReference.class ||
+                    clazz == EvaluatedExpression.class
+            );
     }
 }
