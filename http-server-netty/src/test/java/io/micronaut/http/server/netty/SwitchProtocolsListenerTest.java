@@ -25,6 +25,7 @@ import io.micronaut.http.context.event.HttpRequestTerminatedEvent;
 import io.micronaut.runtime.server.EmbeddedServer;
 import jakarta.inject.Singleton;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
@@ -39,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -89,8 +91,50 @@ class SwitchProtocolsListenerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"h2", "h2-legacy", "h3"})
-    void multiplexedConnectionIsAnsweredWithBadGateway(String mode) throws Exception {
+    @ValueSource(booleans = {false, true})
+    void wrappedResponseIsRelayed(boolean mutable) throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            recorder.wrapper = upgraded -> {
+                HttpResponse<?> wrapped = new HttpResponseWrapper<>(upgraded);
+                return mutable ? wrapped.toMutableResponse() : wrapped;
+            };
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
+                "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            // the end of the relayed bytes is a half-close
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 101 "), text);
+            assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
+            recorder.assertTerminated();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"send,false", "send,true", "body,false", "body,true"})
+    void failureAfterTheSwitchClosesBothSides(String failure, boolean failClose) throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            recorder.failSend = failure.equals("send");
+            recorder.failBody = failure.equals("body");
+            recorder.failClose = failClose;
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
+                "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            // ends, instead of a timeout
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 101 "), text);
+            assertTrue(recorder.closed.await(5, TimeUnit.SECONDS), "the upgraded response was not closed");
+            recorder.assertTerminated();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"h2,false", "h2,true", "h2-legacy,false", "h2-legacy,true", "h3,false", "h3,true"})
+    void multiplexedConnectionIsAnsweredWithBadGateway(String mode, boolean failClose) throws Exception {
         Map<String, Object> config = new HashMap<>(Map.of(
             "spec.name", SPEC_NAME,
             "micronaut.server.http-version", "2.0",
@@ -109,6 +153,7 @@ class SwitchProtocolsListenerTest {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, config);
              HttpClient client = server.getApplicationContext().createBean(HttpClient.class, server.getURI())) {
             Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            recorder.failClose = failClose;
             // over HTTP/3 the client can fail when a response arrives before it sent the whole body
             String body = mode.equals("h3") ? "" : BODY;
             HttpClientResponseException e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking()
@@ -126,6 +171,10 @@ class SwitchProtocolsListenerTest {
         final CountDownLatch terminatedLatch = new CountDownLatch(1);
         final CompletableFuture<String> sent = new CompletableFuture<>();
         final CountDownLatch closed = new CountDownLatch(1);
+        volatile UnaryOperator<HttpResponse<?>> wrapper = UnaryOperator.identity();
+        volatile boolean failSend;
+        volatile boolean failBody;
+        volatile boolean failClose;
 
         @Override
         public void onApplicationEvent(HttpRequestTerminatedEvent event) {
@@ -152,7 +201,7 @@ class SwitchProtocolsListenerTest {
         @Consumes(MediaType.ALL)
         @Produces(MediaType.ALL)
         HttpResponse<?> switchProtocols() {
-            return new EchoUpgrade(recorder);
+            return recorder.wrapper.apply(new EchoUpgrade(recorder));
         }
     }
 
@@ -170,6 +219,9 @@ class SwitchProtocolsListenerTest {
 
         @Override
         public void send(CloseableByteBody outbound) {
+            if (recorder.failSend) {
+                throw new IllegalStateException("expected in send");
+            }
             // read until the client ends its side: closing the body would close the connection
             Flux.from(outbound.toByteArrayPublisher())
                 .map(bytes -> new String(bytes, StandardCharsets.US_ASCII))
@@ -184,6 +236,9 @@ class SwitchProtocolsListenerTest {
 
         @Override
         public ByteBody byteBody() {
+            if (recorder.failBody) {
+                throw new IllegalStateException("expected in byteBody");
+            }
             return body;
         }
 
@@ -191,6 +246,9 @@ class SwitchProtocolsListenerTest {
         public void close() {
             body.close();
             recorder.closed.countDown();
+            if (recorder.failClose) {
+                throw new IllegalStateException("expected in close");
+            }
         }
     }
 }

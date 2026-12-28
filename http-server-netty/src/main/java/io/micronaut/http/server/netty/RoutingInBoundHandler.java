@@ -535,7 +535,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
                     // an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
                     // action takes the place of the response, so that the 502 can be written
                     LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), nettyHttpRequest.getUri());
-                    upgraded.close();
+                    closeUpgraded(encodedResponse, upgraded);
                     outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
                     return;
                 }
@@ -544,8 +544,8 @@ public final class RoutingInBoundHandler implements RequestHandler {
                     // switch waits for the responses of earlier pipelined requests
                     io.netty.handler.codec.http.HttpResponse head = NettyMutableHttpResponse.toNoBodyResponse(encodedResponse);
                     outboundAccess.runInResponseOrder(
-                        () -> switchProtocols(outboundAccess, nettyHttpRequest, head, upgraded),
-                        upgraded::close
+                        () -> switchProtocols(outboundAccess, nettyHttpRequest, head, encodedResponse, upgraded),
+                        () -> closeUpgraded(encodedResponse, upgraded)
                     );
                     return;
                 }
@@ -625,11 +625,12 @@ public final class RoutingInBoundHandler implements RequestHandler {
     private void switchProtocols(OutboundAccess outboundAccess,
                                  NettyHttpRequest<?> request,
                                  io.netty.handler.codec.http.HttpResponse head,
+                                 ByteBodyHttpResponse<?> encodedResponse,
                                  UpgradedHttpResponse<?> upgraded) {
         ChannelHandlerContext ctx = request.getChannelHandlerContext();
         Channel channel = ctx.channel();
         if (!channel.eventLoop().inEventLoop()) {
-            channel.eventLoop().execute(() -> switchProtocols(outboundAccess, request, head, upgraded));
+            channel.eventLoop().execute(() -> switchProtocols(outboundAccess, request, head, encodedResponse, upgraded));
             return;
         }
         ChannelPipeline pipeline = channel.pipeline();
@@ -649,7 +650,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
         response.headers().remove(HttpHeaderNames.CONTENT_LENGTH).remove(HttpHeaderNames.TRANSFER_ENCODING);
         channel.writeAndFlush(response).addListener(future -> {
             if (!future.isSuccess()) {
-                upgraded.close();
+                closeUpgraded(encodedResponse, upgraded);
                 // the inbound bytes never reach the upgraded response: release their buffer
                 duplex.inbound().close();
                 channel.close();
@@ -662,21 +663,47 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 cleanupRequest(request);
                 return;
             }
-            for (String name : List.of(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND, ChannelPipelineCustomizer.HANDLER_ACCESS_LOGGER,
-                ChannelPipelineCustomizer.HANDLER_HTTP_AGGREGATOR, NettyServerWebSocketUpgradeHandler.COMPRESSION_HANDLER)) {
-                if (pipeline.get(name) != null) {
-                    pipeline.remove(name);
+            try {
+                for (String name : List.of(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND, ChannelPipelineCustomizer.HANDLER_ACCESS_LOGGER,
+                    ChannelPipelineCustomizer.HANDLER_HTTP_AGGREGATOR, NettyServerWebSocketUpgradeHandler.COMPRESSION_HANDLER)) {
+                    if (pipeline.get(name) != null) {
+                        pipeline.remove(name);
+                    }
                 }
+                pipeline.remove(codec.handler());
+                // the bytes of the client go to the upgraded connection, and its bytes to the client
+                upgraded.send(duplex.inbound());
+                // the response may have taken the bytes over from the upgraded one, e.g. when a filter
+                // made it mutable
+                duplex.send(encodedResponse.byteBody().move());
+            } catch (Throwable e) {
+                // the client has the 101 already: only closing both sides is left
+                LOG.warn("Failed to relay the switched protocol for {} {}, closing the connection", request.getMethodName(), request.getUri(), e);
+                closeUpgraded(encodedResponse, upgraded);
+                duplex.inbound().close();
+                channel.close();
+            } finally {
+                if (supportLoggingHandler) {
+                    channel.attr(ACCESS_LOG_REQUEST_ATTRIBUTE).compareAndSet(request, null);
+                }
+                cleanupRequest(request);
             }
-            pipeline.remove(codec.handler());
-            // the bytes of the client go to the upgraded connection, and its bytes to the client
-            upgraded.send(duplex.inbound());
-            duplex.send(upgraded.byteBody().move());
-            if (supportLoggingHandler) {
-                channel.attr(ACCESS_LOG_REQUEST_ATTRIBUTE).compareAndSet(request, null);
-            }
-            cleanupRequest(request);
         });
+    }
+
+    /**
+     * Close an upgraded response that is not relayed. It can be implemented by the application: a
+     * failure must not keep the request from being answered or the connection from being closed.
+     *
+     * @param encodedResponse The response, which may have taken over the bytes of the upgraded one
+     * @param upgraded        The upgraded response
+     */
+    private static void closeUpgraded(ByteBodyHttpResponse<?> encodedResponse, UpgradedHttpResponse<?> upgraded) {
+        try (encodedResponse) {
+            upgraded.close();
+        } catch (Throwable e) {
+            LOG.warn("Failed to close an upgraded response", e);
+        }
     }
 
     /**
