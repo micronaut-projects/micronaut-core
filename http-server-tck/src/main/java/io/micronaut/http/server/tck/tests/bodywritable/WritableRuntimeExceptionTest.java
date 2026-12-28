@@ -23,6 +23,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.tck.AssertionUtils;
 import io.micronaut.http.tck.HttpResponseAssertion;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -39,19 +40,24 @@ public class WritableRuntimeExceptionTest {
 
     @Test
     void writableRuntimeExceptionReturns500() throws IOException {
+        WritableRuntimeExceptionController.written = false;
         asserts(SPEC_NAME,
             HttpRequest.GET("/writable-runtime-exception"),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .build()));
+        Assertions.assertTrue(WritableRuntimeExceptionController.written, "The exception must come from the Writable");
     }
 
     @Controller
     @Requires(property = "spec.name", value = SPEC_NAME)
     static final class WritableRuntimeExceptionController {
+        static volatile boolean written;
+
         @Get("/writable-runtime-exception")
         Writable index() {
             return out -> {
+                written = true;
                 throw new RuntimeException("Baaaaad!");
             };
         }
