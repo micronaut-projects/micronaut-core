@@ -152,15 +152,20 @@ public final class ConfigurationUtils {
     }
 
     /**
-     * Hyphenates a path up to the first segment with a placeholder, which is resolved later with the name as it is written.
+     * Hyphenates a path except for the segments with placeholders, which are resolved later with the name as it is written.
      */
     private static String hyphenate(String path) {
         int placeholder = path.indexOf("${");
         if (placeholder == -1) {
             return NameUtils.hyphenate(path);
         }
-        int end = path.lastIndexOf('.', placeholder);
-        return end == -1 ? path : NameUtils.hyphenate(path.substring(0, end)) + path.substring(end);
+        // Only the dots around the placeholders count, a dot within one can belong to a default value
+        int start = path.lastIndexOf('.', placeholder) + 1;
+        int end = path.indexOf('.', Math.max(placeholder, path.lastIndexOf('}')));
+        if (end == -1) {
+            end = path.length();
+        }
+        return NameUtils.hyphenate(path.substring(0, start)) + path.substring(start, end) + NameUtils.hyphenate(path.substring(end));
     }
 
     private static String combinePaths(String p1, String p2) {

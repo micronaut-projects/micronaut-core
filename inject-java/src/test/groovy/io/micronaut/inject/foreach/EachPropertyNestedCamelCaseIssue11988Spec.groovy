@@ -70,11 +70,14 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         given:
         def context = ApplicationContext.run(
                 "CONFIG_ROOT": 'some-root',
-                "some-root.green.url": 'placeholder'
+                "some-root.green.url": 'placeholder',
+                "some-root.clientPools.red.url": 'below'
         )
 
         expect:
         context.getBean(PlaceholderConfig, Qualifiers.byName("green")).name == 'green'
+        context.getBean(BelowPlaceholderConfig, Qualifiers.byName("red")).name == 'red'
+        prefix(context, BelowPlaceholderConfig) == 'some-root.client-pools.*'
 
         cleanup:
         context.close()
@@ -149,6 +152,16 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         final String name
 
         PlaceholderConfig(@Parameter String name) {
+            this.name = name
+        }
+    }
+
+    @Requires(property = 'CONFIG_ROOT')
+    @EachProperty('${CONFIG_ROOT}.clientPools')
+    static class BelowPlaceholderConfig {
+        final String name
+
+        BelowPlaceholderConfig(@Parameter String name) {
             this.name = name
         }
     }
