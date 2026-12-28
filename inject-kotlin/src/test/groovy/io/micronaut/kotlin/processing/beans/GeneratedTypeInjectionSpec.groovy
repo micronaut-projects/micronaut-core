@@ -102,6 +102,23 @@ class Consumer : Parent() {
     fun injected(): Any = service
 }
 '''
+        'method of an aliased interface' | '''
+interface Base {
+    @jakarta.inject.Inject
+    fun inject(service: GeneratedService) {
+        injectedService = service
+    }
+    var injectedService: Any?
+}
+
+typealias Parent = Base
+
+@jakarta.inject.Singleton
+class Consumer : Parent {
+    override var injectedService: Any? = null
+    fun injected(): Any? = injectedService
+}
+'''
         'factory method'          | '''
 class Consumer(private val service: Any) {
     fun injected(): Any = service

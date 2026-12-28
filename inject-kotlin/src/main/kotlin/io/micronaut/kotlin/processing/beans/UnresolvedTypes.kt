@@ -16,6 +16,7 @@
 package io.micronaut.kotlin.processing.beans
 
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSPropertyDeclaration
 import com.google.devtools.ksp.symbol.KSType
@@ -30,29 +31,29 @@ internal class UnresolvedTypes {
 
     /**
      * Checks the types that the class, its nested classes and the super types declared in the same sources refer to:
-     * super types, constructor and method parameters, extension receivers, return types and properties. Method bodies are not checked.
+     * super types, constructor and method parameters, extension receivers, return types and properties. Method
+     * bodies are not checked.
      *
      * @param declaration The class
      * @return `true` if one of the types cannot be resolved
      */
-    fun isReferredToBy(declaration: KSClassDeclaration): Boolean {
-        if (!visited.add(declaration)) {
-            // a nested class can extend the class that declares it
-            return false
+    fun isReferredToBy(declaration: KSClassDeclaration): Boolean =
+        // a nested class can extend the class that declares it, which is then already being checked
+        visited.add(declaration) && (
+            declaration.typeParameters.any { it.bounds.any(::isUnresolved) }
+                || declaration.superTypes.any(::isUnresolvedSuperType)
+                || declaration.primaryConstructor?.let(::isReferredToBy) == true
+                || declaration.declarations.any(::isMemberUnresolved)
+            )
+
+    private fun isMemberUnresolved(member: KSDeclaration): Boolean =
+        when (member) {
+            is KSClassDeclaration -> isReferredToBy(member)
+            is KSFunctionDeclaration -> isReferredToBy(member)
+            is KSPropertyDeclaration -> isUnresolved(member.type)
+                || member.extensionReceiver?.let(::isUnresolved) == true
+            else -> false
         }
-        return declaration.typeParameters.any { it.bounds.any(::isUnresolved) }
-            || declaration.superTypes.any(::isUnresolvedSuperType)
-            || declaration.primaryConstructor?.let(::isReferredToBy) == true
-            || declaration.declarations.any { member ->
-                when (member) {
-                    is KSClassDeclaration -> isReferredToBy(member)
-                    is KSFunctionDeclaration -> isReferredToBy(member)
-                    is KSPropertyDeclaration -> isUnresolved(member.type)
-                        || member.extensionReceiver?.let(::isUnresolved) == true
-                    else -> false
-                }
-            }
-    }
 
     private fun isReferredToBy(function: KSFunctionDeclaration): Boolean =
         function.extensionReceiver?.let(::isUnresolved) == true
@@ -77,12 +78,8 @@ internal class UnresolvedTypes {
 
     private fun isUnresolved(reference: KSTypeReference): Boolean = isUnresolved(reference.resolve())
 
-    private fun isUnresolved(type: KSType): Boolean {
-        if (type.isError) {
-            return true
-        }
-        val declaration = type.declaration
-        return declaration is KSTypeAlias && isUnresolved(declaration.type)
+    private fun isUnresolved(type: KSType): Boolean =
+        type.isError
+            || (type.declaration as? KSTypeAlias)?.let { isUnresolved(it.type) } == true
             || type.arguments.any { argument -> argument.type?.let(::isUnresolved) == true }
-    }
 }
