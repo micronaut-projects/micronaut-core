@@ -1,5 +1,6 @@
 package io.micronaut.core.beans
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.time.LocalDate.now
@@ -232,5 +233,15 @@ class KotlinBeanIntrospectionSpec {
         assertEquals(bean.a37, attributes[37])
         assertEquals(bean.a38, attributes[38])
         assertEquals(bean.a39, attributes[39])
+    }
+
+    @Test
+    fun testDuplicatePropertiesFromIndependentInterfaces() {
+        val introspection = BeanIntrospection.getIntrospection(Issue12262Bean::class.java)
+
+        assertArrayEquals(arrayOf("foo"), introspection.propertyNames)
+        val bean = introspection.instantiate("bar")
+        assertEquals("bar", bean.foo)
+        assertEquals("bar", introspection.getRequiredProperty("foo", String::class.java).get(bean))
     }
 }
