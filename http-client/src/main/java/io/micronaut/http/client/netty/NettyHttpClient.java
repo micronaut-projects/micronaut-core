@@ -352,9 +352,9 @@ final class NettyHttpClient implements
 
     @Override
     public HttpClient stop() {
-        if (isRunning()) {
-            connectionManager.shutdown();
-        }
+        // even if isRunning() is false because a shared event loop group terminated: requests may
+        // still wait for a connection
+        connectionManager.shutdown();
         if (lifecycleListener != null) {
             lifecycleListener.onStop(this);
         }

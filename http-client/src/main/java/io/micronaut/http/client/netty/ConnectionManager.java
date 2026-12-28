@@ -19,6 +19,7 @@ import io.micronaut.context.BeanProvider;
 import io.micronaut.context.exceptions.NoSuchBeanException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -138,6 +139,7 @@ import java.io.FileOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.SocketAddress;
+import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -147,6 +149,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -164,7 +167,6 @@ import java.util.function.Supplier;
  */
 @Internal
 public class ConnectionManager {
-
     final NettyClientCustomizer clientCustomizer;
 
     private final HttpVersionSelection httpVersion;
@@ -533,7 +535,25 @@ public class ConnectionManager {
      * @return A mono that will complete once the channel is ready for transmission
      */
     public final ExecutionFlow<PoolHandle> connect(NettyHttpClient.RequestKey requestKey, @Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler) {
-        return pools.computeIfAbsent(requestKey, rk -> createPool(rk, group)).acquire(blockHint, preferredScheduler);
+        if (!running.get()) {
+            // a request that raced shutdown() must not create a pool that is never shut down
+            return ExecutionFlow.error(clientClosedException());
+        }
+        PoolHolder holder = pools.computeIfAbsent(requestKey, rk -> createPool(rk, group));
+        if (!running.get()) {
+            // shutdown() ran after the check above and may have missed this pool
+            pools.remove(requestKey, holder);
+            holder.shutdown();
+            return ExecutionFlow.error(clientClosedException());
+        }
+        return holder.acquire(blockHint, preferredScheduler);
+    }
+
+    /**
+     * @return The failure for a request that waits for a connection when the client closes
+     */
+    private HttpClientException clientClosedException() {
+        return decorate(new HttpClientException("The HTTP client is closed"));
     }
 
     /**
@@ -868,7 +888,7 @@ public class ConnectionManager {
      * @param ch The plaintext channel
      * @param connectionCustomizer Customizer for the connection
      */
-    private void initHttp2(PoolHolder pool, Channel ch, NettyClientCustomizer connectionCustomizer, boolean priorKnowledge) {
+    private void initHttp2(PoolHolder pool, Channel ch, NettyClientCustomizer connectionCustomizer, InitialConnectionErrorHandler setup, boolean priorKnowledge) {
         Http2MultiplexHandler multiplexHandler = new Http2MultiplexHandler(new ChannelInitializer<Http2StreamChannel>() {
             @Override
             protected void initChannel(Http2StreamChannel ch) throws Exception {
@@ -888,19 +908,20 @@ public class ConnectionManager {
             ch.pipeline().addLast(new ActivityHandler() {
                 @Override
                 public void channelActive0(ChannelHandlerContext ctx) {
-                    ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
-                    connectionHolder.init();
+                    connectionHolder.init(setup);
                     ctx.pipeline().remove(ctx.name());
                 }
             });
         } else {
+            // the connection only joins the pool once the server sends its SETTINGS frame. Until
+            // then, none of the connection timeouts apply.
+            setup.startDeadline(ch, setupTimeout());
             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_SETTINGS, new ChannelInboundHandlerAdapter() {
                 @Override
                 public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
                     if (msg instanceof Http2SettingsFrame) {
                         ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_HTTP2_SETTINGS);
-                        ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
-                        connectionHolder.init();
+                        connectionHolder.init(setup);
                         return;
                     } else {
                         log.warn("Premature frame: {}", msg.getClass());
@@ -942,6 +963,23 @@ public class ConnectionManager {
         });
     }
 
+    /**
+     * Maximum time between the end of the transport handshake and the end of the HTTP/2 or HTTP/3
+     * setup (the server's SETTINGS frame) of a new connection. This is the read timeout, or the
+     * connect timeout if the read timeout is disabled.
+     *
+     * @return The timeout, or {@code null} if both are disabled
+     */
+    private @Nullable Duration setupTimeout() {
+        return configuration.getReadTimeout().filter(ConnectionManager::isPositive)
+            .or(() -> configuration.getConnectTimeout().filter(ConnectionManager::isPositive))
+            .orElse(null);
+    }
+
+    private static boolean isPositive(Duration duration) {
+        return !duration.isNegative() && !duration.isZero();
+    }
+
     private <E extends HttpClientException> E decorate(E exc) {
         return HttpClientExceptionUtils.populateServiceId(exc, informationalServiceId, configuration);
     }
@@ -968,16 +1006,19 @@ public class ConnectionManager {
      */
     private final class AdaptiveAlpnChannelInitializer extends CustomizerAwareInitializer {
         private final PoolHolder pool;
+        private final InitialConnectionErrorHandler setup;
 
         private final Supplier<@Nullable SslContext> sslContext;
         private final String host;
         private final int port;
 
         AdaptiveAlpnChannelInitializer(PoolHolder pool,
+                                       InitialConnectionErrorHandler setup,
                                        Supplier<@Nullable SslContext> sslContext,
                                        String host,
                                        int port) {
             this.pool = pool;
+            this.setup = setup;
             this.sslContext = sslContext;
             this.host = host;
             this.port = port;
@@ -1015,11 +1056,10 @@ public class ConnectionManager {
                             if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
                                 ctx.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, makeFrameCodec());
                                 Channel ch1 = ctx.channel();
-                                initHttp2(pool, ch1, channelCustomizer, false);
+                                initHttp2(pool, ch1, channelCustomizer, setup, false);
                             } else if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
                                 initHttp1(ctx.channel());
-                                pool.new Http1ConnectionHolder(ch, channelCustomizer).init(false);
-                                ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
+                                pool.new Http1ConnectionHolder(ch, channelCustomizer).init(setup, false);
                             } else {
                                 ctx.close();
                                 throw decorate(new HttpClientException("Unknown Protocol: " + protocol));
@@ -1030,7 +1070,7 @@ public class ConnectionManager {
                         public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
                             if (evt instanceof SslHandshakeCompletionEvent event) {
                                 if (!event.isSuccess()) {
-                                    InitialConnectionErrorHandler.setFailureCause(ctx.channel(), event.cause());
+                                    setup.setFailureCause(event.cause());
                                 }
                             }
                             super.userEventTriggered(ctx, evt);
@@ -1046,7 +1086,7 @@ public class ConnectionManager {
                             ctx.fireExceptionCaught(cause);
                         }
                     })
-                .addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
+                .addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, setup);
 
             channelCustomizer.onInitialPipelineBuilt();
         }
@@ -1058,9 +1098,11 @@ public class ConnectionManager {
      */
     private final class Http2UpgradeInitializer extends CustomizerAwareInitializer {
         private final PoolHolder pool;
+        private final InitialConnectionErrorHandler setup;
 
-        Http2UpgradeInitializer(PoolHolder pool) {
+        Http2UpgradeInitializer(PoolHolder pool, InitialConnectionErrorHandler setup) {
             this.pool = pool;
+            this.setup = setup;
         }
 
         @Override
@@ -1080,7 +1122,7 @@ public class ConnectionManager {
                     @Override
                     protected void initChannel(Channel ch) throws Exception {
                         ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, frameCodec);
-                        initHttp2(pool, ch, connectionCustomizer, false);
+                        initHttp2(pool, ch, connectionCustomizer, setup, false);
                     }
                 });
             HttpClientUpgradeHandler upgradeHandler = new HttpClientUpgradeHandler(sourceCodec, upgradeCodec, 65536);
@@ -1097,12 +1139,13 @@ public class ConnectionManager {
                     // Set HOST header as the remote peer may require it.
                     upgradeRequest.headers().set(HttpHeaderNames.HOST, pool.requestKey.getHost() + ':' + pool.requestKey.getPort());
                     ctx.writeAndFlush(upgradeRequest);
+                    setup.startDeadline(ctx.channel(), setupTimeout());
                     ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_HTTP2_UPGRADE_REQUEST);
                     // read the upgrade response
                     ctx.read();
                 }
             });
-            ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
+            ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, setup);
 
             connectionCustomizer.onInitialPipelineBuilt();
         }
@@ -1115,9 +1158,11 @@ public class ConnectionManager {
      */
     private final class Http2PriorKnowledgeInitializer extends CustomizerAwareInitializer {
         private final PoolHolder pool;
+        private final InitialConnectionErrorHandler setup;
 
-        Http2PriorKnowledgeInitializer(PoolHolder pool) {
+        Http2PriorKnowledgeInitializer(PoolHolder pool, InitialConnectionErrorHandler setup) {
             this.pool = pool;
+            this.setup = setup;
         }
 
         @Override
@@ -1128,8 +1173,8 @@ public class ConnectionManager {
 
             configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, makeFrameCodec());
-            ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
-            initHttp2(pool, ch, connectionCustomizer, true);
+            ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, setup);
+            initHttp2(pool, ch, connectionCustomizer, setup, true);
 
             connectionCustomizer.onInitialPipelineBuilt();
         }
@@ -1137,6 +1182,7 @@ public class ConnectionManager {
 
     private final class Http3ChannelInitializer extends ChannelOutboundHandlerAdapter {
         private final PoolHolder pool;
+        private final InitialConnectionErrorHandler setup;
 
         private final String host;
         private final int port;
@@ -1144,8 +1190,9 @@ public class ConnectionManager {
         @Nullable
         private NettyClientCustomizer bootstrappedCustomizer;
 
-        Http3ChannelInitializer(PoolHolder pool, String host, int port) {
+        Http3ChannelInitializer(PoolHolder pool, InitialConnectionErrorHandler setup, String host, int port) {
             this.pool = pool;
+            this.setup = setup;
             this.host = host;
             this.port = port;
         }
@@ -1171,7 +1218,7 @@ public class ConnectionManager {
             });
         }
 
-        private void initChannel(Channel ch) {
+        private void initChannel(Channel ch) throws ClosedChannelException {
             NettyClientCustomizer channelCustomizer = Objects.requireNonNull(bootstrappedCustomizer).specializeForChannel(ch, NettyClientCustomizer.ChannelRole.CONNECTION);
 
             insertPcapLoggingHandlerLazy(ch, "outer");
@@ -1184,10 +1231,16 @@ public class ConnectionManager {
                         .initialMaxData(10000000)
                         .initialMaxStreamDataBidirectionalLocal(1000000)
                         .build())
-                    .addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
+                    .addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, setup);
             } finally {
                 ReferenceCountUtil.release(quicSslContext);
             }
+            if (!ch.isOpen()) {
+                // closed by the setup handler, because the client shut down
+                throw new ClosedChannelException();
+            }
+            // the connection only joins the pool once the server sends its SETTINGS frame
+            setup.startDeadline(ch, setupTimeout());
 
             channelCustomizer.onInitialPipelineBuilt();
 
@@ -1202,17 +1255,20 @@ public class ConnectionManager {
                                 @Override
                                 public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
                                     if (msg instanceof Http3SettingsFrame) {
-                                        ch.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
-                                        pool.new Http3ConnectionHolder(ch, quicChannel, channelCustomizer).init();
+                                        pool.new Http3ConnectionHolder(ch, quicChannel, channelCustomizer).init(setup);
                                     }
                                     super.channelRead(ctx, msg);
                                 }
 
                                 @Override
                                 public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-                                    ch.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
+                                    if (ch.pipeline().get(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR) == null) {
+                                        // the connection is established already
+                                        super.exceptionCaught(ctx, cause);
+                                        return;
+                                    }
+                                    setup.setFailureCause(cause);
                                     ch.close();
-                                    pool.pool.onNewConnectionFailure(ctx.channel().eventLoop(), cause);
                                 }
                             },
                             null,
@@ -1234,7 +1290,7 @@ public class ConnectionManager {
                     if (future.isSuccess()) {
                         future.getNow().closeFuture().addListener(f -> ch.close());
                     } else {
-                        InitialConnectionErrorHandler.setFailureCause(ch, future.cause());
+                        setup.setFailureCause(future.cause());
                         ch.close();
                     }
                 });
@@ -1323,15 +1379,14 @@ public class ConnectionManager {
         private final NettyHttpClient.RequestKey requestKey;
 
         /**
-         * {@link ChannelHandler} that is added to a connection to report failures during
-         * handshakes. It's removed once the connection is established and processes requests.
+         * Connections that are still in the handshake phase, i.e. that have
+         * a {@link ConnectionSetup} in their pipeline. The pool does not know about them yet.
          */
-        private final InitialConnectionErrorHandler initialErrorHandler = new InitialConnectionErrorHandler() {
-            @Override
-            protected void onNewConnectionFailure(EventLoop eventLoop, @Nullable Throwable cause) throws Exception {
-                pool.onNewConnectionFailure(eventLoop, cause);
-            }
-        };
+        private final Set<Channel> pendingChannels = ConcurrentHashMap.newKeySet();
+        /**
+         * Set by {@link #shutdown()}. No new connections are opened after that.
+         */
+        private volatile boolean closed = false;
 
         PoolHolder(NettyHttpClient.RequestKey requestKey, Iterable<? extends EventExecutor> group) {
             this.requestKey = requestKey;
@@ -1344,6 +1399,12 @@ public class ConnectionManager {
         ExecutionFlow<PoolHandle> acquire(@Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler) {
             Pool.PendingRequest sink = pool.createPendingRequest(blockHint);
             sink.dispatch();
+            ImperativeExecutionFlow<PoolHandle> completed = sink.flow().tryComplete();
+            if (completed != null && completed.getError() != null) {
+                // failed already, maybe because the event loop has terminated. That loop must not be
+                // used for timeouts
+                return completed;
+            }
             if (preferredScheduler != null) {
                 EventExecutor destPool = sink.likelyEventLoop();
                 if (destPool != null) {
@@ -1365,6 +1426,10 @@ public class ConnectionManager {
 
         @Override
         public Throwable wrapError(@Nullable Throwable error) {
+            if (closed) {
+                // the error is just a consequence, e.g. a ClosedChannelException
+                return clientClosedException();
+            }
             HttpClientException wrapped;
             if (error == null) {
                 // no failure observed, but channel closed
@@ -1377,19 +1442,24 @@ public class ConnectionManager {
 
         @Override
         public void openNewConnection(EventLoop eventLoop) {
-            ChannelFuture channelFuture = openConnectionFuture(eventLoop);
+            if (closed) {
+                // the pool reserved this connection before it shut down, and undoes the reservation
+                throw clientClosedException();
+            }
+            InitialConnectionErrorHandler setup = new ConnectionSetup();
+            ChannelFuture channelFuture = openConnectionFuture(eventLoop, setup);
             withPropagation(channelFuture, future -> {
                 if (!future.isSuccess()) {
-                    pool.onNewConnectionFailure(eventLoop, future.cause());
+                    setup.fail(eventLoop, future.cause());
                 }
             });
         }
 
-        private ChannelFuture openConnectionFuture(EventLoop eventLoop) {
+        private ChannelFuture openConnectionFuture(EventLoop eventLoop, InitialConnectionErrorHandler setup) {
             CustomizerAwareInitializer initializer;
             if (requestKey.isSecure()) {
                 if (httpVersion.isHttp3()) {
-                    Http3ChannelInitializer channelInitializer = new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort());
+                    Http3ChannelInitializer channelInitializer = new Http3ChannelInitializer(this, setup, requestKey.getHost(), requestKey.getPort());
                     Bootstrap localBootstrap = Objects.requireNonNull(udpBootstrap).clone()
                         .handler(channelInitializer)
                         .localAddress(0)
@@ -1400,6 +1470,7 @@ public class ConnectionManager {
 
                 initializer = new AdaptiveAlpnChannelInitializer(
                     this,
+                    setup,
                     () -> buildSslContext(requestKey),
                     requestKey.getHost(),
                     requestKey.getPort()
@@ -1412,25 +1483,75 @@ public class ConnectionManager {
                             insertPcapLoggingHandlerLazy(ch, "outer");
                             configureProxy(ch.pipeline(), false, requestKey.getHost(), requestKey.getPort());
                             initHttp1(ch);
+                            ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, setup);
                             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_ACTIVITY_LISTENER, new ActivityHandler() {
                                 @Override
                                 public void channelActive0(ChannelHandlerContext ctx) throws Exception {
                                     ctx.pipeline().remove(this);
                                     NettyClientCustomizer channelCustomizer = Objects.requireNonNull(bootstrappedCustomizer).specializeForChannel(ch, NettyClientCustomizer.ChannelRole.CONNECTION);
-                                    new Http1ConnectionHolder(ch, channelCustomizer).init(true);
+                                    new Http1ConnectionHolder(ch, channelCustomizer).init(setup, true);
                                 }
                             });
                         }
                     };
-                    case H2C -> new Http2UpgradeInitializer(this);
-                    case H2C_PRIOR_KNOWLEDGE -> new Http2PriorKnowledgeInitializer(this);
+                    case H2C -> new Http2UpgradeInitializer(this, setup);
+                    case H2C_PRIOR_KNOWLEDGE -> new Http2PriorKnowledgeInitializer(this, setup);
                 };
             }
             return doConnect(requestKey, initializer, eventLoop);
         }
 
-        public void shutdown() {
+        public synchronized void shutdown() {
+            if (closed) {
+                // a request that raced ConnectionManager.shutdown() may shut the pool down again
+                return;
+            }
+            // before the connections close: a waiting request must not get a new connection
+            pool.shutdown(ConnectionManager.this::clientClosedException);
+            closed = true;
             pool.forEachConnection(c -> ((ConnectionHolder) c).channel.close());
+            for (Channel pendingChannel : pendingChannels) {
+                pendingChannel.close();
+            }
+        }
+
+        /**
+         * Close a connection that finished its setup while {@link #shutdown()} ran, and may have
+         * been missed by it.
+         *
+         * @param holder The connection, must be registered with the pool already
+         */
+        private void closeIfClosed(ConnectionHolder holder) {
+            if (closed) {
+                holder.channel.close();
+            }
+        }
+
+        /**
+         * {@link ChannelHandler} that is added to a connection to report failures during
+         * handshakes. It's removed once the connection is established and processes requests.
+         */
+        private final class ConnectionSetup extends InitialConnectionErrorHandler {
+            @Override
+            public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+                super.handlerAdded(ctx);
+                pendingChannels.add(ctx.channel());
+                if (closed) {
+                    // raced with shutdown
+                    ctx.close();
+                }
+            }
+
+            @Override
+            public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
+                super.handlerRemoved(ctx);
+                pendingChannels.remove(ctx.channel());
+            }
+
+            @Override
+            protected void onNewConnectionFailure(EventLoop eventLoop, long startTime, @Nullable Throwable cause) throws Exception {
+                pool.onNewConnectionFailure(eventLoop, startTime, cause);
+            }
         }
 
         /**
@@ -1524,6 +1645,21 @@ public class ConnectionManager {
             }
 
             /**
+             * End the setup of this connection. Must be called right before the connection is
+             * registered with the pool.
+             *
+             * @param setup The setup of this connection
+             * @return {@code false} if this connection failed already, and must not be registered
+             */
+            final boolean endSetup(InitialConnectionErrorHandler setup) {
+                if (!setup.complete()) {
+                    channel.close();
+                    return false;
+                }
+                return true;
+            }
+
+            /**
              * Stop accepting new requests on this connection, but finish up the running requests
              * if possible.
              */
@@ -1601,7 +1737,7 @@ public class ConnectionManager {
                 poolEntry = pool.createHttp1PoolEntry(channel.eventLoop(), this);
             }
 
-            void init(boolean fireInitialPipelineBuilt) {
+            void init(InitialConnectionErrorHandler setup, boolean fireInitialPipelineBuilt) {
                 addTimeoutHandlers(
                     requestKey.isSecure() ?
                         ChannelPipelineCustomizer.HANDLER_SSL :
@@ -1620,7 +1756,11 @@ public class ConnectionManager {
                 // request is added after this handler
                 channel.pipeline().addLast("unsolicited-messages", new UnsolicitedDataHandler());
 
+                if (!endSetup(setup)) {
+                    return;
+                }
                 poolEntry.onConnectionEstablished();
+                closeIfClosed(this);
             }
 
             @Override
@@ -1748,12 +1888,16 @@ public class ConnectionManager {
                 this.poolEntry = pool.createHttp2PoolEntry(channel.eventLoop(), this);
             }
 
-            void init() {
+            void init(InitialConnectionErrorHandler setup) {
                 addTimeoutHandlers();
 
                 connectionCustomizer.onStreamPipelineBuilt();
 
+                if (!endSetup(setup)) {
+                    return;
+                }
                 poolEntry.onConnectionEstablished(maxStreamCount());
+                closeIfClosed(this);
             }
 
             /**

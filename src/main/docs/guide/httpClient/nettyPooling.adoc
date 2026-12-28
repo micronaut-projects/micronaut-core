@@ -31,6 +31,16 @@ connection simultaneously.
 Note that a pending connection is not actually associated to a request until it is fully established. A pending request
 may time out, but the connection that was created for it will still enter the pool and may be used by another request.
 
+After connecting, HTTP/2.0 connections (except with prior knowledge) have to wait for the server to finish the protocol
+setup, i.e. the upgrade from HTTP/1.1, if any, and the `SETTINGS` frame, before they enter the pool. HTTP/3 connections
+have to wait for the QUIC handshake and the `SETTINGS` frame. If this takes longer than `read-timeout`,
+the connection is closed and a request that waits for it fails. If `read-timeout` is disabled (zero or negative),
+`connect-timeout` applies instead. `connect-timeout` has no default, so if you disable `read-timeout`, you should set
+it, otherwise there is no limit for this wait.
+
+When the client is closed, pending connections are closed and all requests in the pending request queue fail. The
+deprecated `V4_0` pool version closes the pending connections too, but may leave requests in the queue.
+
 Once a connection is in the pool, there are multiple ways it may terminate and exit the pool. During a request, the
 connection may see a read timeout configured by `read-timeout`. When the connection is idle (no request), a similar
 read timeout can be configured by `connection-pool-idle-timeout`. A fixed maximum connection lifetime may be configured
