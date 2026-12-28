@@ -69,14 +69,19 @@ public final class ConfigurationUtils {
             return classElement.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX);
         }
         boolean raw = usesRawCatalog(classElement);
-        String path = getPath(classElement);
-        if (!redeclaresSuperclassIterablePrefix(classElement, path, raw)) {
-            path = prependSuperclasses(classElement, path, raw);
+        if (raw) {
+            // Calculate these now, so that the result doesn't depend on which type is visited first
+            ClassElement type = classElement;
+            while (type.isInner() && type.getEnclosingType().isPresent()) {
+                type = type.getEnclosingType().get();
+                getTypePath(type);
+            }
         }
-        String declaredPath = prependInners(classElement, path, raw);
+        // Also kept for the normalized catalog, because a configuration nested in this one can use the raw catalog
+        String declaredPath = calculatePath(classElement, true);
         // Hyphenate the complete path, as the property keys are: hyphenating the segments one by one can give another result.
         // The entries of the raw catalog keep the names of the keys, so the declared prefix has to be kept to find them.
-        String finalPath = raw ? declaredPath : NameUtils.hyphenate(declaredPath);
+        String finalPath = raw ? declaredPath : NameUtils.hyphenate(calculatePath(classElement, false));
         classElement.annotate(ConfigurationReader.class, builder -> {
             builder.member(ConfigurationReader.PREFIX, finalPath)
                    .member(ConfigurationReader.PREFIX_CALCULATED, true);
@@ -85,6 +90,14 @@ public final class ConfigurationUtils {
             }
         });
         return Optional.of(finalPath);
+    }
+
+    private static String calculatePath(ClassElement classElement, boolean raw) {
+        String path = getPath(classElement);
+        if (!redeclaresSuperclassIterablePrefix(classElement, path, raw)) {
+            path = prependSuperclasses(classElement, path, raw);
+        }
+        return prependInners(classElement, path, raw);
     }
 
     /**
@@ -194,10 +207,6 @@ public final class ConfigurationUtils {
         Optional<ClassElement> inner = classElement.getEnclosingType();
         while (classElement.isInner() && inner.isPresent()) {
             ClassElement enclosingType = inner.get();
-            if (raw) {
-                // Calculate it now, so that the result doesn't depend on which type is visited first
-                getTypePath(enclosingType);
-            }
             if (enclosingType.isTrue(ConfigurationReader.class, ConfigurationReader.PREFIX_CALCULATED)) {
                 path = combinePaths(getCalculatedPrefix(enclosingType, raw), path);
                 break;

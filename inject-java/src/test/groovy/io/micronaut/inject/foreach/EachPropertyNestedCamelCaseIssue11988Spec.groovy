@@ -85,12 +85,16 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         def context = ApplicationContext.run(
                 "clientPools.size": '3',
                 "clientPools.groups.blue.url": 'nested',
+                "clientPools.awsRegion.name": 'west',
+                "clientPools.awsRegion.groups.blue.url": 'nested',
                 "eachPools.red.groups.blue.url": 'nested'
         )
 
         expect:
         context.getBean(EnclosingConfig).size == 3
         context.getBean(EnclosingConfig.GroupConfig, Qualifiers.byName("blue")).name == 'blue'
+        context.getBean(EnclosingConfig.RegionConfig).name == 'west'
+        context.getBean(EnclosingConfig.RegionConfig.RegionGroupConfig, Qualifiers.byName("blue")).name == 'blue'
 
         and: 'below an iterable configuration the path starts with the path of that configuration'
         prefix(context, EnclosingEachConfig) == 'each-pools.*'
@@ -124,6 +128,20 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
     @ConfigurationProperties("clientPools")
     static class EnclosingConfig {
         int size
+
+        @ConfigurationProperties("awsRegion")
+        static class RegionConfig {
+            String name
+
+            @EachProperty(value = "groups", catalog = PropertyCatalog.RAW)
+            static class RegionGroupConfig {
+                final String name
+
+                RegionGroupConfig(@Parameter String name) {
+                    this.name = name
+                }
+            }
+        }
 
         @EachProperty(value = "groups", catalog = PropertyCatalog.RAW)
         static class GroupConfig {
