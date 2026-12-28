@@ -920,7 +920,10 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
             if (!(o instanceof AbstractExecutableMethodsDefinition.DispatchedExecutableMethod that)) {
                 return false;
             }
-            return Objects.equals(methodReference.declaringType, that.methodReference.declaringType) &&
+            // beans inheriting a method, or produced as the same type, share its declaring type but not its metadata:
+            // the generated definition, one per bean definition, tells their methods apart
+            return dispatcher.getClass() == that.dispatcher.getClass() &&
+                    Objects.equals(methodReference.declaringType, that.methodReference.declaringType) &&
                     Objects.equals(methodReference.methodName, that.methodReference.methodName) &&
                     Arrays.equals(methodReference.arguments, that.methodReference.arguments);
         }
@@ -928,7 +931,7 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
         @Override
         public int hashCode() {
             return ObjectUtils.hash(
-                    methodReference.declaringType,
+                    dispatcher.getClass(),
                     methodReference.methodName,
                     Arrays.hashCode(methodReference.arguments)
             );
