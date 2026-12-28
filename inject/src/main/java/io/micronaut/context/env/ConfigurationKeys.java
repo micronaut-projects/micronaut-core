@@ -16,6 +16,7 @@
 package io.micronaut.context.env;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.type.Argument;
 import io.micronaut.core.value.PropertyResolver;
 
 import java.util.ArrayList;
@@ -42,7 +43,8 @@ public final class ConfigurationKeys {
     /**
      * The bean property {@code foo123Bar} has the name {@code foo123-bar}, but the key can also be configured as
      * {@code foo-123-bar}. The second form is only used if nothing is configured with the first one. Of several numbers
-     * any can be separated: {@code oauth2Client1} is also found as {@code oauth2-client-1}.
+     * any can be separated: {@code oauth2Client1} is also found as {@code oauth2-client-1}. This is limited to the
+     * first four numbers. A name without a prefix, such as a command line option, is kept.
      *
      * @param propertyResolver The property resolver
      * @param name             The name of the bean property, with its prefix
@@ -69,10 +71,11 @@ public final class ConfigurationKeys {
      * Whether a value of this type can also be configured with keys below its name. The generated code checks the
      * presence of a property in the same way.
      *
-     * @param type The type of the bean property
-     * @return true for maps and collections
+     * @param argument The bean property
+     * @return true for maps and collections, also in an {@link java.util.Optional}
      */
-    public static boolean isMultiValue(Class<?> type) {
+    public static boolean isMultiValue(Argument<?> argument) {
+        Class<?> type = (argument.isOptional() ? argument.getFirstTypeVariable().orElse(argument) : argument).getType();
         return Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type);
     }
 
@@ -85,8 +88,12 @@ public final class ConfigurationKeys {
      * can be names chosen by the user: {@code datasources.db1.url} must not find {@code datasources.db-1.url}.
      */
     private static List<Integer> findNumbers(String name) {
+        int prefixEnd = name.lastIndexOf('.');
+        if (prefixEnd == -1) {
+            return List.of();
+        }
         List<Integer> numbers = new ArrayList<>(2);
-        for (int i = name.lastIndexOf('.') + 2; i < name.length() && numbers.size() < MAX_NUMBERS; i++) {
+        for (int i = prefixEnd + 2; i < name.length() && numbers.size() < MAX_NUMBERS; i++) {
             if (isDigit(name.charAt(i)) && isLetter(name.charAt(i - 1))) {
                 numbers.add(i);
             }

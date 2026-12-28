@@ -17,6 +17,7 @@ package io.micronaut.context;
 
 import io.micronaut.context.DefaultBeanContext.ListenersSupplier;
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.DependsOn;
 import io.micronaut.context.annotation.EachBean;
@@ -2299,7 +2300,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             Argument<T1> propertyType,
             String propertyPath) {
         if (context instanceof PropertyResolver propertyResolver) {
-            String valString = resolveKey(resolutionContext, propertyResolver, propertyPath, ConfigurationKeys.isMultiValue(propertyType.getType()));
+            String valString = resolveKey(resolutionContext, propertyResolver, propertyPath, ConfigurationKeys.isMultiValue(propertyType));
 
             return propertyResolver.getProperty(valString, ConversionContext.of(propertyType));
         }
@@ -2766,7 +2767,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             return valueAnnStr;
         }
         String valString = getProperty(resolutionContext, parentAnnotationMetadata, argument.getAnnotationMetadata());
-        return resolveKey(resolutionContext, resolutionContext.getPropertyResolver(), valString, ConfigurationKeys.isMultiValue(argument.getType()));
+        return resolveKey(resolutionContext, resolutionContext.getPropertyResolver(), valString, ConfigurationKeys.isMultiValue(argument));
     }
 
     private String getProperty(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, AnnotationMetadata annotationMetadata) {
@@ -2786,10 +2787,10 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     @Nullable
     private Object resolvePropertyValue(BeanResolutionContext resolutionContext, Argument<?> argument, String property, @Nullable String cliProperty) {
         PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
-        if (propertyResolver != null && precalculatedInfo.isConfigurationProperties) {
+        if (propertyResolver != null && isConfigurationReader()) {
             // The context substitutes the wildcards itself, so it gets the property with them. Only the last segment of
             // the key can be spelled in another way, and that one is never a wildcard.
-            String key = resolveKey(resolutionContext, propertyResolver, property, ConfigurationKeys.isMultiValue(argument.getType()));
+            String key = resolveKey(resolutionContext, propertyResolver, property, ConfigurationKeys.isMultiValue(argument));
             property = property.substring(0, property.lastIndexOf('.') + 1) + key.substring(key.lastIndexOf('.') + 1);
             if (cliProperty != null) {
                 cliProperty = ConfigurationKeys.resolve(propertyResolver, cliProperty, false);
@@ -2798,9 +2799,14 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         return resolutionContext.resolvePropertyValue(argument, property, cliProperty, false);
     }
 
+    private boolean isConfigurationReader() {
+        // isConfigurationProperties is also true for @EachBean
+        return precalculatedInfo.isConfigurationProperties && getAnnotationMetadata().hasStereotype(ConfigurationReader.class);
+    }
+
     private String resolveKey(BeanResolutionContext resolutionContext, @Nullable PropertyResolver propertyResolver, String property, boolean multiValue) {
         String key = substituteWildCards(resolutionContext, property);
-        if (propertyResolver != null && precalculatedInfo.isConfigurationProperties) {
+        if (propertyResolver != null && isConfigurationReader()) {
             return ConfigurationKeys.resolve(propertyResolver, key, multiValue);
         }
         return key;

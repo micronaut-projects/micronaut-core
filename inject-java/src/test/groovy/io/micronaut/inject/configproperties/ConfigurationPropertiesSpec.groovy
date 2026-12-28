@@ -256,11 +256,13 @@ class ConfigurationPropertiesSpec extends Specification {
                 'configuration-example.values-1[0]': 'a',
                 'configuration-example.values-1[1]': 'b',
                 'configuration-interface.foo-123-bar': 3,
+                'configuration-record.map-1.child': 'x',
         ])
 
         expect:
         context.getBean(DigitsConfigurationExample).values1 == ['a', 'b']
         context.getBean(DigitsConfigurationInterface).foo123Bar == 3
+        context.getBean(DigitsConfigurationRecord).map1().get() == [child: 'x']
 
         cleanup:
         context.close()
@@ -283,18 +285,20 @@ class ConfigurationPropertiesSpec extends Specification {
         context.close()
     }
 
-    void "test a separated number in the command line option #option"() {
+    void "test the number of the command line option #option is not separated"() {
         given:
         ApplicationContext context = ApplicationContext.run([(option): 3])
 
         expect:
-        context.getBean(DigitsConfigurationExample).foo123Bar == 3
+        context.getBean(DigitsConfigurationExample).foo123Bar == value
 
         cleanup:
         context.close()
 
         where:
-        option << ['app-foo123Bar', 'app-foo-123Bar']
+        option           | value
+        'app-foo123Bar'  | 3
+        'app-foo-123Bar' | 0
     }
 
     void "test a separated number of an EachProperty bean whose name looks like a wildcard"() {
