@@ -535,7 +535,10 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 if (upgraded != null && !canSwitchProtocols(nettyHttpRequest.getChannelHandlerContext().pipeline())) {
                     // an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
                     // action takes the place of the response, so that the 502 can be written
-                    LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
+                    if (LOG.isDebugEnabled()) {
+                        // not a warning: a client may be able to trigger it with every request
+                        LOG.debug("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
+                    }
                     closeUpgraded(encodedResponse, upgraded);
                     outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
                     return;
@@ -693,7 +696,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
     }
 
     /**
-     * The route of a request for a warning: unlike the URI, its template holds no values that the
+     * The route of a request for a log message: unlike the URI, its template holds no values that the
      * client sent.
      *
      * @param request The request
