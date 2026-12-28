@@ -94,6 +94,7 @@ public final class DefaultBeanDefinitionsProvider implements BeanDefinitionsProv
             }
         }
 
+        @SuppressWarnings("java:S2142") // the interrupt is restored once the read has ended
         List<BeanDefinitionReference<?>> onOwnThread() {
             Thread thread = Thread.ofPlatform()
                 .name("micronaut-bean-definitions")
