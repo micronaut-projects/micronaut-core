@@ -229,8 +229,31 @@ public final class JsonConverterRegistrar implements TypeConverterRegistrar {
             && (length == 1 || !Character.isUpperCase(key.charAt(1))))) {
             return key;
         }
+        int open = key.indexOf('[');
+        if (open > 0 && key.indexOf(']', open) != -1) {
+            return correctIndexedKey(key, open);
+        }
         // null only for a null name
         return Objects.requireNonNull(NameUtils.decapitalize(NameUtils.dehyphenate(key)));
+    }
+
+    /**
+     * Correct the property names of a key such as {@code first-names[en-US].given-name}, and keep
+     * the text in brackets, which can be the key of a map.
+     */
+    private static String correctIndexedKey(String key, int firstOpen) {
+        var corrected = new StringBuilder(key.length()).append(correctKey(key.substring(0, firstOpen)));
+        int open = firstOpen;
+        while (open != -1) {
+            int close = key.indexOf(']', open);
+            if (close == -1) {
+                return corrected.append(key, open, key.length()).toString();
+            }
+            corrected.append(key, open, close);
+            open = key.indexOf('[', close);
+            corrected.append(NameUtils.dehyphenate(key.substring(close, open == -1 ? key.length() : open)));
+        }
+        return corrected.toString();
     }
 
     private List<?> correctKeys(List<?> list) {

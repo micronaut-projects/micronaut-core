@@ -22,6 +22,7 @@ import groovy.transform.EqualsAndHashCode
 import groovy.transform.ToString
 import io.micronaut.context.ApplicationContext
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.exceptions.ConversionErrorException
 import io.micronaut.context.BeanProvider
@@ -93,15 +94,40 @@ class JsonBeanPropertyBinderSpec extends Specification {
         NotIntrospected   | ['messages[0]': 'a', 'messages[1]': 'b']             | new NotIntrospected(messages: ['0': 'a', '1': 'b'])
         NotIntrospected   | ['messages[en]': 'a']                                | new NotIntrospected(messages: [en: 'a'])
         NotIntrospected   | ['tags[0]': 'a', 'tags[1]': 'b']                     | new NotIntrospected(tags: ['a', 'b'])
+        NotIntrospected   | ['messages[500]': 'a']                               | new NotIntrospected(messages: ['500': 'a'])
+        NotIntrospected   | ['messages[2]': 'a', 'messages[en]': 'b']            | new NotIntrospected(messages: ['2': 'a', en: 'b'])
+        NotIntrospected   | ['messages[en]': 'b', 'messages[2]': 'a']            | new NotIntrospected(messages: ['2': 'a', en: 'b'])
+        IndexedValues     | ['messages[en-US]': 'a', 'messages[enUS]': 'b']      | new IndexedValues(messages: ['en-US': 'a', enUS: 'b'])
+        IndexedValues     | ['children-by-id[a-b].children-by-id[c-d].tags[0]': 'a'] | new IndexedValues(childrenById: ['a-b': new IndexedValues(childrenById: ['c-d': new IndexedValues(tags: ['a'])])])
     }
 
-    void "the index of a list element is limited"() {
+    void "an existing #type.simpleName is updated with #map"() {
+        given:
+        JsonBeanPropertyBinder binder = context.getBean(JsonBeanPropertyBinder)
+        def conversionContext = ConversionContext.of(type)
+
+        expect:
+        binder.bind(type.newInstance(), map.entrySet()) == expected
+        binder.bind(type.newInstance(), conversionContext, map.entrySet()) == expected
+        conversionContext.lastError.empty
+
+        where:
+        type            | map                                       | expected
+        IndexedValues   | ['messages[0]': 'a', 'tags[0]': 'b']      | new IndexedValues(messages: ['0': 'a'], tags: ['b'])
+        NotIntrospected | ['messages[0]': 'a', 'messages[500]': 'b'] | new NotIntrospected(messages: ['0': 'a', '500': 'b'])
+        NotIntrospected | ['tags[0]': 'a']                          | new NotIntrospected(tags: ['a'])
+    }
+
+    void "the index of a list element of #type.simpleName is limited"() {
         when:
-        context.getBean(ConversionService).convertRequired(['tags[999]': 'a'], IndexedValues)
+        context.getBean(ConversionService).convertRequired(['tags[999]': 'a'], type)
 
         then:
         def e = thrown(ConversionErrorException)
         e.message.contains('Array index 999 exceeds the maximum allowed threshold of 100')
+
+        where:
+        type << [IndexedValues, NotIntrospected]
     }
 
     @Introspected

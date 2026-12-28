@@ -63,6 +63,12 @@ public class FormsIndexedFieldsTest {
     }
 
     @Test
+    public void mapKeysAreKeptAsSent() throws IOException {
+        assertForm(fields("messages[en-US]", "Hello", "messages[enUS]", "Hi"),
+            "messages={en-US=Hello, enUS=Hi} tags=null");
+    }
+
+    @Test
     public void list() throws IOException {
         assertForm(fields("tags[1]", "b", "tags[0]", "a"),
             "messages=null tags=[a, b]");
