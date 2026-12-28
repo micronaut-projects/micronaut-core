@@ -22,7 +22,10 @@ Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previou
 
 === A `trust-store` or `key-store` block without a path keeps the store of `micronaut.ssl` (5.3.4)
 
-A `trust-store` or `key-store` block of `micronaut.http.client.ssl` or `micronaut.server.ssl` used to replace the store configured in `micronaut.ssl`, even if the block set no path. A block with only a `password` or `type` therefore dropped the configured store, and the default trust store of the JVM was used without a warning. The path is now kept, and the block only overrides the other settings of the store. A block with its own path still takes nothing from `micronaut.ssl`.
+A `trust-store` or `key-store` block of `micronaut.http.client.ssl` or `micronaut.server.ssl` used to replace the store configured in `micronaut.ssl`, even if the block set no path. The path is now kept, and the block only overrides the other settings of the store. A block with its own path still takes nothing from `micronaut.ssl`. For a block without a path, such as one with only a `password` or `type`, this means:
+
+- With a `trust-store` block, the client or server verifies its peers against the trust store of `micronaut.ssl`. Previously, it used the default trust store of the JVM without a warning.
+- With a `key-store` block, the client or server loads the private key and certificate chain of `micronaut.ssl`. Previously, it had no key. A client now presents this certificate to a server that requests client authentication.
 
 To use another store, such as the default trust store of the JVM, set its path in the block.
 
