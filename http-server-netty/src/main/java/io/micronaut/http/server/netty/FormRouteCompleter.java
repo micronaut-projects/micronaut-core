@@ -337,6 +337,7 @@ public final class FormRouteCompleter implements Subscriber<Object> {
         private final Sinks.Many<MicronautHttpData<?>> sink = Sinks.many().unicast().onBackpressureBuffer();
         private long demand;
         private MicronautHttpData<?> last;
+        private MicronautHttpData<?> lastEmitted;
         private MicronautHttpData<?> unsentIncomplete;
         private boolean skipUnfinished = false;
         private FieldSplitter<?> splitter;
@@ -384,9 +385,17 @@ public final class FormRouteCompleter implements Subscriber<Object> {
             unsentIncomplete = null;
 
             demand--;
-            if (sink.tryEmitNext(data) != Sinks.EmitResult.OK) {
+            if (sink.tryEmitNext(data) == Sinks.EmitResult.OK) {
+                lastEmitted = data;
+            } else {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Failed to emit data for field {}", data.getName());
+                }
+                // the subscriber cancelled, so nobody took the reference retained above. If an
+                // earlier notification of the same data was emitted, that one carries it.
+                if (lastEmitted != data) {
+                    data.release();
+                    last = null;
                 }
             }
         }

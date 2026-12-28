@@ -49,6 +49,7 @@ class BoundCompletedFileUploadLeakTest {
         + "x".repeat(2000) + "\r\n";
     static final String TEXT_FILE = "--bb\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\ntext\r\n";
     static final String BAD_YEAR = "--bb\r\nContent-Disposition: form-data; name=\"year\"\r\n\r\nabc\r\n";
+    static final String YEAR = "--bb\r\nContent-Disposition: form-data; name=\"year\"\r\n\r\n2026\r\n";
     static final String END = "--bb--\r\n";
 
     static ApplicationContext context;
@@ -78,6 +79,11 @@ class BoundCompletedFileUploadLeakTest {
     @Test
     void secondPartWithTheClaimedName() throws IOException {
         send("/bound-upload/throws", FILE + FILE + END, "403");
+    }
+
+    @Test
+    void secondPartWithTheClaimedNameBeforeALaterArgument() throws IOException {
+        send("/bound-upload/year", FILE + FILE + YEAR + END, "200");
     }
 
     @Test

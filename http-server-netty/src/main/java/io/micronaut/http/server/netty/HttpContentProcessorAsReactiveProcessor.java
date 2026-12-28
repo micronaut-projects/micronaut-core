@@ -24,7 +24,10 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Utility class for transforming a {@link NettyHttpRequest} using a {@link HttpContentProcessor}
@@ -53,6 +56,9 @@ public final class HttpContentProcessorAsReactiveProcessor {
      */
     @NonNull
     public static <T> Flux<T> asPublisher(FormDataHttpContentProcessor processor, Publisher<HttpContent> streamed) {
+        // The decoder notifies downstream of the same part several times, but gives it only one
+        // reference. Once a notification was delivered, the downstream owns that reference.
+        Set<Object> owned = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
         return Flux.concat(Flux.from(streamed)
             .doOnError(e -> {
                 try {
@@ -81,8 +87,13 @@ public final class HttpContentProcessorAsReactiveProcessor {
                 return Flux.error(ex);
             }
         }))
+            .doOnNext(owned::add)
             // the elements that were decoded but not demanded when the route finished hold a
-            // reference of their own
-            .doOnDiscard(ReferenceCounted.class, ReferenceCounted::release);
+            // reference of their own, unless the downstream already took it
+            .doOnDiscard(ReferenceCounted.class, o -> {
+                if (owned.add(o)) {
+                    o.release();
+                }
+            });
     }
 }
