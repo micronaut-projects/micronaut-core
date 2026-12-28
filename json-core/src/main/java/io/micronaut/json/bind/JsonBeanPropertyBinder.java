@@ -172,12 +172,12 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         var rootNode = new ObjectBuilder(type);
         // array padding is bounded by the threshold plus the size of the keys, so a key can not
         // allocate much more than its own length, however deeply it nests indexed segments
-        long paddingBudget = arraySizeThreshold;
+        var padding = new Padding(arraySizeThreshold);
         for (Map.Entry<? extends CharSequence, ? super Object> entry : source) {
             CharSequence key = entry.getKey();
             Object value = entry.getValue();
             String property = key.toString();
-            paddingBudget += property.length();
+            padding.budget += property.length();
             int depth = 0;
             ObjectBuilder current = rootNode;
             String index = null;
@@ -205,15 +205,15 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                         if (isArrayIndex(current, token, index)) {
                             ArrayBuilder arrayNode = getOrCreateArrayAtKey(current, token);
                             int arrayIndex = Integer.parseInt(index);
-                            paddingBudget -= padArray(arrayIndex, arrayNode, paddingBudget);
+                            padding.expand(arrayNode, arrayIndex);
                             arrayNode.values.set(arrayIndex, new FixedValue(valueNode));
                         } else {
-                            getOrCreateObjectAtKey(current, token).values.put(index, new FixedValue(valueNode));
+                            getOrCreateIndexedObjectAtKey(current, token, index).values.put(index, new FixedValue(valueNode));
                         }
                     } else if (current == rootNode && valueNode.isValueNode()) {
                         // Store root values as an array of a single value to
                         // simplify deserialization cases of usersId=1&usersId=2 vs usersId=1 into a collection
-                        ArrayBuilder array = new ArrayBuilder(null, false);
+                        ArrayBuilder array = new ArrayBuilder(null);
                         array.values.add(new FixedValue(valueNode));
                         current.values.put(token, array);
                     } else {
@@ -224,10 +224,10 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                         if (isArrayIndex(current, token, index)) {
                             ArrayBuilder arrayNode = getOrCreateArrayAtKey(current, token);
                             int arrayIndex = Integer.parseInt(index);
-                            paddingBudget -= padArray(arrayIndex, arrayNode, paddingBudget);
+                            padding.expand(arrayNode, arrayIndex);
                             current = getOrCreateNodeAtIndex(arrayNode, arrayIndex);
                         } else {
-                            ObjectBuilder objectNode = getOrCreateObjectAtKey(current, token);
+                            ObjectBuilder objectNode = getOrCreateIndexedObjectAtKey(current, token, index);
                             current = getOrCreateObjectAtKey(objectNode, index);
                         }
                         index = null;
@@ -237,7 +237,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                 }
             }
         }
-        return rootNode.build();
+        return rootNode.build(padding);
     }
 
     private static boolean isFlatSource(Set<? extends Map.Entry<? extends CharSequence, Object>> source) {
@@ -254,7 +254,9 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     }
 
     /**
-     * Whether the index of a key such as {@code a[0]} is a position in an array, and not the key of a map.
+     * Whether the index of a key such as {@code a[0]} is known to be a position in an array, and not
+     * the key of a map. For a property of an unknown type it depends on the other indexes, see
+     * {@link ObjectBuilder#orArray}.
      *
      * @param parent   The object that has the property
      * @param property The name of the property
@@ -266,12 +268,16 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             return false;
         }
         Argument<?> type = propertyType(parent.type, property);
-        if (type != null) {
-            return !Map.class.isAssignableFrom(type.getType());
+        return type != null && !Map.class.isAssignableFrom(type.getType());
+    }
+
+    private ObjectBuilder getOrCreateIndexedObjectAtKey(ObjectBuilder objectNode, String key, String index) {
+        boolean exists = objectNode.values.get(key) instanceof ObjectBuilder;
+        ObjectBuilder objectBuilder = getOrCreateObjectAtKey(objectNode, key);
+        if (!exists && objectBuilder.type == null && StringUtils.isDigits(index)) {
+            objectBuilder.orArray = true;
         }
-        // of an unknown type: an array, unless this or another key can only be the key of a map
-        boolean canonical = index.length() == 1 || index.charAt(0) != '0';
-        return canonical && !(parent.values.get(property) instanceof ObjectBuilder);
+        return objectBuilder;
     }
 
     private ObjectBuilder getOrCreateObjectAtKey(ObjectBuilder objectNode, String key) {
@@ -280,15 +286,6 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             return objectBuilder;
         }
         ObjectBuilder objectBuilder = new ObjectBuilder(propertyType(objectNode.type, key));
-        if (valueBuilder instanceof ArrayBuilder arrayBuilder && arrayBuilder.indexed) {
-            // this key shows that the numeric keys before it were not indexes
-            for (int i = 0; i < arrayBuilder.values.size(); i++) {
-                ValueBuilder element = arrayBuilder.values.get(i);
-                if (element != FixedValue.NULL) {
-                    objectBuilder.values.put(Integer.toString(i), element);
-                }
-            }
-        }
         objectNode.values.put(key, objectBuilder);
         return objectBuilder;
     }
@@ -298,7 +295,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         if (valueBuilder instanceof ArrayBuilder arrayBuilder) {
             return arrayBuilder;
         }
-        var arrayBuilder = new ArrayBuilder(elementType(propertyType(objectNode.type, key)), true);
+        var arrayBuilder = new ArrayBuilder(elementType(propertyType(objectNode.type, key)));
         objectNode.values.put(key, arrayBuilder);
         return arrayBuilder;
     }
@@ -311,30 +308,6 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         var objectBuilder = new ObjectBuilder(arrayNode.elementType);
         arrayNode.values.set(arrayIndex, objectBuilder);
         return objectBuilder;
-    }
-
-    private int padArray(int arrayIndex, ArrayBuilder arrayNode, long paddingBudget) {
-        int added = expandArrayToThreshold(arrayIndex, arrayNode);
-        if (added > paddingBudget) {
-            throw new IllegalArgumentException(
-                "Array indexes exceed the maximum allowed threshold of " + arraySizeThreshold
-            );
-        }
-        return added;
-    }
-
-    private int expandArrayToThreshold(int arrayIndex, ArrayBuilder arrayNode) {
-        if (arrayIndex >= arraySizeThreshold) {
-            throw new IllegalArgumentException(
-                "Array index " + arrayIndex + " exceeds the maximum allowed threshold of " + arraySizeThreshold
-            );
-        }
-        int added = 0;
-        while (arrayNode.values.size() < arrayIndex + 1) {
-            arrayNode.values.add(FixedValue.NULL);
-            added++;
-        }
-        return added;
     }
 
     private static @Nullable Argument<?> elementType(@Nullable Argument<?> type) {
@@ -375,8 +348,38 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         return propertyType == null || propertyType.getType() == Object.class ? null : propertyType;
     }
 
+    /**
+     * Limits the size of the arrays, and how much all of them are padded.
+     */
+    private static final class Padding {
+        final int arraySizeThreshold;
+        long budget;
+
+        Padding(int arraySizeThreshold) {
+            this.arraySizeThreshold = arraySizeThreshold;
+            this.budget = arraySizeThreshold;
+        }
+
+        void expand(ArrayBuilder arrayNode, int arrayIndex) {
+            if (arrayIndex >= arraySizeThreshold) {
+                throw new IllegalArgumentException(
+                    "Array index " + arrayIndex + " exceeds the maximum allowed threshold of " + arraySizeThreshold
+                );
+            }
+            while (arrayNode.values.size() < arrayIndex + 1) {
+                arrayNode.values.add(FixedValue.NULL);
+                budget--;
+            }
+            if (budget < 0) {
+                throw new IllegalArgumentException(
+                    "Array indexes exceed the maximum allowed threshold of " + arraySizeThreshold
+                );
+            }
+        }
+    }
+
     private interface ValueBuilder {
-        JsonNode build();
+        JsonNode build(Padding padding);
     }
 
     private static final class FixedValue implements ValueBuilder {
@@ -389,7 +392,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         }
 
         @Override
-        public JsonNode build() {
+        public JsonNode build(Padding padding) {
             return value;
         }
     }
@@ -397,16 +400,39 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     private static final class ObjectBuilder implements ValueBuilder {
         final Map<String, ValueBuilder> values = new LinkedHashMap<>();
         final @Nullable Argument<?> type;
+        /**
+         * Whether this is the value of an indexed property of an unknown type, which is an array
+         * if every key can be the index of one.
+         */
+        boolean orArray;
 
         ObjectBuilder(@Nullable Argument<?> type) {
             this.type = type;
         }
 
+        private boolean hasOnlyArrayIndexes() {
+            for (String key : values.keySet()) {
+                if (!StringUtils.isDigits(key) || (key.length() > 1 && key.charAt(0) == '0')) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         @Override
-        public JsonNode build() {
+        public JsonNode build(Padding padding) {
+            if (orArray && hasOnlyArrayIndexes()) {
+                var array = new ArrayBuilder(null);
+                for (Map.Entry<String, ValueBuilder> entry : values.entrySet()) {
+                    int index = Integer.parseInt(entry.getKey());
+                    padding.expand(array, index);
+                    array.values.set(index, entry.getValue());
+                }
+                return array.build(padding);
+            }
             var built = CollectionUtils.<String, JsonNode>newLinkedHashMap(values.size());
             for (Map.Entry<String, ValueBuilder> entry : values.entrySet()) {
-                built.put(entry.getKey(), entry.getValue().build());
+                built.put(entry.getKey(), entry.getValue().build(padding));
             }
             return JsonNode.createObjectNode(built);
         }
@@ -416,19 +442,13 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         final List<ValueBuilder> values = new ArrayList<>();
         final @Nullable Argument<?> elementType;
 
-        /**
-         * Whether the values were set by index, and not by repeating the field.
-         */
-        final boolean indexed;
-
-        ArrayBuilder(@Nullable Argument<?> elementType, boolean indexed) {
-            this.indexed = indexed;
+        ArrayBuilder(@Nullable Argument<?> elementType) {
             this.elementType = elementType;
         }
 
         @Override
-        public JsonNode build() {
-            return JsonNode.createArrayNode(values.stream().map(ValueBuilder::build).toList());
+        public JsonNode build(Padding padding) {
+            return JsonNode.createArrayNode(values.stream().map(value -> value.build(padding)).toList());
         }
     }
 }

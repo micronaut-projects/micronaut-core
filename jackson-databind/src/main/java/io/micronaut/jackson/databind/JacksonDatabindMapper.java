@@ -68,6 +68,8 @@ import tools.jackson.databind.PropertyName;
 import tools.jackson.databind.cfg.MapperBuilder;
 import tools.jackson.databind.deser.SettableBeanProperty;
 import tools.jackson.databind.deser.bean.BeanDeserializerBase;
+import tools.jackson.databind.introspect.AnnotatedMember;
+import tools.jackson.databind.introspect.AnnotatedMethod;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -232,14 +234,28 @@ public final class JacksonDatabindMapper implements JsonMapper, PropertyTypeReso
         try {
             // cached by the mapper, and only looked up: nothing is instantiated
             JavaType javaType = JacksonConfiguration.constructType(type, objectMapper.getTypeFactory());
-            if (objectMapper._deserializationContext().findNonContextualValueDeserializer(javaType) instanceof BeanDeserializerBase deserializer) {
+            DeserializationContext context = objectMapper._deserializationContext();
+            if (context.findNonContextualValueDeserializer(javaType) instanceof BeanDeserializerBase deserializer) {
                 SettableBeanProperty beanProperty = deserializer.findProperty(PropertyName.construct(property));
-                return beanProperty == null ? null : toArgument(beanProperty.getType(), property);
+                JavaType propertyType = beanProperty != null ? beanProperty.getType() : null;
+                if (propertyType == null && deserializer.hasAnySetter()) {
+                    propertyType = anySetterValueType(context, javaType);
+                }
+                return propertyType == null ? null : toArgument(propertyType, property);
             }
         } catch (JacksonException e) {
             // reported when the value is read
         }
         return null;
+    }
+
+    private static @Nullable JavaType anySetterValueType(DeserializationContext context, JavaType type) {
+        AnnotatedMember anySetter = context.introspectBeanDescription(type, context.introspectClassAnnotations(type)).findAnySetterAccessor();
+        if (anySetter instanceof AnnotatedMethod method) {
+            return method.getParameterType(1);
+        }
+        // a field or a constructor parameter that is a map of the values
+        return anySetter == null ? null : anySetter.getType().getContentType();
     }
 
     private static Argument<?> toArgument(JavaType type, String name) {

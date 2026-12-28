@@ -15,7 +15,9 @@
  */
 package io.micronaut.json.bind
 
+import com.fasterxml.jackson.annotation.JsonAnySetter
 import com.fasterxml.jackson.annotation.JsonCreator
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import groovy.transform.EqualsAndHashCode
@@ -100,6 +102,11 @@ class JsonBeanPropertyBinderSpec extends Specification {
         NotIntrospected   | ['messages[0]': 'a', 'tags[0]': 'b']                 | new NotIntrospected(messages: ['0': 'a'], tags: ['b'])
         NotIntrospected   | ['children[0].messages[0]': 'a']                     | new NotIntrospected(children: [new NotIntrospected(messages: ['0': 'a'])])
         NotIntrospected   | ['any[01]': 'a', 'any[1]': 'b', 'any[en]': 'c']      | new NotIntrospected(any: ['01': 'a', '1': 'b', en: 'c'])
+        NotIntrospected   | ['any[500]': 'a', 'any[en]': 'b']                    | new NotIntrospected(any: ['500': 'a', en: 'b'])
+        NotIntrospected   | ['any[en]': 'b', 'any[500]': 'a']                    | new NotIntrospected(any: ['500': 'a', en: 'b'])
+        NotIntrospected   | ['any[1].x': 'b', 'any[0].x': 'a']                   | new NotIntrospected(any: [[x: 'a'], [x: 'b']])
+        AnySetter         | ['labels[0]': 'a', 'labels[500]': 'b']               | new AnySetter(values: [labels: ['0': 'a', '500': 'b']])
+        AnySetterField    | ['labels[0]': 'a', 'name': 'b']                      | new AnySetterField(name: 'b', values: [labels: ['0': 'a']])
         NotIntrospected   | ['any[0]': 'a', 'any[1]': 'b']                       | new NotIntrospected(any: ['a', 'b'])
         NotIntrospected   | ['messages[en]': 'b', 'messages[2]': 'a']            | new NotIntrospected(messages: ['2': 'a', en: 'b'])
         IndexedValues     | ['messages[en-US]': 'a', 'messages[enUS]': 'b']      | new IndexedValues(messages: ['en-US': 'a', enUS: 'b'])
@@ -137,6 +144,27 @@ class JsonBeanPropertyBinderSpec extends Specification {
         SetterCounter.calls == 1
     }
 
+    @EqualsAndHashCode
+    @ToString
+    static class AnySetter {
+        @JsonIgnore
+        Map<String, Map<String, String>> values = [:]
+
+        @JsonAnySetter
+        void put(String name, Map<String, String> value) {
+            values[name] = value
+        }
+    }
+
+    @EqualsAndHashCode
+    @ToString
+    static class AnySetterField {
+        String name
+
+        @JsonAnySetter
+        public Map<String, Map<String, String>> values = [:]
+    }
+
     static class SetterCounter {
         static int calls
         private List<String> tags
@@ -151,16 +179,19 @@ class JsonBeanPropertyBinderSpec extends Specification {
         }
     }
 
-    void "the index of a list element of #type.simpleName is limited"() {
+    void "the index of a list element of #type.simpleName is limited in #property"() {
         when:
-        context.getBean(ConversionService).convertRequired(['tags[999]': 'a'], type)
+        context.getBean(ConversionService).convertRequired([(property + '[999]'): 'a'], type)
 
         then:
         def e = thrown(ConversionErrorException)
         e.message.contains('Array index 999 exceeds the maximum allowed threshold of 100')
 
         where:
-        type << [IndexedValues, NotIntrospected]
+        type            | property
+        IndexedValues   | 'tags'
+        NotIntrospected | 'tags'
+        NotIntrospected | 'any'
     }
 
     @Introspected
