@@ -49,7 +49,7 @@ public @interface Retryable {
 
     /**
      * Returns the exception types to include, which defaults to all. A type that is not on the classpath matches
-     * no exception, so the method is not retried if none of the declared types is.
+     * no exception, so with the default {@link #predicate()} the method is not retried if none of the declared types is.
      *
      * @return The exception types to include (defaults to all)
      */
@@ -58,7 +58,7 @@ public @interface Retryable {
 
     /**
      * Returns the exception types to include, which defaults to all. A type that is not on the classpath matches
-     * no exception, so the method is not retried if none of the declared types is.
+     * no exception, so with the default {@link #predicate()} the method is not retried if none of the declared types is.
      *
      * @return The exception types to include (defaults to all)
      */

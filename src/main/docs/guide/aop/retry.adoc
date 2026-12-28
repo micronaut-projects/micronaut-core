@@ -30,6 +30,8 @@ snippet::io.micronaut.docs.aop.retry.BookService[tags="config", indent=0, title=
 
 With the above in place, if `book.retry.attempts` is specified in configuration it is bound to the value of the `attempts` member of the `@Retryable` annotation via annotation metadata.
 
+The `includes` and `excludes` members select the exception types to retry, and default to every exception. A type that is not on the runtime classpath matches no exception. If none of the declared `includes` is on the classpath, the method is not retried, unless a custom `predicate` decides otherwise.
+
 == Reactive Retry
 
 `@Retryable` advice can also be applied to methods that return reactive types, such as `Publisher` (https://projectreactor.io[Project Reactor]'s `Flux` or https://github.com/ReactiveX/RxJava[RxJava]'s `Flowable`). For example:
