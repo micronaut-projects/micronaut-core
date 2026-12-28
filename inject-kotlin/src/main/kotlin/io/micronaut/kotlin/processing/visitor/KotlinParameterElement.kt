@@ -48,7 +48,9 @@ internal class KotlinParameterElement(
                 val newCE = newClassElement(
                     nativeType,
                     presetType.kotlinType,
-                    methodElement.typeArguments
+                    methodElement.typeArguments,
+                    // Array<Int> is an array of the wrapper type
+                    allowPrimitive = !presetType.isArray
                 ) as ArrayableClassElement
                 newCE.withArrayDimensions(presetType.arrayDimensions)
             } else {

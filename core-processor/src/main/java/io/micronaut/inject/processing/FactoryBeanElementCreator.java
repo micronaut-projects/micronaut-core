@@ -118,6 +118,8 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
     }
 
     void visitBeanFactoryElement(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, ClassElement producedType, MemberElement producingElement) {
+        // Checked before the annotations of the produced type are added to the producing element
+        boolean isExecutable = !producingElement.isSynthetic() || isExecutableAccessor(producingElement);
         if (producedType.isPrimitive()) {
             buildProducedBeanDefinition(producedType, producedType, producingElement, producingElement.getAnnotationMetadata());
         } else {
@@ -133,7 +135,9 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
                 if (isAopProxy && visitAopMethod(beanDefinitionBuilder, methodElement)) {
                     return;
                 }
-                visitExecutableMethod(beanDefinitionBuilder, methodElement);
+                if (isExecutable) {
+                    visitExecutableMethod(beanDefinitionBuilder, methodElement);
+                }
             }
         }
     }

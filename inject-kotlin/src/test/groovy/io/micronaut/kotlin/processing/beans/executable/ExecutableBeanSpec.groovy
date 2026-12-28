@@ -346,6 +346,74 @@ class ServiceFactory {
 
         expect:
         context.getBeanDefinitions(context.classLoader.loadClass('test.Service')).size() == 1
+        context.getBeanDefinition(context.classLoader.loadClass('test.ServiceFactory')).executableMethods*.methodName == ['getService']
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
+    void "test an executable produced type doesn't make the getter of the factory executable"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Executable
+import io.micronaut.context.annotation.Factory
+
+@Executable
+class ExecutableService {
+    fun run() {
+    }
+}
+
+@Factory
+class ExecutableServiceFactory {
+
+    @get:Bean
+    val service = ExecutableService()
+}
+''')
+
+        expect:
+        context.getBeanDefinition(context.classLoader.loadClass('test.ExecutableServiceFactory')).executableMethods.empty
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
+    void "test executable accessors of array properties"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@jakarta.inject.Singleton
+class ArrayProperties {
+
+    @get:Executable
+    @set:Executable
+    var boxed: Array<Int> = arrayOf()
+
+    @get:Executable
+    @set:Executable
+    var primitive: IntArray = intArrayOf()
+}
+''')
+        def type = context.classLoader.loadClass('test.ArrayProperties')
+        BeanDefinition definition = context.getBeanDefinition(type)
+        def bean = context.getBean(type)
+
+        when:
+        definition.getRequiredMethod("setBoxed", Integer[]).invoke(bean, [[1] as Integer[]] as Object[])
+        definition.getRequiredMethod("setPrimitive", int[]).invoke(bean, [[2] as int[]] as Object[])
+
+        then:
+        definition.getRequiredMethod("getBoxed").invoke(bean) == [1] as Integer[]
+        definition.getRequiredMethod("getPrimitive").invoke(bean) == [2] as int[]
 
         cleanup:
         context.close()
