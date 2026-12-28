@@ -61,6 +61,7 @@ class AnnotationRetryStateBuilder implements RetryStateBuilder {
     private static final String FAIL_ON = "failOn";
     private static final String SKIP_ON = "skipOn";
     private static final int DEFAULT_RETRY_ATTEMPTS = 3;
+    private static final RetryPredicate NEVER_RETRY = exception -> false;
 
     private final AnnotationMetadata annotationMetadata;
 
@@ -132,6 +133,8 @@ class AnnotationRetryStateBuilder implements RetryStateBuilder {
         Class<? extends RetryPredicate> predicateClass = (Class<? extends RetryPredicate>) retry.classValue(PREDICATE).orElse(DefaultRetryPredicate.class);
         if (!predicateClass.equals(DefaultRetryPredicate.class)) {
             builder.predicate(InstantiationUtils.instantiate(predicateClass));
+        } else if (hasOnlyUnresolvedIncludes(retry)) {
+            builder.predicate(NEVER_RETRY);
         }
         return builder.build();
     }
@@ -212,12 +215,26 @@ class AnnotationRetryStateBuilder implements RetryStateBuilder {
 
     private static RetryPredicate createPredicate(Class<? extends RetryPredicate> predicateClass, AnnotationValue<Retryable> retry) {
         if (predicateClass.equals(DefaultRetryPredicate.class)) {
+            if (hasOnlyUnresolvedIncludes(retry)) {
+                return NEVER_RETRY;
+            }
             List<Class<? extends Throwable>> includes = resolveIncludes(retry, INCLUDES);
             List<Class<? extends Throwable>> excludes = resolveIncludes(retry, EXCLUDES);
             return new DefaultRetryPredicate(includes, excludes);
         } else {
             return InstantiationUtils.instantiate(predicateClass);
         }
+    }
+
+    /**
+     * Whether the annotation declares includes, but none of them is on the classpath. The resolved classes are
+     * then empty, as for an annotation without includes, which retries every exception.
+     *
+     * @param retry The retry annotation
+     * @return Whether no exception can match the declared includes
+     */
+    private static boolean hasOnlyUnresolvedIncludes(AnnotationValue<Retryable> retry) {
+        return retry.classValues(INCLUDES).length == 0 && retry.annotationClassValues(INCLUDES).length > 0;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
