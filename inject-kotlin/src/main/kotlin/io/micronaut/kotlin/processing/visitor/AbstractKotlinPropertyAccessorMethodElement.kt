@@ -53,13 +53,14 @@ internal abstract class AbstractKotlinPropertyAccessorMethodElement<T : KotlinNa
      * [Executable] as a stereotype is therefore declared as [Executable], to tell it from one of the property.
      */
     fun declareExecutable() {
-        for (annotation in accessor.annotations) {
-            val executable = visitorContext.getClassElement(visitorContext.getAnnotationTypeName(annotation))
-                .map { it.getAnnotation(Executable::class.java) }
-            if (executable.isPresent) {
-                annotate(executable.get())
-                return
-            }
+        val isExecutable = accessor.annotations.any { annotation ->
+            visitorContext.getClassElement(visitorContext.getAnnotationTypeName(annotation))
+                .filter { it.hasStereotype(Executable::class.java) }
+                .isPresent
+        }
+        if (isExecutable) {
+            // The value of the accessor has the aliases resolved, unlike the one of the annotation type
+            methodAnnotationMetadata.getAnnotation(Executable::class.java)?.let { annotate(it) }
         }
     }
 

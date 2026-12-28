@@ -341,15 +341,22 @@ class NullableProperty {
         BeanDefinition definition = buildBeanDefinition('test.AccessorAnnotated','''\
 package test
 
+import io.micronaut.context.annotation.AliasFor
 import io.micronaut.context.annotation.Executable
 import io.micronaut.scheduling.annotation.Scheduled
 
 @Executable
 @Retention(AnnotationRetention.RUNTIME)
-annotation class Marked
+annotation class Marked(
+    @get:AliasFor(annotation = Executable::class, member = "processOnStartup")
+    val startup: Boolean = false
+)
 
 @jakarta.inject.Singleton
 class AccessorAnnotated {
+
+    @get:Marked(startup = true)
+    val startup: String = ""
 
     @get:Marked
     var name: String = ""
@@ -366,7 +373,8 @@ class AccessorAnnotated {
 ''')
 
         expect:
-        definition.executableMethods*.methodName as Set == ['getName', 'setSize', 'getJob'] as Set
+        definition.executableMethods*.methodName as Set == ['getStartup', 'getName', 'setSize', 'getJob'] as Set
+        definition.getRequiredMethod("getStartup").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
         definition.getRequiredMethod("getJob").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
         !definition.getRequiredMethod("getName").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
     }
