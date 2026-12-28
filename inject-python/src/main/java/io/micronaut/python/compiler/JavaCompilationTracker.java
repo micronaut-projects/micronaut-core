@@ -27,6 +27,7 @@ import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 
 import javax.lang.model.element.Element;
+import javax.lang.model.element.NestingKind;
 import javax.lang.model.element.TypeElement;
 import javax.tools.JavaFileObject;
 import java.net.URI;
@@ -211,7 +212,9 @@ final class JavaCompilationTracker implements TaskListener {
         @Override
         public Void visitClass(com.sun.source.tree.ClassTree node, Void unused) {
             Element element = trees.getElement(getCurrentPath());
-            if (element instanceof TypeElement typeElement) {
+            // anonymous and local classes have no canonical name, and their outputs are named after the enclosing type
+            if (element instanceof TypeElement typeElement
+                && (typeElement.getNestingKind() == NestingKind.TOP_LEVEL || typeElement.getNestingKind() == NestingKind.MEMBER)) {
                 declaredTypes.get(source).add(typeElement.getQualifiedName().toString());
             }
             return super.visitClass(node, null);
