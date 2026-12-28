@@ -18,6 +18,7 @@ import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -30,12 +31,25 @@ class DefinitionFailureGenerationMemoryTest {
 
     private static final String COLLECTED = "generation 1 collected";
     private static final String REPORTED = "the failure is reported";
+    private static final String PREFETCH = "probe.prefetch";
 
     @TempDir
     Path project;
 
     @Test
     void theFailureOfAPublishedDefinitionDoesNotKeepTheGenerationThatInitializedIt() throws Exception {
+        // with two processors the common pool has one worker, and the thread that builds the context, which runs the
+        // application's main, reads the definitions itself
+        assertGenerationCollected("-XX:ActiveProcessorCount=2");
+    }
+
+    @Test
+    void theFailureOfAPublishedDefinitionDoesNotKeepTheGenerationThatPrefetchedIt() throws Exception {
+        // with four processors the common pool has the three workers the prefetch asks for
+        assertGenerationCollected("-XX:ActiveProcessorCount=4", "-D" + PREFETCH + "=true");
+    }
+
+    private void assertGenerationCollected(String... jvmArguments) throws Exception {
         // the definition is in the parent tier of the probe alone, not on the classpath of the other tests
         Path parentTier = project.resolve("parent-tier");
         Path services = Files.createDirectories(parentTier.resolve("META-INF/micronaut").resolve(BeanDefinitionReference.class.getName()));
@@ -43,10 +57,9 @@ class DefinitionFailureGenerationMemoryTest {
         Path classpath = project.resolve("parent-tier.argfile");
         String path = System.getProperty("java.class.path") + File.pathSeparator + parentTier;
         Files.write(classpath, List.of("-cp", "\"" + path.replace("\\", "\\\\") + "\""));
-        // with two processors the common pool has one worker, and the thread that builds the context, which runs the
-        // application's main, reads the definitions itself
-        ProbeJvm.assertPasses(Probe.class, project, REPORTED + System.lineSeparator() + COLLECTED,
-            "@" + classpath, "-XX:ActiveProcessorCount=2");
+        List<String> arguments = new ArrayList<>(List.of("@" + classpath));
+        arguments.addAll(List.of(jvmArguments));
+        ProbeJvm.assertPasses(Probe.class, project, REPORTED + System.lineSeparator() + COLLECTED, arguments.toArray(String[]::new));
     }
 
     /**
@@ -99,6 +112,60 @@ class DefinitionFailureGenerationMemoryTest {
      */
     public static final class Probe {
 
+        /**
+         * Starts the context, with the prefetch, on a worker of the common pool while every other worker is busy: no
+         * other thread takes the prefetch before the context asks for it, so the worker, with the application on its
+         * stack, runs it as it joins it.
+         */
+        private static final String PREFETCHING_APPLICATION = """
+            package app;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CountDownLatch;
+            import java.util.concurrent.ForkJoinPool;
+            public class Application {
+                public static void main(String[] args) throws Exception {
+                    int others = ForkJoinPool.getCommonPoolParallelism() - 1;
+                    if (others < 2) {
+                        throw new IllegalStateException("the prefetch stands down");
+                    }
+                    CountDownLatch busy = new CountDownLatch(others);
+                    CountDownLatch started = new CountDownLatch(1);
+                    for (int i = 0; i < others; i++) {
+                        ForkJoinPool.commonPool().execute(() -> {
+                            busy.countDown();
+                            try {
+                                started.await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        });
+                    }
+                    busy.await();
+                    CompletableFuture<Void> start = new CompletableFuture<>();
+                    ForkJoinPool.commonPool().execute(() -> {
+                        Thread worker = Thread.currentThread();
+                        ClassLoader previous = worker.getContextClassLoader();
+                        worker.setContextClassLoader(Application.class.getClassLoader());
+                        try {
+                            io.micronaut.runtime.Micronaut.build(args)
+                                .properties(java.util.Map.of("spec.name", "DefinitionFailureGenerationMemoryTest", "micronaut.server.port", -1))
+                                .mainClass(Application.class)
+                                .beanDefinitionPrefetchEnabled(true)
+                                .start();
+                            start.complete(null);
+                        } catch (Throwable e) {
+                            start.completeExceptionally(e);
+                        } finally {
+                            worker.setContextClassLoader(previous);
+                            started.countDown();
+                        }
+                    });
+                    // not a join of the task, which this thread could run itself
+                    start.get();
+                }
+            }
+            """;
+
         public static void main(String[] args) throws Exception {
             int status;
             try {
@@ -113,7 +180,7 @@ class DefinitionFailureGenerationMemoryTest {
 
         private static int run(Path project) throws Exception {
             Path src = Files.createDirectories(project.resolve("src/main/java/app"));
-            Files.writeString(src.resolve("Application.java"), """
+            Files.writeString(src.resolve("Application.java"), Boolean.getBoolean(PREFETCH) ? PREFETCHING_APPLICATION : """
                 package app;
                 public class Application {
                     public static void main(String[] args) {

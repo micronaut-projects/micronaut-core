@@ -76,6 +76,7 @@ final class BeanDefinitionPrefetch extends RecursiveAction implements BeanDefini
     @Nullable
     private final ClassLoader contextClassLoader;
     private final ClassLoader classLoader;
+    private final DefaultBeanDefinitionsProvider provider;
     private final CountDownLatch converted = new CountDownLatch(1);
     private volatile boolean converting;
     // Written before converted counts down, read after it has
@@ -89,9 +90,10 @@ final class BeanDefinitionPrefetch extends RecursiveAction implements BeanDefini
     @Nullable
     private Throwable failure;
 
-    BeanDefinitionPrefetch(@Nullable ClassLoader contextClassLoader, ClassLoader classLoader) {
+    BeanDefinitionPrefetch(@Nullable ClassLoader contextClassLoader, ClassLoader classLoader, DefaultBeanDefinitionsProvider provider) {
         this.contextClassLoader = contextClassLoader;
         this.classLoader = classLoader;
+        this.provider = provider;
     }
 
     /**
@@ -103,14 +105,24 @@ final class BeanDefinitionPrefetch extends RecursiveAction implements BeanDefini
      * of their code, so no pool thread creates a logger while logging is being configured.
      *
      * @param classLoader The class loader of the builder, which the context reads the references with
+     * @param configured  The provider of the builder. The prefetch reads the references with it when it is Micronaut's
+     *                    own, as the development runtime has it read them without the application on the stack, which
+     *                    the prefetch does not ensure: a thread that joins the task before a pool thread took it runs
+     *                    it itself. A provider of the application's own never gets the prefetch
      * @return The task, not submitted yet, or {@code null} when the prefetch stands down
      */
-    static @Nullable BeanDefinitionPrefetch start(ClassLoader classLoader) {
+    static @Nullable BeanDefinitionPrefetch start(ClassLoader classLoader, BeanDefinitionsProvider configured) {
         if (NativeImageUtils.inImageCode() || ForkJoinPool.getCommonPoolParallelism() < MINIMUM_PARALLELISM) {
             return null;
         }
         ForkJoinPool.commonPool().execute(new Preload(classLoader, null));
-        return new BeanDefinitionPrefetch(Thread.currentThread().getContextClassLoader(), classLoader);
+        DefaultBeanDefinitionsProvider provider = switch (configured) {
+            case DefaultBeanDefinitionsProvider own -> own;
+            // the prefetch of an earlier start of the same launcher
+            case BeanDefinitionPrefetch earlier -> earlier.provider;
+            default -> new DefaultBeanDefinitionsProvider();
+        };
+        return new BeanDefinitionPrefetch(Thread.currentThread().getContextClassLoader(), classLoader, provider);
     }
 
     /**
@@ -146,7 +158,7 @@ final class BeanDefinitionPrefetch extends RecursiveAction implements BeanDefini
         Throwable thrown = null;
         try {
             if (convert()) {
-                references = new DefaultBeanDefinitionsProvider().provide(classLoader);
+                references = provider.provide(classLoader);
             }
         } catch (Throwable t) {
             thrown = t;
@@ -223,7 +235,7 @@ final class BeanDefinitionPrefetch extends RecursiveAction implements BeanDefini
     @SuppressWarnings("ReferenceEquality") // The task read the references with this very class loader
     public List<BeanDefinitionReference<?>> provide(ClassLoader classLoader) {
         if (classLoader != this.classLoader || !handOver()) {
-            return new DefaultBeanDefinitionsProvider().provide(classLoader);
+            return provider.provide(classLoader);
         }
         // compute() catches everything, so this returns normally
         join();

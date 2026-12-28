@@ -11,11 +11,14 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ForkJoinWorkerThread;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,10 +34,12 @@ class DefaultBeanDefinitionsProviderTest {
 
     @Test
     void theCallerIsNotOnTheStackThatInitializesADefinition() throws IOException {
-        try (URLClassLoader loader = loaderOf(RecordingDefinition.class)) {
+        // the one definition the loader lists is read in sequence, on the own thread, whatever the common pool has
+        try (URLClassLoader loader = loaderOf(RecordingDefinition.class);
+             URLClassLoader contextClassLoader = new URLClassLoader(new URL[0], getClass().getClassLoader())) {
             Thread caller = Thread.currentThread();
             ClassLoader previous = caller.getContextClassLoader();
-            caller.setContextClassLoader(loader);
+            caller.setContextClassLoader(contextClassLoader);
             List<BeanDefinitionReference<?>> references;
             try {
                 references = new DefaultBeanDefinitionsProvider(true).provide(loader);
@@ -45,10 +50,10 @@ class DefaultBeanDefinitionsProviderTest {
             RecordingDefinition definition = references.stream()
                 .filter(RecordingDefinition.class::isInstance).map(RecordingDefinition.class::cast).findFirst().orElseThrow();
             assertFalse(definition.callerOnStack);
-            // whether the own thread or, as for a read on the calling thread, a worker of the common pool created it
-            if (!definition.pooled) {
-                assertSame(loader, definition.contextClassLoader);
-            }
+            assertNotSame(caller, definition.thread);
+            assertFalse(definition.thread instanceof ForkJoinWorkerThread);
+            assertSame(contextClassLoader, definition.contextClassLoader);
+            assertEquals(1, references.size());
             assertEquals(names(new DefaultBeanDefinitionsProvider().provide(loader)), names(references));
         }
     }
@@ -87,7 +92,13 @@ class DefaultBeanDefinitionsProviderTest {
     private URLClassLoader loaderOf(Class<?> definition) throws IOException {
         Path services = Files.createDirectories(directory.resolve("META-INF/micronaut").resolve(BeanDefinitionReference.class.getName()));
         Files.createFile(services.resolve(definition.getName()));
-        return new URLClassLoader(new URL[]{directory.toUri().toURL()}, getClass().getClassLoader());
+        return new URLClassLoader(new URL[]{directory.toUri().toURL()}, getClass().getClassLoader()) {
+            @Override
+            public Enumeration<URL> getResources(String name) throws IOException {
+                // the definitions of the test classpath stay out
+                return findResources(name);
+            }
+        };
     }
 
     abstract static class AbstractDefinition extends AbstractInitializableBeanDefinitionAndReference<Object> {
@@ -112,7 +123,7 @@ class DefaultBeanDefinitionsProviderTest {
 
         private final boolean callerOnStack = StackWalker.getInstance().walk(frames ->
             frames.anyMatch(frame -> frame.getClassName().equals(DefaultBeanDefinitionsProviderTest.class.getName())));
-        private final boolean pooled = Thread.currentThread() instanceof java.util.concurrent.ForkJoinWorkerThread;
+        private final Thread thread = Thread.currentThread();
         private final ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
 
         public RecordingDefinition() {
