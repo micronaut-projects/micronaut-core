@@ -272,6 +272,49 @@ class ExecConfig {
         context.close()
     }
 
+    @Issue('#11867')
+    void "test executable accessors of a configuration builder property"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.ConfigurationBuilder
+import io.micronaut.context.annotation.ConfigurationProperties
+import io.micronaut.context.annotation.Executable
+
+class Builder {
+    var host: String? = null
+}
+
+@ConfigurationProperties("exec")
+class BuilderConfig {
+
+    @ConfigurationBuilder
+    @get:Executable
+    @set:Executable
+    var builder: Builder = Builder()
+}
+''', false, ['exec.host': 'bound'])
+        def type = context.classLoader.loadClass('test.BuilderConfig')
+        def builderType = context.classLoader.loadClass('test.Builder')
+        BeanDefinition definition = context.getBeanDefinition(type)
+        def bean = context.getBean(type)
+        def other = builderType.getDeclaredConstructor().newInstance()
+
+        expect:
+        bean.builder.host == 'bound'
+        definition.executableMethods*.methodName as Set == ["getBuilder", "setBuilder"] as Set
+
+        when:
+        definition.getRequiredMethod("setBuilder", builderType).invoke(bean, other)
+
+        then:
+        bean.builder.is(other)
+
+        cleanup:
+        context.close()
+    }
+
     @Issue('#2789')
     void "test don't generate executable methods for inherited protected or package private methods"() {
         given:
