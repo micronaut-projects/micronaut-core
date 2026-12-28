@@ -35,9 +35,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,8 +63,10 @@ class SwitchProtocolsListenerTest {
              Socket socket = new Socket("localhost", server.getPort())) {
             Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
             socket.setSoTimeout(5000);
+            // a listener with only HTTP/1.1 does not wait for the body before it runs the route
+            String body = mode.equals("1.1") ? "" : BODY;
             socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
-                "Content-Type: text/plain\r\nContent-Length: " + BODY.length() + "\r\n\r\n" + BODY).getBytes(StandardCharsets.US_ASCII));
+                "Content-Type: text/plain\r\nContent-Length: " + body.length() + "\r\n\r\n" + body).getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
             ByteArrayOutputStream received = new ByteArrayOutputStream();
             try {
@@ -76,7 +80,10 @@ class SwitchProtocolsListenerTest {
             String text = received.toString(StandardCharsets.ISO_8859_1);
             assertTrue(text.startsWith("HTTP/1.1 101 "), text);
             assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
-            assertTrue(recorder.sent.await(5, TimeUnit.SECONDS));
+            // the bytes of the client reach the upgraded response
+            socket.getOutputStream().write("FROM-CLIENT".getBytes(StandardCharsets.US_ASCII));
+            socket.shutdownOutput();
+            assertEquals("FROM-CLIENT", recorder.sent.get(5, TimeUnit.SECONDS));
             recorder.assertTerminated();
         }
     }
@@ -117,7 +124,7 @@ class SwitchProtocolsListenerTest {
     static class Recorder implements ApplicationEventListener<HttpRequestTerminatedEvent> {
         final List<String> terminated = new CopyOnWriteArrayList<>();
         final CountDownLatch terminatedLatch = new CountDownLatch(1);
-        final CountDownLatch sent = new CountDownLatch(1);
+        final CompletableFuture<String> sent = new CompletableFuture<>();
         final CountDownLatch closed = new CountDownLatch(1);
 
         @Override
@@ -163,9 +170,11 @@ class SwitchProtocolsListenerTest {
 
         @Override
         public void send(CloseableByteBody outbound) {
-            recorder.sent.countDown();
-            // read until the client closes: closing the body would close the connection
-            Flux.from(outbound.toByteArrayPublisher()).subscribe();
+            // read until the client ends its side: closing the body would close the connection
+            Flux.from(outbound.toByteArrayPublisher())
+                .map(bytes -> new String(bytes, StandardCharsets.US_ASCII))
+                .collect(Collectors.joining())
+                .subscribe(recorder.sent::complete, recorder.sent::completeExceptionally);
         }
 
         @Override

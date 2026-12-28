@@ -145,7 +145,7 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
         events == ['discard', 'late discard']
     }
 
-    def 'an action that fails closes the connection and cleans the request up'() {
+    def 'an action that fails closes the connection and cleans the request up: #scenario'(String scenario, boolean removeHandler, boolean failDiscard) {
         given:
         List<OutboundAccess> accesses = []
         List<String> events = []
@@ -176,7 +176,17 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
         }))
         ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/first"))
         ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/second"))
-        accesses[1].runInResponseOrder({ throw new IllegalStateException("expected") }, { events << 'discard' })
+        accesses[1].runInResponseOrder({
+            if (removeHandler) {
+                ch.pipeline().remove(PipeliningServerHandler)
+            }
+            throw new IllegalStateException("expected")
+        }, {
+            events << 'discard'
+            if (failDiscard) {
+                throw new IllegalStateException("expected in discard")
+            }
+        })
 
         when:
         accesses[0].write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NO_CONTENT), NettyByteBodyFactory.empty())
@@ -191,6 +201,13 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
 
         cleanup:
         ch.finishAndReleaseAll()
+
+        where:
+        scenario                         | removeHandler | failDiscard
+        'before removing the handler'    | false         | false
+        'after removing the handler'     | true          | false
+        'and the discard callback fails' | false         | true
+        'after removal, discard fails'   | true          | true
     }
 
     def 'an action after a response for the same request is refused'() {

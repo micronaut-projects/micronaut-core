@@ -536,7 +536,6 @@ public final class RoutingInBoundHandler implements RequestHandler {
                     // action takes the place of the response, so that the 502 can be written
                     LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), nettyHttpRequest.getUri());
                     upgraded.close();
-                    outboundAccess.closeAfterWrite();
                     outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
                     return;
                 }
@@ -597,15 +596,25 @@ public final class RoutingInBoundHandler implements RequestHandler {
     }
 
     /**
-     * Whether the connection can be taken out of HTTP: it is an HTTP/1.1 connection. The codec is
-     * found by its type, because it has no fixed name on a listener that also accepts cleartext
-     * HTTP/2.
+     * Find the codec of an HTTP/1.1 connection. On a listener that also accepts cleartext HTTP/2,
+     * the codec does not have its usual name, so it is also looked up by its type.
+     *
+     * @param pipeline The pipeline of the request
+     * @return The codec, or {@code null} if this is not an HTTP/1.1 connection
+     */
+    private static @Nullable ChannelHandlerContext findHttp1Codec(ChannelPipeline pipeline) {
+        ChannelHandlerContext codec = pipeline.context(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC);
+        return codec != null ? codec : pipeline.context(HttpServerCodec.class);
+    }
+
+    /**
+     * Whether the connection can be taken out of HTTP: it is an HTTP/1.1 connection.
      *
      * @param pipeline The pipeline of the request
      * @return Whether {@link #switchProtocols} can run
      */
     private static boolean canSwitchProtocols(ChannelPipeline pipeline) {
-        return pipeline.context(HttpServerCodec.class) != null && pipeline.context(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND) != null;
+        return findHttp1Codec(pipeline) != null && pipeline.context(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND) != null;
     }
 
     /**
@@ -624,7 +633,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
             return;
         }
         ChannelPipeline pipeline = channel.pipeline();
-        ChannelHandlerContext codec = pipeline.context(HttpServerCodec.class);
+        ChannelHandlerContext codec = findHttp1Codec(pipeline);
         if (codec == null) {
             // checked before, see canSwitchProtocols: the pipeline changed since. The caller
             // closes the connection, which cleans the request up

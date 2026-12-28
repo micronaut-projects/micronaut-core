@@ -2686,7 +2686,9 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 failed = true;
                 requestHandler.responseFailed(outboundAccess.attachment, e);
                 if (removed) {
-                    discardOutbound();
+                    // the action removed this handler already, so the close does not reach it
+                    discardOnRemoval(this);
+                    requiredCtx().channel().close();
                 } else {
                     flushAndClose();
                 }
@@ -2721,9 +2723,12 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             if (!done || failed) {
                 done = true;
                 failed = false;
-                discard.run();
-                // the action did not run, or not to its end: the request is done with
-                markResponseWritten();
+                try {
+                    discard.run();
+                } finally {
+                    // the action did not run, or not to its end: the request is done with
+                    markResponseWritten();
+                }
             }
         }
 
