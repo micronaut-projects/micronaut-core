@@ -186,6 +186,39 @@ class DefaultSslConfigurationSpec extends Specification {
         ServerSslConfiguration | 'micronaut.server.ssl'
     }
 
+    void 'a #type.simpleName store block without a path keeps the PEM files and providers of micronaut.ssl'(Class<? extends SslConfiguration> type, String prefix) {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.ssl.key-store.key-path': 'defaultkey',
+                'micronaut.ssl.key-store.certificate-path': 'defaultcert',
+                'micronaut.ssl.key-store.provider': 'defaultprovider',
+                'micronaut.ssl.trust-store.provider': 'defaultprovider',
+                (prefix + '.key-store.password'): 'ownkeypw',
+                (prefix + '.trust-store.password'): 'owntrustpw',
+        )
+
+        when:
+        SslConfiguration ssl = ctx.getBean(type)
+
+        then:
+        ssl.keyStore.path.empty
+        ssl.keyStore.keyPath == 'defaultkey'
+        ssl.keyStore.certificatePath == 'defaultcert'
+        ssl.keyStore.provider.get() == 'defaultprovider'
+        ssl.keyStore.password.get() == 'ownkeypw'
+        ssl.trustStore.path.empty
+        ssl.trustStore.provider.get() == 'defaultprovider'
+        ssl.trustStore.password.get() == 'owntrustpw'
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type                   | prefix
+        ClientSslConfiguration | 'micronaut.http.client.ssl'
+        ServerSslConfiguration | 'micronaut.server.ssl'
+    }
+
     void 'a #type.simpleName store block follows a refresh of its own settings and of micronaut.ssl, refreshAll #all'(Class<? extends SslConfiguration> type, String prefix, boolean all) {
         given:
         Map<String, Object> config = [

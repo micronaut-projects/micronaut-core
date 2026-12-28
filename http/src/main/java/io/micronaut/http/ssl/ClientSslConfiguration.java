@@ -91,8 +91,8 @@ public class ClientSslConfiguration extends AbstractClientSslConfiguration {
     @Inject
     void setKeyStore(@Nullable DefaultKeyStoreConfiguration keyStoreConfiguration) {
         if (keyStoreConfiguration != null) {
-            super.setKeyStore(inheritedKeyStore == null ? keyStoreConfiguration
-                : new InheritingKeyStoreConfiguration(keyStoreConfiguration, inheritedKeyStore));
+            keyStoreConfiguration.inheritFrom(inheritedKeyStore);
+            super.setKeyStore(keyStoreConfiguration);
         }
     }
 
@@ -106,8 +106,8 @@ public class ClientSslConfiguration extends AbstractClientSslConfiguration {
     @Inject
     void setTrustStore(@Nullable DefaultTrustStoreConfiguration trustStore) {
         if (trustStore != null) {
-            super.setTrustStore(inheritedTrustStore == null ? trustStore
-                : new InheritingTrustStoreConfiguration(trustStore, inheritedTrustStore));
+            trustStore.inheritFrom(inheritedTrustStore);
+            super.setTrustStore(trustStore);
         }
     }
 
