@@ -814,7 +814,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     private Map<String, Object> resolveProperties(String name, @Nullable StringConvention keyFormat) {
-        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(name, false, keyFormat == StringConvention.RAW ? PropertyCatalog.RAW : PropertyCatalog.GENERATED);
+        Map<String, DefaultPropertyEntry> entries = keyFormat == StringConvention.RAW
+            ? resolveRawEntries(readState(), name)
+            : resolveEntriesForKey(name, false, PropertyCatalog.GENERATED);
         if (entries != null) {
             if (keyFormat == null) {
                 keyFormat = StringConvention.RAW;
@@ -1126,7 +1128,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // it the state the entries were read from.
         ResolverState currentState = readState();
         if (keyConvention == StringConvention.RAW) {
-            entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
+            Map<String, DefaultPropertyEntry> rawEntries = resolveRawEntries(currentState, name);
+            if (rawEntries != null) {
+                entries = rawEntries;
+            }
         }
         String prefix = name + '.';
         entries.entrySet().stream()
@@ -1160,7 +1165,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         AnnotationMetadata annotationMetadata = conversionContext.getAnnotationMetadata();
         StringConvention keyConvention = annotationMetadata.enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null);
         if (keyConvention == StringConvention.RAW) {
-            entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
+            Map<String, DefaultPropertyEntry> rawEntries = resolveRawEntries(readState(), name);
+            if (rawEntries != null) {
+                entries = rawEntries;
+            }
         }
         MapFormat.MapTransformation transformation = annotationMetadata.enumValue(
                 MapFormat.class,
@@ -1653,6 +1661,92 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             return entries;
         }
         return null;
+    }
+
+    /**
+     * Resolves the entries of the RAW catalog to read the sub-properties of the given name from.
+     *
+     * <p>The RAW catalog keeps every key as written, while the name is usually in kebab case. So an
+     * entry whose parent is spelled differently, such as {@code foo.barBlah.someKey} for the name
+     * {@code foo.bar-blah}, is returned under the name that was asked for, with the rest of its key
+     * as written: {@code foo.bar-blah.someKey}.</p>
+     *
+     * @param resolverState The state to read the catalogs from
+     * @param name          The name of the parent property
+     * @return The entries, or {@code null} if there are none
+     */
+    @Nullable
+    private Map<String, DefaultPropertyEntry> resolveRawEntries(ResolverState resolverState, String name) {
+        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.RAW);
+        Map<String, DefaultPropertyEntry> result = collectRawEntries(resolverState, name, entries, null);
+        char firstChar = name.isEmpty() ? 0 : name.charAt(0);
+        if (firstChar >= 'a' && firstChar <= 'z') {
+            // the catalog is split by the first letter as written, which can be a capital one
+            String capital = String.valueOf(Character.toUpperCase(firstChar));
+            result = collectRawEntries(resolverState, name, resolveEntriesForKey(resolverState, capital, PropertyCatalog.RAW), result);
+        }
+        return result != null ? result : entries;
+    }
+
+    /**
+     * Collects the entries under the given name, however their parent is spelled.
+     *
+     * @param resolverState The state to read the catalogs from
+     * @param name          The name of the parent property
+     * @param entries       The entries of the RAW catalog to look at
+     * @param collected     The entries collected so far, or {@code null} if there are none
+     * @return The entries collected, keyed by the given name, or {@code null} if there are none
+     */
+    @Nullable
+    private Map<String, DefaultPropertyEntry> collectRawEntries(
+        ResolverState resolverState,
+        String name,
+        @Nullable Map<String, DefaultPropertyEntry> entries,
+        @Nullable Map<String, DefaultPropertyEntry> collected) {
+        if (entries == null) {
+            return collected;
+        }
+        String prefix = name + '.';
+        long depth = prefix.chars().filter(c -> c == '.').count();
+        Map<String, DefaultPropertyEntry> result = collected;
+        for (Map.Entry<String, DefaultPropertyEntry> entry : entries.entrySet()) {
+            String key = entry.getKey();
+            int prefixLen = prefix.length();
+            if (!key.startsWith(prefix)) {
+                // hyphenation keeps the dots, so the parent ends at the same dot in every spelling
+                prefixLen = 0;
+                for (int i = 0; i < depth; i++) {
+                    prefixLen = key.indexOf('.', prefixLen) + 1;
+                    if (prefixLen == 0) {
+                        break;
+                    }
+                }
+                if (prefixLen == 0 || !NameUtils.hyphenate(key.substring(0, prefixLen), true).equals(prefix)) {
+                    continue;
+                }
+            }
+            if (result == null) {
+                result = new LinkedHashMap<>();
+            }
+            putRawEntry(resolverState, result, prefix + key.substring(prefixLen), entry.getValue());
+        }
+        return result;
+    }
+
+    /**
+     * Puts an entry of the RAW catalog under a key that another spelling of its parent may have put
+     * an entry under already. The one that was written last, which is the one that the GENERATED
+     * catalog holds, is kept.
+     */
+    private void putRawEntry(ResolverState resolverState, Map<String, DefaultPropertyEntry> entries, String key, DefaultPropertyEntry entry) {
+        DefaultPropertyEntry existing = entries.putIfAbsent(key, entry);
+        if (existing != null) {
+            Map<String, DefaultPropertyEntry> generated = resolveEntriesForKey(resolverState, key, PropertyCatalog.GENERATED);
+            DefaultPropertyEntry last = generated != null ? generated.get(NameUtils.hyphenate(key, true)) : null;
+            if (last == null || !existing.raw().equals(last.raw())) {
+                entries.put(key, entry);
+            }
+        }
     }
 
     /**

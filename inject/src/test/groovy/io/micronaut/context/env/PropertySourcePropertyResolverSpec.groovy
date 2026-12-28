@@ -19,11 +19,15 @@ import com.github.stefanbirkner.systemlambda.SystemLambda
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextConfiguration
 import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.inject.annotation.DefaultAnnotationMetadata
 import org.jspecify.annotations.NonNull
+import io.micronaut.core.convert.ArgumentConversionContext
+import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.MutableConversionService
 import io.micronaut.core.convert.format.MapFormat
 import io.micronaut.core.naming.conventions.StringConvention
+import io.micronaut.core.type.Argument
 import io.micronaut.core.value.MapPropertyResolver
 import io.micronaut.core.value.PropertyCatalog
 import io.micronaut.core.value.PropertyResolver
@@ -1208,6 +1212,86 @@ class PropertySourcePropertyResolverSpec extends Specification {
         custom[0][0]['key2'] == 'xyz'
         micronaut['security']['intercept-url-map'][0]['access'][0] == '/some-path'
         micronaut['security']['intercept-url-map'][0]['access'][1] == '/some-path-x'
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/7290")
+    void "test RAW sub-properties are found when the parent is written as #parent"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", [
+                        (parent + '.a.b.c-d')    : 'value1',
+                        (parent + '.e.fooBarBlah'): 'value2',
+                        (parent + '.Some_Key')   : '${other.value}',
+                        'foo.config.barBlahOther.x': 'unrelated',
+                        'foo.config.fooBar'      : 'unrelated',
+                        'other.value'            : 'value3'
+                ])
+        )
+        def expected = ['a.b.c-d': 'value1', 'e.fooBarBlah': 'value2', 'Some_Key': 'value3']
+
+        expect:
+        resolver.getProperties('foo.config.bar-blah', StringConvention.RAW) == expected
+        resolver.getProperty('foo.config.bar-blah', rawContext(Map, 'FLAT')).get() == expected
+        resolver.getProperty('foo.config.bar-blah', rawContext(Properties, 'FLAT')).get() == expected
+        resolver.getProperty('foo.config.bar-blah', rawContext(Map, 'NESTED')).get() ==
+                [a: [b: ['c-d': 'value1']], e: [fooBarBlah: 'value2'], Some_Key: 'value3']
+
+        where:
+        parent << ['foo.config.bar-blah', 'foo.config.barBlah', 'foo.config.bar_blah', 'foo.config.BarBlah', 'Foo.Config.barBlah']
+    }
+
+    void "test RAW sub-properties under an index are found when the parent is in camel case"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", ['foo.myItems[0].barBlah.Some_Key': 'x', 'foo.barBlah.someList[0]': 'y'])
+        )
+
+        expect:
+        resolver.getProperty('foo.my-items[0].bar-blah', rawContext(Map, 'FLAT')).get() == [Some_Key: 'x']
+        resolver.getProperties('foo.bar-blah', StringConvention.RAW) == ['someList': ['y'], 'someList[0]': 'y']
+    }
+
+    void "test the last property source wins when RAW sub-properties have differently written parents #parents"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver()
+        parents.eachWithIndex { parent, i ->
+            resolver.addPropertySource(PropertySource.of("test$i", [(parent + '.someKey'): i, (parent + '.key' + i): i]))
+        }
+
+        when:
+        def properties = resolver.getProperties('foo.bar-blah', StringConvention.RAW)
+
+        then: "the entries of every spelling are merged"
+        properties.keySet() == ['someKey'] + (0..<parents.size()).collect { 'key' + it } as Set
+        properties.someKey == parents.size() - 1
+
+        where:
+        parents << [
+                ['foo.barBlah', 'foo.bar-blah'],
+                ['foo.bar-blah', 'foo.barBlah'],
+                ['foo.bar-blah', 'foo.barBlah', 'foo.bar-blah'],
+                ['foo.barBlah', 'foo.bar-blah', 'foo.barBlah'],
+                ['Foo.barBlah', 'foo.barBlah'],
+                ['foo.barBlah', 'Foo.barBlah']
+        ]
+    }
+
+    void "test a RAW map lookup does not fail when only an environment variable starts with the letter"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("env", ['FOO_BAR_KEY': 'x'], PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE)
+        )
+
+        expect: "the normalized keys are all there is"
+        resolver.getProperties('foo.bar', StringConvention.RAW) == [key: 'x']
+        resolver.getProperty('foo.bar', rawContext(Map, 'FLAT')).get() == [key: 'x']
+        resolver.getProperty('foo.bar', rawContext(Properties, 'FLAT')).get() == [key: 'x']
+    }
+
+    private static ArgumentConversionContext<?> rawContext(Class<?> type, String transformation) {
+        def metadata = new DefaultAnnotationMetadata([:], [:], [:],
+                [(MapFormat.name): [keyFormat: 'RAW', transformation: transformation] as Map<CharSequence, Object>], [:])
+        ConversionContext.of(Argument.of(type, 'test', metadata))
     }
 
     void "test indexed properties expand into the RAW catalog with the map key and base name as written"() {
