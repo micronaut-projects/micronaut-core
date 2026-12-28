@@ -25,8 +25,11 @@ import io.micronaut.core.value.PropertyCatalog;
 import io.micronaut.inject.ast.ClassElement;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * An util class to calculate configuration paths.
@@ -158,28 +161,39 @@ public final class ConfigurationUtils {
         if (!path.contains("${")) {
             return NameUtils.hyphenate(path);
         }
-        StringBuilder result = new StringBuilder(path.length());
-        int literalStart = 0;
-        int segmentStart = 0;
-        int depth = 0;
-        for (int i = 0; i <= path.length(); i++) {
-            if (path.startsWith("${", i)) {
-                depth++;
-            } else if (depth > 0 && i < path.length()) {
-                // A dot within a placeholder can belong to a default value
-                if (path.charAt(i) == '}') {
-                    depth--;
-                }
-            } else if (i == path.length() || path.charAt(i) == '.') {
-                String segment = path.substring(segmentStart, i);
-                if (segment.contains("${")) {
-                    result.append(NameUtils.hyphenate(path.substring(literalStart, segmentStart))).append(segment);
-                    literalStart = i;
-                }
-                segmentStart = i + 1;
+        List<String> segments = splitPath(path);
+        // Hyphenate the complete path, because the result for a segment can depend on the segments before it
+        String[] hyphenated = NameUtils.hyphenate(segments.stream()
+            .map(segment -> segment.contains("${") ? "placeholder" : segment)
+            .collect(Collectors.joining("."))).split("\\.", -1);
+        for (int i = 0; i < hyphenated.length; i++) {
+            if (segments.get(i).contains("${")) {
+                hyphenated[i] = segments.get(i);
             }
         }
-        return result.append(NameUtils.hyphenate(path.substring(literalStart))).toString();
+        return String.join(".", hyphenated);
+    }
+
+    /**
+     * Splits a path at its dots, except for those within a placeholder, which can belong to a default value.
+     */
+    private static List<String> splitPath(String path) {
+        List<String> segments = new ArrayList<>();
+        int start = 0;
+        int depth = 0;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (path.startsWith("${", i)) {
+                depth++;
+            } else if (c == '}' && depth > 0) {
+                depth--;
+            } else if (c == '.' && depth == 0) {
+                segments.add(path.substring(start, i));
+                start = i + 1;
+            }
+        }
+        segments.add(path.substring(start));
+        return segments;
     }
 
     private static String combinePaths(String p1, String p2) {

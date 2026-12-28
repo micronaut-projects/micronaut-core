@@ -74,6 +74,7 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
                 "some-root.clientPools.red.url": 'below',
                 "REGION": 'west',
                 "some-root.clientPools.west.blue.url": 'between',
+                "some-root.2FA.west.orange.url": 'digit',
                 "defaultRoot.clientPools.yellow.url": 'default'
         )
 
@@ -81,6 +82,7 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         context.getBean(PlaceholderConfig, Qualifiers.byName("green")).name == 'green'
         context.getBean(BelowPlaceholderConfig, Qualifiers.byName("red")).name == 'red'
         context.getBean(BetweenPlaceholdersConfig, Qualifiers.byName("blue")).name == 'blue'
+        context.getBean(DigitBetweenPlaceholdersConfig, Qualifiers.byName("orange")).name == 'orange'
         context.getBean(DefaultPlaceholderConfig, Qualifiers.byName("yellow")).name == 'yellow'
         prefix(context, BelowPlaceholderConfig) == 'some-root.client-pools.*'
 
@@ -177,6 +179,16 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         final String name
 
         BetweenPlaceholdersConfig(@Parameter String name) {
+            this.name = name
+        }
+    }
+
+    @Requires(property = 'CONFIG_ROOT')
+    @EachProperty('${CONFIG_ROOT}.2FA.${REGION}')
+    static class DigitBetweenPlaceholdersConfig {
+        final String name
+
+        DigitBetweenPlaceholdersConfig(@Parameter String name) {
             this.name = name
         }
     }
