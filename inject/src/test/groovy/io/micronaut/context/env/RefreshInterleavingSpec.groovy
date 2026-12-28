@@ -396,6 +396,119 @@ class RefreshInterleavingSpec extends Specification {
         env.stop()
     }
 
+    void "a deferred change is reported as it was made, whatever is added before the next refreshAndDiff"() {
+        given:
+        Map<String, Object> data = ['app.value': 'a']
+        Park park = new Park()
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(park))
+        env.start()
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        data.put('app.value', 'b')
+        assert env.refreshAndDiff() == [:]
+        park.release.countDown()
+        refresher.finish()
+
+        when: "the value is put back and another property added, by an add that no refresh reports"
+        env.addPropertySource(PropertySource.of('added', ['app.value': 'a', 'unrelated': 'x'], 10))
+
+        then:
+        env.refreshAndDiff() == ['app.value': 'a']
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "a refreshAndDiff whose comparison fails leaves the changes to the next one"() {
+        given:
+        Park park = new Park()
+        AtomicInteger failures = new AtomicInteger()
+        Map<String, Object> data = ['app.value': new FailingEquals('a', failures), 'app.other': 'x']
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(park))
+        env.start()
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        data.put('app.value', new FailingEquals('b', failures))
+        assert env.refreshAndDiff() == [:]
+        park.release.countDown()
+        refresher.finish()
+        data.put('app.other', 'y')
+
+        when:
+        failures.set(1)
+        env.refreshAndDiff()
+
+        then:
+        thrown(IllegalStateException)
+
+        when:
+        Map<String, Object> diff = env.refreshAndDiff()
+
+        then:
+        diff.keySet() == ['app.value', 'app.other'] as Set
+        diff.get('app.value').toString() == 'a'
+        diff.get('app.other') == 'x'
+        env.refreshAndDiff() == [:]
+
+        when: "it fails many times"
+        data.put('app.other', 'z')
+        failures.set(40)
+        40.times {
+            data.put('app.value', new FailingEquals('b', failures))
+            try {
+                env.refreshAndDiff()
+            } catch (IllegalStateException ignored) {
+                // expected
+            }
+        }
+
+        then: "what is kept is bounded, and the change is still reported"
+        failures.get() == 0
+        env.@currentRun.unreported.size() <= 16
+        env.refreshAndDiff().get('app.other') == 'y'
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "refreshAndDiff gives the value of the only property with an initial letter when it is added and removed"() {
+        given:
+        Map<String, Object> data = ['app.value': 'a']
+        PropertySource source = new TestSource('data', 0) {
+            @Override
+            Object get(String key) { data.get(key) }
+
+            @Override
+            Iterator<String> iterator() { new ArrayList<>(data.keySet()).iterator() }
+        }
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(source)
+        env.start()
+
+        when:
+        data.put('zebra.value', 'z')
+
+        then:
+        env.refreshAndDiff() == ['zebra.value': 'z']
+
+        when:
+        data.remove('zebra.value')
+
+        then:
+        env.refreshAndDiff() == ['zebra.value': 'z']
+
+        cleanup:
+        env.stop()
+    }
+
     void "a close while a locator loads does not close it before what it returned is read"() {
         given:
         Park park = new Park()
@@ -550,6 +663,34 @@ class RefreshInterleavingSpec extends Specification {
                 park.pass()
             }
             return other instanceof Compared && other.value == value
+        }
+
+        @Override
+        int hashCode() { value.hashCode() }
+
+        @Override
+        String toString() { value }
+    }
+
+    /**
+     * A value whose comparison fails as often as it is told to.
+     */
+    static class FailingEquals {
+        private final String value
+        private final AtomicInteger failures
+
+        FailingEquals(String value, AtomicInteger failures) {
+            this.value = value
+            this.failures = failures
+        }
+
+        @Override
+        boolean equals(Object other) {
+            if (failures.get() > 0) {
+                failures.decrementAndGet()
+                throw new IllegalStateException('cannot compare')
+            }
+            return other instanceof FailingEquals && other.value == value
         }
 
         @Override

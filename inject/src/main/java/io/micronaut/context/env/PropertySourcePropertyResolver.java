@@ -386,6 +386,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     private void publish(ResolverState published) {
         ResolverState before = state;
         published.published = true;
+        published.publication = before.publication + 1;
         published.contents.clear();
         state = published;
         revision.incrementAndGet();
@@ -406,19 +407,43 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The properties that the change has changed, with the value each had before
      */
     public Map<String, Object> diff(Runnable change) {
+        return diff(change, publishes -> { });
+    }
+
+    /**
+     * Runs a change of the catalogs as {@link #diff(Runnable)} does.
+     *
+     * @param change     The change to run
+     * @param unreported Receives what the change has published if it, or comparing the states, fails
+     * @return The properties that the change has changed
+     */
+    Map<String, Object> diff(Runnable change, Consumer<List<Publish>> unreported) {
         Diff enclosing = diffs.get();
         List<Publish> made = new ArrayList<>(2);
-        diffs.set(new Diff(state, made));
+        diffs.set(new Diff(state, made, true));
+        boolean reported = false;
         try {
-            change.run();
+            try {
+                change.run();
+            } finally {
+                if (enclosing != null) {
+                    enclosing.publishes().addAll(made);
+                    diffs.set(enclosing);
+                } else {
+                    diffs.remove();
+                }
+            }
+            Map<String, Object> changes = compare(made);
+            reported = true;
+            return changes;
         } finally {
-            if (enclosing != null) {
-                enclosing.publishes().addAll(made);
-                diffs.set(enclosing);
-            } else {
-                diffs.remove();
+            if (!reported && (enclosing == null || !enclosing.reported())) {
+                unreported.accept(made);
             }
         }
+    }
+
+    private Map<String, Object> compare(List<Publish> made) {
         Map<String, Object> changes = new LinkedHashMap<>();
         for (Publish publish : made) {
             diffCatalog(publish.before().catalog, publish.after().catalog).forEach((key, before) -> {
@@ -438,20 +463,54 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     @Nullable ResolverState diffStart() {
         Diff diff = diffs.get();
-        return diff != null ? diff.start() : null;
+        return diff != null && diff.reported() ? diff.start() : null;
     }
 
     /**
-     * Has the {@link #diff(Runnable)} that the current thread runs report what has changed since an
-     * earlier state too, up to what is published now.
+     * Has the {@link #diff(Runnable)} that the current thread runs report earlier publishes too.
      *
-     * @param from The earlier state
+     * @param earlier The earlier publishes
      */
-    void addToDiff(ResolverState from) {
+    void addToDiff(List<Publish> earlier) {
         Diff diff = diffs.get();
         if (diff != null) {
-            diff.publishes().add(new Publish(from, state));
+            diff.publishes().addAll(earlier);
         }
+    }
+
+    /**
+     * Records what the current thread publishes until {@link #endRecording()}, unless it runs a
+     * {@link #diff(Runnable)}, which reports it.
+     *
+     * @return Whether it is recorded
+     */
+    boolean startRecording() {
+        if (diffs.get() != null) {
+            return false;
+        }
+        diffs.set(new Diff(state, new ArrayList<>(2), false));
+        return true;
+    }
+
+    /**
+     * Ends what {@link #startRecording()} has started.
+     */
+    void endRecording() {
+        diffs.remove();
+    }
+
+    /**
+     * What the current thread has recorded that was published after the given state.
+     *
+     * @param from The state
+     * @return The publishes, none if the thread runs a {@link #diff(Runnable)}
+     */
+    List<Publish> recordedSince(ResolverState from) {
+        Diff diff = diffs.get();
+        if (diff == null || diff.reported()) {
+            return List.of();
+        }
+        return diff.publishes().stream().filter(publish -> publish.after().publication > from.publication).toList();
     }
 
     private Map<String, Object> diffCatalog(@Nullable Map<String, DefaultPropertyEntry>[] original, @Nullable Map<String, DefaultPropertyEntry>[] newCatalog) {
@@ -462,10 +521,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             boolean hasNew = newMap != null;
             boolean hasOld = map != null;
             if (!hasOld && hasNew) {
-                changes.putAll(newMap);
+                newMap.forEach((key, entry) -> changes.put(key, entry.value()));
             } else {
                 if (!hasNew && hasOld) {
-                    changes.putAll(map);
+                    map.forEach((key, entry) -> changes.put(key, entry.value()));
                 } else if (hasOld && hasNew) {
                     diffMap(map, newMap, changes);
                 }
@@ -1874,6 +1933,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
          * from it stay valid; a state being built is not cached from.
          */
         private boolean published;
+        /**
+         * How many states were published before this one.
+         */
+        private long publication;
 
         // properties are stored in an array of maps organized by character in the alphabet
         // this allows optimization of searches by prefix
@@ -2096,12 +2159,13 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * A change that {@link #diff(Runnable)} runs.
+     * A change that {@link #diff(Runnable)} runs, or a refresh that is recorded.
      *
      * @param start     What was published when it began
      * @param publishes What it has published so far
+     * @param reported  Whether {@link #diff(Runnable)} runs it and reports what it changes
      */
-    private record Diff(ResolverState start, List<Publish> publishes) {
+    private record Diff(ResolverState start, List<Publish> publishes, boolean reported) {
     }
 
     /**
@@ -2110,7 +2174,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @param before The state published before
      * @param after  The state published
      */
-    private record Publish(ResolverState before, ResolverState after) {
+    record Publish(ResolverState before, ResolverState after) {
     }
 
     /**

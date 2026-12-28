@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContextConfiguration;
 import io.micronaut.context.PropertyResolverDelegate;
 import io.micronaut.context.env.PropertySourcePropertyResolver.Add;
 import io.micronaut.context.env.PropertySourcePropertyResolver.PendingState;
+import io.micronaut.context.env.PropertySourcePropertyResolver.Publish;
 import io.micronaut.context.env.PropertySourcePropertyResolver.ResolverState;
 import io.micronaut.context.env.yaml.YamlPropertySourceLoader;
 import io.micronaut.context.exceptions.ConfigurationException;
@@ -103,6 +104,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      * the refresh in progress to run once more, and returns.
      */
     private static final int REFRESH_WAIT_SECONDS = 2;
+    /**
+     * How many published states {@link #refreshAndDiff()} keeps at most for a later call to report.
+     */
+    private static final int MAX_UNREPORTED = 16;
 
     private final Logger log;
     private final boolean logEnabled;
@@ -556,30 +561,24 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             return;
         }
         run.refreshedFromInside = false;
-        // claimed while this thread holds the refresh lock, so that nobody reports it without what comes before it
-        ResolverState unreportedFrom = null;
-        boolean reports = propertyPlaceholderResolver.diffStart() != null;
-        if (reports) {
-            synchronized (propertySources) {
-                unreportedFrom = run.unreportedFrom;
-                run.unreportedFrom = null;
-            }
-            if (unreportedFrom != null) {
-                propertyPlaceholderResolver.addToDiff(unreportedFrom);
-            }
-        }
-        boolean refreshed = false;
+        boolean recording = propertyPlaceholderResolver.startRecording();
         try {
-            refreshOnce(run, starting);
-            refreshed = true;
-        } finally {
-            if (!refreshed && unreportedFrom != null) {
-                // the caller gets the failure rather than the changes, so the next one reports them
+            if (!recording) {
+                // claimed while this thread holds the refresh lock, so that nobody reports it without what comes before it
                 synchronized (propertySources) {
-                    run.unreportedFrom = unreportedFrom;
+                    propertyPlaceholderResolver.addToDiff(run.unreported);
+                    run.unreported.clear();
                 }
             }
-            refreshAgainIfRequestedAndUnlock(run, reports && refreshed);
+            try {
+                refreshOnce(run, starting);
+            } finally {
+                refreshAgainIfRequestedAndUnlock(run);
+            }
+        } finally {
+            if (recording) {
+                propertyPlaceholderResolver.endRecording();
+            }
         }
     }
 
@@ -615,10 +614,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     /**
-     * Asks the refresh in progress to run once more. If the caller wants to know what changes, the
-     * next {@link #refreshAndDiff()} reports it, compared with what was published when this one
-     * began, as this one returns without it. Called with the monitor of {@link #propertySources}
-     * held.
+     * Asks the refresh in progress to run once more. If the caller wants to know what changes, what
+     * that refresh publishes from when the caller began is kept for the next
+     * {@link #refreshAndDiff()}, as this one returns without it. Called with the monitor of
+     * {@link #propertySources} held.
      *
      * @param run The run of the environment
      */
@@ -633,22 +632,22 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      * Refreshes again for as long as another caller has asked for it, then unlocks. A failure is
      * logged, as the callers that asked have already returned.
      *
-     * @param run     The run of the environment, whose refresh lock the current thread holds
-     * @param reports Whether the current thread reports what it changes
+     * @param run The run of the environment, whose refresh lock the current thread holds
      */
-    private void refreshAgainIfRequestedAndUnlock(Run run, boolean reports) {
+    private void refreshAgainIfRequestedAndUnlock(Run run) {
         while (true) {
             synchronized (propertySources) {
                 if (!run.refreshRequested || run != currentRun) {
                     run.refreshRequested = false;
+                    if (run.unreportedFrom != null) {
+                        // nothing if a refreshAndDiff on this thread reports it
+                        run.addUnreported(run.unreported.size(), propertyPlaceholderResolver.recordedSince(run.unreportedFrom));
+                        run.unreportedFrom = null;
+                    }
                     run.refreshLock.unlock();
                     return;
                 }
                 run.refreshRequested = false;
-                if (reports) {
-                    // the refreshAndDiff on this thread reports what changes from here on, and what has changed so far
-                    run.unreportedFrom = null;
-                }
             }
             try {
                 refreshOnce(run, false);
@@ -733,7 +732,16 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      */
     @Override
     public Map<String, Object> refreshAndDiff() {
-        return propertyPlaceholderResolver.diff(this::refresh);
+        Run run;
+        synchronized (propertySources) {
+            run = currentRun;
+        }
+        return propertyPlaceholderResolver.diff(() -> refreshProperties(run, false), publishes -> {
+            // the caller gets a failure rather than the changes, so the next one reports them
+            synchronized (propertySources) {
+                run.addUnreported(0, publishes);
+            }
+        });
     }
 
     @Override
@@ -1744,15 +1752,36 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         private boolean refreshRequested;
         /**
          * What was published when the earliest {@link DefaultEnvironment#refreshAndDiff()} began that
-         * could not wait for the refresh in progress, until a later one reports what has changed
-         * since. Guarded by the same monitor.
+         * could not wait for the refresh in progress, until that one ends. Guarded by the same monitor.
          */
         private @Nullable ResolverState unreportedFrom;
+        /**
+         * What refreshes have published that a {@link DefaultEnvironment#refreshAndDiff()} was to
+         * report and did not, as it could not wait or failed, in the order it was published. The next
+         * one reports it. Guarded by the same monitor.
+         */
+        private final List<Publish> unreported = new ArrayList<>();
         /**
          * Whether the refreshing thread has asked for a refresh itself since it took the lock. Only
          * that thread uses it.
          */
         private boolean refreshedFromInside;
+
+        /**
+         * Adds what a {@link DefaultEnvironment#refreshAndDiff()} did not report. If it gets too much,
+         * as when values cannot be compared, only the first and the last state are kept.
+         *
+         * @param index     Where it comes among what is there already
+         * @param publishes What was published
+         */
+        private void addUnreported(int index, List<Publish> publishes) {
+            unreported.addAll(index, publishes);
+            if (unreported.size() > MAX_UNREPORTED) {
+                Publish all = new Publish(unreported.getFirst().before(), unreported.getLast().after());
+                unreported.clear();
+                unreported.add(all);
+            }
+        }
     }
 
     /**
