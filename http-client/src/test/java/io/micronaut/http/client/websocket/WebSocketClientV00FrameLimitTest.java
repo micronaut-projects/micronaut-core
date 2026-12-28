@@ -31,6 +31,7 @@ import io.micronaut.websocket.annotation.OnMessage;
 import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.context.WebSocketBeanRegistry;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.TooLongFrameException;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -52,10 +54,12 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -112,12 +116,19 @@ class WebSocketClientV00FrameLimitTest {
     @Test
     void frameAboveTheLimitWhileOpeningClosesTheConnection() throws Exception {
         connect(WebSocketVersion.V00, true);
-        // the caller gives up on the open method once the connect has failed
-        handler.getHandshakeCompletedFlow().onComplete((e, t) -> endpoint.opened.completeExceptionally(t));
+        CompletableFuture<Endpoint> connect = new CompletableFuture<>();
+        handler.getHandshakeCompletedFlow().onComplete((e, t) -> {
+            // the caller gives up on the open method once the connect has failed
+            endpoint.opened.completeExceptionally(t);
+            connect.completeExceptionally(t);
+        });
 
         channel.writeInbound(frameHeader(MAX_PAYLOAD_LENGTH + 1));
         channel.runPendingTasks();
 
+        assertTrue(connect.isDone());
+        ExecutionException failure = assertThrows(ExecutionException.class, connect::get);
+        assertInstanceOf(TooLongFrameException.class, failure.getCause());
         assertFalse(channel.isOpen());
         assertEquals(List.of(CloseReason.MESSAGE_TO_BIG.getCode()), endpoint.closeCodes);
     }
@@ -156,14 +167,12 @@ class WebSocketClientV00FrameLimitTest {
     }
 
     private byte[] readOutbound() {
-        ByteBuf all = Unpooled.buffer();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         for (ByteBuf buf = channel.readOutbound(); buf != null; buf = channel.readOutbound()) {
-            all.writeBytes(buf);
+            bytes.writeBytes(ByteBufUtil.getBytes(buf));
             buf.release();
         }
-        byte[] bytes = new byte[all.readableBytes()];
-        all.readBytes(bytes);
-        return bytes;
+        return bytes.toByteArray();
     }
 
     private static ByteBuf v00Response(byte[] request) throws Exception {
