@@ -31,6 +31,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.MediaType;
@@ -583,10 +584,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             if (configurationClass != null) {
                 configuration = (HttpClientConfiguration) this.beanContext.getBean(configurationClass);
             } else if (clientId != null) {
-                configuration = this.beanContext.findBean(
-                        HttpClientConfiguration.class,
-                        Qualifiers.byName(clientId)
-                ).orElse(defaultHttpClientConfiguration);
+                // the load balancer converts the id to kebab case too
+                configuration = this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
+                    .orElse(defaultHttpClientConfiguration);
             } else {
                 configuration = defaultHttpClientConfiguration;
             }

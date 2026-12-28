@@ -67,4 +67,19 @@ class FileSystemResourceLoaderSpec extends Specification {
         loader.getResource("foo.txt").get() == base.toRealPath().resolve("foo.txt").toUri().toURL()
         loader.getResourceAsStream("foo.txt").get().withCloseable { it.text } == "foo"
     }
+
+    void "test a name the file system does not allow resolves to no resource with base #base"() {
+        given:
+        DefaultFileSystemResourceLoader loader = base == null ? new DefaultFileSystemResourceLoader() : new DefaultFileSystemResourceLoader(base)
+        // no file system allows a NUL character
+        String resource = "foo/bar\0.txt"
+
+        expect:
+        loader.getResource(resource).isEmpty()
+        loader.getResourceAsStream(resource).isEmpty()
+        loader.getResources(resource).findAny().isEmpty()
+
+        where:
+        base << [null, "src/test/resources", "does/not/exist"]
+    }
 }
