@@ -152,18 +152,15 @@ public final class ConfigurationUtils {
     }
 
     /**
-     * Hyphenates a path except for its placeholders, which are resolved later with the names as they are written.
+     * Hyphenates a path up to the first segment with a placeholder, which is resolved later with the name as it is written.
      */
     private static String hyphenate(String path) {
-        int start = path.indexOf("${");
-        if (start == -1) {
+        int placeholder = path.indexOf("${");
+        if (placeholder == -1) {
             return NameUtils.hyphenate(path);
         }
-        int end = path.lastIndexOf('}') + 1;
-        if (end <= start) {
-            return path;
-        }
-        return NameUtils.hyphenate(path.substring(0, start)) + path.substring(start, end) + NameUtils.hyphenate(path.substring(end));
+        int end = path.lastIndexOf('.', placeholder);
+        return end == -1 ? path : NameUtils.hyphenate(path.substring(0, end)) + path.substring(end);
     }
 
     private static String combinePaths(String p1, String p2) {
@@ -239,7 +236,7 @@ public final class ConfigurationUtils {
 
     private static String prependSuperclasses(ClassElement declaringType, String path, boolean raw) {
         if (declaringType.isInterface()) {
-            path = prependInterfaces(declaringType, path);
+            path = prependInterfaces(declaringType, path, raw);
         } else {
             Optional<ClassElement> optionalSuperType = declaringType.getSuperType();
             while (optionalSuperType.isPresent()) {
@@ -259,9 +256,12 @@ public final class ConfigurationUtils {
         return path;
     }
 
-    private static String prependInterfaces(ClassElement declaringType, String path) {
+    private static String prependInterfaces(ClassElement declaringType, String path, boolean raw) {
         ClassElement superInterface = resolveSuperInterface(declaringType);
         while (superInterface != null) {
+            if (superInterface.isTrue(ConfigurationReader.class, ConfigurationReader.PREFIX_CALCULATED)) {
+                return combinePaths(getCalculatedPrefix(superInterface, raw), path);
+            }
             String parentConfig = getPath(superInterface);
             if (StringUtils.isNotEmpty(parentConfig)) {
                 path = combinePaths(parentConfig, path);

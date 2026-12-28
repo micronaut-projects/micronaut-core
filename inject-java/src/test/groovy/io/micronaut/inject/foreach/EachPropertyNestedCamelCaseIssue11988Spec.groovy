@@ -6,6 +6,7 @@ import io.micronaut.context.annotation.ConfigurationReader
 import io.micronaut.context.annotation.EachProperty
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Parameter
+import io.micronaut.context.annotation.Requires
 import io.micronaut.core.value.PropertyCatalog
 import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Issue
@@ -126,6 +127,9 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         prefix(context, CamelRawConfig) == 'clientPools.*'
         prefix(context, SameRawConfig) == 'clientPools.*'
         prefix(context, KebabRawConfig) == 'clientPools.*.client-pools.*'
+        prefix(context, CamelInterface) == 'client-pools'
+        prefix(context, MiddleInterface) == 'client-pools.aws-region'
+        prefix(context, RawInterface) == 'clientPools.awsRegion.groups.*'
 
         and: 'but not for the normalized catalog'
         prefix(context, KebabConfig) == 'normal-pools.*'
@@ -135,10 +139,11 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
     }
 
     private static String prefix(ApplicationContext context, Class<?> type) {
-        context.allBeanDefinitions.find { it.beanType == type }
+        context.allBeanDefinitions.find { it.name in [type.name, type.name + '$Intercepted'] }
                 .stringValue(ConfigurationReader, ConfigurationReader.PREFIX).get()
     }
 
+    @Requires(property = 'CONFIG_ROOT')
     @EachProperty('${CONFIG_ROOT}')
     static class PlaceholderConfig {
         final String name
@@ -194,6 +199,18 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
 
     @EachProperty(value = "client-pools", catalog = PropertyCatalog.RAW)
     static class KebabRawConfig extends CamelRawConfig {
+    }
+
+    @ConfigurationProperties("clientPools")
+    static interface CamelInterface {
+    }
+
+    @ConfigurationProperties("awsRegion")
+    static interface MiddleInterface extends CamelInterface {
+    }
+
+    @EachProperty(value = "groups", catalog = PropertyCatalog.RAW)
+    static interface RawInterface extends MiddleInterface {
     }
 
     @EachProperty("normalPools")
