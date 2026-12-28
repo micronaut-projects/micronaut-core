@@ -2633,6 +2633,10 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         private final Runnable discard;
         private boolean done = false;
         /**
+         * {@code true} if the action threw: the request still has to be cleaned up.
+         */
+        private boolean failed = false;
+        /**
          * {@code true} while the action may run: not on the call stack of the write of another
          * request, whose context would be visible to the action.
          */
@@ -2673,7 +2677,20 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 return;
             }
             done = true;
-            action.run();
+            try {
+                action.run();
+            } catch (Throwable e) {
+                // no other response can take the place of the action. Closing the connection runs
+                // the discard callback and cleans the request up
+                LOG.warn("Failed to run the action that takes the place of a response, closing the connection", e);
+                failed = true;
+                requestHandler.responseFailed(outboundAccess.attachment, e);
+                if (removed) {
+                    discardOutbound();
+                } else {
+                    flushAndClose();
+                }
+            }
         }
 
         /**
@@ -2701,10 +2718,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 // nothing is in flight anymore, e.g. for a graceful shutdown
                 outboundHandler = null;
             }
-            if (!done) {
+            if (!done || failed) {
                 done = true;
+                failed = false;
                 discard.run();
-                // the action did not run: the request is done with
+                // the action did not run, or not to its end: the request is done with
                 markResponseWritten();
             }
         }

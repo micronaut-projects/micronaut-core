@@ -1,0 +1,187 @@
+package io.micronaut.http.server.netty;
+
+import io.micronaut.buffer.netty.NettyByteBufferFactory;
+import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.event.ApplicationEventListener;
+import io.micronaut.core.annotation.Nullable;
+import io.micronaut.http.HttpHeaders;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpResponseWrapper;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MediaType;
+import io.micronaut.http.UpgradedHttpResponse;
+import io.micronaut.http.annotation.Consumes;
+import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Post;
+import io.micronaut.http.annotation.Produces;
+import io.micronaut.http.body.ByteBody;
+import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.http.context.event.HttpRequestTerminatedEvent;
+import io.micronaut.runtime.server.EmbeddedServer;
+import jakarta.inject.Singleton;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import reactor.core.publisher.Flux;
+
+import java.io.ByteArrayOutputStream;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A {@code 101} relayed by a route switches every HTTP/1.1 connection, also one of a listener that
+ * accepts cleartext HTTP/2, and is answered with a {@code 502} on HTTP/2 and HTTP/3.
+ */
+class SwitchProtocolsListenerTest {
+    private static final String SPEC_NAME = "SwitchProtocolsListenerTest";
+    private static final String BODY = "x".repeat(8000);
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1.1", "2.0", "2.0-legacy"})
+    void http1ConnectionSwitches(String mode) throws Exception {
+        Map<String, Object> config = new HashMap<>(Map.of("spec.name", SPEC_NAME));
+        config.put("micronaut.server.http-version", mode.substring(0, 3));
+        config.put("micronaut.server.netty.legacy-multiplex-handlers", mode.endsWith("legacy"));
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, config);
+             Socket socket = new Socket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
+                "Content-Type: text/plain\r\nContent-Length: " + BODY.length() + "\r\n\r\n" + BODY).getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            ByteArrayOutputStream received = new ByteArrayOutputStream();
+            try {
+                int b;
+                while ((b = socket.getInputStream().read()) != -1) {
+                    received.write(b);
+                }
+            } catch (SocketTimeoutException e) {
+                received.writeBytes("<timeout>".getBytes(StandardCharsets.US_ASCII));
+            }
+            String text = received.toString(StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 101 "), text);
+            assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
+            assertTrue(recorder.sent.await(5, TimeUnit.SECONDS));
+            recorder.assertTerminated();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "h2-legacy", "h3"})
+    void multiplexedConnectionIsAnsweredWithBadGateway(String mode) throws Exception {
+        Map<String, Object> config = new HashMap<>(Map.of(
+            "spec.name", SPEC_NAME,
+            "micronaut.server.http-version", "2.0",
+            "micronaut.server.ssl.enabled", "true",
+            "micronaut.server.ssl.build-self-signed", "true",
+            "micronaut.http.client.alpn-modes", mode.substring(0, 2),
+            "micronaut.http.client.read-timeout", "5s",
+            "micronaut.http.client.ssl.insecure-trust-all-certificates", "true"));
+        config.put("micronaut.server.netty.legacy-multiplex-handlers", mode.endsWith("legacy"));
+        if (mode.equals("h3")) {
+            config.put("micronaut.server.netty.listeners.a.family", "QUIC");
+            config.put("micronaut.server.netty.listeners.a.port", "-1");
+        } else {
+            config.put("micronaut.server.ssl.port", "-1");
+        }
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, config);
+             HttpClient client = server.getApplicationContext().createBean(HttpClient.class, server.getURI())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            // over HTTP/3 the client can fail when a response arrives before it sent the whole body
+            String body = mode.equals("h3") ? "" : BODY;
+            HttpClientResponseException e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking()
+                .exchange(HttpRequest.POST("/listener/switch", body).contentType(MediaType.TEXT_PLAIN_TYPE)));
+            assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
+            assertTrue(recorder.closed.await(5, TimeUnit.SECONDS), "the upgraded response was not closed");
+            recorder.assertTerminated();
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC_NAME)
+    static class Recorder implements ApplicationEventListener<HttpRequestTerminatedEvent> {
+        final List<String> terminated = new CopyOnWriteArrayList<>();
+        final CountDownLatch terminatedLatch = new CountDownLatch(1);
+        final CountDownLatch sent = new CountDownLatch(1);
+        final CountDownLatch closed = new CountDownLatch(1);
+
+        @Override
+        public void onApplicationEvent(HttpRequestTerminatedEvent event) {
+            terminated.add(event.getSource().getPath());
+            terminatedLatch.countDown();
+        }
+
+        void assertTerminated() throws InterruptedException {
+            assertTrue(terminatedLatch.await(5, TimeUnit.SECONDS), "the request was not terminated");
+            assertEquals(List.of("/listener/switch"), terminated);
+        }
+    }
+
+    @Controller("/listener")
+    @Requires(property = "spec.name", value = SPEC_NAME)
+    static class Routes {
+        private final Recorder recorder;
+
+        Routes(Recorder recorder) {
+            this.recorder = recorder;
+        }
+
+        @Post("/switch")
+        @Consumes(MediaType.ALL)
+        @Produces(MediaType.ALL)
+        HttpResponse<?> switchProtocols() {
+            return new EchoUpgrade(recorder);
+        }
+    }
+
+    static final class EchoUpgrade extends HttpResponseWrapper<Object> implements UpgradedHttpResponse<Object> {
+        private final Recorder recorder;
+        private final CloseableByteBody body = ByteBodyFactory.createDefault(NettyByteBufferFactory.DEFAULT)
+            .adapt("UPGRADED".getBytes(StandardCharsets.US_ASCII));
+
+        EchoUpgrade(Recorder recorder) {
+            super(HttpResponse.status(HttpStatus.SWITCHING_PROTOCOLS)
+                .header(HttpHeaders.UPGRADE, "echo")
+                .header(HttpHeaders.CONNECTION, "Upgrade"));
+            this.recorder = recorder;
+        }
+
+        @Override
+        public void send(CloseableByteBody outbound) {
+            recorder.sent.countDown();
+            // read until the client closes: closing the body would close the connection
+            Flux.from(outbound.toByteArrayPublisher()).subscribe();
+        }
+
+        @Override
+        public @Nullable String getProtocol() {
+            return "echo";
+        }
+
+        @Override
+        public ByteBody byteBody() {
+            return body;
+        }
+
+        @Override
+        public void close() {
+            body.close();
+            recorder.closed.countDown();
+        }
+    }
+}

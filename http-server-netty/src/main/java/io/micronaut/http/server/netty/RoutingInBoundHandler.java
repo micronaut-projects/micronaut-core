@@ -68,6 +68,7 @@ import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.util.AttributeKey;
 import org.jspecify.annotations.Nullable;
@@ -530,6 +531,15 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 }
                 UpgradedHttpResponse<?> upgraded = encodedResponse.code() == HttpResponseStatus.SWITCHING_PROTOCOLS.code()
                     ? UpgradedHttpResponse.unwrap(encodedResponse) : null;
+                if (upgraded != null && !canSwitchProtocols(nettyHttpRequest.getChannelHandlerContext().pipeline())) {
+                    // an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
+                    // action takes the place of the response, so that the 502 can be written
+                    LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), nettyHttpRequest.getUri());
+                    upgraded.close();
+                    outboundAccess.closeAfterWrite();
+                    outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
+                    return;
+                }
                 if (upgraded != null) {
                     // the response is a connection to relay, not a body to write: it stays open. The
                     // switch waits for the responses of earlier pipelined requests
@@ -587,6 +597,18 @@ public final class RoutingInBoundHandler implements RequestHandler {
     }
 
     /**
+     * Whether the connection can be taken out of HTTP: it is an HTTP/1.1 connection. The codec is
+     * found by its type, because it has no fixed name on a listener that also accepts cleartext
+     * HTTP/2.
+     *
+     * @param pipeline The pipeline of the request
+     * @return Whether {@link #switchProtocols} can run
+     */
+    private static boolean canSwitchProtocols(ChannelPipeline pipeline) {
+        return pipeline.context(HttpServerCodec.class) != null && pipeline.context(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND) != null;
+    }
+
+    /**
      * Relay a {@code 101 Switching Protocols} response: write it, then take the connection out
      * of HTTP and pipe the bytes of the client to the upgraded response and its bytes to the
      * client, until either side ends.
@@ -602,20 +624,18 @@ public final class RoutingInBoundHandler implements RequestHandler {
             return;
         }
         ChannelPipeline pipeline = channel.pipeline();
-        if (pipeline.get(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC) == null || pipeline.get(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND) == null) {
-            // not an HTTP/1 connection, e.g. an HTTP/2 stream: the switch cannot be relayed
-            LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", request.getMethodName(), request.getUri());
-            upgraded.close();
-            outboundAccess.closeAfterWrite();
-            outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
-            return;
+        ChannelHandlerContext codec = pipeline.context(HttpServerCodec.class);
+        if (codec == null) {
+            // checked before, see canSwitchProtocols: the pipeline changed since. The caller
+            // closes the connection, which cleans the request up
+            throw new IllegalStateException("The connection is no longer HTTP/1.1");
         }
         if (LOG.isDebugEnabled()) {
             LOG.debug("Response 101 - {} {}: switching to {}", request.getMethodName(), request.getUri(), upgraded.getProtocol());
         }
         RawDuplexHandler duplex = new RawDuplexHandler(channel, () -> { });
         // right after the codec, so that the bytes the codec buffered past the request reach it when the codec is removed
-        pipeline.addAfter(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC, RawDuplexHandler.NAME, duplex);
+        pipeline.addAfter(codec.name(), RawDuplexHandler.NAME, duplex);
         FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.SWITCHING_PROTOCOLS, Unpooled.EMPTY_BUFFER, head.headers(), EmptyHttpHeaders.INSTANCE);
         response.headers().remove(HttpHeaderNames.CONTENT_LENGTH).remove(HttpHeaderNames.TRANSFER_ENCODING);
         channel.writeAndFlush(response).addListener(future -> {
@@ -639,7 +659,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
                     pipeline.remove(name);
                 }
             }
-            pipeline.remove(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC);
+            pipeline.remove(codec.handler());
             // the bytes of the client go to the upgraded connection, and its bytes to the client
             upgraded.send(duplex.inbound());
             duplex.send(upgraded.byteBody().move());
