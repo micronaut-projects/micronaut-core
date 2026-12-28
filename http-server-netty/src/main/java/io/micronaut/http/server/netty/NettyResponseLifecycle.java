@@ -53,22 +53,19 @@ import java.util.concurrent.Executor;
 @Internal
 final class NettyResponseLifecycle extends ResponseLifecycle {
     private final RoutingInBoundHandler routingInBoundHandler;
-    private final NettyHttpRequest<?> request;
     private final NettyByteBodyFactory nettyByteBodyFactory;
 
     public NettyResponseLifecycle(RoutingInBoundHandler routingInBoundHandler, NettyHttpRequest<?> request) {
-        this(routingInBoundHandler, request, new NettyByteBodyFactory(request.getChannelHandlerContext().channel()));
+        this(routingInBoundHandler, new NettyByteBodyFactory(request.getChannelHandlerContext().channel()));
     }
 
     NettyResponseLifecycle(RoutingInBoundHandler routingInBoundHandler,
-                           NettyHttpRequest<?> request,
                            NettyByteBodyFactory byteBodyFactory) {
         super(routingInBoundHandler.routeExecutor,
             routingInBoundHandler.messageBodyHandlerRegistry,
             routingInBoundHandler.conversionService,
             byteBodyFactory);
         this.routingInBoundHandler = routingInBoundHandler;
-        this.request = request;
         this.nettyByteBodyFactory = byteBodyFactory;
     }
 
@@ -85,7 +82,7 @@ final class NettyResponseLifecycle extends ResponseLifecycle {
                 return BodyPublishers.awaitFirst(streamed, HttpContent::release).map(contents -> {
                     CloseableByteBody body = byteBodyFactory().adapt(BodyPublishers.map(contents, HttpContent::content), null, null);
                     return ByteBodyHttpResponseWrapper.wrap(response, body);
-                }).onErrorResume(e -> (ExecutionFlow) handleStreamingError(request, e));
+                });
             }
         }
 

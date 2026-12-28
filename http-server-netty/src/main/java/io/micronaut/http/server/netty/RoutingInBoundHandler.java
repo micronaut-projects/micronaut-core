@@ -508,7 +508,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
         if (response != null) {
             NettyByteBodyFactory byteBodyFactory = outboundAccess.byteBodyFactory();
             NettyResponseLifecycle responseLifecycle = byteBodyFactory != null
-                ? new NettyResponseLifecycle(this, nettyHttpRequest, byteBodyFactory)
+                ? new NettyResponseLifecycle(this, byteBodyFactory)
                 : new NettyResponseLifecycle(this, nettyHttpRequest);
             ExecutionFlow<? extends ByteBodyHttpResponse<?>> finalResponse = writeErrorHandler == null
                 ? responseLifecycle.encodeHttpResponseSafe(nettyHttpRequest, response)
