@@ -103,13 +103,13 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
 
     /**
      * Close the channel if the setup has not ended after the given timeout. Does nothing if a
-     * deadline is already scheduled. Must be called on the event loop.
+     * deadline is already scheduled, or if the setup has ended. Must be called on the event loop.
      *
      * @param channel The channel
      * @param timeout The timeout, or {@code null} for no timeout
      */
     final void startDeadline(Channel channel, @Nullable Duration timeout) {
-        if (timeout == null || timeout.isNegative() || timeout.isZero() || deadline != null) {
+        if (timeout == null || timeout.isNegative() || timeout.isZero() || deadline != null || ended.get()) {
             return;
         }
         deadline = channel.eventLoop().schedule(() -> {
@@ -124,6 +124,7 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
         // setup is done, or the channel is closed
         if (deadline != null) {
             deadline.cancel(false);
+            deadline = null;
         }
         // A closed channel removes all its handlers. This does not rely on channelInactive, because
         // other handlers may not forward that, e.g. the ProxyHandler while it connects.
