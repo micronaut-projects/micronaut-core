@@ -101,4 +101,74 @@ class DefaultSslConfigurationSpec extends Specification {
         cleanup:
         ctx.close()
     }
+
+    void 'a #type.simpleName store block without a path keeps the store of micronaut.ssl'(Class<? extends SslConfiguration> type, String prefix) {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.ssl.key-store.path': 'defaultkey',
+                'micronaut.ssl.key-store.password': 'defaultkeypw',
+                'micronaut.ssl.key-store.type': 'JKS',
+                'micronaut.ssl.trust-store.path': 'defaulttrust',
+                'micronaut.ssl.trust-store.password': 'defaulttrustpw',
+                'micronaut.ssl.trust-store.type': 'JKS',
+                (prefix + '.key-store.password'): 'ownkeypw',
+                (prefix + '.trust-store.type'): 'PKCS12',
+        )
+
+        when:
+        SslConfiguration ssl = ctx.getBean(type)
+        SslConfiguration defaults = ctx.getBean(DefaultSslConfiguration)
+
+        then: 'the inherited path is kept, and the settings of the block win'
+        ssl.keyStore.path.get() == 'defaultkey'
+        ssl.keyStore.password.get() == 'ownkeypw'
+        ssl.keyStore.type.get() == 'JKS'
+        ssl.trustStore.path.get() == 'defaulttrust'
+        ssl.trustStore.password.get() == 'defaulttrustpw'
+        ssl.trustStore.type.get() == 'PKCS12'
+
+        and: 'the shared defaults are not modified'
+        defaults.keyStore.password.get() == 'defaultkeypw'
+        defaults.trustStore.type.get() == 'JKS'
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type                   | prefix
+        ClientSslConfiguration | 'micronaut.http.client.ssl'
+        ServerSslConfiguration | 'micronaut.server.ssl'
+    }
+
+    void 'a #type.simpleName store block with a path takes nothing from the store of micronaut.ssl'(Class<? extends SslConfiguration> type, String prefix) {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.ssl.key-store.path': 'defaultkey',
+                'micronaut.ssl.key-store.password': 'defaultkeypw',
+                'micronaut.ssl.trust-store.path': 'defaulttrust',
+                'micronaut.ssl.trust-store.password': 'defaulttrustpw',
+                (prefix + '.key-store.key-path'): 'ownkey',
+                (prefix + '.key-store.certificate-path'): 'owncert',
+                (prefix + '.trust-store.path'): 'owntrust',
+        )
+
+        when:
+        SslConfiguration ssl = ctx.getBean(type)
+
+        then:
+        ssl.keyStore.path.empty
+        ssl.keyStore.keyPath == 'ownkey'
+        ssl.keyStore.certificatePath == 'owncert'
+        ssl.keyStore.password.empty
+        ssl.trustStore.path.get() == 'owntrust'
+        ssl.trustStore.password.empty
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type                   | prefix
+        ClientSslConfiguration | 'micronaut.http.client.ssl'
+        ServerSslConfiguration | 'micronaut.server.ssl'
+    }
 }

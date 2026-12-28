@@ -95,7 +95,8 @@ public class ServerSslConfiguration extends SslConfiguration {
     }
 
     /**
-     * Sets the key store.
+     * Sets the key store. Without a path, the store of {@code micronaut.ssl} stays in use, and
+     * the settings given here take precedence over its other settings.
      *
      * @param keyStoreConfiguration The key store configuration
      */
@@ -103,12 +104,13 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setKeyStore(@Nullable DefaultKeyStoreConfiguration keyStoreConfiguration) {
         if (keyStoreConfiguration != null) {
-            super.setKeyStore(keyStoreConfiguration);
+            super.setKeyStore(inheritKeyStore(keyStoreConfiguration, getKeyStore()));
         }
     }
 
     /**
-     * Sets trust store configuration.
+     * Sets trust store configuration. Without a path, the store of {@code micronaut.ssl} stays in use, and
+     * the settings given here take precedence over its other settings.
      *
      * @param trustStore The trust store configuration
      */
@@ -116,7 +118,7 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setTrustStore(@Nullable DefaultTrustStoreConfiguration trustStore) {
         if (trustStore != null) {
-            super.setTrustStore(trustStore);
+            super.setTrustStore(inheritTrustStore(trustStore, getTrustStore()));
         }
     }
 

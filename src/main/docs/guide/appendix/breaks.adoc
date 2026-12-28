@@ -20,6 +20,12 @@ An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace
 
 Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
 
+=== A `trust-store` or `key-store` block without a path keeps the store of `micronaut.ssl` (5.3.4)
+
+A `trust-store` or `key-store` block of `micronaut.http.client.ssl` or `micronaut.server.ssl` used to replace the store configured in `micronaut.ssl`, even if the block set no path. A block with only a `password` or `type` therefore dropped the configured store, and the default trust store of the JVM was used without a warning. The path is now kept, and the block only overrides the other settings of the store. A block with its own path still takes nothing from `micronaut.ssl`.
+
+To use another store, such as the default trust store of the JVM, set its path in the block.
+
 === HTTPS response bodies that end without a TLS `close_notify` fail (5.3.4)
 
 An HTTP/1.1 response that has neither a `Content-Length` nor chunked encoding ends when the server closes the connection. Over TLS, the server announces the end with a `close_notify` alert; without it, a complete body cannot be told apart from one that was cut off. The Netty HTTP client used to accept such a body as complete. It now fails with a api:http.client.exceptions.ResponseClosedException[]. Responses with a `Content-Length` or chunked encoding, HTTP/2 and HTTP/3 are not affected.

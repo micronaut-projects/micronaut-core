@@ -419,6 +419,48 @@ public class SslConfiguration implements Toggleable {
     }
 
     /**
+     * Combine the key store set in a configuration block with the inherited one. A key store with its own path is
+     * used as is, because the other settings of the inherited store belong to a different file.
+     *
+     * @param own       The key store of the block
+     * @param inherited The inherited key store
+     * @return The key store to use
+     */
+    static KeyStoreConfiguration inheritKeyStore(KeyStoreConfiguration own, KeyStoreConfiguration inherited) {
+        if (own.getPath().isPresent() || own.getKeyPath() != null || own.getCertificatePath() != null) {
+            return own;
+        }
+        KeyStoreConfiguration merged = new KeyStoreConfiguration();
+        inherited.getPath().ifPresent(merged::setPath);
+        merged.setKeyPath(inherited.getKeyPath());
+        merged.setCertificatePath(inherited.getCertificatePath());
+        own.getPassword().or(inherited::getPassword).ifPresent(merged::setPassword);
+        own.getType().or(inherited::getType).ifPresent(merged::setType);
+        own.getProvider().or(inherited::getProvider).ifPresent(merged::setProvider);
+        return merged;
+    }
+
+    /**
+     * Combine the trust store set in a configuration block with the inherited one. A trust store with its own path
+     * is used as is, because the other settings of the inherited store belong to a different file.
+     *
+     * @param own       The trust store of the block
+     * @param inherited The inherited trust store
+     * @return The trust store to use
+     */
+    static TrustStoreConfiguration inheritTrustStore(TrustStoreConfiguration own, TrustStoreConfiguration inherited) {
+        if (own.getPath().isPresent()) {
+            return own;
+        }
+        TrustStoreConfiguration merged = new TrustStoreConfiguration();
+        inherited.getPath().ifPresent(merged::setPath);
+        own.getPassword().or(inherited::getPassword).ifPresent(merged::setPassword);
+        own.getType().or(inherited::getType).ifPresent(merged::setType);
+        own.getProvider().or(inherited::getProvider).ifPresent(merged::setProvider);
+        return merged;
+    }
+
+    /**
      * Reads an existing config.
      *
      * @param defaultSslConfiguration The default SSL config
