@@ -155,17 +155,31 @@ public final class ConfigurationUtils {
      * Hyphenates a path except for the segments with placeholders, which are resolved later with the name as it is written.
      */
     private static String hyphenate(String path) {
-        int placeholder = path.indexOf("${");
-        if (placeholder == -1) {
+        if (!path.contains("${")) {
             return NameUtils.hyphenate(path);
         }
-        // Only the dots around the placeholders count, a dot within one can belong to a default value
-        int start = path.lastIndexOf('.', placeholder) + 1;
-        int end = path.indexOf('.', Math.max(placeholder, path.lastIndexOf('}')));
-        if (end == -1) {
-            end = path.length();
+        StringBuilder result = new StringBuilder(path.length());
+        int literalStart = 0;
+        int segmentStart = 0;
+        int depth = 0;
+        for (int i = 0; i <= path.length(); i++) {
+            if (path.startsWith("${", i)) {
+                depth++;
+            } else if (depth > 0 && i < path.length()) {
+                // A dot within a placeholder can belong to a default value
+                if (path.charAt(i) == '}') {
+                    depth--;
+                }
+            } else if (i == path.length() || path.charAt(i) == '.') {
+                String segment = path.substring(segmentStart, i);
+                if (segment.contains("${")) {
+                    result.append(NameUtils.hyphenate(path.substring(literalStart, segmentStart))).append(segment);
+                    literalStart = i;
+                }
+                segmentStart = i + 1;
+            }
         }
-        return NameUtils.hyphenate(path.substring(0, start)) + path.substring(start, end) + NameUtils.hyphenate(path.substring(end));
+        return result.append(NameUtils.hyphenate(path.substring(literalStart))).toString();
     }
 
     private static String combinePaths(String p1, String p2) {

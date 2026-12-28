@@ -71,12 +71,17 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         def context = ApplicationContext.run(
                 "CONFIG_ROOT": 'some-root',
                 "some-root.green.url": 'placeholder',
-                "some-root.clientPools.red.url": 'below'
+                "some-root.clientPools.red.url": 'below',
+                "REGION": 'west',
+                "some-root.clientPools.west.blue.url": 'between',
+                "defaultRoot.clientPools.yellow.url": 'default'
         )
 
         expect:
         context.getBean(PlaceholderConfig, Qualifiers.byName("green")).name == 'green'
         context.getBean(BelowPlaceholderConfig, Qualifiers.byName("red")).name == 'red'
+        context.getBean(BetweenPlaceholdersConfig, Qualifiers.byName("blue")).name == 'blue'
+        context.getBean(DefaultPlaceholderConfig, Qualifiers.byName("yellow")).name == 'yellow'
         prefix(context, BelowPlaceholderConfig) == 'some-root.client-pools.*'
 
         cleanup:
@@ -162,6 +167,26 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         final String name
 
         BelowPlaceholderConfig(@Parameter String name) {
+            this.name = name
+        }
+    }
+
+    @Requires(property = 'CONFIG_ROOT')
+    @EachProperty('${CONFIG_ROOT}.clientPools.${REGION}')
+    static class BetweenPlaceholdersConfig {
+        final String name
+
+        BetweenPlaceholdersConfig(@Parameter String name) {
+            this.name = name
+        }
+    }
+
+    @Requires(property = 'CONFIG_ROOT')
+    @EachProperty('${missing.root:default-root}.clientPools')
+    static class DefaultPlaceholderConfig {
+        final String name
+
+        DefaultPlaceholderConfig(@Parameter String name) {
             this.name = name
         }
     }
