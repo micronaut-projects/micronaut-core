@@ -71,6 +71,12 @@ foo:
 This is a limitation of YAML/SnakeYAML parsing and not specific to Micronaut. For more information, see the link:https://yaml.org/spec/1.2/spec.html#id2765879[YAML 1.2 Specification].
 ====
 
+== Numbers in Property Names
+
+The key of a property is its name in kebab case, in which a number stays joined to the word before it: the property `foo123Bar` is configured with `foo123-bar`. The key can also have the number separated, as in `foo-123-bar`. If both are configured, `foo123-bar` is used.
+
+This applies to the names of the properties of a `@ConfigurationProperties` or ann:context.annotation.EachProperty[] bean, but not to their prefix. Placeholders such as `${my.engine.foo-123-bar}`, `@Value`, `@Requires` and lookups in the api:context.env.Environment[] have to use the number as it is configured.
+
 == Includes / Excludes
 
 For the cases where the configuration properties class inherits properties from a parent class, it may be desirable to exclude properties from the parent class. The `includes` and `excludes` members of the ann:io.micronaut.context.annotation.ConfigurationProperties[] annotation allow for that functionality. The list applies to both local properties and inherited properties.

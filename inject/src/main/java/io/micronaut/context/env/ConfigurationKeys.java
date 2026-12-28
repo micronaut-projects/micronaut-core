@@ -17,7 +17,11 @@ package io.micronaut.context.env;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.value.PropertyResolver;
-import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Finds the key that configures a property of a configuration bean.
@@ -27,44 +31,77 @@ import org.jspecify.annotations.Nullable;
 @Internal
 public final class ConfigurationKeys {
 
+    /**
+     * Limits the number of keys that are tried.
+     */
+    private static final int MAX_NUMBERS = 4;
+
     private ConfigurationKeys() {
     }
 
     /**
      * The bean property {@code foo123Bar} has the name {@code foo123-bar}, but the key can also be configured as
-     * {@code foo-123-bar}. The second form is only used if nothing is configured with the first one.
+     * {@code foo-123-bar}. The second form is only used if nothing is configured with the first one. Of several numbers
+     * any can be separated: {@code oauth2Client1} is also found as {@code oauth2-client-1}.
      *
      * @param propertyResolver The property resolver
      * @param name             The name of the bean property, with its prefix
+     * @param multiValue       Whether the value can also be configured with keys below the name, see {@link #isMultiValue}
      * @return The name to look the value up with
      */
-    public static String resolve(PropertyResolver propertyResolver, String name) {
-        String separated = separateDigits(name);
-        if (separated == null || propertyResolver.containsProperties(name) || !propertyResolver.containsProperties(separated)) {
+    public static String resolve(PropertyResolver propertyResolver, String name, boolean multiValue) {
+        List<Integer> numbers = findNumbers(name);
+        if (numbers.isEmpty() || isConfigured(propertyResolver, name, multiValue)) {
             return name;
         }
-        return separated;
+        // Each bit says whether one of the numbers is separated, starting with all of them
+        int all = (1 << numbers.size()) - 1;
+        for (int separated = all; separated > 0; separated--) {
+            String key = separate(name, numbers, separated);
+            if (isConfigured(propertyResolver, key, multiValue)) {
+                return key;
+            }
+        }
+        return name;
     }
 
     /**
-     * Separates each number in the last segment from the letter before it. The other segments are kept, because they
+     * Whether a value of this type can also be configured with keys below its name. The generated code checks the
+     * presence of a property in the same way.
+     *
+     * @param type The type of the bean property
+     * @return true for maps and collections
+     */
+    public static boolean isMultiValue(Class<?> type) {
+        return Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type);
+    }
+
+    private static boolean isConfigured(PropertyResolver propertyResolver, String name, boolean multiValue) {
+        return multiValue ? propertyResolver.containsProperties(name) : propertyResolver.containsProperty(name);
+    }
+
+    /**
+     * Finds the numbers in the last segment that follow a letter. The other segments are not searched, because they
      * can be names chosen by the user: {@code datasources.db1.url} must not find {@code datasources.db-1.url}.
      */
-    private static @Nullable String separateDigits(String name) {
-        StringBuilder separated = null;
-        for (int i = name.lastIndexOf('.') + 2; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (isDigit(c) && isLetter(name.charAt(i - 1))) {
-                if (separated == null) {
-                    separated = new StringBuilder(name.length() + 2).append(name, 0, i);
-                }
-                separated.append('-');
-            }
-            if (separated != null) {
-                separated.append(c);
+    private static List<Integer> findNumbers(String name) {
+        List<Integer> numbers = new ArrayList<>(2);
+        for (int i = name.lastIndexOf('.') + 2; i < name.length() && numbers.size() < MAX_NUMBERS; i++) {
+            if (isDigit(name.charAt(i)) && isLetter(name.charAt(i - 1))) {
+                numbers.add(i);
             }
         }
-        return separated == null ? null : separated.toString();
+        return numbers;
+    }
+
+    private static String separate(String name, List<Integer> numbers, int separated) {
+        StringBuilder key = new StringBuilder(name);
+        for (int i = numbers.size() - 1; i >= 0; i--) {
+            if ((separated & 1 << i) != 0) {
+                key.insert(numbers.get(i).intValue(), '-');
+            }
+        }
+        return key.toString();
     }
 
     private static boolean isDigit(char c) {

@@ -106,7 +106,7 @@ public class ConfigurationIntroductionAdvice implements MethodInterceptor<Object
         if (configurationPath.hasDynamicSegments()) {
             property = configurationPath.resolveValue(property);
         }
-        property = ConfigurationKeys.resolve(environment, property);
+        property = ConfigurationKeys.resolve(environment, property, ConfigurationKeys.isMultiValue(argument.getType()));
         final String defaultValue = plan.defaultValue();
 
         final Optional<Object> value = environment.getProperty(

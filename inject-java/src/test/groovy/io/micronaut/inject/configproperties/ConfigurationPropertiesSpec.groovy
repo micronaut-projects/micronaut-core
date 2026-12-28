@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.BeanProperties
 import io.micronaut.context.env.PropertySource
 import io.micronaut.core.util.CollectionUtils
+import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Issue
 import spock.lang.Specification
 import spock.lang.Unroll
@@ -226,20 +227,27 @@ class ConfigurationPropertiesSpec extends Specification {
         'snake_case_1234_prop' | 'snakeCase1234Prop'
         'kebab-case1234-prop'  | 'kebabCase1234Prop'
         'kebab-case-1234-prop' | 'kebabCase1234Prop'
+        'oauth2-client1'       | 'oauth2Client1'
+        'oauth2-client-1'      | 'oauth2Client1'
+        'oauth-2-client1'      | 'oauth2Client1'
+        'oauth-2-client-1'     | 'oauth2Client1'
     }
 
     void "test a key that matches the property name wins over one with a separated number"() {
         given:
-        ApplicationContext context = ApplicationContext.run([
-                'configuration-example.foo-123-bar': 1,
-                'configuration-example.foo123-bar': 2,
-        ])
+        ApplicationContext context = ApplicationContext.run(properties)
 
         expect:
         context.getBean(DigitsConfigurationExample).foo123Bar == 2
 
         cleanup:
         context.close()
+
+        where:
+        properties << [
+                ['configuration-example.foo-123-bar': 1, 'configuration-example.foo123-bar': 2],
+                ['configuration-example.foo123-bar': 2, 'configuration-example.foo-123-bar': 1],
+        ]
     }
 
     void "test a separated number in the key of a list and of an interface"() {
@@ -253,6 +261,52 @@ class ConfigurationPropertiesSpec extends Specification {
         expect:
         context.getBean(DigitsConfigurationExample).values1 == ['a', 'b']
         context.getBean(DigitsConfigurationInterface).foo123Bar == 3
+
+        cleanup:
+        context.close()
+    }
+
+    void "test the key of a single value is not hidden by keys below the other form"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'configuration-example.foo123-bar.child': 1,
+                'configuration-example.foo-123-bar': 3,
+                'configuration-example.map1.child': 'x',
+                'configuration-example.map-1': 'y',
+        ])
+
+        expect:
+        context.getBean(DigitsConfigurationExample).foo123Bar == 3
+        context.getBean(DigitsConfigurationExample).map1 == [child: 'x']
+
+        cleanup:
+        context.close()
+    }
+
+    void "test a separated number in the command line option #option"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([(option): 3])
+
+        expect:
+        context.getBean(DigitsConfigurationExample).foo123Bar == 3
+
+        cleanup:
+        context.close()
+
+        where:
+        option << ['app-foo123Bar', 'app-foo-123Bar']
+    }
+
+    void "test a separated number of an EachProperty bean whose name looks like a wildcard"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'digit-clients.*-blue.port-1': 3,
+                'digit-clients.*-blue.port': 4,
+        ])
+
+        expect:
+        context.getBean(DigitsClient, Qualifiers.byName('*-blue')).port1 == 3
+        context.getBean(DigitsClient, Qualifiers.byName('*-blue')).port == 4
 
         cleanup:
         context.close()
