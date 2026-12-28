@@ -11,6 +11,7 @@ import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Body
+import io.micronaut.http.annotation.ClientFilter
 import io.micronaut.http.annotation.Consumes
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
@@ -18,6 +19,7 @@ import io.micronaut.http.annotation.Head
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.Put
 import io.micronaut.http.annotation.QueryValue
+import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.RawHttpClient
 import io.micronaut.http.client.exceptions.HttpClientException
@@ -29,6 +31,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The redirects of the JDK client are followed like the JDK client follows them, as they always were,
@@ -172,6 +175,29 @@ class JdkRedirectSpec extends Specification {
         client.close()
     }
 
+    void "a redirect loop fails when a client filter continues with a new request"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'spec.name'                                        : 'JdkRedirectSpecReplacingFilter',
+                'micronaut.http.client.jdk.use-micronaut-redirects': true,
+                'micronaut.http.client.max-redirects'              : 3,
+        ])
+        HttpClient client = context.createBean(HttpClient, httpUrl())
+        RedirectController controller = server.applicationContext.getBean(RedirectController)
+
+        when:
+        client.toBlocking().exchange(HttpRequest.GET('/jdk-redirect/bounded-loop'), String)
+
+        then:
+        def e = thrown(HttpClientException)
+        e.message.contains('Maximum number of redirects exceeded at redirect count: 4')
+        controller.boundedLoopHits.get() == 4
+
+        cleanup:
+        client.close()
+        context.close()
+    }
+
     void "a redirect from https to http is followed"() {
         given:
         HttpClient client = clientContext.createBean(HttpClient, httpsUrl())
@@ -249,6 +275,17 @@ class JdkRedirectSpec extends Specification {
             return HttpResponse.redirect(URI.create('/jdk-redirect/loop'))
         }
 
+        final AtomicInteger boundedLoopHits = new AtomicInteger()
+
+        @Get('/bounded-loop')
+        HttpResponse<?> boundedLoop() {
+            // stop eventually so that a client that ignores max-redirects does not loop forever
+            if (boundedLoopHits.incrementAndGet() > 20) {
+                return HttpResponse.ok('loop not stopped by the client')
+            }
+            return HttpResponse.redirect(URI.create('/jdk-redirect/bounded-loop'))
+        }
+
         @Get('/to-http')
         HttpResponse<?> toHttp(@QueryValue int port) {
             return HttpResponse.redirect(URI.create("http://localhost:$port/jdk-redirect/plain"))
@@ -267,6 +304,16 @@ class JdkRedirectSpec extends Specification {
         @Get(uri = '/content-type', produces = MediaType.TEXT_PLAIN)
         String contentType(@Nullable @io.micronaut.http.annotation.Header(HttpHeaders.CONTENT_TYPE) String contentType) {
             return contentType == null ? 'no content type' : 'content type ' + contentType
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'JdkRedirectSpecReplacingFilter')
+    @ClientFilter('/jdk-redirect/**')
+    static class ReplacingRequestFilter {
+        @RequestFilter
+        HttpRequest<?> replace(HttpRequest<?> request) {
+            // continue with a fresh request object that has none of the original request's attributes
+            return HttpRequest.create(request.method, request.uri.toString())
         }
     }
 }
