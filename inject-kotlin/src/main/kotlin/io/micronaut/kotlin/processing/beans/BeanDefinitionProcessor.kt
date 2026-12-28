@@ -15,6 +15,7 @@
  */
 package io.micronaut.kotlin.processing.beans
 
+import com.google.devtools.ksp.getClassDeclarationByName
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
@@ -38,9 +39,19 @@ import io.micronaut.kotlin.processing.visitor.KotlinVisitorContext
 internal class BeanDefinitionProcessor(private val environment: SymbolProcessorEnvironment) : SymbolProcessor {
     private val processed = HashSet<String>()
 
-    override fun process(resolver: Resolver): List<KSAnnotated> {
-        val visitorContext = KotlinVisitorContext(environment, resolver)
+    /**
+     * The qualified names of the top level classes that refer to types that did not exist yet in the last round.
+     */
+    private val deferred = LinkedHashSet<String>()
 
+    /**
+     * The qualified names of the top level classes whose types were all found in an earlier round.
+     */
+    private val checked = HashSet<String>()
+    private var lastResolver: Resolver? = null
+
+    override fun process(resolver: Resolver): List<KSAnnotated> {
+        lastResolver = resolver
         val elements = resolver.getAllFiles()
             .flatMap { file: KSFile ->
                 file.declarations
@@ -51,13 +62,27 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
             }
             .toList()
 
+        // a class processed in an earlier round is not written again, so there is no need to check its types
+        val (unresolved, resolved) = elements.partition { declaration ->
+            declaration.qualifiedName?.asString() !in checked && UnresolvedTypes().isReferredToBy(declaration)
+        }
+        deferred.clear()
+        unresolved.mapNotNullTo(deferred) { it.qualifiedName?.asString() }
+        resolved.mapNotNullTo(checked) { it.qualifiedName?.asString() }
+
+        processRound(resolved, resolver)
+        // another processor may generate the missing types in this round
+        return unresolved
+    }
+
+    private fun processRound(elements: List<KSClassDeclaration>, resolver: Resolver) {
+        val visitorContext = KotlinVisitorContext(environment, resolver)
         try {
             processClassDeclarations(elements, visitorContext)
         } catch (e: ProcessingException) {
             handleProcessingException(environment, e)
         }
         visitorContext.finish()
-        return emptyList()
     }
 
     private fun processClassDeclarations(
@@ -162,10 +187,25 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
     }
 
     override fun finish() {
+        processDeferred()
         if (processed.isNotEmpty()) {
             environment.logger.info("Created ${processed.size} bean definitions")
         }
         BeanDefinitionWriter.finish()
+    }
+
+    /**
+     * Processes the classes whose missing types no processor generated, as if they had not been deferred: a type that
+     * a bean definition does not need may be missing, and one that it needs fails the compilation.
+     */
+    private fun processDeferred() {
+        val resolver = lastResolver ?: return
+        // the symbols of the last round may no longer be valid: look the classes up again
+        val elements = deferred.mapNotNull { resolver.getClassDeclarationByName(it) }
+        deferred.clear()
+        if (elements.isNotEmpty()) {
+            processRound(elements, resolver)
+        }
     }
 
     override fun onError() {
