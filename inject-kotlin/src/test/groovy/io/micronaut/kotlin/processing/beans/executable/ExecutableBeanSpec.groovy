@@ -273,6 +273,85 @@ class ExecConfig {
     }
 
     @Issue('#11867')
+    void "test a stereotype annotation of the field doesn't make the accessors executable"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.FieldAnnotated','''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@Executable
+@Target(AnnotationTarget.FIELD, AnnotationTarget.ANNOTATION_CLASS)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marked
+
+@jakarta.inject.Singleton
+class FieldAnnotated {
+
+    @field:Marked
+    var name: String = ""
+}
+''')
+
+        expect:
+        definition.executableMethods.empty
+    }
+
+    @Issue('#11867')
+    void "test the return type of an executable getter of a nullable property"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.NullableProperty','''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@jakarta.inject.Singleton
+class NullableProperty {
+
+    @get:Executable
+    @set:Executable
+    var name: String? = null
+
+    @Executable
+    fun find(): String? = null
+}
+''')
+
+        expect:
+        definition.getRequiredMethod("find").returnType.asArgument().nullable
+        definition.getRequiredMethod("getName").returnType.asArgument().nullable
+        definition.getRequiredMethod("setName", String).arguments[0].nullable
+    }
+
+    @Issue('#11867')
+    void "test a factory field with an executable getter produces one bean"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Executable
+import io.micronaut.context.annotation.Factory
+
+class Service
+
+@Factory
+class ServiceFactory {
+
+    @field:Bean
+    @get:Executable
+    val service = Service()
+}
+''')
+
+        expect:
+        context.getBeanDefinitions(context.classLoader.loadClass('test.Service')).size() == 1
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
     void "test executable accessors of a configuration builder property"() {
         given:
         def context = KotlinCompiler.buildContext('''\
