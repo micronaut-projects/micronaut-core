@@ -38,7 +38,8 @@ the connection is closed and a request that waits for it fails. If `read-timeout
 `connect-timeout` applies instead. `connect-timeout` has no default, so if you disable `read-timeout`, you should set
 it, otherwise there is no limit for this wait.
 
-When the client is closed, pending connections are closed and all requests in the pending request queue fail.
+When the client is closed, pending connections are closed and all requests in the pending request queue fail. The
+deprecated `V4_0` pool version closes the pending connections too, but may leave requests in the queue.
 
 Once a connection is in the pool, there are multiple ways it may terminate and exit the pool. During a request, the
 connection may see a read timeout configured by `read-timeout`. When the connection is idle (no request), a similar
