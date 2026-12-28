@@ -27,6 +27,7 @@ import org.slf4j.helpers.NOPLogger;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.JarURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -158,12 +159,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
                         // a directory, do not read it: the root of a nested jar can have the whole jar as content
                         return Optional.empty();
                     }
-                    byte[] content = readJarEntry(url);
-                    // an entry for a directory has no content
-                    if (content.length == 0 && isDirectoryOfJar(prefixPath(path), url)) {
-                        return Optional.empty();
-                    }
-                    return Optional.of(new ByteArrayInputStream(content));
+                    return readJarEntry(prefixPath(path), url);
                 } else if (uri.getScheme().equals("file")) {
                     Path pathObject = Paths.get(uri);
                     if (Files.isDirectory(pathObject)) {
@@ -199,13 +195,14 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
      * {@code jar:file:/app.war!/WEB-INF/classes!/entry}. If the protocol handler does not support that, this reads
      * {@code jar:file:/app.war!/WEB-INF/classes/entry}.</p>
      *
-     * @param url The URL of the entry
-     * @return The content of the entry
+     * @param name The name of the resource, with the base path
+     * @param url  The URL the class loader resolved for the name
+     * @return The content of the entry, or empty if it is a directory
      * @throws IOException If the entry cannot be read
      */
-    private static byte[] readJarEntry(URL url) throws IOException {
+    private Optional<InputStream> readJarEntry(String name, URL url) throws IOException {
         try {
-            return readUncached(url);
+            return readJarEntry(name, url, url);
         } catch (IOException e) {
             String location = url.toExternalForm();
             int entry = location.indexOf("!/") + 2;
@@ -213,17 +210,23 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
                 throw e;
             }
             String entryName = location.substring(entry).replace("!/", "/").replaceAll("/{2,}", "/");
-            return readUncached(URI.create(location.substring(0, entry) + entryName).toURL());
+            return readJarEntry(name, url, URI.create(location.substring(0, entry) + entryName).toURL());
         }
     }
 
-    private static byte[] readUncached(URL url) throws IOException {
-        URLConnection connection = url.openConnection();
+    private Optional<InputStream> readJarEntry(String name, URL resolved, URL readable) throws IOException {
+        URLConnection connection = readable.openConnection();
         // do not keep the jar open in the cache of the jar protocol handler, closing the stream closes the jar
         connection.setUseCaches(false);
+        byte[] content;
         try (InputStream input = connection.getInputStream()) {
-            return input.readAllBytes();
+            content = input.readAllBytes();
         }
+        // a directory of a jar has no content, but another kind of connection can answer with a list of its files
+        if ((content.length == 0 || !(connection instanceof JarURLConnection)) && isDirectoryOfJar(name, resolved)) {
+            return Optional.empty();
+        }
+        return Optional.of(new ByteArrayInputStream(content));
     }
 
     /**

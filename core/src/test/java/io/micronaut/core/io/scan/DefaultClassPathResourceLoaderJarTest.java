@@ -179,6 +179,7 @@ class DefaultClassPathResourceLoaderJarTest {
         try (InputStream input = loader.getResourceAsStream("LICENSE").orElseThrow()) {
             assertEquals("license", new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
+        assertFalse(loader.getResourceAsStream("docs").isPresent());
     }
 
     @Test
