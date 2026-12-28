@@ -25,6 +25,8 @@ A replacement also satisfies the qualifiers declared by the bean it replaces, so
 
 A bean can replace a bean that itself replaces a wider type. If `A` declares `@Replaces(B.class)` and `B` declares `@Replaces(SomeInterface.class)` then `A` is the only remaining bean, even if `A` also implements `SomeInterface`. Beans that replace the same target remain candidates alongside each other, so use ann:context.annotation.Primary[] or ann:core.annotation.Order[] to choose between them.
 
+The scope is that of the replacement. If a ann:context.annotation.Context[] bean is replaced by a bean that is not itself ann:context.annotation.Context[], the replaced bean is not created at startup and the replacement is created when it is first needed.
+
 === Factory Replacement
 
 The `@Replaces` annotation also supports a `factory` argument. That argument allows the replacement of factory beans in their entirety or specific types created by the factory.
