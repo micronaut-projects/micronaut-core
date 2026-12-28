@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.http.netty.stream.StreamedHttpMessage;
 import io.netty.handler.codec.http.HttpContent;
+import io.netty.util.ReferenceCounted;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
@@ -79,6 +80,9 @@ public final class HttpContentProcessorAsReactiveProcessor {
             } catch (Throwable ex) {
                 return Flux.error(ex);
             }
-        }));
+        }))
+            // the elements that were decoded but not demanded when the route finished hold a
+            // reference of their own
+            .doOnDiscard(ReferenceCounted.class, ReferenceCounted::release);
     }
 }

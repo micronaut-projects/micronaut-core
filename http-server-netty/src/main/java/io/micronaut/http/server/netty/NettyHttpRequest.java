@@ -476,6 +476,11 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             // perf: avoid an instanceof in releaseIfNecessary
             return;
         }
+        if (v instanceof NettyCompletedFileUpload fu) {
+            // a bound upload the route did not read
+            fu.discard();
+            return;
+        }
         releaseIfNecessary(v);
     }
 

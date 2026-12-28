@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -50,6 +51,8 @@ public class NettyCompletedFileUpload implements CompletedFileUpload {
     private final boolean controlRelease;
 
     private final ResourceLeakTracker<NettyCompletedFileUpload> tracker;
+    // the reference this upload owns is released once, by a read, discard() or the request cleanup
+    private final AtomicBoolean released = new AtomicBoolean();
 
     /**
      * @param fileUpload The file upload
@@ -86,7 +89,9 @@ public class NettyCompletedFileUpload implements CompletedFileUpload {
         try {
             return ((MicronautHttpData<?>) fileUpload).toStream();
         } finally {
-            fileUpload.release(); // it's retained by toStream, and released by InputStream.close
+            if (released.compareAndSet(false, true)) {
+                fileUpload.release(); // it's retained by toStream, and released by InputStream.close
+            }
             closeTracker(); // discard won't be called
         }
     }
@@ -167,7 +172,7 @@ public class NettyCompletedFileUpload implements CompletedFileUpload {
 
     @Override
     public final void discard() {
-        if (controlRelease) {
+        if (controlRelease && released.compareAndSet(false, true)) {
             fileUpload.release();
         }
         closeTracker();
