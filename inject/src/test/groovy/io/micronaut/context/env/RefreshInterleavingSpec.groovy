@@ -423,32 +423,18 @@ class RefreshInterleavingSpec extends Specification {
         env.stop()
     }
 
-    void "a refreshAndDiff whose comparison fails leaves the changes to the next one"() {
+    void "refreshAndDiff reports a property whose values cannot be compared as changed, and every other change with it"() {
         given:
-        Park park = new Park()
         AtomicInteger failures = new AtomicInteger()
         Map<String, Object> data = ['app.value': new FailingEquals('a', failures), 'app.other': 'x']
         DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
         env.addPropertySource(new MapPropertySource('data', data))
-        env.addPropertySource(gate(park))
         env.start()
-        park.armed = true
-        Worker refresher = new Worker('refresher', { env.refresh() })
-        park.awaitReached()
+
+        when:
         data.put('app.value', new FailingEquals('b', failures))
-        assert env.refreshAndDiff() == [:]
-        park.release.countDown()
-        refresher.finish()
         data.put('app.other', 'y')
-
-        when:
         failures.set(1)
-        env.refreshAndDiff()
-
-        then:
-        thrown(IllegalStateException)
-
-        when:
         Map<String, Object> diff = env.refreshAndDiff()
 
         then:
@@ -457,25 +443,59 @@ class RefreshInterleavingSpec extends Specification {
         diff.get('app.other') == 'x'
         env.refreshAndDiff() == [:]
 
-        when: "it fails many times"
-        data.put('app.other', 'z')
-        failures.set(40)
-        40.times {
-            data.put('app.value', new FailingEquals('b', failures))
-            try {
-                env.refreshAndDiff()
-            } catch (IllegalStateException ignored) {
-                // expected
-            }
-        }
+        cleanup:
+        env.stop()
+    }
 
-        then: "what is kept is bounded, and the change is still reported"
-        failures.get() == 0
-        env.@currentRun.unreported.size() <= 16
-        env.refreshAndDiff().get('app.other') == 'y'
+    void "a property that a slow refresh changes and changes back is reported with its first value, and no published state is kept for it"() {
+        given:
+        Map<String, Object> data = ['app.value': 'a']
+        int passes = 20
+        List<Park> parks = (0..<passes).collect { new Park() }
+        AtomicInteger reads = new AtomicInteger(-1)
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(new TestSource('gate', Ordered.LOWEST_PRECEDENCE) {
+            @Override
+            Object get(String key) { null }
+
+            @Override
+            Iterator<String> iterator() {
+                int read = reads.getAndIncrement()
+                if (read >= 0 && read < parks.size()) {
+                    parks[read].pass()
+                }
+                return Collections.emptyIterator()
+            }
+        })
+        env.start()
+
+        when: "each pass of a plain refresh is asked for one more, and the value alternates"
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        parks[0].awaitReached()
+        data.put('app.value', 'b')
+        assert env.refreshAndDiff() == [:]
+        for (int i = 1; i < passes; i++) {
+            parks[i - 1].release.countDown()
+            parks[i].awaitReached()
+            data.put('app.value', i % 2 == 0 ? 'b' : 'a')
+            // an interrupted thread asks for one more read without waiting
+            Thread.currentThread().interrupt()
+            env.refresh()
+            Thread.interrupted()
+        }
+        Map<String, Object> kept = new LinkedHashMap<>(env.@currentRun.unreported)
+        parks.last().release.countDown()
+        refresher.finish()
+
+        then:
+        kept == ['app.value': 'a']
+        env.getProperty('app.value', String).get() == 'a'
+        env.refreshAndDiff() == ['app.value': 'a']
+        env.refreshAndDiff() == [:]
 
         cleanup:
-        park.release.countDown()
+        parks*.release*.countDown()
         env.stop()
     }
 

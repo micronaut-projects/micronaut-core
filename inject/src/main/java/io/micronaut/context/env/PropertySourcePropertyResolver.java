@@ -407,51 +407,43 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The properties that the change has changed, with the value each had before
      */
     public Map<String, Object> diff(Runnable change) {
-        return diff(change, publishes -> { });
+        Diff enclosing = diffs.get();
+        Diff diff = new Diff(state, new ArrayList<>(2), new LinkedHashMap<>(), true);
+        diffs.set(diff);
+        try {
+            change.run();
+        } finally {
+            if (enclosing != null) {
+                enclosing.publishes().addAll(diff.publishes());
+                diffs.set(enclosing);
+            } else {
+                diffs.remove();
+            }
+        }
+        Map<String, Object> changes = diff.earlier();
+        addChanges(changes, compare(diff.publishes()));
+        return changes;
     }
 
     /**
-     * Runs a change of the catalogs as {@link #diff(Runnable)} does.
+     * Adds later changes to earlier ones. A property that both have changed keeps the value it had
+     * before the first, which can be {@code null}, so {@code putIfAbsent} does not do.
      *
-     * @param change     The change to run
-     * @param unreported Receives what the change has published if it, or comparing the states, fails
-     * @return The properties that the change has changed
+     * @param changes The earlier changes, which the later ones are added to
+     * @param later   The later changes
      */
-    Map<String, Object> diff(Runnable change, Consumer<List<Publish>> unreported) {
-        Diff enclosing = diffs.get();
-        List<Publish> made = new ArrayList<>(2);
-        diffs.set(new Diff(state, made, true));
-        boolean reported = false;
-        try {
-            try {
-                change.run();
-            } finally {
-                if (enclosing != null) {
-                    enclosing.publishes().addAll(made);
-                    diffs.set(enclosing);
-                } else {
-                    diffs.remove();
-                }
+    static void addChanges(Map<String, Object> changes, Map<String, Object> later) {
+        later.forEach((key, before) -> {
+            if (!changes.containsKey(key)) {
+                changes.put(key, before);
             }
-            Map<String, Object> changes = compare(made);
-            reported = true;
-            return changes;
-        } finally {
-            if (!reported && (enclosing == null || !enclosing.reported())) {
-                unreported.accept(made);
-            }
-        }
+        });
     }
 
     private Map<String, Object> compare(List<Publish> made) {
         Map<String, Object> changes = new LinkedHashMap<>();
         for (Publish publish : made) {
-            diffCatalog(publish.before().catalog, publish.after().catalog).forEach((key, before) -> {
-                // a property that more than one publish has changed had the value of the first before, which can be null
-                if (!changes.containsKey(key)) {
-                    changes.put(key, before);
-                }
-            });
+            addChanges(changes, diffCatalog(publish.before().catalog, publish.after().catalog));
         }
         return changes;
     }
@@ -467,15 +459,27 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * Has the {@link #diff(Runnable)} that the current thread runs report earlier publishes too.
+     * Has the {@link #diff(Runnable)} that the current thread runs report earlier changes too.
      *
-     * @param earlier The earlier publishes
+     * @param earlier The earlier changes
      */
-    void addToDiff(List<Publish> earlier) {
+    void addToDiff(Map<String, Object> earlier) {
         Diff diff = diffs.get();
         if (diff != null) {
-            diff.publishes().addAll(earlier);
+            addChanges(diff.earlier(), earlier);
         }
+    }
+
+    /**
+     * Has the rest of the {@link #diff(Runnable)} that the current thread runs, which has failed, be
+     * recorded as {@link #startRecording()} does.
+     *
+     * @return What is published now
+     */
+    ResolverState recordRatherThanReport() {
+        ResolverState now = state;
+        diffs.set(new Diff(now, new ArrayList<>(2), Map.of(), false));
+        return now;
     }
 
     /**
@@ -488,7 +492,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         if (diffs.get() != null) {
             return false;
         }
-        diffs.set(new Diff(state, new ArrayList<>(2), false));
+        diffs.set(new Diff(state, new ArrayList<>(2), Map.of(), false));
         return true;
     }
 
@@ -500,17 +504,29 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * What the current thread has recorded that was published after the given state.
+     * Takes what the current thread has recorded since the last call.
      *
-     * @param from The state
      * @return The publishes, none if the thread runs a {@link #diff(Runnable)}
      */
-    List<Publish> recordedSince(ResolverState from) {
+    List<Publish> takeRecorded() {
         Diff diff = diffs.get();
-        if (diff == null || diff.reported()) {
+        if (diff == null || diff.reported() || diff.publishes().isEmpty()) {
             return List.of();
         }
-        return diff.publishes().stream().filter(publish -> publish.after().publication > from.publication).toList();
+        List<Publish> recorded = List.copyOf(diff.publishes());
+        diff.publishes().clear();
+        return recorded;
+    }
+
+    /**
+     * What publishes have changed that came after a given state.
+     *
+     * @param from      The state
+     * @param publishes The publishes
+     * @return The properties that changed
+     */
+    Map<String, Object> changesSince(ResolverState from, List<Publish> publishes) {
+        return compare(publishes.stream().filter(publish -> publish.after().publication > from.publication).toList());
     }
 
     private Map<String, Object> diffCatalog(@Nullable Map<String, DefaultPropertyEntry>[] original, @Nullable Map<String, DefaultPropertyEntry>[] newCatalog) {
@@ -581,7 +597,12 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     private static boolean hasChanged(Object newValue, Object oldValue) {
-        return !Objects.deepEquals(newValue, oldValue);
+        try {
+            return !Objects.deepEquals(newValue, oldValue);
+        } catch (RuntimeException | StackOverflowError e) {
+            // values that cannot be compared count as changed, or one of them would hide every other change
+            return true;
+        }
     }
 
     /**
@@ -2163,9 +2184,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      *
      * @param start     What was published when it began
      * @param publishes What it has published so far
+     * @param earlier   Earlier changes that are reported too
      * @param reported  Whether {@link #diff(Runnable)} runs it and reports what it changes
      */
-    private record Diff(ResolverState start, List<Publish> publishes, boolean reported) {
+    private record Diff(ResolverState start, List<Publish> publishes, Map<String, Object> earlier, boolean reported) {
     }
 
     /**
