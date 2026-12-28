@@ -458,7 +458,8 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         addedAfterSnapshot.set(add.snapshotsWhenRegistered());
         try {
             processRegistered(propertySource, add.convention());
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
+            // Exception, as a property source written in Groovy or Kotlin can throw a checked exception
             log.error("Error processing property source [{}], added while the environment refreshed", add.name(), e);
         } finally {
             if (outer == null) {
@@ -696,7 +697,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      *
      * @param stop Whether the caller stops the environment, rather than starting it
      * @return Whether the caller goes on and takes the lock
-     * @since 4.10.36
+     * @since 4.10.39
      */
     @Internal
     protected final boolean beginStartOrStop(boolean stop) {
@@ -724,7 +725,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * {@code true} has let go of the catalog lock: stops counting the thread in
      * {@link #threadsTakingLock}.
      *
-     * @since 4.10.36
+     * @since 4.10.39
      */
     @Internal
     protected final void endStartOrStop() {
@@ -857,8 +858,9 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     } else {
                         startOrStopAsAsked(call == QueuedLifecycleCall.STOP);
                     }
-                } catch (RuntimeException e) {
-                    // the thread that made the call has returned already: log, and go on with the next call
+                } catch (Exception e) {
+                    // the thread that made the call has returned already: log, and go on with the next call.
+                    // Exception, as code written in Groovy or Kotlin can throw a checked exception
                     log.error("Error carrying out a call that another thread made while the environment refreshed", e);
                 }
             }
@@ -888,7 +890,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             } else {
                 start();
             }
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             log.error("Error {} the environment, as another thread asked while it refreshed", stop ? "stopping" : "starting", e);
         }
     }
@@ -904,7 +906,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     private void readOnceMore(@Nullable Difference difference) {
         try {
             refreshComparing(this::restartAsActiveRefresh, difference);
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             log.error("Error reading the property sources once more, for a refresh that could not wait for this one", e);
         } finally {
             // the read is published, or not, by now

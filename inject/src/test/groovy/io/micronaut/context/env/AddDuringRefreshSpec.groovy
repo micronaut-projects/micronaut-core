@@ -449,6 +449,50 @@ class AddDuringRefreshSpec extends Specification {
         'adds another property source, and the refresh fails'      | true    | { Environment e -> e.addPropertySource(PropertySource.of('other', ['other.key': 'other'])) }
     }
 
+    void "a property source that throws a checked exception when the refresh processes it on top does not drop the stop queued after it"() {
+        given:
+        ParkingEnvironment env = new ParkingEnvironment()
+        env.addPropertySource(new MapPropertySource('data', ['app.value': 'a']))
+        env.start()
+        PropertySource throwing = new PropertySource() {
+            @Override
+            String getName() { 'throwing' }
+
+            @Override
+            Object get(String key) { null }
+
+            @Override
+            Iterator<String> iterator() {
+                throw new IOException('cannot read throwing')
+            }
+        }
+        Throwable failure = null
+
+        when: "it is added, and the environment stopped after it, once the refresh has read"
+        Thread refresher = parkIn(env.started) {
+            try {
+                env.refresh()
+            } catch (Throwable t) {
+                failure = t
+            }
+        }
+        Thread caller = daemon('caller') {
+            env.addPropertySource(throwing)
+            env.stop()
+        }
+        caller.join(WAIT_SECONDS * 1000L)
+        release(env.started, refresher)
+
+        then: "the refresh logs the failure, and carries the stop out"
+        !caller.alive
+        failure == null
+        !env.running
+
+        cleanup:
+        env.started.release.countDown()
+        env.stop()
+    }
+
     void "a property source that throws an error when the refresh processes it on top does not leave that refresh active"() {
         given:
         ParkingEnvironment env = new ParkingEnvironment()
