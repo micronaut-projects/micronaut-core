@@ -49,6 +49,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.value.PropertyResolver;
+import io.micronaut.inject.AdvisedBeanType;
 import io.micronaut.inject.BeanConfiguration;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.QualifiedBeanType;
@@ -488,11 +489,23 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
     @Nullable
     private <T> BeanDefinition<T> findAnyBeanDefinition(@Nullable BeanResolutionContext resolutionContext, Argument<T> beanType) {
         Collection<BeanDefinition<T>> existing = super.findBeanCandidates(resolutionContext, beanType, false, definition -> !definition.isAbstract());
-        BeanDefinition<T> definition = null;
         if (existing.size() == 1) {
-            definition = existing.iterator().next();
+            return existing.iterator().next();
         }
-        return definition;
+        for (BeanDefinition<T> definition : existing) {
+            // the other candidates are subtypes
+            if (getDeclaredType(definition) == beanType.getType()) {
+                return definition;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The type a definition was declared on, which for advice, such as a configuration interface, isn't its bean type.
+     */
+    private static Class<?> getDeclaredType(BeanDefinition<?> definition) {
+        return definition instanceof AdvisedBeanType<?> advised ? advised.getInterceptedType() : definition.getBeanType();
     }
 
     private List<BeanDefinition<?>> calculateEachPropertyChain(
@@ -502,7 +515,7 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         List<BeanDefinition<?>> chain = new ArrayList<>();
         while (definition != null) {
             chain.add(definition);
-            Class<?> declaringClass = definition.getBeanType().getDeclaringClass();
+            Class<?> declaringClass = getDeclaredType(definition).getDeclaringClass();
             if (declaringClass == null) {
                 break;
             }
@@ -718,7 +731,7 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
             final String prefix = candidate.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX).orElse(null);
             if (prefix != null) {
                 ConfigurationPath configurationPath = resolutionContext.getConfigurationPath();
-                if (configurationPath.isWithin(prefix)) {
+                if (configurationPath.isWithin(prefix) && !hasUnresolvedParent(configurationPath, prefix)) {
                     configurationPath.pushEachPropertyRoot(candidate);
                     try {
                         ConfigurationPath rootConfig = resolutionContext.getConfigurationPath();
@@ -732,6 +745,9 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                     ConfigurationPath newPath = ConfigurationPath.newPath();
                     resolutionContext.setConfigurationPath(newPath);
                     try {
+                        if (hasUnresolvedParent(newPath, prefix)) {
+                            pushParents(resolutionContext, newPath, candidate);
+                        }
                         newPath.pushEachPropertyRoot(candidate);
                         newPath.traverseResolvableSegments(getEnvironment(), subPath ->
                             createAndAddDelegate(resolutionContext, candidate, transformedCandidates, subPath)
@@ -747,6 +763,38 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                 e.getMessage(),
                 e
             );
+        }
+    }
+
+    /**
+     * Whether an {@link EachProperty} prefix is nested in the entries of another configuration that the path doesn't
+     * have, as when the nested configuration is looked up directly and not while its parent is created.
+     */
+    private static boolean hasUnresolvedParent(ConfigurationPath configurationPath, String prefix) {
+        int wildcard = prefix.indexOf('*', configurationPath.path().length());
+        // the last wildcard is the one of the configuration itself
+        return wildcard != -1 && wildcard != prefix.lastIndexOf('*');
+    }
+
+    /**
+     * Pushes the configurations that enclose the candidate. The entry of each iterable one is a placeholder, which
+     * {@link ConfigurationPath#traverseResolvableSegments} replaces with every entry that is configured.
+     */
+    private void pushParents(BeanResolutionContext resolutionContext, ConfigurationPath configurationPath, BeanDefinition<?> candidate) {
+        List<BeanDefinition<?>> chain = calculateEachPropertyChain(resolutionContext, candidate);
+        // the chain starts with the candidate and ends with the outermost configuration
+        for (int i = chain.size() - 1; i > 0; i--) {
+            BeanDefinition<?> parent = chain.get(i);
+            if (parent.hasDeclaredStereotype(EachProperty.class)) {
+                configurationPath.pushEachPropertyRoot(parent);
+                if (configurationPath.isList()) {
+                    configurationPath.pushConfigurationSegment(0);
+                } else {
+                    configurationPath.pushConfigurationSegment("*");
+                }
+            } else {
+                configurationPath.pushConfigurationReader(parent);
+            }
         }
     }
 

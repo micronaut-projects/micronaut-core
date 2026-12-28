@@ -327,7 +327,7 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                 if (!prefix.startsWith(currentPath)) {
                     throw new IllegalStateException("Invalid configuration properties nesting for path [" + prefix + "]. Expected: " + currentPath);
                 }
-                String p = prefix.substring(currentPath.length() + 1);
+                String p = currentPath.isEmpty() ? prefix : prefix.substring(currentPath.length() + 1);
                 list.add(new DefaultConfigurationSegment(
                     beanDefinition.getBeanType(),
                     p,
