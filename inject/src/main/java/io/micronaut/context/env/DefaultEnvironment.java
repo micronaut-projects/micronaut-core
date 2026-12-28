@@ -157,16 +157,20 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * <p>The active refresh carries out the queued calls once it has read and published, in the
      * order they were made, each as the thread that made it would have once it got the catalog lock
      * after the refresh: stop() and start() as they are, an add by processing the property source
-     * if the environment runs, and a refresh by reading once more, once at most. The one exception:
+     * if the environment runs, and a refresh by reading once more, once at most, unless a stop() carried
+     * out since has stopped the environment, which the refresh then starts again. The one exception:
      * if the last stop(), start() or refresh() queued when the read ends is a stop(), the read is
      * not published, as that stop() is carried out next. The refresh reads a property source added
-     * before it takes the registered ones in their order, as before.</p>
+     * before it takes the registered ones in their order, as before. One added after that is queued too,
+     * also while the refresh still reads.</p>
      * <p>A refresh stays active for as long as it runs code of property sources or subclasses: while
      * it reads, and while it carries out the queued calls. That code could need a lock that another
      * thread holds, and that thread must then not be waiting for the catalog lock. The refresh stops
      * being active in the same step as it finds no call left, and runs no such code after that. A
      * thread that already holds the catalog lock, such as code that the refresh runs, skips all of
-     * this and goes on as before: a stop() made by such code stops the environment at once.</p>
+     * this and goes on as before: a stop() made by such code stops the environment at once. A refresh
+     * that the code of a property source makes while it is added, or read by a start, becomes the
+     * active refresh at once, and stays so until that add or start is done.</p>
      * <p>Locks: the catalog lock is always taken before the registration lock, and nothing waits on
      * the registration lock while it holds the catalog lock. The code of property sources and
      * subclasses runs with the same locks held as it did before the active refresh was added.</p>
@@ -196,7 +200,30 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      */
     private boolean discardRead;
     /**
-     * Where the refresh that a {@link #refreshAndDiff()} makes records the difference.
+     * Whether the outermost call that holds the catalog lock is an add or a start, which makes a
+     * refresh that the code of its property sources calls the active refresh, and ends it, see
+     * {@link #endRefreshWithinCall()}. Guarded by the catalog lock.
+     */
+    private boolean endsRefreshWithin;
+    /**
+     * How many {@link #refreshAndDiff()} calls wait for the active refresh to end. Guarded by the
+     * registration lock.
+     */
+    private int waitingDifferences;
+    /**
+     * Whether a {@link #refreshAndDiff()} gave up waiting for the active refresh. Guarded by the
+     * registration lock.
+     */
+    private boolean differenceGaveUp;
+    /**
+     * What refreshes that report nothing themselves have changed while a {@link #refreshAndDiff()}
+     * waited for them or gave up waiting, with the value each property had first. The next
+     * refreshAndDiff() reports it. Guarded by the registration lock.
+     */
+    private Map<String, Object> unreported;
+    /**
+     * Where the refresh that a {@link #refreshAndDiff()} makes records the difference, and what an
+     * override of refresh() changes itself.
      */
     private final ThreadLocal<Difference> differences = new ThreadLocal<>();
     /**
@@ -361,7 +388,8 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
 
     /**
      * Processes a property source that an add has just registered, if the environment runs and is
-     * not reading its property sources: through
+     * not reading its property sources, or is read by the refresh of another thread, which the add is
+     * then queued for, as that refresh may have taken the registered ones already: through
      * {@link #processPropertySource(PropertySource, PropertySource.PropertyConvention)}, so that an
      * override of it decides, as for any add.
      *
@@ -369,7 +397,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * @param snapshotsWhenRegistered How many snapshots had been taken when it was registered
      */
     private void processIfRunning(PropertySource propertySource, long snapshotsWhenRegistered) {
-        if (isRunning() && !reading.get()) {
+        if (isRunning() && (!reading.get() || isRefreshedByAnotherThread())) {
             Long outer = addedAfterSnapshot.get();
             addedAfterSnapshot.set(snapshotsWhenRegistered);
             try {
@@ -382,6 +410,15 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     addedAfterSnapshot.set(outer);
                 }
             }
+        }
+    }
+
+    private boolean isRefreshedByAnotherThread() {
+        if (Thread.holdsLock(catalog)) {
+            return false;
+        }
+        synchronized (registrationLock) {
+            return activeRefresh != null;
         }
     }
 
@@ -436,7 +473,20 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             // Holding the lock now: stop counting. A refresh waiting for the count then waits for the
             // catalog lock instead, as it did before.
             countOutLockTaker();
-            processRegistered(properties, convention);
+            boolean outermost = !endsRefreshWithin;
+            endsRefreshWithin = true;
+            Difference difference = beforeChange();
+            try {
+                processRegistered(properties, convention);
+            } finally {
+                try {
+                    afterChange(difference);
+                } finally {
+                    if (outermost) {
+                        endRefreshWithinCall();
+                    }
+                }
+            }
         }
     }
 
@@ -630,18 +680,19 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         }
         try {
             synchronized (catalog) {
-                if (running.compareAndSet(false, true)) {
-                    log.debug("Starting environment {} for active names {}", this, getActiveNames());
-                    if (reading.compareAndSet(false, true)) {
-                        try {
-                            readIntoCopy(() -> readPropertySources(getPropertySourceRootName()));
-                            if (!isRefreshing()) {
-                                // what the start read is published, or is with the add or the start it runs in
-                                propertiesPublished();
-                            }
-                        } finally {
-                            // also when the read fails, or a property source added later is never processed
-                            reading.set(false);
+                boolean outermost = !endsRefreshWithin && !isActiveRefresh();
+                if (outermost) {
+                    endsRefreshWithin = true;
+                }
+                Difference difference = beforeChange();
+                try {
+                    startIfStopped();
+                } finally {
+                    try {
+                        afterChange(difference);
+                    } finally {
+                        if (outermost) {
+                            endRefreshWithinCall();
                         }
                     }
                 }
@@ -650,6 +701,27 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             endStartOrStop();
         }
         return this;
+    }
+
+    /**
+     * Starts this environment if it does not run. Called with the catalog lock held.
+     */
+    private void startIfStopped() {
+        if (running.compareAndSet(false, true)) {
+            log.debug("Starting environment {} for active names {}", this, getActiveNames());
+            if (reading.compareAndSet(false, true)) {
+                try {
+                    readIntoCopy(() -> readPropertySources(getPropertySourceRootName()));
+                    if (!isRefreshing()) {
+                        // what the start read is published, or is with the add or the start it runs in
+                        propertiesPublished();
+                    }
+                } finally {
+                    // also when the read fails, or a property source added later is never processed
+                    reading.set(false);
+                }
+            }
+        }
     }
 
     @Override
@@ -666,6 +738,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         }
         try {
             synchronized (catalog) {
+                Difference difference = beforeChange();
                 running.set(false);
                 reading.set(false);
                 this.propertySources.values().removeAll(refreshablePropertySources);
@@ -676,11 +749,85 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     publishedSnapshot = null;
                 }
                 resetCaches();
+                afterChange(difference);
             }
         } finally {
             endStartOrStop();
         }
         return this;
+    }
+
+    /**
+     * Whether the refresh of the current thread is the active refresh.
+     *
+     * @return Whether it is
+     */
+    private boolean isActiveRefresh() {
+        synchronized (registrationLock) {
+            return activeRefresh == Thread.currentThread();
+        }
+    }
+
+    /**
+     * Ends the active refresh that the code of a property source has made within the add or the
+     * start that ends now, if any: carries out the calls queued meanwhile. Called with the catalog
+     * lock held, by the outermost add or start.
+     */
+    private void endRefreshWithinCall() {
+        endsRefreshWithin = false;
+        if (!isActiveRefresh()) {
+            return;
+        }
+        // The calls are those of other threads: they are not part of the add, nor of what a refreshAndDiff() reports
+        Long added = addedAfterSnapshot.get();
+        Difference difference = differences.get();
+        addedAfterSnapshot.remove();
+        differences.remove();
+        try {
+            if (finishActiveRefresh(null)) {
+                logRefreshNotCarriedOut();
+            }
+        } finally {
+            if (added != null) {
+                addedAfterSnapshot.set(added);
+            }
+            if (difference != null) {
+                differences.set(difference);
+            }
+        }
+    }
+
+    private void logRefreshNotCarriedOut() {
+        log.warn("A refresh called during another refresh gave up waiting for it, and was not carried out, as the refresh in progress had read once more already. The next refresh reads its changes.");
+    }
+
+    /**
+     * Called before an add, a start or a stop changes the published properties. If a
+     * {@link #refreshAndDiff()} of this thread runs, the change is made by an override of refresh(),
+     * and is part of what is reported. Within the refresh itself there is none, see
+     * {@link #refreshProperties()}. Called with the catalog lock held.
+     *
+     * @return Where the difference is recorded, or {@code null}
+     */
+    @Nullable
+    private Difference beforeChange() {
+        Difference difference = differences.get();
+        if (difference != null && difference.before == null) {
+            difference.before = copyCatalog(publishedCatalog());
+        }
+        return difference;
+    }
+
+    /**
+     * Called after an add, a start or a stop has changed the published properties: records the
+     * difference from before the first change. Called with the catalog lock held.
+     *
+     * @param difference What {@link #beforeChange()} returned
+     */
+    private void afterChange(@Nullable Difference difference) {
+        if (difference != null) {
+            difference.changes = diffCatalog(difference.before, publishedCatalog());
+        }
     }
 
     /**
@@ -779,11 +926,19 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     private void refreshProperties(@Nullable Difference difference) {
         if (Thread.holdsLock(catalog)) {
             // Already holding the catalog lock, for example a property source whose code refreshes:
-            // refresh as before, inside what holds the lock.
+            // refresh as before, inside what holds the lock. If that is an add or a start, which ends the
+            // refresh, make it active: from here on other threads do not wait for the lock.
+            if (endsRefreshWithin) {
+                synchronized (registrationLock) {
+                    if (activeRefresh == null) {
+                        activeRefresh = Thread.currentThread();
+                    }
+                }
+            }
             refreshComparing(this::restart, difference);
             return;
         }
-        if (!becomeActiveRefresh()) {
+        if (!becomeActiveRefresh(difference)) {
             // The refresh of another thread stayed active for two seconds, and reads once more for
             // this one.
             return;
@@ -801,7 +956,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         } finally {
             if (refreshNotCarriedOut) {
                 // logged once the lock is let go, also when the read failed
-                log.warn("A refresh called during another refresh gave up waiting for it, and was not carried out, as the refresh in progress had read once more already. The next refresh reads its changes.");
+                logRefreshNotCarriedOut();
             }
         }
     }
@@ -816,7 +971,8 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * <li>An add: processes the property source on top of what is published, if the environment
      * runs, see {@link #processQueuedAdd}.</li>
      * <li>A refresh that gave up waiting: reads once more, also when the first read failed. Only
-     * once, so that refreshes which keep coming cannot keep it reading.</li>
+     * once, so that refreshes which keep coming cannot keep it reading, except that one which finds
+     * the environment stopped, by a stop() queued before it, starts it again.</li>
      * </ul>
      * The refresh stays active until no call is left: carrying them out runs code of property sources
      * and subclasses, which could need a lock that another thread holds, and that thread must then
@@ -849,7 +1005,8 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     } else if (call instanceof QueuedChange change) {
                         change.change().run();
                     } else if (call == QueuedLifecycleCall.REFRESH) {
-                        if (mayReadAgain) {
+                        // a refresh leaves the environment running: one after a queued stop() starts it again
+                        if (mayReadAgain || !isRunning()) {
                             mayReadAgain = false;
                             readOnceMore(difference);
                         } else {
@@ -925,10 +1082,15 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * see {@link #threadsTakingLock}, and returns {@code true}.</li>
      * </ul>
      *
+     * <p>A {@link #refreshAndDiff()} that becomes active takes over what earlier ones could not
+     * report, see {@link #unreported}.</p>
+     *
+     * @param difference Where a refreshAndDiff() records the difference, or {@code null}
      * @return Whether the refresh of the current thread is now the active refresh
      */
-    private boolean becomeActiveRefresh() {
+    private boolean becomeActiveRefresh(@Nullable Difference difference) {
         boolean interrupted = false;
+        boolean waiting = false;
         try {
             synchronized (registrationLock) {
                 long deadline = System.nanoTime() + ACTIVE_REFRESH_WAIT_NANOS;
@@ -936,7 +1098,14 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     long left = deadline - System.nanoTime();
                     if (left <= 0 || interrupted) {
                         queue(QueuedLifecycleCall.REFRESH);
+                        if (difference != null) {
+                            differenceGaveUp = true;
+                        }
                         return false;
+                    }
+                    if (difference != null && !waiting) {
+                        waiting = true;
+                        waitingDifferences++;
                     }
                     try {
                         TimeUnit.NANOSECONDS.timedWait(registrationLock, left);
@@ -946,6 +1115,10 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                 }
                 // active now; threads already on their way to the catalog lock go first
                 activeRefresh = Thread.currentThread();
+                if (difference != null) {
+                    difference.unreported = unreported;
+                    unreported = null;
+                }
                 while (threadsTakingLock > 0) {
                     try {
                         registrationLock.wait();
@@ -956,6 +1129,11 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                 return true;
             }
         } finally {
+            if (waiting) {
+                synchronized (registrationLock) {
+                    waitingDifferences--;
+                }
+            }
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -975,6 +1153,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         activeRefresh = null;
         queuedCalls = null;
         threadsWithQueuedCalls = null;
+        differenceGaveUp = false;
         registrationLock.notifyAll();
     }
 
@@ -1004,20 +1183,75 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     /**
      * Runs one refresh: the rebuild, then publishing. For a {@link #refreshAndDiff()}, it also records
      * the difference: it copies the catalog before the first read, and compares right after
-     * publishing, before queued adds or anything else change the catalog. Called with the catalog
-     * lock held.
+     * publishing, before queued adds or anything else change the catalog. Another refresh keeps the
+     * difference for the next refreshAndDiff() if one waits for this refresh or gave up waiting, as
+     * nobody reports it otherwise. Called with the catalog lock held.
      *
      * @param rebuild    The rebuild
      * @param difference Where a refreshAndDiff() records the difference, or {@code null}
      */
     private void refreshComparing(Runnable rebuild, @Nullable Difference difference) {
-        if (difference != null && difference.before == null) {
+        if (difference == null) {
+            Map<String, DefaultPropertyEntry>[] before = copyCatalog(publishedCatalog());
+            refresh(rebuild);
+            if (!discardRead) {
+                keepIfUnreported(before);
+            }
+            return;
+        }
+        if (difference.before == null) {
             difference.before = copyCatalog(publishedCatalog());
         }
         refresh(rebuild);
-        if (difference != null && !discardRead) {
+        if (!discardRead) {
             difference.changes = diffCatalog(difference.before, publishedCatalog());
         }
+    }
+
+    /**
+     * Keeps what a refresh that reports nothing has changed for the next {@link #refreshAndDiff()},
+     * if one waits for that refresh or gave up waiting. Called with the catalog lock held.
+     *
+     * @param before The generated catalog before the refresh
+     */
+    private void keepIfUnreported(Map<String, DefaultPropertyEntry>[] before) {
+        synchronized (registrationLock) {
+            if (waitingDifferences == 0 && !differenceGaveUp) {
+                return;
+            }
+        }
+        // with the registration lock not held, as comparing values runs their code
+        Map<String, Object> changes;
+        try {
+            changes = diffCatalog(before, publishedCatalog());
+        } catch (RuntimeException e) {
+            log.error("Error comparing the properties that a refresh changed", e);
+            return;
+        }
+        addUnreported(changes);
+    }
+
+    private void addUnreported(Map<String, Object> changes) {
+        synchronized (registrationLock) {
+            unreported = merge(unreported, changes);
+        }
+    }
+
+    /**
+     * Adds later changes to earlier ones. A property that both have changed keeps the value it had
+     * before the first, which can be {@code null}.
+     *
+     * @param earlier The earlier changes, or {@code null}
+     * @param later   The later changes
+     * @return Both
+     */
+    private static Map<String, Object> merge(@Nullable Map<String, Object> earlier, Map<String, Object> later) {
+        if (earlier == null) {
+            return later;
+        }
+        Map<String, Object> merged = new LinkedHashMap<>(later);
+        merged.putAll(earlier);
+        return merged;
     }
 
     @Override
@@ -1042,13 +1276,17 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             } else {
                 differences.set(outer);
             }
+            if (difference.changes == null && difference.unreported != null) {
+                // it failed or published nothing: the next one reports what this one took over
+                addUnreported(difference.unreported);
+            }
         }
         if (difference.changes == null) {
             // It published nothing: stop() was called meanwhile, or the refresh gave its read to the
-            // refresh of another thread, which reports the change itself.
+            // refresh of another thread, which reports the change itself, or keeps it for the next call.
             return new LinkedHashMap<>();
         }
-        return difference.changes;
+        return merge(difference.unreported, difference.changes);
     }
 
     @Override
@@ -1917,11 +2155,13 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     }
 
     /**
-     * What a {@link #refreshAndDiff()} reports: the generated catalog before the refresh read, and
-     * what the refresh changed, or {@code null} while it has published nothing.
+     * What a {@link #refreshAndDiff()} reports: the generated catalog before the refresh read, what
+     * the refresh changed, or {@code null} while it has published nothing, and what earlier ones
+     * could not report, or {@code null}.
      */
     private static final class Difference {
         private Map<String, DefaultPropertyEntry>[] before;
         private Map<String, Object> changes;
+        private Map<String, Object> unreported;
     }
 }
