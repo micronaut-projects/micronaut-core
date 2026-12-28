@@ -40,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
 @Internal
 final class NettyCompletedFileUploadBinder implements TypedRequestArgumentBinder<CompletedFileUpload>, NettyRequestArgumentBinder<CompletedFileUpload> {
 
+    private static final String UPLOAD_ATTRIBUTE_PREFIX = "io.micronaut.http.server.netty.completedFileUpload.";
     private static final Argument<CompletedFileUpload> STREAMING_FILE_UPLOAD_ARGUMENT = Argument.of(CompletedFileUpload.class);
 
     private final ConversionService conversionService;
@@ -64,7 +65,19 @@ final class NettyCompletedFileUploadBinder implements TypedRequestArgumentBinder
         String inputName = argument.getAnnotationMetadata().stringValue(Bindable.NAME).orElse(argument.getName());
 
         CompletableFuture<CompletedFileUpload> completableFuture = Mono.from(request.formRouteCompleter().claimFieldsComplete(inputName))
-            .map(d -> conversionService.convertRequired(d, CompletedFileUpload.class))
+            .map(d -> {
+                CompletedFileUpload upload;
+                try {
+                    upload = conversionService.convertRequired(d, CompletedFileUpload.class);
+                } catch (RuntimeException e) {
+                    // no upload took over the reference the claim retained
+                    d.release();
+                    throw e;
+                }
+                // discarded with the request if the route fails before it reads the upload
+                request.setAttribute(UPLOAD_ATTRIBUTE_PREFIX + inputName, upload);
+                return upload;
+            })
             .toFuture();
 
         return new PendingRequestBindingResult<>() {
