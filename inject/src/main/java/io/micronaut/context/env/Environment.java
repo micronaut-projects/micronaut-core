@@ -297,7 +297,8 @@ public interface Environment extends PropertyResolver, LifeCycle<Environment>, R
      * returns. The same applies, without the wait, to a call made by a property source or a locator that a refresh is
      * reading.</p>
      *
-     * @return The values that changed, each with the value it had before
+     * @return The properties that changed. One that was changed or removed has the value it had before, {@code null} if
+     * that was no value. One that was added has the value it was added with
      */
     Map<String, Object> refreshAndDiff();
 

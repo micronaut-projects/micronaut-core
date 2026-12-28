@@ -281,6 +281,230 @@ class RefreshInterleavingSpec extends Specification {
         env.stop()
     }
 
+    void "the next refreshAndDiff reports the change of one that could not wait, also if the refresh in progress read that change itself"() {
+        given: "a refresh that parks before it reads the values"
+        Map<String, Object> data = ['app.value': 'a']
+        Park park = new Park()
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(park, Ordered.HIGHEST_PRECEDENCE))
+        env.start()
+
+        when:
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        data.put('app.value', 'b')
+        Map<String, Object> deferred = env.refreshAndDiff()
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        deferred == [:]
+        env.getProperty('app.value', String).get() == 'b'
+        env.refreshAndDiff() == ['app.value': 'a']
+        env.refreshAndDiff() == [:]
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "a deferred change is reported together with a later one of the same property, also if another refreshAndDiff ends first"() {
+        given:
+        Park reading = new Park()
+        Park comparing = new Park()
+        Map<String, Object> data = ['app.value': new Compared('a', comparing)]
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(reading))
+        env.start()
+
+        and: "a change from a to b that no caller was told about"
+        reading.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        reading.awaitReached()
+        data.put('app.value', new Compared('b', comparing))
+        assert env.refreshAndDiff() == [:]
+        reading.release.countDown()
+        refresher.finish()
+
+        when: "the caller that changes b to c is parked while it compares, and another call comes and ends"
+        data.put('app.value', new Compared('c', comparing))
+        comparing.armed = true
+        Map<String, Object> firstDiff = null
+        Worker first = new Worker('first', { firstDiff = env.refreshAndDiff() })
+        comparing.awaitReached()
+        Map<String, Object> secondDiff = env.refreshAndDiff()
+        comparing.release.countDown()
+        first.finish()
+
+        then:
+        firstDiff.get('app.value').toString() == 'a'
+        secondDiff == [:]
+
+        cleanup:
+        reading.release.countDown()
+        comparing.release.countDown()
+        env.stop()
+    }
+
+    void "a refreshAndDiff that fails leaves a deferred change to the next one"() {
+        given:
+        Map<String, Object> data = ['app.value': 'a']
+        Park park = new Park()
+        boolean fails = false
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(park))
+        env.addPropertySource(new TestSource('failing', 0) {
+            @Override
+            Object get(String key) { null }
+
+            @Override
+            Iterator<String> iterator() {
+                if (fails) {
+                    throw new IllegalStateException('cannot read')
+                }
+                return Collections.emptyIterator()
+            }
+        })
+        env.start()
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        data.put('app.value', 'b')
+        assert env.refreshAndDiff() == [:]
+        park.release.countDown()
+        refresher.finish()
+
+        when:
+        fails = true
+        env.refreshAndDiff()
+
+        then:
+        thrown(IllegalStateException)
+
+        when:
+        fails = false
+
+        then:
+        env.refreshAndDiff() == ['app.value': 'a']
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "a close while a locator loads does not close it before what it returned is read"() {
+        given:
+        Park park = new Park()
+        AtomicInteger readsAfterClose = new AtomicInteger()
+        PropertySourcesLocator locator = new TestLocator(park) {
+            @Override
+            Collection<PropertySource> load(Environment environment) {
+                super.load(environment)
+                AtomicInteger closes = this.closes
+                return new AbstractList<PropertySource>() {
+                    @Override
+                    PropertySource get(int index) {
+                        check()
+                        return PropertySource.of('located', ['app.value': 'a'])
+                    }
+
+                    @Override
+                    int size() {
+                        check()
+                        return 1
+                    }
+
+                    private void check() {
+                        if (closes.get() > 0) {
+                            readsAfterClose.incrementAndGet()
+                        }
+                    }
+                }
+            }
+        }
+        DefaultEnvironment env = new DefaultEnvironment(builder().propertySourcesLocator(locator) as ApplicationContextConfiguration)
+        env.start()
+
+        when:
+        locator.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        env.close()
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        locator.closes.get() == 1
+        readsAfterClose.get() == 0
+
+        cleanup:
+        park.release.countDown()
+    }
+
+    void "a refresh reads a list once, and publishes what it held then, also with a late add"() {
+        given:
+        Park park = new Park()
+        AtomicInteger reads = new AtomicInteger()
+        List<String> lazy = new AbstractList<String>() {
+            @Override
+            String get(int index) { "read ${reads.incrementAndGet()}".toString() }
+
+            @Override
+            int size() { 1 }
+        }
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(PropertySource.of('data', ['app.items': lazy]))
+        env.addPropertySource(gate(park))
+        env.start()
+        int before = reads.get()
+
+        when:
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        int processed = reads.get()
+        env.addPropertySource(PropertySource.of('late', ['late.key': 'late']))
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        processed == before + 1
+        reads.get() == processed
+        env.getProperty('app.items[0]', String).get() == "read $processed".toString()
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "a refresh that drops what was added in place of a source it loads does not keep hold of it"() {
+        given:
+        DefaultEnvironment env = new DefaultEnvironment(ApplicationContext.builder()
+                .environments('test').deduceEnvironment(false) as ApplicationContextConfiguration)
+        env.start()
+        PropertySource added = PropertySource.of(EnvironmentPropertySource.NAME, ['app.value': 'added'])
+
+        when:
+        env.addPropertySource(added)
+
+        then:
+        env.@adds.values()*.source.any { it.is(added) }
+
+        when:
+        env.refresh()
+
+        then:
+        !env.propertySources.any { it.is(added) }
+        env.@adds.isEmpty()
+
+        cleanup:
+        env.stop()
+    }
+
     private static ApplicationContextBuilder builder() {
         ApplicationContext.builder()
                 .environments('test')
@@ -289,10 +513,10 @@ class RefreshInterleavingSpec extends Specification {
     }
 
     /**
-     * A property source without properties, processed last, that parks the thread that reads it once armed.
+     * A property source without properties, processed last by default, that parks the thread that reads it once armed.
      */
-    private static PropertySource gate(Park park) {
-        new TestSource('gate', Ordered.LOWEST_PRECEDENCE) {
+    private static PropertySource gate(Park park, int order = Ordered.LOWEST_PRECEDENCE) {
+        new TestSource('gate', order) {
             @Override
             Object get(String key) { null }
 
@@ -305,6 +529,34 @@ class RefreshInterleavingSpec extends Specification {
                 return Collections.emptyIterator()
             }
         }
+    }
+
+    /**
+     * A value that parks the thread that compares it, once armed.
+     */
+    static class Compared {
+        private final String value
+        private final Park park
+
+        Compared(String value, Park park) {
+            this.value = value
+            this.park = park
+        }
+
+        @Override
+        boolean equals(Object other) {
+            if (park.armed) {
+                park.armed = false
+                park.pass()
+            }
+            return other instanceof Compared && other.value == value
+        }
+
+        @Override
+        int hashCode() { value.hashCode() }
+
+        @Override
+        String toString() { value }
     }
 
     static abstract class TestSource implements PropertySource {

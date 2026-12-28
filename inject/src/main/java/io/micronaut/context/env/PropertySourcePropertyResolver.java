@@ -118,11 +118,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     private final AtomicInteger pendingThreads = new AtomicInteger();
     /**
-     * The publishes of the current thread while {@link #diff(Runnable)} runs a change. Removed from
+     * What the current thread publishes while {@link #diff(Runnable)} runs a change. Removed from
      * the thread when the change ends.
      */
     @SuppressWarnings("ThreadLocalUsage") // per resolver by design
-    private final ThreadLocal<List<Publish>> publishes = new ThreadLocal<>();
+    private final ThreadLocal<Diff> diffs = new ThreadLocal<>();
     /**
      * The property names of environment variables, which it caches. Guarded by its own monitor.
      */
@@ -386,11 +386,12 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     private void publish(ResolverState published) {
         ResolverState before = state;
         published.published = true;
+        published.contents.clear();
         state = published;
         revision.incrementAndGet();
-        List<Publish> made = publishes.get();
-        if (made != null) {
-            made.add(new Publish(before, published));
+        Diff diff = diffs.get();
+        if (diff != null) {
+            diff.publishes().add(new Publish(before, published));
         }
     }
 
@@ -405,48 +406,52 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The properties that the change has changed, with the value each had before
      */
     public Map<String, Object> diff(Runnable change) {
-        List<Publish> enclosing = publishes.get();
+        Diff enclosing = diffs.get();
         List<Publish> made = new ArrayList<>(2);
-        publishes.set(made);
+        diffs.set(new Diff(state, made));
         try {
             change.run();
         } finally {
             if (enclosing != null) {
-                enclosing.addAll(made);
-                publishes.set(enclosing);
+                enclosing.publishes().addAll(made);
+                diffs.set(enclosing);
             } else {
-                publishes.remove();
+                diffs.remove();
             }
         }
         Map<String, Object> changes = new LinkedHashMap<>();
         for (Publish publish : made) {
-            addChanges(changes, diffCatalog(publish.before().catalog, publish.after().catalog));
+            diffCatalog(publish.before().catalog, publish.after().catalog).forEach((key, before) -> {
+                // a property that more than one publish has changed had the value of the first before, which can be null
+                if (!changes.containsKey(key)) {
+                    changes.put(key, before);
+                }
+            });
         }
         return changes;
     }
 
     /**
-     * Whether the current thread runs a change inside {@link #diff(Runnable)}.
+     * What was published when the {@link #diff(Runnable)} that the current thread runs began.
      *
-     * @return Whether what the thread publishes is compared
+     * @return The state, {@code null} if the thread runs none
      */
-    boolean isDiffing() {
-        return publishes.get() != null;
+    @Nullable ResolverState diffStart() {
+        Diff diff = diffs.get();
+        return diff != null ? diff.start() : null;
     }
 
     /**
-     * Adds later changes to earlier ones. A property that both have changed keeps the value it had
-     * before the first, which can be {@code null}, so {@code putIfAbsent} does not do.
+     * Has the {@link #diff(Runnable)} that the current thread runs report what has changed since an
+     * earlier state too, up to what is published now.
      *
-     * @param changes The earlier changes, which the later ones are added to
-     * @param later   The later changes
+     * @param from The earlier state
      */
-    static void addChanges(Map<String, Object> changes, Map<String, Object> later) {
-        later.forEach((key, before) -> {
-            if (!changes.containsKey(key)) {
-                changes.put(key, before);
-            }
-        });
+    void addToDiff(ResolverState from) {
+        Diff diff = diffs.get();
+        if (diff != null) {
+            diff.publishes().add(new Publish(from, state));
+        }
     }
 
     private Map<String, Object> diffCatalog(@Nullable Map<String, DefaultPropertyEntry>[] original, @Nullable Map<String, DefaultPropertyEntry>[] newCatalog) {
@@ -1172,8 +1177,6 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         boolean trace = log.isTraceEnabled();
         // identifies this processing of the property source among the runs of what was processed
         Object processing = new Object();
-        // one copy of each container, as a property source can give the same one under two keys
-        Map<Object, Object> copies = new IdentityHashMap<>(4);
         for (String property : properties) {
             if (property.isEmpty()) {
                 continue;
@@ -1188,9 +1191,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             }
 
             Object value = properties.get(property);
-            RawEntry entry = new RawEntry(property, value, convention, properties.getOrigin());
-            // a replay runs under locks, so it gets its own copy of a list or a map, which can be lazy
-            pending.record(processing, order, new RawEntry(property, copyContainers(value, copies), convention, entry.origin()));
+            // The lists and maps are read once, here: they can be lazy, and a replay runs under locks
+            Map<Object, Object> contents = value instanceof List || value instanceof Map ? new IdentityHashMap<>(4) : Map.of();
+            readContainers(value, contents);
+            RawEntry entry = new RawEntry(property, value, contents, convention, properties.getOrigin());
+            pending.record(processing, order, entry);
             // read after the property source has run, which can reset the pending state
             processEntry(pending.state, entry);
         }
@@ -1198,35 +1203,23 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * Copies a value given by a property source as far as it consists of lists and maps, so that
-     * reading the copy runs no code of the property source.
+     * Reads the lists and maps that a value given by a property source consists of.
      *
-     * @param value  The value
-     * @param copies The copies made so far, by the identity of what they copy
-     * @return The copy, or the value itself if it is neither a list nor a map
+     * @param value    The value
+     * @param contents Receives what each list and map holds, a list or a map, by the identity of that one
      */
-    private static @Nullable Object copyContainers(@Nullable Object value, Map<Object, Object> copies) {
-        if (!(value instanceof List<?>) && !(value instanceof Map<?, ?>)) {
-            return value;
-        }
-        Object existing = copies.get(value);
-        if (existing != null) {
-            return existing;
-        }
+    private static void readContainers(@Nullable Object value, Map<Object, Object> contents) {
         if (value instanceof List<?> list) {
-            List<Object> copy = new ArrayList<>();
-            copies.put(value, copy);
-            for (Object item : list) {
-                copy.add(copyContainers(item, copies));
+            if (!contents.containsKey(value)) {
+                List<Object> items = new ArrayList<>(list);
+                contents.put(value, items);
+                items.forEach(item -> readContainers(item, contents));
             }
-            return copy;
+        } else if (value instanceof Map<?, ?> map && !contents.containsKey(value)) {
+            Map<Object, Object> values = new LinkedHashMap<>(map);
+            contents.put(value, values);
+            values.values().forEach(item -> readContainers(item, contents));
         }
-        Map<Object, Object> copy = new LinkedHashMap<>();
-        copies.put(value, copy);
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-            copy.put(entry.getKey(), copyContainers(entry.getValue(), copies));
-        }
-        return copy;
     }
 
     private void processEntry(ResolverState target, RawEntry rawEntry) {
@@ -1234,10 +1227,12 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         Object value = rawEntry.value();
         PropertySource.PropertyConvention convention = rawEntry.convention();
         PropertySource.Origin origin = rawEntry.origin();
+        Map<Object, Object> contents = rawEntry.contents();
+        target.contents.putAll(contents);
 
         populateRawCatalog(target, property, value, convention, origin);
         if (convention == PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE) {
-            processEnvironmentVariable(target, property, value, origin);
+            processEnvironmentVariable(target, property, value, contents, origin);
             return;
         }
         String resolvedProperty = NameUtils.hyphenate(property, true);
@@ -1258,7 +1253,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(target, resolvedProperty, true, PropertyCatalog.GENERATED);
             if (entries != null) {
                 if (value instanceof List || value instanceof Map) {
-                    collapseProperty(property, resolvedProperty, entries, value, origin);
+                    collapseProperty(property, resolvedProperty, entries, value, contents, origin);
                 }
                 entries.put(resolvedProperty, entry);
             }
@@ -1269,7 +1264,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
     }
 
-    private void processEnvironmentVariable(ResolverState target, String property, Object value, PropertySource.Origin origin) {
+    private void processEnvironmentVariable(ResolverState target, String property, Object value, Map<Object, Object> contents, PropertySource.Origin origin) {
         List<String> resolvedProperties;
         // its cache is a plain map, and property sources are processed on more than one thread at a time
         synchronized (environmentProperties) {
@@ -1301,7 +1296,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 }
             } else {
                 if (isListOrMap) {
-                    collapseProperty(property, resolvedProperty, entries, value, origin);
+                    collapseProperty(property, resolvedProperty, entries, value, contents, origin);
                 }
                 entries.put(resolvedProperty, entry);
                 if (idx == 0) {
@@ -1488,12 +1483,13 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         String prefix,
         Map<String, DefaultPropertyEntry> entries,
         Object value,
+        Map<Object, Object> contents,
         PropertySource.Origin origin) {
-        if (value instanceof List<?> list) {
+        if (value instanceof List<?> && contents.get(value) instanceof List<?> list) {
             for (int i = 0; i < list.size(); i++) {
                 Object item = list.get(i);
                 if (item != null) {
-                    collapseProperty(originalProperty, prefix + "[" + i + "]", entries, item, origin);
+                    collapseProperty(originalProperty, prefix + "[" + i + "]", entries, item, contents, origin);
                 }
             }
             entries.put(prefix, new DefaultPropertyEntry(
@@ -1502,11 +1498,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 originalProperty,
                 origin
             ));
-        } else if (value instanceof Map<?, ?> map) {
+        } else if (value instanceof Map<?, ?> && contents.get(value) instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry: map.entrySet()) {
                 Object key = entry.getKey();
                 if (key instanceof CharSequence charSequence) {
-                    collapseProperty(originalProperty, prefix + "." + charSequence, entries, entry.getValue(), origin);
+                    collapseProperty(originalProperty, prefix + "." + charSequence, entries, entry.getValue(), contents, origin);
                 }
             }
         } else {
@@ -1860,7 +1856,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * first writes into it, see {@link #owned}. Only the thread that prepares a state writes into
      * it, and only until it is published.</p>
      */
-    private static final class ResolverState {
+    static final class ResolverState {
 
         /**
          * Orders the states by when they were created, see {@link #sequence}.
@@ -1893,6 +1889,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
          * it was built from, or with a property source.
          */
         private final Set<Object> owned = Collections.newSetFromMap(new IdentityHashMap<>());
+        /**
+         * What the lists and maps of the values processed into this state held when they were read,
+         * by the identity of each. Emptied when the state is published.
+         */
+        private final Map<Object, Object> contents = new IdentityHashMap<>(4);
 
         private final Map<String, Boolean> containsCache = new ConcurrentHashMap<>(20);
         private final Map<String, Boolean> containsPropertiesCache = new ConcurrentHashMap<>(20);
@@ -1946,7 +1947,18 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             catalog = base.catalog.clone();
             rawCatalog = base.rawCatalog.clone();
             nonGenerated = base.nonGenerated.clone();
+            contents.putAll(base.contents);
             this.rememberedValues = rememberedValues;
+        }
+
+        /**
+         * What a list or a map held when it was read, or that one itself if this state has not read it.
+         *
+         * @param container The list or the map
+         * @return A list or a map
+         */
+        private Object contentsOf(Object container) {
+            return contents.getOrDefault(container, container);
         }
     }
 
@@ -2076,10 +2088,20 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      *
      * @param property   The property key, as the property source gives it
      * @param value      The value
+     * @param contents   What the lists and maps of the value held when they were read, by their identity
      * @param convention The convention of the property source
      * @param origin     The origin of the property source
      */
-    private record RawEntry(String property, Object value, PropertySource.PropertyConvention convention, PropertySource.Origin origin) {
+    private record RawEntry(String property, Object value, Map<Object, Object> contents, PropertySource.PropertyConvention convention, PropertySource.Origin origin) {
+    }
+
+    /**
+     * A change that {@link #diff(Runnable)} runs.
+     *
+     * @param start     What was published when it began
+     * @param publishes What it has published so far
+     */
+    private record Diff(ResolverState start, List<Publish> publishes) {
     }
 
     /**
@@ -2106,7 +2128,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 if (target.owned.contains(existing)) {
                     return (List<Object>) existing;
                 }
-                list = new ArrayList<>(existing);
+                list = new ArrayList<>((List<?>) target.contentsOf(existing));
                 copies.put(existing, list);
             } else {
                 list = new ArrayList<>(10);
@@ -2123,7 +2145,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 if (target.owned.contains(existing)) {
                     return (Map<Object, Object>) existing;
                 }
-                map = new LinkedHashMap<>(existing);
+                map = new LinkedHashMap<>((Map<?, ?>) target.contentsOf(existing));
                 copies.put(existing, map);
             } else {
                 map = new LinkedHashMap<>(10);
