@@ -174,7 +174,50 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             }
             return doConvert(value, context);
         }
+        if (argument.isOptional()) {
+            Optional<T> value = findOptionalValue(context, parameters, argument);
+            if (value.isPresent() && !context.hasErrors()) {
+                return () -> value;
+            }
+            // an absent or blank value, or a malformed one, which the context has the error of
+        }
         return doBind(context, parameters, BindingResult.unsatisfied());
+    }
+
+    /**
+     * Finds the value that an {@link Optional} argument holds. The conversion to an {@link Optional} drops the error of
+     * a malformed value, so the parameter is converted to the type of the value instead.
+     *
+     * @param context    The context, which receives the error of a malformed value
+     * @param parameters The parameters
+     * @param argument   The argument of the {@link Optional} type
+     * @return The value
+     */
+    @SuppressWarnings("unchecked")
+    private Optional<T> findOptionalValue(ArgumentConversionContext<T> context,
+                                          ConvertibleMultiValues<String> parameters,
+                                          Argument<T> argument) {
+        ArgumentConversionContext<?> valueContext = context.with(optionalValueArgument(argument));
+        String name = resolvedParameterName(argument);
+        if (!parameters.contains(name)) {
+            name = getFallbackFormat(argument);
+        }
+        return (Optional<T>) parameters.get(name, valueContext);
+    }
+
+    /**
+     * @param argument An argument of the {@link Optional} type
+     * @return The argument of the value that the {@link Optional} holds, with the annotations of the argument, if any
+     */
+    private static Argument<?> optionalValueArgument(Argument<?> argument) {
+        Argument<?> valueArgument = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+        AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
+        return Argument.of(
+            valueArgument.getType(),
+            argument.getName(),
+            annotationMetadata.isEmpty() ? valueArgument.getAnnotationMetadata() : annotationMetadata,
+            valueArgument.getTypeParameters()
+        );
     }
 
     private BindingResult<T> bindPojo(ArgumentConversionContext<T> context,
@@ -212,7 +255,20 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             }
 
             ArgumentConversionContext<?> conversionContext = context.with(builderArg);
-            Optional<?> converted = hasNoValue ? conversionService.convert(defaultValue, conversionContext) : conversionService.convert(values, conversionContext);
+            Optional<?> converted;
+            if (hasNoValue) {
+                converted = conversionService.convert(defaultValue, conversionContext);
+            } else if (builderArg.isOptional()) {
+                ConversionError previousError = context.getLastError().orElse(null);
+                converted = Optional.of(conversionService.convert(values, context.with(optionalValueArgument(builderArg))));
+                ConversionError error = context.getLastError().orElse(null);
+                if (error != null && error != previousError) {
+                    context.reject(builderArg, error.getCause());
+                    return propagateConversionError(context.getLastError());
+                }
+            } else {
+                converted = conversionService.convert(values, conversionContext);
+            }
             if (converted.isPresent()) {
                 try {
                     @SuppressWarnings({"unchecked"})
