@@ -5,8 +5,10 @@ import io.micronaut.http.client.HttpClientConfiguration
 import io.micronaut.http.client.exceptions.HttpClientException
 import io.netty.channel.DefaultEventLoopGroup
 import io.netty.channel.EventLoop
+import io.netty.channel.EventLoopGroup
 import spock.lang.Specification
 import spock.lang.Timeout
+import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
@@ -83,6 +85,29 @@ class Pool49ShutdownSpec extends Specification {
         pool.globalPendingRequests.isEmpty()
     }
 
+    def 'a request is queued globally although one loop of the group has terminated'() {
+        given:
+        def twoLoops = new DefaultEventLoopGroup(2)
+        def loops = twoLoops.toList()
+        def limited = config(0)
+        def pool = pool(limited, false, twoLoops)
+        pool.pickPreferredPoolOverride = { pools -> pools.find { it.loop == loops[1] } }
+        loops[0].shutdownGracefully(0, 0, TimeUnit.SECONDS).sync()
+
+        when: 'the pool notifies all loops'
+        def request = pool.createPendingRequest(null)
+        CompletableFuture<?> acquired = request.flow().toCompletableFuture()
+        loops[1].submit({ request.dispatch() } as Runnable).get(10, TimeUnit.SECONDS)
+
+        then:
+        noExceptionThrown()
+        pool.globalPendingRequests.size() == 1
+        !acquired.isDone()
+
+        cleanup:
+        twoLoops.shutdownGracefully(0, 0, TimeUnit.SECONDS)
+    }
+
     def 'shutdown fails the local requests of a terminated event loop'() {
         given: 'a request that waits in the local queue of a loop that then terminates'
         def pool = pool(config(0), true)
@@ -114,6 +139,70 @@ class Pool49ShutdownSpec extends Specification {
         then:
         noExceptionThrown()
         request.get()
+        new PollingConditions(timeout: 5).eventually {
+            assert pool.localPools[0].localPendingRequests.isEmpty()
+        }
+    }
+
+    def 'capacity that frees up while a request is queued on its own loop is used'() {
+        given: 'a limit that is only hit when the request checks it first'
+        def checks = new AtomicInteger()
+        def config = new HttpClientConfiguration.ConnectionPoolConfiguration() {
+            @Override
+            int getMaxPendingConnections() {
+                return checks.getAndIncrement() == 0 ? 0 : 1
+            }
+        }
+        def pool = pool(config, true)
+
+        when:
+        def request = pool.createPendingRequest(null)
+        CompletableFuture<?> acquired = request.flow().toCompletableFuture()
+        onLoop { request.dispatch() }
+        acquired.get(10, TimeUnit.SECONDS)
+
+        then: 'the pool tried to connect, which fails on this event loop'
+        thrown(ExecutionException)
+        checks.get() > 1
+    }
+
+    def 'capacity is offered to the next request if the first one belongs to a terminated loop'() {
+        given: 'two requests in the global queue, and the loop of the first one terminates'
+        def twoLoops = new DefaultEventLoopGroup(2)
+        def loops = twoLoops.toList()
+        def limit = new AtomicInteger(0)
+        def config = new HttpClientConfiguration.ConnectionPoolConfiguration() {
+            @Override
+            int getMaxPendingConnections() {
+                return limit.get()
+            }
+        }
+        def pool = pool(config, false, twoLoops)
+        List<CompletableFuture<?>> acquired = loops.collect { preferred ->
+            pool.pickPreferredPoolOverride = { pools -> pools.find { it.loop == preferred } }
+            def request = pool.createPendingRequest(null)
+            def future = request.flow().toCompletableFuture()
+            preferred.submit({ request.dispatch() } as Runnable).get(10, TimeUnit.SECONDS)
+            return future
+        }
+        assert pool.globalPendingRequests.size() == 2
+        loops[0].shutdownGracefully(0, 0, TimeUnit.SECONDS).sync()
+
+        when:
+        limit.set(1)
+        pool.openGlobalConnectionIfNecessary()
+
+        then:
+        failedAsTerminated(acquired[0])
+
+        when: 'the second request gets a connection attempt, which fails on this event loop'
+        acquired[1].get(10, TimeUnit.SECONDS)
+
+        then:
+        thrown(ExecutionException)
+
+        cleanup:
+        twoLoops.shutdownGracefully(0, 0, TimeUnit.SECONDS)
     }
 
     def 'a connection established after shutdown fails the local request it would serve'() {
@@ -202,7 +291,7 @@ class Pool49ShutdownSpec extends Specification {
         }
     }
 
-    private Pool49 pool(HttpClientConfiguration.ConnectionPoolConfiguration config, boolean local) {
+    private Pool49 pool(HttpClientConfiguration.ConnectionPoolConfiguration config, boolean local, EventLoopGroup group = this.group) {
         if (local) {
             config.connectionLocality = HttpClientConfiguration.ConnectionPoolConfiguration.ConnectionLocality.ENFORCED_ALWAYS
         }

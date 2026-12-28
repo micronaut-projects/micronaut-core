@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 class SilentHttp3Spec extends Specification {
     def "an HTTP/3 connection whose server never answers fails after the read timeout"() {
         given:
-        def udp = new DatagramSocket(0, InetAddress.getLoopbackAddress())
+        def udp = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
                 'micronaut.http.client.alpn-modes'                         : ['h3'],

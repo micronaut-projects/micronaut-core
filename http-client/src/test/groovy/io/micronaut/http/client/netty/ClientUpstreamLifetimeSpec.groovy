@@ -513,7 +513,7 @@ class ClientUpstreamLifetimeSpec extends Specification {
                             })
                         }
                     })
-                    .bind(InetAddress.getLoopbackAddress(), 0).sync().channel()
+                    .bind(InetAddress.getByName("127.0.0.1"), 0).sync().channel()
         }
 
         URI getUri() {

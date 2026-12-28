@@ -266,11 +266,12 @@ final class Pool40 implements Pool {
             Thread preferredThread = pendingRequestIterator.next().requestingThread;
             this.pendingConnectionCount.addAndGet(connectionsToOpen);
             for (int i = 0; i < connectionsToOpen; i++) {
+                long startTime = System.nanoTime();
                 try {
-                    openNewConnection(blockedPendingRequests, preferredThread);
+                    openNewConnection(startTime, blockedPendingRequests, preferredThread);
                 } catch (Exception e) {
                     try {
-                        onNewConnectionFailure(System.nanoTime(), e);
+                        onNewConnectionFailure(startTime, e);
                     } catch (Exception f) {
                         log.error("Internal error", f);
                     }
@@ -308,7 +309,7 @@ final class Pool40 implements Pool {
         }
     }
 
-    void openNewConnection(@Nullable BlockHint blockedPendingRequests, Thread requestingThread) throws Exception {
+    void openNewConnection(long startTime, @Nullable BlockHint blockedPendingRequests, Thread requestingThread) throws Exception {
         EventLoop target = null;
         for (EventExecutor executor : group) {
             if (executor.inEventLoop(requestingThread)) {
@@ -320,7 +321,7 @@ final class Pool40 implements Pool {
             target = group.next();
         }
         if (blockedPendingRequests != null && blockedPendingRequests.blocks(target)) {
-            onNewConnectionFailure(System.nanoTime(), BlockHint.createException());
+            onNewConnectionFailure(startTime, BlockHint.createException());
             return;
         }
         listener.openNewConnection(target);

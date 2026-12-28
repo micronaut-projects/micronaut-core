@@ -17,7 +17,7 @@ class ConnectionManagerShutdownSpec extends Specification {
 
     def 'connect fails once the client is closed'() {
         given:
-        def server = new ServerSocket(0, 50, InetAddress.loopbackAddress)
+        def server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         def uri = URI.create("http://127.0.0.1:${server.localPort}")
         def client = DefaultHttpClient.builder().uri(uri).build()
         def manager = client.connectionManager()
@@ -38,7 +38,7 @@ class ConnectionManagerShutdownSpec extends Specification {
 
     def 'a pool that shut down opens no connection'() {
         given: 'the pool of a client, which then closes'
-        def server = new ServerSocket(0, 50, InetAddress.loopbackAddress)
+        def server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         def uri = URI.create("http://127.0.0.1:${server.localPort}")
         def client = DefaultHttpClient.builder().uri(uri).build()
         def manager = client.connectionManager()
@@ -59,7 +59,7 @@ class ConnectionManagerShutdownSpec extends Specification {
 
     def 'a request that races shutdown does not leave a pool behind'() {
         given: 'a manager that shuts down while connect creates the pool, after its running check'
-        def server = new ServerSocket(0, 50, InetAddress.loopbackAddress)
+        def server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         def uri = URI.create("http://127.0.0.1:${server.localPort}")
         def client = DefaultHttpClient.builder().uri(uri).build()
         def key = new DefaultHttpClient.RequestKey(client, uri)

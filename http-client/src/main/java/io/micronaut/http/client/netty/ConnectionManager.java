@@ -998,6 +998,17 @@ public class ConnectionManager {
     abstract static class CustomizerAwareInitializer extends ChannelInitializer<Channel> {
         @Nullable
         NettyClientCustomizer bootstrappedCustomizer;
+        /**
+         * When the connection attempt started, for {@link InitialConnectionErrorHandler}.
+         */
+        long startTime;
+
+        @Override
+        public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+            // before initChannel, so that any failure sees it
+            InitialConnectionErrorHandler.setStartTime(ctx.channel(), startTime);
+            super.handlerAdded(ctx);
+        }
     }
 
     /**
@@ -1178,14 +1189,22 @@ public class ConnectionManager {
 
         private final String host;
         private final int port;
+        private final long startTime;
 
         @Nullable
         private NettyClientCustomizer bootstrappedCustomizer;
 
-        Http3ChannelInitializer(PoolHolder pool, String host, int port) {
+        Http3ChannelInitializer(PoolHolder pool, String host, int port, long startTime) {
             this.pool = pool;
             this.host = host;
             this.port = port;
+            this.startTime = startTime;
+        }
+
+        @Override
+        public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+            InitialConnectionErrorHandler.setStartTime(ctx.channel(), startTime);
+            super.handlerAdded(ctx);
         }
 
         // delay channel initialization until bind is complete. This is required so that we can see
@@ -1465,8 +1484,7 @@ public class ConnectionManager {
                 throw clientClosedException();
             }
             long startTime = System.nanoTime();
-            ChannelFuture channelFuture = openConnectionFuture(eventLoop);
-            InitialConnectionErrorHandler.setStartTime(channelFuture.channel(), startTime);
+            ChannelFuture channelFuture = openConnectionFuture(eventLoop, startTime);
             withPropagation(channelFuture, future -> {
                 if (!future.isSuccess()) {
                     Channel channel = channelFuture.channel();
@@ -1477,11 +1495,11 @@ public class ConnectionManager {
             });
         }
 
-        private ChannelFuture openConnectionFuture(EventLoop eventLoop) {
+        private ChannelFuture openConnectionFuture(EventLoop eventLoop, long startTime) {
             CustomizerAwareInitializer initializer;
             if (requestKey.isSecure()) {
                 if (httpVersion.isHttp3()) {
-                    Http3ChannelInitializer channelInitializer = new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort());
+                    Http3ChannelInitializer channelInitializer = new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort(), startTime);
                     Bootstrap localBootstrap = Objects.requireNonNull(udpBootstrap).clone()
                         .handler(channelInitializer)
                         .localAddress(0)
@@ -1519,6 +1537,7 @@ public class ConnectionManager {
                     case H2C_PRIOR_KNOWLEDGE -> new Http2PriorKnowledgeInitializer(this);
                 };
             }
+            initializer.startTime = startTime;
             return doConnect(requestKey, initializer, eventLoop);
         }
 

@@ -164,7 +164,7 @@ class ConnectionSetupGapsSpec extends Specification {
     @Unroll
     def "closing the client while an HTTP/3 connection is set up ends that attempt once (pool #poolVersion)"() {
         given:
-        def udp = new DatagramSocket(0, InetAddress.getLoopbackAddress())
+        def udp = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         def ctx = ApplicationContext.run([
                 'spec.name'                                                : 'ConnectionSetupGapsSpec',
                 'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
@@ -251,7 +251,7 @@ class ConnectionSetupGapsSpec extends Specification {
     @IgnoreIf({ !os.linux })
     def "closing the client closes a plaintext HTTP/1 connection that is still connecting"() {
         given: 'a server whose accept queue is full, so that connects stay pending'
-        def server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        def server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         def fillers = []
         try {
             for (int i = 0; i < 20; i++) {

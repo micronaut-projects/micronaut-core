@@ -356,9 +356,10 @@ final class Pool49 implements Pool {
                 // the reservation, and fail the request that was taken off the queue
                 globalStats.updateAndGet(s -> s.addPendingConnectionCount(-1));
                 if (request != null) {
+                    // other requests may still be able to use the capacity
                     request.failRejected(e);
+                    continue;
                 }
-                return;
             }
             if (request == null) {
                 break;
@@ -371,7 +372,11 @@ final class Pool49 implements Pool {
             // when there's high contention
             for (LocalPoolPair pool : RandomOffsetIterator.iterable(localPools)) {
                 if (pool.needPendingConnection) {
-                    pool.loop.execute(pool::openLocalConnectionIfNecessary);
+                    try {
+                        pool.loop.execute(pool::openLocalConnectionIfNecessary);
+                    } catch (RejectedExecutionException ignored) {
+                        // the loop has terminated, continue with the others
+                    }
                 }
             }
         }
@@ -462,10 +467,14 @@ final class Pool49 implements Pool {
             if (!dispatchPendingRequestsQueued.compareAndSet(false, true)) {
                 return;
             }
-            loop.execute(() -> {
-                dispatchPendingRequestsQueued.set(false);
-                dispatchPendingRequests();
-            });
+            try {
+                loop.execute(() -> {
+                    dispatchPendingRequestsQueued.set(false);
+                    dispatchPendingRequests();
+                });
+            } catch (RejectedExecutionException ignored) {
+                // the loop has terminated and has no connections anymore
+            }
         }
 
         /**
@@ -578,10 +587,11 @@ final class Pool49 implements Pool {
          * @see #openConnectionStep2()
          */
         void openConnectionStep3() {
+            long startTime = System.nanoTime();
             try {
                 listener.openNewConnection((EventLoop) loop);
             } catch (Exception e) {
-                onNewConnectionFailure(System.nanoTime(), e);
+                onNewConnectionFailure(startTime, e);
             }
         }
 
@@ -1082,8 +1092,9 @@ final class Pool49 implements Pool {
                 } else {
                     try {
                         pool.loop.execute(() -> pool.removeLocalPendingRequest(this));
-                    } catch (RejectedExecutionException ignored) {
-                        // the loop has terminated, nothing uses its queue anymore
+                    } catch (RejectedExecutionException e) {
+                        // the loop is shut down, but may still run its last tasks, see shutdown
+                        pool.loop.terminationFuture().addListener(f -> pool.localPendingRequests.remove(this));
                     }
                 }
             }
@@ -1302,6 +1313,10 @@ final class Pool49 implements Pool {
                 }
 
                 destPool.openConnectionStep3();
+            } else if (!permitStealing) {
+                // Same as for the global queue above: another loop may have freed capacity before
+                // this request was queued.
+                destPool.openLocalConnectionIfNecessary();
             }
         }
 

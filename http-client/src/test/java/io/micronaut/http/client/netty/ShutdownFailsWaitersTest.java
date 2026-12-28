@@ -59,7 +59,7 @@ class ShutdownFailsWaitersTest {
         DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
         configuration.getConnectionPoolConfiguration().setVersion(version);
         configuration.getConnectionPoolConfiguration().setMaxConcurrentHttp1Connections(1);
-        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(10_000);
             DefaultHttpClient client = DefaultHttpClient.builder()
                 .uri(URI.create("http://127.0.0.1:" + server.getLocalPort()))
@@ -94,7 +94,7 @@ class ShutdownFailsWaitersTest {
     void eachWaiterGetsItsOwnException() throws Exception {
         DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
         configuration.getConnectionPoolConfiguration().setMaxConcurrentHttp1Connections(1);
-        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(10_000);
             DefaultHttpClient client = DefaultHttpClient.builder()
                 .uri(URI.create("http://127.0.0.1:" + server.getLocalPort()))
@@ -125,7 +125,7 @@ class ShutdownFailsWaitersTest {
     void closeAfterSharedEventLoopTerminatedDoesNotThrow() throws Exception {
         DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
         configuration.getConnectionPoolConfiguration().setMaxConcurrentHttp1Connections(1);
-        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(10_000);
             DefaultHttpClient client = DefaultHttpClient.builder()
                 .uri(URI.create("http://127.0.0.1:" + server.getLocalPort()))
@@ -177,7 +177,7 @@ class ShutdownFailsWaitersTest {
     @Test
     void requestOnTerminatedLoopOfRunningGroupFailsThroughThePublisher() throws Exception {
         EventLoopGroup twoLoops = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
-        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
              DefaultHttpClient client = DefaultHttpClient.builder()
                  .uri(URI.create("http://127.0.0.1:" + server.getLocalPort()))
                  .eventLoopGroup(twoLoops)
