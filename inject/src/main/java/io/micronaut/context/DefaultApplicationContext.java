@@ -487,8 +487,9 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
     }
 
     @Nullable
-    private <T> BeanDefinition<T> findAnyBeanDefinition(@Nullable BeanResolutionContext resolutionContext, Argument<T> beanType) {
-        Collection<BeanDefinition<T>> existing = super.findBeanCandidates(resolutionContext, beanType, false, definition -> !definition.isAbstract());
+    private <T> BeanDefinition<T> findConfigurationDefinition(@Nullable BeanResolutionContext resolutionContext, Argument<T> beanType) {
+        Collection<BeanDefinition<T>> existing = super.findBeanCandidates(resolutionContext, beanType, false,
+            definition -> !definition.isAbstract() && definition.isConfigurationProperties() && !isProducedByFactory(definition));
         if (existing.size() == 1) {
             return existing.iterator().next();
         }
@@ -508,6 +509,14 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         return definition instanceof AdvisedBeanType<?> advised ? advised.getInterceptedType() : definition.getBeanType();
     }
 
+    /**
+     * Whether a factory makes the bean: the configuration that its type declares isn't bound then.
+     */
+    private static boolean isProducedByFactory(BeanDefinition<?> definition) {
+        Class<?> declaringType = definition.getDeclaringType().orElse(null);
+        return declaringType != null && declaringType != definition.getBeanType() && declaringType != getDeclaredType(definition);
+    }
+
     private List<BeanDefinition<?>> calculateEachPropertyChain(
          @Nullable BeanResolutionContext resolutionContext,
          BeanDefinition<?> definition) {
@@ -519,8 +528,8 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
             if (declaringClass == null) {
                 break;
             }
-            BeanDefinition<?> dependent = findAnyBeanDefinition(resolutionContext, Argument.of(declaringClass));
-            if (dependent == null || !dependent.isConfigurationProperties()) {
+            BeanDefinition<?> dependent = findConfigurationDefinition(resolutionContext, Argument.of(declaringClass));
+            if (dependent == null) {
                 break;
             }
             definition = dependent;

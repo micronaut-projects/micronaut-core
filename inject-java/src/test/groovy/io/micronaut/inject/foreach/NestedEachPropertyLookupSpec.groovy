@@ -4,9 +4,11 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.ConfigurationProperties
 import io.micronaut.context.annotation.EachBean
 import io.micronaut.context.annotation.EachProperty
+import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Parameter
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.exceptions.NoSuchBeanException
+import io.micronaut.core.value.PropertyCatalog
 import io.micronaut.inject.qualifiers.Qualifiers
 import jakarta.inject.Named
 import jakarta.inject.Singleton
@@ -37,6 +39,9 @@ class NestedEachPropertyLookupSpec extends Specification {
             'typed.outers.a.inners.x.value': 'ax',
             'typed.outers.b.inners.x.value': 'bx',
             'plain.outers.a.inners.x.value': 'plain-ax',
+            'raw.outers.NorthWest.inners.x.value': 'raw-x',
+            'raw.outers.NorthWest.inners.x.subs.Deep.value': 'raw-deep',
+            'made.outers.a.inners.x.value': 'made-ax',
             'off.outers.a.inners.b.value': 'disabled'
     )
 
@@ -92,6 +97,19 @@ class NestedEachPropertyLookupSpec extends Specification {
     void "nested @EachProperty within @ConfigurationProperties"() {
         expect:
         context.getBean(Plain.PlainOuter.PlainInner, Qualifiers.byName('a-x')).value == 'plain-ax'
+    }
+
+    void "nested @EachProperty within a parent that uses the raw catalog"() {
+        expect:
+        context.getBean(RawOuter.RawInner, Qualifiers.byName('NorthWest-x')).value == 'raw-x'
+        context.getBeansOfType(RawOuter.RawInner)*.value == ['raw-x']
+        context.getBean(RawOuter.RawInner.RawSub, Qualifiers.byName('NorthWest-x-Deep')).value == 'raw-deep'
+        context.getBean(RawOuter, Qualifiers.byName('NorthWest')).inners*.value == ['raw-x']
+    }
+
+    void "nested @EachProperty whose parent type is also made by a factory"() {
+        expect:
+        context.getBean(MadeOuter.MadeInner, Qualifiers.byName('a-x')).value == 'made-ax'
     }
 
     void "nested @EachProperty interfaces"() {
@@ -198,6 +216,55 @@ class NestedEachPropertyLookupSpec extends Specification {
         @EachProperty('inners')
         static interface InterfaceInner {
             String getValue()
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC)
+    @EachProperty(value = 'raw.outers', catalog = PropertyCatalog.RAW)
+    static class RawOuter {
+        List<RawInner> inners
+
+        @EachProperty('inners')
+        static class RawInner {
+            String value
+
+            @EachProperty(value = 'subs', catalog = PropertyCatalog.RAW)
+            static class RawSub {
+                String value
+            }
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC)
+    @EachProperty('made.outers')
+    static class MadeOuter {
+        final String name
+
+        MadeOuter(@Parameter String name) {
+            this.name = name
+        }
+
+        @EachProperty('inners')
+        static class MadeInner {
+            String value
+        }
+    }
+
+    // the configuration and not one of these beans encloses MadeInner
+    @Requires(property = 'spec.name', value = SPEC)
+    @Factory
+    static class MadeOuterFactory {
+
+        @Singleton
+        @Named('made-1')
+        MadeOuter first() {
+            new MadeOuter('factory')
+        }
+
+        @Singleton
+        @Named('made-2')
+        MadeOuter second() {
+            new MadeOuter('factory')
         }
     }
 
