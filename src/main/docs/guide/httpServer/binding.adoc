@@ -106,7 +106,7 @@ A `null` string is passed if the header is absent from the request.
 
 NOTE: `java.util.Optional` can also be used, but that is discouraged for method parameters.
 
-NOTE: An `Optional` query value is empty if the parameter is absent or blank. If the parameter has a value that cannot be converted, an HTTP 400 `BAD REQUEST` is returned.
+NOTE: An `Optional` query value is empty if the parameter is absent and declares no default value, or if its value is an empty string that the type cannot represent, as in `?max=`. If the value cannot be converted, an HTTP 400 `BAD REQUEST` is returned. For most types, that includes a value of only whitespace.
 
 [.lang-scala]
 --

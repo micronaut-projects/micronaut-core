@@ -67,6 +67,8 @@ class OptionalParameterBindingSpec extends AbstractMicronautSpec {
         '/optional/default?max=abc'             | 'max'
         '/optional/primitive?max=abc'           | 'max'
         '/optional/char?initial=ab'             | 'initial'
+        '/optional/chars?values=a&values=bc'    | 'values'
+        '/optional/int?max=%20'                 | 'max'
         '/optional/bean?name=a&age=abc'         | 'bean'
         '/optional/bean?name=a&initial=ab'      | 'bean'
         '/optional/bean?name=a&born=1941-01-05' | 'bean'
@@ -106,6 +108,11 @@ class OptionalParameterBindingSpec extends AbstractMicronautSpec {
         @Get('/char')
         String character(@QueryValue Optional<Character> initial) {
             initial.map(Object::toString).orElse('none')
+        }
+
+        @Get('/chars')
+        String characters(@QueryValue Optional<List<Character>> values) {
+            values.map(Object::toString).orElse('none')
         }
 
         @Get('/bean')

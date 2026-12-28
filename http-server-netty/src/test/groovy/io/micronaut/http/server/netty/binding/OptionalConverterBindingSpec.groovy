@@ -2,7 +2,9 @@ package io.micronaut.http.server.netty.binding
 
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.convert.ConversionContext
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.TypeConverter
+import io.micronaut.core.type.Argument
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
@@ -20,6 +22,7 @@ class OptionalConverterBindingSpec extends AbstractMicronautSpec {
         where:
         uri                              | result
         '/optional-converter?max=20'     | '21'
+        '/optional-converter?max=0'      | 'none'
         '/optional-converter?max=nobody' | 'none'
         '/optional-converter'            | 'none'
     }
@@ -38,9 +41,16 @@ class OptionalConverterBindingSpec extends AbstractMicronautSpec {
     @Singleton
     static class NextNumberConverter implements TypeConverter<String, Optional> {
 
+        private final ConversionService conversionService = ConversionService.SHARED
+
         @Override
         Optional<Optional> convert(String object, Class<Optional> targetType, ConversionContext context) {
-            Optional.of(object.integer ? Optional.of(object.toInteger() + 1) : Optional.empty())
+            if (!object.integer) {
+                return Optional.of(Optional.empty())
+            }
+            // delegates the conversion of the number, and has no value for zero
+            Integer number = conversionService.convertRequired(object, context.with(Argument.of(Integer)))
+            Optional.of(number == 0 ? Optional.empty() : Optional.of(number + 1))
         }
     }
 }

@@ -1169,9 +1169,11 @@ public class DefaultMutableConversionService implements MutableConversionService
             String str = object.toString();
             if (str.length() == 1) {
                 return Optional.of(str.charAt(0));
-            } else {
-                return Optional.empty();
             }
+            if (!str.isEmpty()) {
+                context.reject(object, new IllegalArgumentException("Cannot convert [" + str + "] to a single character"));
+            }
+            return Optional.empty();
         });
 
         // String -> Array

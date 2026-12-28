@@ -28,7 +28,6 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.convert.value.ConvertibleMultiValues;
 import io.micronaut.core.type.Argument;
-import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.QueryValue;
@@ -179,33 +178,9 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             return doConvert(value, context);
         }
         if (argument.isOptional()) {
-            return bindOptional(context, parameters, argument);
+            return doBind(new OptionalConversionContext<>(context), parameters, BindingResult.unsatisfied());
         }
         return doBind(context, parameters, BindingResult.unsatisfied());
-    }
-
-    private BindingResult<T> bindOptional(ArgumentConversionContext<T> context,
-                                          ConvertibleMultiValues<String> parameters,
-                                          Argument<T> argument) {
-        OptionalConversionContext<T> optionalContext = new OptionalConversionContext<>(context);
-        BindingResult<T> result = doBind(optionalContext, parameters, BindingResult.unsatisfied());
-        if (result.isSatisfied() && result.getValue().isEmpty()) {
-            List<String> values = parameters.getAll(resolvedParameterName(argument));
-            if (values.isEmpty()) {
-                values = parameters.getAll(getFallbackFormat(argument));
-            }
-            if (optionalContext.isValueLost(values)) {
-                rejectLostValue(context, argument, values);
-                return propagateConversionError(context.getLastError());
-            }
-        }
-        return result;
-    }
-
-    private static void rejectLostValue(ArgumentConversionContext<?> context, Argument<?> argument, List<String> values) {
-        Object value = values.size() == 1 ? values.get(0) : values;
-        String typeName = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT).getTypeString(true);
-        context.reject(value, new IllegalArgumentException("Cannot convert [" + value + "] to " + typeName));
     }
 
     private BindingResult<T> bindPojo(ArgumentConversionContext<T> context,
@@ -248,13 +223,7 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
                 converted = conversionService.convert(defaultValue, conversionContext);
             } else if (builderArg.isOptional()) {
                 ConversionError previousError = context.getLastError().orElse(null);
-                OptionalConversionContext<?> optionalContext = new OptionalConversionContext<>(conversionContext);
-                converted = conversionService.convert(values, optionalContext);
-                if (context.getLastError().orElse(null) == previousError
-                    && converted.isPresent() && converted.get() instanceof Optional<?> optional && optional.isEmpty()
-                    && optionalContext.isValueLost(values)) {
-                    rejectLostValue(context, builderArg, values);
-                }
+                converted = conversionService.convert(values, new OptionalConversionContext<>(conversionContext));
                 ConversionError error = context.getLastError().orElse(null);
                 if (error != null && error != previousError) {
                     context.reject(builderArg, error.getCause());
@@ -358,11 +327,6 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
 
         private final ArgumentConversionContext<T> context;
         private final AnnotationMetadata annotationMetadata;
-        /**
-         * Whether the value that the {@link Optional} holds was converted on its own. A converter registered for
-         * {@link Optional} does not do that, and may convert any value to an empty {@link Optional}.
-         */
-        private boolean valueConverted;
 
         OptionalConversionContext(ArgumentConversionContext<T> context) {
             this(context, context.getAnnotationMetadata());
@@ -373,17 +337,8 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             this.annotationMetadata = annotationMetadata;
         }
 
-        /**
-         * @param values The supplied values, which were converted to an empty {@link Optional} without an error
-         * @return Whether the values are malformed, and not only blank
-         */
-        boolean isValueLost(List<String> values) {
-            return valueConverted && values.stream().anyMatch(StringUtils::hasText);
-        }
-
         @Override
         public <E> ArgumentConversionContext<E> with(Argument<E> argument) {
-            valueConverted = true;
             return new OptionalConversionContext<>(context.with(argument));
         }
 
