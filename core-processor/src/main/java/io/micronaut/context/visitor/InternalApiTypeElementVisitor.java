@@ -22,7 +22,9 @@ import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
@@ -60,6 +62,11 @@ public class InternalApiTypeElementVisitor implements TypeElementVisitor<Object,
     }
 
     @Override
+    public TypeElementQuery query() {
+        return TypeElementQuery.onlyClass();
+    }
+
+    @Override
     public VisitorKind getVisitorKind() {
         return VisitorKind.ISOLATING;
     }
@@ -84,6 +91,14 @@ public class InternalApiTypeElementVisitor implements TypeElementVisitor<Object,
                     warn(element, context);
                 }
                 break;
+            }
+        }
+        if (hasMicronautSuperClass) {
+            for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.CONSTRUCTORS.onlyDeclared())) {
+                warnMember(constructor, context);
+            }
+            for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared())) {
+                warnMember(method, context);
             }
         }
     }

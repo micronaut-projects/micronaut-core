@@ -8,7 +8,7 @@ dependencies {
 
     api(projects.micronautJacksonCore)
 
-    compileOnly(libs.graal)
+    compileOnly(libs.managed.graalvm.nativeimage)
     compileOnly(libs.jackson2.databind)
     compileOnly(platform(libs.test.boms.micronaut.validation))
     compileOnly(libs.micronaut.validation) {
@@ -34,4 +34,12 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     testImplementation(libs.junit.jupiter.api)
+}
+
+noReflection {
+    allowIn("io.micronaut.jackson.Jackson2AnnotationSupport", "ANNOTATIONS", "CLASS_LOADING", "CLASS_MEMBERS", "ENUM_CONSTANTS", "PROXY", "REFLECTIVE_ACCESS")
+    allowIn("io.micronaut.jackson.ObjectMapperFactory", "ANNOTATIONS", "GENERIC_SIGNATURES")
+    allowIn("io.micronaut.jackson.databind.DatabindPropertyBinderExceptionHandler", "CLASS_NAMES")
+    allowIn("io.micronaut.jackson.databind.JacksonDatabindMapper", "REFLECTIVE_ACCESS")
+    allowIn("io.micronaut.jackson.databind.convert.JacksonConverterRegistrar", "GENERIC_SIGNATURES")
 }

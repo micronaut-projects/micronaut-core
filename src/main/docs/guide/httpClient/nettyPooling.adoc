@@ -3,7 +3,8 @@ are scoped by service (the service ID you can configure in the `@Client` annotat
 so if you configure e.g. the maximum number of connections, what is meant is the number of connections _per host_.
 
 You can configure the pool through the `micronaut.http.client.pool.\*` properties or, for specific services, via
-`micronaut.http.services.*.pool.*`. I'll only mention the simple property name from here on.
+`micronaut.http.services.*.pool.*`. A service inherits the global pool settings, and any value set for that service
+overrides the global one. I'll only mention the simple property name from here on.
 
 HTTP/1.1 and HTTP/2.0 connections are handled and configured separately, because the latter can handle many concurrent
 requests on the same connection. For the purposes of pooling, HTTP/3 connections are treated as HTTP/2.0 connections.
@@ -31,7 +32,8 @@ Note that a pending connection is not actually associated to a request until it 
 may time out, but the connection that was created for it will still enter the pool and may be used by another request.
 
 Once a connection is in the pool, there are multiple ways it may terminate and exit the pool. During a request, the
-connection may see a read timeout configured by `read-timeout`. When the connection is idle (no request), a similar
-read timeout can be configured by `connection-pool-idle-timeout`. A fixed maximum connection lifetime may be configured
+connection may see a read timeout configured by `read-timeout`. When the connection is idle (no request), it is
+closed after `connection-pool-idle-timeout`, which defaults to 60 seconds. This timeout counts from the end of the last
+request, and data that is exchanged between requests, such as HTTP/2 pings, does not reset it. A value of zero disables it. A fixed maximum connection lifetime may be configured
 using `connect-ttl`, after which the connection will wind down (no new request will be sent and the connection will
 terminate after all requests are done). Certain HTTP errors may also lead to a connection shutdown for safety.

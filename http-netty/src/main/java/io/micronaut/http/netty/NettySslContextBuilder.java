@@ -26,6 +26,7 @@ import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.IdentityCipherSuiteFilter;
+import io.netty.handler.ssl.JdkSslContext;
 import io.netty.handler.ssl.OpenSslCachingX509KeyManagerFactory;
 import io.netty.handler.ssl.OpenSslX509KeyManagerFactory;
 import io.netty.handler.ssl.SslContext;
@@ -35,6 +36,7 @@ import io.netty.handler.ssl.SupportedCipherSuiteFilter;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 
 import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.security.KeyStore;
 import java.util.List;
@@ -67,7 +69,13 @@ public class NettySslContextBuilder {
     @Nullable
     private List<String> alpnProtocols;
     @Nullable
+    private List<String> http3ApplicationProtocols;
+    @Nullable
     private ClientAuthentication clientAuthentication;
+    @Nullable
+    private SSLContext sslContext;
+    @Nullable
+    private List<String> keyExchangeGroups;
 
     /**
      * Create a builder for client or server mode.
@@ -231,6 +239,29 @@ public class NettySslContextBuilder {
     }
 
     /**
+     * Whether an alternative TLS implementation should ignore unsupported configured ciphers.
+     *
+     * @return Whether unsupported cipher names should be ignored
+     * @since 5.3.0
+     */
+    protected final boolean ignoreUnsupportedCiphers() {
+        return ignoreUnsupportedCiphers;
+    }
+
+    /**
+     * Set the ALPN protocol names that a QUIC context built by {@link #buildHttp3()} offers, in
+     * preference order. By default, it offers all HTTP/3 versions netty supports.
+     *
+     * @param http3ApplicationProtocols ALPN protocols (e.g. h3) or {@code null} for the default
+     * @return this builder
+     * @since 5.3.0
+     */
+    public final NettySslContextBuilder http3ApplicationProtocols(@Nullable List<String> http3ApplicationProtocols) {
+        this.http3ApplicationProtocols = http3ApplicationProtocols;
+        return this;
+    }
+
+    /**
      * Set ALPN protocol names in preference order.
      *
      * @param alpnProtocols ALPN protocols (e.g. h2, http/1.1) or {@code null}
@@ -273,6 +304,53 @@ public class NettySslContextBuilder {
      */
     public final NettySslContextBuilder clientAuthentication(@Nullable ClientAuthentication clientAuthentication) {
         this.clientAuthentication = clientAuthentication;
+        return this;
+    }
+
+    /**
+     * A ready {@link SSLContext} to use instead of building one from key and trust material.
+     *
+     * @return the provided context, or {@code null}
+     * @since 5.3.0
+     */
+    protected final @Nullable SSLContext sslContext() {
+        return sslContext;
+    }
+
+    /**
+     * Use a ready {@link SSLContext} instead of building one from the key and trust stores.
+     * Protocols, ciphers, ALPN and client authentication still apply. Not supported for HTTP/3.
+     *
+     * @param sslContext the context, or {@code null} to build one from key and trust material
+     * @return this builder
+     * @since 5.3.0
+     */
+    public final NettySslContextBuilder sslContext(@Nullable SSLContext sslContext) {
+        this.sslContext = sslContext;
+        return this;
+    }
+
+    /**
+     * TLS key exchange named groups configured on this builder.
+     *
+     * @return the groups in order of preference, or {@code null} for the engine defaults
+     * @since 5.3.0
+     */
+    protected final @Nullable List<String> keyExchangeGroups() {
+        return keyExchangeGroups;
+    }
+
+    /**
+     * Set the TLS key exchange named groups in order of preference, for example
+     * {@code X25519MLKEM768, x25519}. The groups are not validated by this builder, see
+     * {@link NettyTlsUtils#keyExchangeGroups(io.micronaut.http.ssl.SslConfiguration, boolean)}.
+     *
+     * @param keyExchangeGroups the groups, or {@code null} for the engine defaults
+     * @return this builder
+     * @since 5.3.0
+     */
+    public final NettySslContextBuilder keyExchangeGroups(@Nullable List<String> keyExchangeGroups) {
+        this.keyExchangeGroups = keyExchangeGroups;
         return this;
     }
 
@@ -321,6 +399,9 @@ public class NettySslContextBuilder {
      * @return the built SSL context
      */
     public SslContext buildTcp() throws Exception {
+        if (sslContext != null) {
+            return buildFromSslContext(sslContext);
+        }
         SslContextBuilder sslBuilder;
         if (server) {
             sslBuilder = SslContextBuilder.forServer(createKeyManagerFactory());
@@ -329,6 +410,7 @@ public class NettySslContextBuilder {
         }
         sslBuilder.trustManager(createTrustManagerFactory());
         sslBuilder.sslProvider(openssl ? SslProvider.OPENSSL_REFCNT : SslProvider.JDK);
+        NettyTlsUtils.applyKeyExchangeGroups(sslBuilder, keyExchangeGroups, openssl);
 
         if (protocols != null) {
             sslBuilder.protocols(protocols);
@@ -349,7 +431,32 @@ public class NettySslContextBuilder {
                 alpnProtocols
             ));
         }
-        return sslBuilder.build();
+        return NettyTlsUtils.withKeyExchangeGroups(sslBuilder.build(), keyExchangeGroups);
+    }
+
+    private SslContext buildFromSslContext(SSLContext context) {
+        ClientAuth clientAuth = ClientAuth.NONE;
+        if (clientAuthentication == ClientAuthentication.NEED) {
+            clientAuth = ClientAuth.REQUIRE;
+        } else if (clientAuthentication == ClientAuthentication.WANT) {
+            clientAuth = ClientAuth.OPTIONAL;
+        }
+        ApplicationProtocolConfig apn = alpnProtocols == null ? ApplicationProtocolConfig.DISABLED : new ApplicationProtocolConfig(
+            ApplicationProtocolConfig.Protocol.ALPN,
+            ApplicationProtocolConfig.SelectorFailureBehavior.NO_ADVERTISE,
+            ApplicationProtocolConfig.SelectedListenerFailureBehavior.ACCEPT,
+            alpnProtocols
+        );
+        return NettyTlsUtils.withKeyExchangeGroups(new JdkSslContext(
+            context,
+            !server,
+            ciphers,
+            ignoreUnsupportedCiphers ? SupportedCipherSuiteFilter.INSTANCE : IdentityCipherSuiteFilter.INSTANCE,
+            apn,
+            clientAuth,
+            protocols == null ? null : protocols.toArray(String[]::new),
+            false
+        ), keyExchangeGroups);
     }
 
     /**
@@ -358,6 +465,9 @@ public class NettySslContextBuilder {
      * @return the built QUIC SSL context
      */
     public QuicSslContext buildHttp3() throws Exception {
+        if (sslContext != null) {
+            throw new ConfigurationException("A provided javax.net.ssl.SSLContext cannot be used for HTTP/3");
+        }
         QuicSslContextBuilder sslBuilder;
         if (server) {
             sslBuilder = QuicSslContextBuilder.forServer(createKeyManagerFactory(), keyPassword);
@@ -365,7 +475,10 @@ public class NettySslContextBuilder {
             sslBuilder = QuicSslContextBuilder.forClient().keyManager(createKeyManagerFactory(), keyPassword);
         }
         sslBuilder.trustManager(createTrustManagerFactory());
-        sslBuilder.applicationProtocols(Http3.supportedApplicationProtocols());
+        sslBuilder.applicationProtocols(http3ApplicationProtocols == null
+            ? Http3.supportedApplicationProtocols()
+            : http3ApplicationProtocols.toArray(String[]::new));
+        QuicTlsUtils.applyKeyExchangeGroups(sslBuilder, keyExchangeGroups);
 
         if (clientAuthentication == ClientAuthentication.NEED) {
             sslBuilder.clientAuth(ClientAuth.REQUIRE);

@@ -15,6 +15,7 @@
  */
 package io.micronaut.inject;
 
+import io.micronaut.context.annotation.Executable;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.core.util.CollectionUtils;
@@ -56,6 +57,46 @@ public interface ExecutableMethodsDefinition<T> {
      * @return The {@link ExecutableMethod} instances for this definition
      */
     List<ExecutableMethod<T, ?>> getExecutableMethods();
+
+    /**
+     * The {@link jakarta.annotation.PostConstruct} callbacks of the bean, in invocation order, when the bean
+     * intercepts its post-construct phase. They are not part of {@link #getExecutableMethods()}.
+     *
+     * @return The post-construct callbacks, or an empty list when none were compiled in
+     * @since 5.2.0
+     */
+    default List<ExecutableMethod<T, ?>> getPostConstructExecutableMethods() {
+        return List.of();
+    }
+
+    /**
+     * The {@link jakarta.annotation.PreDestroy} callbacks of the bean, in invocation order, when the bean
+     * intercepts its pre-destroy phase. They are not part of {@link #getExecutableMethods()}.
+     *
+     * @return The pre-destroy callbacks, or an empty list when none were compiled in
+     * @since 5.2.0
+     */
+    default List<ExecutableMethod<T, ?>> getPreDestroyExecutableMethods() {
+        return List.of();
+    }
+
+    /**
+     * By default, when the {@link io.micronaut.context.BeanContext} is started, the
+     * {@link BeanDefinition#getExecutableMethods()} are not processed by registered
+     * {@link io.micronaut.context.processor.ExecutableMethodProcessor} instances unless this method returns true.
+     *
+     * @return Whether the bean definition requires method processing
+     * @see io.micronaut.context.annotation.Executable#processOnStartup()
+     * @since 5.1.0
+     */
+    default boolean requiresMethodProcessing() {
+        for (ExecutableMethod<T, ?> executableMethod : getExecutableMethods()) {
+            if (executableMethod.isTrue(Executable.class, Executable.MEMBER_PROCESS_ON_STARTUP)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * Retrieves an {@link ExecutableMethod} from the collection of executable methods by the specified index.

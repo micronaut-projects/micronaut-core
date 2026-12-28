@@ -1,0 +1,65 @@
+An HTTP client can connect to its targets through a forward proxy. Set `proxy-type` to `http` for an HTTP proxy, which the client asks to open a tunnel to the target with a `CONNECT` request (or forwards its requests to, see below), or to `socks` for a SOCKS5 proxy, and set `proxy-address` to the host and port of the proxy:
+
+.Connecting through an HTTP proxy
+[configuration]
+----
+micronaut:
+  http:
+    client:
+      proxy-type: http
+      proxy-address: proxy.example.com:3128
+      proxy-username: user
+      proxy-password: secret
+----
+
+The username and password are optional. Instead of a fixed proxy, a `java.net.ProxySelector` can be set programmatically with `HttpClientConfiguration.setProxySelector`, to pick the proxy for each target.
+
+=== Forwarding Requests to the Proxy
+
+By default the client asks an HTTP proxy to open a tunnel to the target with `CONNECT`, and sends its requests through the tunnel as to the target itself, so the proxy only relays bytes. Some proxies need to read the requests instead, for example to inspect or sign them. Set `proxy-mode` to `forward` to send each request to the proxy with the absolute URI of the target as the request target, as curl and most other HTTP clients do for `http` targets:
+
+.Forwarding requests to an HTTP proxy
+[configuration]
+----
+micronaut:
+  http:
+    client:
+      proxy-type: http
+      proxy-address: proxy.example.com:3128
+      proxy-mode: forward
+----
+
+A `GET http://example.com/path` request then goes to the proxy as `GET http://example.com/path HTTP/1.1`. The proxy routes the request by that URI, and replaces a `Host` header that names another authority, such as one the caller set explicitly or that `ProxyHttpClient` retained. When a username and password are configured, the client adds the `Proxy-Authorization` header to every request except `TRACE`. Unless the client connects to the proxy over TLS (see below), the credentials can be read on the network with every request, and they appear in the wire log of the client when `log-level` is set. Responses of the proxy itself, such as `407 Proxy Authentication Required`, are returned like those of the target.
+
+The forward mode only supports `http` requests over HTTP/1.1. A request to an `https` target, a `ws` or `wss` websocket, a request that asks to switch protocols with an `Upgrade` header, or an `http` request over HTTP/2 without TLS (a `plaintext-mode` other than `http_1`, or an `http-version` of `2.0`) fails when it would go through an HTTP proxy in the forward mode. Use a client in the default `tunnel` mode for those. Targets that a `ProxySelector` connects to directly or through a SOCKS proxy are not affected. The forward mode is available in the Netty HTTP client.
+
+=== HTTPS Proxies
+
+By default the client connects to an HTTP proxy in plaintext. The `CONNECT` request, or in the forward mode every request, including the `Proxy-Authorization` credentials, and the bytes of a plaintext `http` target can then be read on the network between the client and the proxy.
+
+To connect to the proxy over TLS, configure `proxy-ssl`. The client then makes a TLS connection to the proxy first, and sends the `CONNECT` request, or in the forward mode the requests, inside it. A request to an `https` target is encrypted twice: once to the proxy, and once end to end inside the tunnel.
+
+.Connecting to the HTTP proxy over TLS
+[configuration]
+----
+micronaut:
+  http:
+    client:
+      proxy-type: http
+      proxy-address: proxy.example.com:3129
+      proxy-ssl:
+        trust-store:
+          path: classpath:proxy-truststore.p12
+          password: secret
+          type: PKCS12
+----
+
+`proxy-ssl` takes the same settings as the `ssl` configuration of a client, such as `trust-store`, `key-store` for a client certificate the proxy requires, `protocols`, `ciphers`, `handshake-timeout`, `endpoint-identification` and `insecure-trust-all-certificates`. These settings only apply to the connection to the proxy. The connection to the target keeps using the `ssl` configuration. Configuring any `proxy-ssl` setting enables TLS to the proxy. Set `proxy-ssl.enabled: true` to use TLS with the default trust store of the JVM, or `proxy-ssl.enabled: false` to turn it off while keeping the other settings.
+
+The proxy certificate is checked against the host of `proxy-address`, so use the host name the certificate is issued for rather than an IP address, unless the certificate includes it.
+
+A service can have its own proxy settings, including `proxy-ssl`, under `micronaut.http.services.<id>`. A service that does not configure `proxy-ssl` uses the one of the default client.
+
+Inside the tunnel, the client negotiates the HTTP version with the target as it does without a proxy: with ALPN for an `https` target, and with `plaintext-mode` (including `h2c`) for an `http` target. In the forward mode, the client always uses HTTP/1.1 to the proxy.
+
+NOTE: `proxy-ssl` applies to HTTP proxies, including those a `ProxySelector` returns. A SOCKS proxy is always connected to in plaintext. TLS to the proxy is available in the Netty HTTP client, and cannot be combined with HTTP/3, which does not connect through a proxy.

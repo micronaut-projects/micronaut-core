@@ -22,11 +22,13 @@ import io.micronaut.core.util.Toggleable;
 import io.micronaut.inject.visitor.PackageElementVisitor;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.inject.visitor.util.ProcessorOptionsSystemProperties;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.RoundEnvironment;
 import javax.annotation.processing.SupportedOptions;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
 import java.util.ArrayList;
@@ -38,8 +40,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
-
-import static io.micronaut.core.util.StringUtils.EMPTY_STRING;
 
 /**
  * <p>The annotation processed used to execute package element visitors.</p>
@@ -90,10 +90,8 @@ public sealed class PackageElementVisitorProcessor extends AbstractInjectAnnotat
         Collection<? extends PackageElementVisitor<?>> packageElementVisitors = findPackageElementVisitors();
 
         // set supported options as system properties to keep compatibility
-        // in particular for micronaut-openapi
-        processingEnv.getOptions().entrySet().stream()
-            .filter(entry -> entry.getKey() != null && entry.getKey().startsWith(VisitorContext.MICRONAUT_BASE_OPTION_NAME))
-            .forEach(entry -> System.setProperty(entry.getKey(), entry.getValue() == null ? EMPTY_STRING : entry.getValue()));
+        // in particular for micronaut-openapi, they are restored once the processing is over
+        ProcessorOptionsSystemProperties.apply(processingEnv.getElementUtils(), processingEnv.getOptions());
 
         this.packageVisitors = new ArrayList<>(packageElementVisitors.size());
 
@@ -159,6 +157,11 @@ public sealed class PackageElementVisitorProcessor extends AbstractInjectAnnotat
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        return ProcessorOptionsSystemProperties.process(processingEnv.getElementUtils(), this, roundEnv.processingOver(), () -> processRound(annotations, roundEnv));
+    }
+
+    private boolean processRound(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        javaVisitorContext.newRound();
         if (packageVisitors.isEmpty() || processingGeneratedAnnotation(annotations)) {
             return false;
         }
@@ -166,6 +169,11 @@ public sealed class PackageElementVisitorProcessor extends AbstractInjectAnnotat
         var packageElements = new LinkedHashSet<PackageElement>();
 
         for (TypeElement annotation : annotations) {
+            if (annotation.getKind() != ElementKind.ANNOTATION_TYPE) {
+                // an annotation the compiler could not resolve arrives here as a plain class; asking
+                // the round for its annotated elements would throw and mask the real compile error
+                continue;
+            }
             Set<? extends Element> annotatedElements = roundEnv.getElementsAnnotatedWith(annotation);
             if (!packageVisitors.isEmpty()) {
                 for (Element annotatedElement : annotatedElements) {

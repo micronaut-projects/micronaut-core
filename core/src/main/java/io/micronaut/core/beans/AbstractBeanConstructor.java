@@ -19,7 +19,9 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArrayUtils;
+import org.jspecify.annotations.Nullable;
 
+import java.lang.reflect.Constructor;
 import java.util.Objects;
 
 /**
@@ -28,12 +30,15 @@ import java.util.Objects;
  * @param <T> The bean type
  * @author graemerocher
  * @since 3.0.0
+ * @deprecated No longer needed, user should have a custom implementation of {@link BeanConstructor} if needed
  */
+@Deprecated(since = "5.0", forRemoval = true)
 @UsedByGeneratedCode
 public abstract class AbstractBeanConstructor<T> implements BeanConstructor<T> {
     private final Class<T> beanType;
     private final AnnotationMetadata annotationMetadata;
     private final Argument<?>[] arguments;
+    private final TargetConstructorCache<T> targetConstructor = new TargetConstructorCache<>();
 
     /**
      * Default constructor.
@@ -63,5 +68,10 @@ public abstract class AbstractBeanConstructor<T> implements BeanConstructor<T> {
     @Override
     public Argument<?>[] getArguments() {
         return arguments;
+    }
+
+    @Override
+    public @Nullable Constructor<T> getTargetConstructor() {
+        return targetConstructor.get(() -> TargetConstructorCache.resolve(this));
     }
 }

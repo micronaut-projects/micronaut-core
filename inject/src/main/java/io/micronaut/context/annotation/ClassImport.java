@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Experimental;
 
 import java.lang.annotation.Annotation;
 import java.lang.annotation.ElementType;
+import java.lang.annotation.Repeatable;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
@@ -31,12 +32,17 @@ import java.lang.annotation.Target;
  *
  * <p>Note that this annotation is likely to require more use of reflection if package protected members require injection.</p>
  *
+ * <p>Note that a source generated to carry this annotation must not be annotated
+ * {@link io.micronaut.core.annotation.Generated}: the annotation processor skips elements
+ * carrying it, so the imports would never be processed.</p>
+ *
  * @author Denis Stepanov
  * @since 4.9
  */
 @Experimental
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.SOURCE)
+@Repeatable(ClassImport.Repeated.class)
 public @interface ClassImport {
 
     /**

@@ -15,10 +15,10 @@
  */
 package io.micronaut.inject.writer;
 
+import io.micronaut.core.type.Buildable;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.BuildTimeInit;
 import io.micronaut.core.annotation.Internal;
-import org.jspecify.annotations.Nullable;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.expressions.EvaluatedExpressionWriter;
@@ -26,6 +26,8 @@ import io.micronaut.expressions.context.DefaultExpressionCompilationContextFacto
 import io.micronaut.expressions.context.ExpressionEvaluationContext;
 import io.micronaut.expressions.context.ExpressionWithContext;
 import io.micronaut.expressions.util.EvaluatedExpressionsUtils;
+import io.micronaut.inject.annotation.EvaluatedExpressionClassNames;
+import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
@@ -35,8 +37,8 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
+import org.jspecify.annotations.Nullable;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -47,16 +49,13 @@ import java.util.Set;
  * Internal utility class for writing annotation metadata with evaluated expressions.
  */
 @Internal
-public final class EvaluatedExpressionProcessor {
+public final class EvaluatedExpressionProcessor implements Buildable<List<OutputObjectDef>> {
     private static final Set<String> WRITTEN_CLASSES = new HashSet<>();
 
     private final Collection<ExpressionWithContext> evaluatedExpressions = new ArrayList<>(2);
     private final DefaultExpressionCompilationContextFactory expressionCompilationContextFactory;
     private final VisitorContext visitorContext;
     private final Element originatingElement;
-
-    @Nullable
-    private List<EvaluatedExpressionWriter> writers;
 
     /**
      * Default constructor.
@@ -76,6 +75,10 @@ public final class EvaluatedExpressionProcessor {
      */
     public static void reset() {
         DefaultExpressionCompilationContextFactory.reset();
+        // the processor classloader outlives a single compilation in a Gradle daemon; without this
+        // a later compilation needing the same expression class name would skip generating it
+        WRITTEN_CLASSES.clear();
+        EvaluatedExpressionClassNames.reset();
     }
 
     /**
@@ -87,32 +90,37 @@ public final class EvaluatedExpressionProcessor {
         if (annotationMetadata instanceof AnnotationMetadataHierarchy) {
             annotationMetadata = annotationMetadata.getDeclaredMetadata();
         }
+        if (annotationMetadata.isEmpty() || !annotationMetadata.hasEvaluatedExpressions()) {
+            return;
+        }
 
         Collection<EvaluatedExpressionReference> expressionReferences =
             EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(annotationMetadata);
 
-        expressionReferences.stream()
-            .map(expressionReference -> {
-                ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContext(expressionReference, thisElement);
-                return new ExpressionWithContext(expressionReference, evaluationContext);
-            })
-            .forEach(this::addExpression);
+        for (EvaluatedExpressionReference expressionReference : expressionReferences) {
+            ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContext(expressionReference, thisElement);
+            addExpression(new ExpressionWithContext(expressionReference, evaluationContext));
+        }
     }
 
     public void processEvaluatedExpressions(MethodElement methodElement) {
-        Collection<EvaluatedExpressionReference> expressionReferences =
-            EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(methodElement.getDeclaredMetadata());
+        AnnotationMetadata methodMetadata = methodElement.getMethodAnnotationMetadata();
+        if (!methodMetadata.isEmpty() && methodMetadata.hasEvaluatedExpressions()) {
+            Collection<EvaluatedExpressionReference> expressionReferences =
+                EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(methodMetadata);
 
-        expressionReferences.stream()
-            .map(expression -> {
+            for (EvaluatedExpressionReference expression : expressionReferences) {
                 ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContextForMethod(expression, methodElement);
-                return new ExpressionWithContext(expression, evaluationContext);
-            })
-            .forEach(this::addExpression);
+                addExpression(new ExpressionWithContext(expression, evaluationContext));
+            }
+        }
 
-        ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
-        for (ParameterElement parameter: methodElement.getParameters()) {
-            processEvaluatedExpressions(parameter.getAnnotationMetadata(), resolvedThis);
+        ParameterElement[] parameters = methodElement.getParameters();
+        if (parameters.length > 0) {
+            ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
+            for (ParameterElement parameter : parameters) {
+                processEvaluatedExpressions(parameter.getAnnotationMetadata(), resolvedThis);
+            }
         }
     }
 
@@ -126,29 +134,35 @@ public final class EvaluatedExpressionProcessor {
         return evaluatedExpressions;
     }
 
-    public void finish() {
+    @Override
+    public List<OutputObjectDef> build() {
         Collection<ExpressionWithContext> expressions = getEvaluatedExpressions();
-        writers = new ArrayList<>(expressions.size());
+        List<OutputObjectDef> classes = new ArrayList<>(expressions.size());
         for (ExpressionWithContext expression : expressions) {
-            if (WRITTEN_CLASSES.add(expression.expressionClassName())) {
+            String expressionClassName = expression.expressionClassName();
+            if (WRITTEN_CLASSES.add(expressionClassName) && !isOnClasspath(expressionClassName)) {
                 EvaluatedExpressionWriter writer = new EvaluatedExpressionWriter(
                     expression,
                     visitorContext,
                     originatingElement
                 );
-                writer.finish();
-                writers.add(writer);
+                classes.add(writer.build());
             }
         }
+        return classes;
     }
 
-    public void writeEvaluatedExpressions(ClassWriterOutputVisitor visitor) throws IOException {
-        if (writers != null) {
-            for (EvaluatedExpressionWriter writer : writers) {
-                writer.accept(visitor);
-            }
-        }
-        writers = null;
+    /**
+     * Whether the class of an expression declared by an element read from a class file is found: the compilation of
+     * the class declaring the element wrote it, and a class of that name holds the same expression. One written by a
+     * version that numbered the expression classes is not found, and is written as before.
+     *
+     * @param expressionClassName The name of the expression class
+     * @return Whether it is found
+     */
+    private boolean isOnClasspath(String expressionClassName) {
+        return EvaluatedExpressionClassNames.isReadFromClassFile(expressionClassName)
+            && visitorContext.getClassElement(expressionClassName).isPresent();
     }
 
     public boolean hasEvaluatedExpressions() {

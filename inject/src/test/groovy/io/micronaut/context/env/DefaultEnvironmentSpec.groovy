@@ -19,6 +19,7 @@ import com.github.stefanbirkner.systemlambda.SystemLambda
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextConfiguration
 import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.core.io.ResourceLoader
 import io.micronaut.core.naming.NameUtils
 import io.micronaut.core.order.OrderUtil
 import io.micronaut.core.util.StringUtils
@@ -28,6 +29,10 @@ import spock.util.environment.RestoreSystemProperties
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Function
 
 /**
@@ -40,6 +45,167 @@ class DefaultEnvironmentSpec extends Specification {
     private static final String PCF_ENV = "VCAP_SERVICES"
     private static final String HEROKU_DYNO = "DYNO"
     private static final String K8S_ENV = "KUBERNETES_SERVICE_HOST"
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/13895")
+    void "test a refresh after a failed refresh still reads the property sources"() {
+        given:
+        def fail = new AtomicBoolean(false)
+        Throwable readFailure = failure
+        def properties = ['testPropKey': 'testPropValue']
+        def failing = new PropertySource() {
+            @Override
+            String getName() { 'failing' }
+
+            @Override
+            Object get(String key) { null }
+
+            @Override
+            Iterator<String> iterator() {
+                if (fail.get()) {
+                    throw readFailure
+                }
+                return Collections.emptyIterator()
+            }
+        }
+        def env = new DefaultEnvironment({['test']})
+        env.addPropertySource(failing)
+        env.addPropertySource(new MapPropertySource('CustomPS', properties))
+        env.start()
+
+        expect:
+        env.getRequiredProperty("testPropKey", String.class) == 'testPropValue'
+
+        when: "a refresh fails while it reads the property sources"
+        properties.put('testPropKey', 'newValue')
+        fail.set(true)
+        env.refresh()
+
+        then: "the properties stay as they were"
+        def e = thrown(failure.class)
+        e.is(failure)
+        env.getRequiredProperty("testPropKey", String.class) == 'testPropValue'
+
+        when: "another refresh fails"
+        env.refresh()
+
+        then: "the old snapshot is still available and the failure is propagated again"
+        def repeated = thrown(failure.class)
+        repeated.is(failure)
+        env.getRequiredProperty("testPropKey", String.class) == 'testPropValue'
+
+        when: "the next refresh succeeds"
+        fail.set(false)
+        def changes = env.refreshAndDiff()
+
+        then: "the new value is published and compared with the old snapshot"
+        env.getRequiredProperty("testPropKey", String.class) == 'newValue'
+        changes['test-prop-key'] == 'testPropValue'
+
+        when: "the environment is refreshed once more"
+        changes = env.refreshAndDiff()
+
+        then:
+        env.getRequiredProperty("testPropKey", String.class) == 'newValue'
+        changes.isEmpty()
+
+        cleanup:
+        env.stop()
+
+        where:
+        failure << [new IllegalStateException('failed to read the property source'),
+                    new AssertionError((Object) 'failed to read the property source')]
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/13895")
+    void "test a refresh after a refresh that failed in a property sources locator reads the property sources again"() {
+        given:
+        File main = File.createTempFile("config-import-failed-refresh", ".properties")
+        main.write("app.main=one")
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+        def previousSources = env.propertySources.toList()
+
+        expect:
+        env.getRequiredProperty("app.main", String) == "one"
+
+        when: "a required import is missing, so the config import locator fails the refresh"
+        main.write("micronaut.config.import=file://missing.properties\napp.main=one")
+        env.refresh()
+
+        then: "the properties stay as they were"
+        def e = thrown(ConfigurationException)
+        e.message.contains("Required config import not found")
+        env.getRequiredProperty("app.main", String) == "one"
+        env.propertySources.toList() == previousSources
+        !env.containsProperty("micronaut.config.import")
+
+        when: "the file is corrected and changed"
+        main.write("app.main=two")
+        env.refresh()
+
+        then: "the refresh succeeds and reads the new value"
+        env.getRequiredProperty("app.main", String) == "two"
+
+        when: "the corrected source changes again"
+        main.write("app.main=three")
+        env.refresh()
+
+        then: "the source is still refreshable"
+        env.getRequiredProperty("app.main", String) == "three"
+
+        cleanup:
+        env?.close()
+        System.clearProperty("micronaut.config.files")
+        main?.delete()
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/13895")
+    void "test a refresh after a locator failed with a checked exception reads the property sources again"() {
+        given:
+        def fail = new AtomicBoolean(false)
+        PropertySourcesLocator locator = new PropertySourcesLocator() {
+            @Override
+            Collection<PropertySource> load(Environment environment) {
+                if (fail.get()) {
+                    throw new IOException('remote configuration unavailable')
+                }
+                return []
+            }
+        }
+        def config = new ApplicationContextConfiguration() {
+            @Override
+            List<String> getEnvironments() { ['test'] }
+
+            @Override
+            Collection<PropertySourcesLocator> getPropertySourcesLocators() { [locator] }
+        }
+        File main = File.createTempFile("locator-checked-failure", ".properties")
+        main.write("app.main=one")
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        def env = new DefaultEnvironment(config).start()
+
+        when:
+        main.write("app.main=two")
+        fail.set(true)
+        env.refresh()
+
+        then:
+        thrown(IOException)
+        env.getRequiredProperty("app.main", String) == "one"
+
+        when:
+        fail.set(false)
+        main.write("app.main=three")
+        env.refresh()
+
+        then:
+        env.getRequiredProperty("app.main", String) == "three"
+
+        cleanup:
+        env?.stop()
+        System.clearProperty("micronaut.config.files")
+        main?.delete()
+    }
 
     void "mapper not reset on refresh"() {
         given:
@@ -81,6 +247,48 @@ class DefaultEnvironmentSpec extends Specification {
 
         expect:
         env.getProperty("test.foo", Map.class).get() == [bar: "10", baz: "20"]
+    }
+
+    void "test cache related issue when refresh method is executed"() {
+        given:
+        def propertyMap = ['testPropKey': 'testPropValueOld']
+        def propertySource = new MapPropertySource('CustomPS', propertyMap)
+        def env = new DefaultEnvironment({['test']})
+        env.addPropertySource(propertySource)
+        env.start()
+
+        expect:
+        env.getRequiredProperty("testPropKey", String.class) == 'testPropValueOld'
+
+        and:
+        def testFinished = new AtomicBoolean(false)
+        def started = new CountDownLatch(1)
+        def executor = Executors.newSingleThreadExecutor()
+        def task = executor.submit(new Runnable() {
+            @Override
+            void run() {
+                started.countDown()
+                while (!testFinished.get() && !Thread.currentThread().isInterrupted()) {
+                    env.getProperty("testPropKey", String.class)
+                }
+            }
+        })
+        assert started.await(5, TimeUnit.SECONDS)
+
+        when:
+        propertyMap.put('testPropKey', 'testPropValueNew')
+        def diff = env.refreshAndDiff()
+        testFinished.set(true)
+
+        then:
+        env.getRequiredProperty("testPropKey", String.class) == 'testPropValueNew'
+        diff.get('test-prop-key') == 'testPropValueOld'
+
+        cleanup:
+        testFinished.set(true)
+        executor.shutdownNow()
+        assert executor.awaitTermination(5, TimeUnit.SECONDS)
+        task.get(0, TimeUnit.MILLISECONDS)
     }
 
     void "test environment refresh and diff"() {
@@ -381,6 +589,267 @@ class DefaultEnvironmentSpec extends Specification {
         ex.message == "Failed to read configuration file: /does/not/exist.yaml"
     }
 
+    void "test file config imports support nesting and extensionless probing"() {
+        given:
+        Path root = Files.createTempDirectory("config-import")
+        File main = root.resolve("main.properties").toFile()
+        main.write("micronaut.config.import=file://child\napp.main=main")
+        File child = root.resolve("child.yml").toFile()
+        child.write("""
+app:
+  child: child
+micronaut:
+  config:
+    import: file://sub/grand.properties
+""")
+        Path subDir = Files.createDirectories(root.resolve("sub"))
+        File grand = subDir.resolve("grand.properties").toFile()
+        grand.write("app.grand=grand")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        env.getRequiredProperty("app.main", String) == "main"
+        env.getRequiredProperty("app.child", String) == "child"
+        env.getRequiredProperty("app.grand", String) == "grand"
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        try (def stream = Files.walk(root)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+    }
+
+    void "test optional config import does not fail when missing"() {
+        given:
+        File main = File.createTempFile("config-import-optional", ".properties")
+        main.write("micronaut.config.import=optional:file://missing.properties\napp.main=main")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        env.getRequiredProperty("app.main", String) == "main"
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+    }
+
+    void "test required config import still fails after optional miss for same location"() {
+        given:
+        File main = File.createTempFile("config-import-optional-required", ".properties")
+        main.write("micronaut.config.import[0]=optional:file://missing.properties\nmicronaut.config.import[1]=file://missing.properties")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("Required config import not found")
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+    }
+
+    void "test required config import fails when missing"() {
+        given:
+        File main = File.createTempFile("config-import-required", ".properties")
+        main.write("micronaut.config.import=file://missing.properties")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("Required config import not found")
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+    }
+
+    void "test config import self-import cycle detection"() {
+        given:
+        File main = File.createTempFile("config-import-self-cycle", ".properties")
+        main.write("micronaut.config.import=file://${main.absolutePath}")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("Cycle detected")
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+    }
+
+    void "test config import cycle detection"() {
+        given:
+        Path root = Files.createTempDirectory("config-import-cycle")
+        File a = root.resolve("a.properties").toFile()
+        a.write("micronaut.config.import=file://b.properties")
+        File b = root.resolve("b.properties").toFile()
+        b.write("micronaut.config.import=file://a.properties")
+
+        when:
+        System.setProperty("micronaut.config.files", a.absolutePath)
+        new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("Cycle detected")
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        try (def stream = Files.walk(root)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+    }
+
+    void "test env protocol config import"() {
+        given:
+        File main = File.createTempFile("config-import-env", ".properties")
+        main.write("micronaut.config.import=env://MY_IMPORT_CONFIG.yml")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = SystemLambda.withEnvironmentVariable("MY_IMPORT_CONFIG.yml", "app:\n  from:\n    env: true\n")
+            .execute(() -> new DefaultEnvironment({ ["test"] }).start())
+
+        then:
+        env.getRequiredProperty("app.from.env", Boolean)
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+    }
+
+    void "test classpath protocol config import"() {
+        given:
+        File main = File.createTempFile("config-import-classpath", ".properties")
+        main.write("micronaut.config.import=classpath://config-files.yml")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        env.getRequiredProperty("config.prop", String) == "config-files.yml"
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+    }
+
+    void "test classpath protocol fails when duplicate import resources are found"() {
+        given:
+        Path firstRoot = Files.createTempDirectory("config-import-classpath-dup-first")
+        Path secondRoot = Files.createTempDirectory("config-import-classpath-dup-second")
+        Files.writeString(firstRoot.resolve("duplicate-import.yml"), "app:\n  duplicate: first\n")
+        Files.writeString(secondRoot.resolve("duplicate-import.yml"), "app:\n  duplicate: second\n")
+        URLClassLoader classLoader = new URLClassLoader([firstRoot.toUri().toURL(), secondRoot.toUri().toURL()] as URL[], this.class.classLoader)
+        File main = File.createTempFile("config-import-classpath-dup", ".properties")
+        main.write("micronaut.config.import=classpath://duplicate-import.yml")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        def configuration = [
+            getEnvironments: { ["test"] },
+            getClassLoader : { classLoader }
+        ] as ApplicationContextConfiguration
+        new DefaultEnvironment(configuration).start()
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.contains("Use classpath*:// to load all matches")
+
+        cleanup:
+        classLoader.close()
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+        try (def stream = Files.walk(firstRoot)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+        try (def stream = Files.walk(secondRoot)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+    }
+
+    void "test classpath wildcard protocol loads duplicate resources in classpath order"() {
+        given:
+        Path firstRoot = Files.createTempDirectory("config-import-classpath-star-first")
+        Path secondRoot = Files.createTempDirectory("config-import-classpath-star-second")
+        Files.writeString(firstRoot.resolve("duplicate-import.yml"), "app:\n  first: true\n  value: first\n")
+        Files.writeString(secondRoot.resolve("duplicate-import.yml"), "app:\n  second: true\n  value: second\n")
+        URLClassLoader classLoader = new URLClassLoader([firstRoot.toUri().toURL(), secondRoot.toUri().toURL()] as URL[], this.class.classLoader)
+        File main = File.createTempFile("config-import-classpath-star", ".properties")
+        main.write("micronaut.config.import=classpath*://duplicate-import.yml")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        def configuration = [
+            getEnvironments: { ["test"] },
+            getClassLoader : { classLoader }
+        ] as ApplicationContextConfiguration
+        Environment env = new DefaultEnvironment(configuration).start()
+
+        then:
+        env.getRequiredProperty("app.first", Boolean)
+        env.getRequiredProperty("app.second", Boolean)
+        env.getRequiredProperty("app.value", String) == "second"
+
+        cleanup:
+        classLoader.close()
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+        try (def stream = Files.walk(firstRoot)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+        try (def stream = Files.walk(secondRoot)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+    }
+
+    void "test configtree protocol config import"() {
+        given:
+        Path root = Files.createTempDirectory("configtree-import")
+        Path nested = Files.createDirectories(root.resolve("db"))
+        Files.writeString(nested.resolve("password"), "secret")
+        File main = File.createTempFile("config-import-configtree", ".properties")
+        main.write("micronaut.config.import=configtree://${root.toString()}")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        env.getRequiredProperty("db.password", String) == "secret"
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main.delete()
+        try (def stream = Files.walk(root)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(Files::deleteIfExists)
+        }
+    }
+
     def "constructor(String... names) should preserve order specified in micronaut.environments system property"() {
         given: "set environments system property"
         System.setProperty('micronaut.environments', 'cloud, ec2, foo, bar, foo,baz,ec2,cloud,cloud')
@@ -509,6 +978,267 @@ class DefaultEnvironmentSpec extends Specification {
 
         cleanup:
         env.close()
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/13913")
+    void "test a property source that reads a random value while the property sources are read gets the value later lookups return: #text"() {
+        given:
+        def env = new DefaultEnvironment({["test"]})
+        env.addPropertySource(PropertySource.of('random', ['app.host': 'localhost', 'app.id': text], 1))
+        env.addPropertySource(new PropertySource() {
+            @Override
+            String getName() { 'derived' }
+
+            @Override
+            int getOrder() { 2 }
+
+            @Override
+            Object get(String key) {
+                key == 'derived.id' ? env.getProperty('app.id', String).orElse(null) : null
+            }
+
+            @Override
+            Iterator<String> iterator() { ['derived.id'].iterator() }
+        })
+        env.start()
+
+        expect:
+        env.getRequiredProperty('derived.id', String) == env.getRequiredProperty('app.id', String)
+
+        when:
+        String started = env.getRequiredProperty('app.id', String)
+        env.refresh()
+
+        then: "the refresh draws a new value, the one the property source read"
+        env.getRequiredProperty('app.id', String) != started
+        env.getRequiredProperty('derived.id', String) == env.getRequiredProperty('app.id', String)
+
+        cleanup:
+        env.close()
+
+        where:
+        text << ['${random.uuid}', 'http://${app.host}/${random.uuid}']
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/13913")
+    void "test a property source added to or removed from a running environment draws new random values"() {
+        given:
+        def env = new DefaultEnvironment({["test"]})
+        env.addPropertySource(PropertySource.of('random', [
+                'app.id'  : '${random.uuid}',
+                'app.host': 'localhost',
+                'app.name': '${app.host}-${random.uuid}',
+                'app.ids' : ['${random.uuid}']
+        ], 1))
+        env.start()
+        String started = env.getRequiredProperty('app.id', String)
+        String name = env.getRequiredProperty('app.name', String)
+        List ids = env.getRequiredProperty('app.ids', List)
+        PropertySource unrelated = PropertySource.of('unrelated', ['other.value': 'x'])
+
+        when:
+        env.addPropertySource(unrelated)
+        String added = env.getRequiredProperty('app.id', String)
+
+        then: "for a text that also names a property, and in a list, too"
+        added != started
+        env.getRequiredProperty('app.name', String) != name
+        env.getRequiredProperty('app.ids', List) != ids
+
+        when:
+        env.removePropertySource(unrelated)
+        String removed = env.getRequiredProperty('app.id', String)
+
+        then: "the value drawn is the one every later lookup gets"
+        removed != added
+        env.getRequiredProperty('app.id', String) == removed
+        env.getRequiredProperty('app.id', UUID).toString() == removed
+
+        cleanup:
+        env.close()
+    }
+
+    void "test imported file property source is re-read on refresh"() {
+        given:
+        File imported = File.createTempFile("config-import-refresh-child", ".properties")
+        imported.write("app.imported=one")
+        File main = File.createTempFile("config-import-refresh-main", ".properties")
+        main.write("micronaut.config.import=file://${imported.absolutePath}\napp.main=main")
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        ApplicationContext context = ApplicationContext.builder("test").build().start()
+
+        expect:
+        context.getRequiredProperty("app.imported", String) == "one"
+
+        when:
+        imported.write("app.imported=two")
+        def diff = context.getEnvironment().refreshAndDiff()
+
+        then:
+        diff.get("app.imported") == "one"
+        context.getRequiredProperty("app.imported", String) == "two"
+
+        cleanup:
+        context?.close()
+        System.clearProperty("micronaut.config.files")
+        imported?.delete()
+        main?.delete()
+    }
+
+    void "test imported file property source change appears in refresh diff changed set"() {
+        given:
+        File imported = File.createTempFile("config-import-refresh-diff-child", ".properties")
+        imported.write("app.imported=before")
+        File main = File.createTempFile("config-import-refresh-diff-main", ".properties")
+        main.write("micronaut.config.import=file://${imported.absolutePath}\napp.main=main")
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        ApplicationContext context = ApplicationContext.builder("test").build().start()
+
+        expect:
+        context.getRequiredProperty("app.imported", String) == "before"
+
+        when:
+        imported.write("app.imported=after")
+        Map<String, Object> diff = context.getEnvironment().refreshAndDiff()
+
+        then:
+        diff.keySet() == ["app.imported"] as Set
+        diff.get("app.imported") == "before"
+        context.getRequiredProperty("app.imported", String) == "after"
+
+        cleanup:
+        context?.close()
+        System.clearProperty("micronaut.config.files")
+        imported?.delete()
+        main?.delete()
+    }
+
+    void "test imported file property source change appears in refresh diff changed set for run configuration"() {
+        given:
+        File imported = File.createTempFile("config-import-refresh-diff-child", ".properties")
+        imported.write("app.imported=before")
+        ApplicationContext context = ApplicationContext.run(
+                "micronaut.config.import":"file://${imported.absolutePath}",
+                "app.main": "main"
+        )
+
+        expect:
+        context.getRequiredProperty("app.imported", String) == "before"
+
+        when:
+        imported.write("app.imported=after")
+        Map<String, Object> diff = context.getEnvironment().refreshAndDiff()
+
+        then:
+        diff.keySet() == ["app.imported"] as Set
+        diff.get("app.imported") == "before"
+        context.getRequiredProperty("app.imported", String) == "after"
+
+        cleanup:
+        context?.close()
+        imported?.delete()
+    }
+
+    void "test map config import for file provider"() {
+        given:
+        File imported = File.createTempFile("config-import-map-child", ".properties")
+        imported.write("app.imported=map")
+        File main = File.createTempFile("config-import-map-main", ".yml")
+        main.write("""micronaut:
+  config:
+    import:
+      provider: file
+      resource-path: ${imported.absolutePath}
+""")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        env.getRequiredProperty("app.imported", String) == "map"
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        env?.close()
+        imported?.delete()
+        main?.delete()
+    }
+
+    void "test list of map config imports for file provider"() {
+        given:
+        File first = File.createTempFile("config-import-map-list-first", ".properties")
+        first.write("app.first=true")
+        File second = File.createTempFile("config-import-map-list-second", ".properties")
+        second.write("app.second=true")
+        File main = File.createTempFile("config-import-map-list-main", ".yml")
+        main.write("""micronaut:
+  config:
+    import:
+      - provider: file
+        resource-path: ${first.absolutePath}
+      - provider: file
+        resource-path: ${second.absolutePath}
+""")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        Environment env = new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        env.getRequiredProperty("app.first", Boolean)
+        env.getRequiredProperty("app.second", Boolean)
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        env?.close()
+        first?.delete()
+        second?.delete()
+        main?.delete()
+    }
+
+    void "test map config import fails when provider is missing"() {
+        given:
+        File main = File.createTempFile("config-import-map-missing-provider", ".yml")
+        main.write("""micronaut:
+  config:
+    import:
+      resource-path: /tmp/demo.properties
+""")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.contains("require non-blank ['provider']")
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main?.delete()
+    }
+
+    void "test map config import fails when file resource-path is missing"() {
+        given:
+        File main = File.createTempFile("config-import-map-missing-path", ".yml")
+        main.write("""micronaut:
+  config:
+    import:
+      provider: file
+""")
+
+        when:
+        System.setProperty("micronaut.config.files", main.absolutePath)
+        new DefaultEnvironment({ ["test"] }).start()
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.contains("requires ['resource-path']")
+
+        cleanup:
+        System.clearProperty("micronaut.config.files")
+        main?.delete()
     }
 
     void "test property source order"() {
@@ -967,5 +1697,155 @@ class DefaultEnvironmentSpec extends Specification {
                 .execute(() -> {
                     new DefaultEnvironment({ ["test"] }).start()
                 })
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/12941")
+    void "test property value is never null when refresh method is executed"() {
+        given:
+        def propertyMap = ['testPropKey': 'testPropValueOld']
+        def propertySource = new MapPropertySource('CustomPS', propertyMap)
+        def env = new DefaultEnvironment({['test']})
+        env.addPropertySource(propertySource)
+        env.start()
+
+        def testFinished = new AtomicBoolean(false)
+        def oldValueObserved = new CountDownLatch(1)
+        def newValueObserved = new CountDownLatch(1)
+        Set<String> observedValues = Collections.synchronizedSet(new HashSet<>())
+        def executor = Executors.newSingleThreadExecutor()
+        def task = executor.submit(new Runnable() {
+            @Override
+            void run() {
+                while (!testFinished.get() && !Thread.currentThread().isInterrupted()) {
+                    String value = env.getProperty("testPropKey", String.class).orElse(null)
+                    observedValues.add(value)
+                    if (value == 'testPropValueOld') {
+                        oldValueObserved.countDown()
+                    } else if (value == 'testPropValueNew') {
+                        newValueObserved.countDown()
+                    }
+                }
+            }
+        })
+        assert oldValueObserved.await(5, TimeUnit.SECONDS)
+
+        when:
+        propertyMap.put('testPropKey', 'testPropValueNew')
+        def diff = env.refreshAndDiff()
+        assert newValueObserved.await(5, TimeUnit.SECONDS)
+        testFinished.set(true)
+        executor.shutdown()
+
+        then:
+        assert executor.awaitTermination(5, TimeUnit.SECONDS)
+        env.getRequiredProperty("testPropKey", String.class) == 'testPropValueNew'
+        diff.get('test-prop-key') == 'testPropValueOld'
+        observedValues.containsAll(['testPropValueOld', 'testPropValueNew'])
+        !observedValues.contains(null)
+
+        cleanup:
+        testFinished.set(true)
+        executor.shutdownNow()
+        assert executor.awaitTermination(5, TimeUnit.SECONDS)
+        task.get(0, TimeUnit.MILLISECONDS)
+        env.stop()
+    }
+
+    void "test property source loader filter: #scenario"() {
+        given:
+        Path root = Files.createTempDirectory("property-source-loader-filter")
+        Path services = root.resolve("META-INF/services/" + PropertySourceLoader.name)
+        Files.createDirectories(services.parent)
+        Files.writeString(services, loaderType.name + "\n")
+        Files.writeString(root.resolve("application.yml"), "loader-filter.yaml: from-yaml\n")
+        Files.writeString(root.resolve("application.properties"), "loader-filter.properties=from-properties\n")
+        def classLoader = new URLClassLoader([root.toUri().toURL()] as URL[], DefaultEnvironmentSpec.classLoader)
+        def locations = ["file:" + root.toString()]
+        def configuration = allowed == null
+                ? new LoaderFilterConfiguration(classLoader, locations)
+                : new FilteredLoaderConfiguration(classLoader, locations, allowed, !expected)
+
+        when:
+        Environment env = Environment.create(configuration)
+        env.start()
+
+        then:
+        env.getProperty("loader-filter.custom", String).orElse(null) == (expected ? "from-custom" : null)
+        env.getRequiredProperty("loader-filter.yaml", String) == "from-yaml"
+        env.getRequiredProperty("loader-filter.properties", String) == "from-properties"
+
+        cleanup:
+        env?.close()
+        classLoader?.close()
+        root?.toFile()?.deleteDir()
+
+        where:
+        scenario                         | allowed | loaderType               || expected
+        "default allows the loader"      | null    | FilterTestLoader         || true
+        "filter allows the loader"       | true    | FilterTestLoader         || true
+        "filter rejects the loader"      | false   | FilterTestLoader         || false
+        "accepted loader disables itself" | true   | DisabledFilterTestLoader || false
+    }
+
+    private static class LoaderFilterConfiguration implements ApplicationContextConfiguration {
+        final ClassLoader classLoader
+        final List<String> overrideConfigLocations
+
+        LoaderFilterConfiguration(ClassLoader classLoader, List<String> overrideConfigLocations) {
+            this.classLoader = classLoader
+            this.overrideConfigLocations = overrideConfigLocations
+        }
+
+        @Override
+        List<String> getEnvironments() {
+            []
+        }
+    }
+
+    private static class FilteredLoaderConfiguration extends LoaderFilterConfiguration {
+        private final boolean allowDiscoveredLoaders
+        private final boolean failIfCalled
+
+        FilteredLoaderConfiguration(ClassLoader classLoader, List<String> locations, boolean allowDiscoveredLoaders, boolean failIfCalled) {
+            super(classLoader, locations)
+            this.allowDiscoveredLoaders = allowDiscoveredLoaders
+            this.failIfCalled = failIfCalled
+        }
+
+        @Override
+        boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
+            if (loader instanceof FilterTestLoader) {
+                loader.failIfCalled = failIfCalled
+            }
+            allowDiscoveredLoaders
+        }
+    }
+
+    static class FilterTestLoader implements PropertySourceLoader {
+        boolean failIfCalled
+
+        @Override
+        Optional<PropertySource> load(String resourceName, ResourceLoader resourceLoader) {
+            assert !failIfCalled : "A rejected or disabled loader must not run"
+            Optional.of(PropertySource.of("loader-filter", ["loader-filter.custom": "from-custom"]))
+        }
+
+        @Override
+        Optional<PropertySource> loadEnv(String resourceName, ResourceLoader resourceLoader, ActiveEnvironment activeEnvironment) {
+            assert !failIfCalled : "A rejected or disabled loader must not run"
+            Optional.empty()
+        }
+
+        @Override
+        Map<String, Object> read(String name, InputStream input) {
+            [:]
+        }
+    }
+
+    static class DisabledFilterTestLoader extends FilterTestLoader {
+        @Override
+        boolean isEnabled() {
+            false
+        }
     }
 }
