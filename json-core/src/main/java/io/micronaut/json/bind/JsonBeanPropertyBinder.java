@@ -272,10 +272,14 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     }
 
     private ObjectBuilder getOrCreateIndexedObjectAtKey(ObjectBuilder objectNode, String key, String index) {
-        boolean exists = objectNode.values.get(key) instanceof ObjectBuilder;
+        ValueBuilder previous = objectNode.values.get(key);
         ObjectBuilder objectBuilder = getOrCreateObjectAtKey(objectNode, key);
-        if (!exists && objectBuilder.type == null && StringUtils.isDigits(index)) {
+        if (previous != objectBuilder && objectBuilder.type == null && StringUtils.isDigits(index)) {
             objectBuilder.orArray = true;
+            if (previous instanceof ArrayBuilder plainValue) {
+                // "a=x&a[1]=y": the value without an index is the first element
+                objectBuilder.values.put("0", plainValue.values.get(0));
+            }
         }
         return objectBuilder;
     }
