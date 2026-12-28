@@ -102,47 +102,32 @@ class AddBeforeRefreshReadsSpec extends Specification {
         env.stop()
     }
 
-    void "a property source whose add waits while a refresh runs is processed once the add gets the lock, after a #after, as before"() {
+    void "a property source added before a stop is dropped by the stop, and read by the next start"() {
         given:
         DefaultEnvironment env = new DefaultEnvironment(withoutDefaultPropertySources())
-        FailingSource failing = new FailingSource()
-        RefreshesWhenRead refreshing = new RefreshesWhenRead(env)
-        env.addPropertySource(failing)
-        env.addPropertySource(refreshing)
         env.addPropertySource(PropertySource.of('higher', ['shared': 'higher'], 0))
         env.start()
-        PropertySource lower = PropertySource.of('lower', ['lower.someKey': 'lower'], -10)
-        Thread adder = null
+        PropertySource lower = PropertySource.of('lower', ['shared': 'lower', 'lower.someKey': 'lower'], -10)
 
-        when: "the add waits for the lock of the catalogs while a refresh runs, and then a stop"
-        holdingCatalogLock(env) {
-            adder = daemon('adder') { env.addPropertySource(lower) }
-            awaitWaiting(adder, env, lower)
-            env.refresh()
-            env.stop()
-            if (after == 'failed restart') {
-                failing.armed.set(true)
-                try {
-                    env.start()
-                } catch (IllegalStateException ignored) {
-                    // expected
-                }
-            } else if (after == 'restart that a refresh overtakes') {
-                refreshing.armed.set(true)
-                env.start()
-            }
-        }
-        adder.join(WAIT_SECONDS * 1000L)
+        when:
+        env.addPropertySource(lower)
+        env.refresh()
+        env.stop()
 
-        then: "the add processed its property source, which no published catalog holds"
-        !adder.alive
+        then:
+        env.propertySources.any { it.is(lower) }
+        !env.containsProperty('lower.some-key')
+        !env.containsProperty('shared')
+
+        when:
+        env.start()
+
+        then: "in its order"
         env.getProperty('lower.some-key', String).get() == 'lower'
+        env.getProperty('shared', String).get() == 'higher'
 
         cleanup:
         env.stop()
-
-        where:
-        after << ['stop', 'failed restart', 'restart that a refresh overtakes']
     }
 
     void "a property source whose add waits while a refresh runs is processed once, in its order, when a #after follows"() {

@@ -17,6 +17,7 @@ package io.micronaut.context.env;
 
 import io.micronaut.context.ApplicationContextConfiguration;
 import io.micronaut.context.PropertyResolverDelegate;
+import io.micronaut.context.env.PropertySourcePropertyResolver.PendingState;
 import io.micronaut.context.env.yaml.YamlPropertySourceLoader;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
@@ -63,6 +64,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -74,7 +76,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -92,6 +96,11 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     private static final List<String> DEFAULT_CONFIG_LOCATIONS = Arrays.asList(ClassPathResourceLoader.PREFIX + "/", FileSystemResourceLoader.PREFIX + "config/");
     private static final String ENV_PROPERTY_SOURCES_KEY = "MICRONAUT_CONFIG_FILES";
     private static final String CLASSPATH_ALL_PREFIX = "classpath*:";
+    /**
+     * How long a start or a refresh waits for the refresh in progress to end. After that it asks
+     * the refresh in progress to run once more, and returns.
+     */
+    private static final int REFRESH_WAIT_SECONDS = 2;
 
     private final Logger log;
     private final boolean logEnabled;
@@ -114,33 +123,41 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     private final PropertySourcePropertyResolver propertyPlaceholderResolver;
     private final PropertyResolver propertyResolver;
 
-    private final List<PropertySource> refreshablePropertySources = new ArrayList<>(10);
+    /**
+     * The registered property sources. Its monitor also guards {@link #currentRun},
+     * {@link #refreshInProgress}, {@link #loadedSources} and {@link #addsInFlight}. Nothing but
+     * work in memory runs while it is held: no property source, loader or locator.
+     */
     private final Map<String, PropertySource> propertySources = Collections.synchronizedMap(CollectionUtils.newLinkedHashMap(10));
     private final Collection<PropertySourcesLocator> propertySourcesLocators;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean reading = new AtomicBoolean(false);
     /**
      * The configuration files the last read of the property sources looked for, published when the read ends.
      */
     private volatile Set<String> configurationFiles = Set.of(); // NOSONAR java:S3077 published whole; the set is immutable
     /**
-     * The configuration files the read in progress has looked for so far.
+     * The current run of the environment. {@link #stop()} replaces it, so a refresh that started
+     * before the stop can tell, and publishes nothing.
      */
-    private Set<String> readingFiles = new LinkedHashSet<>();
+    private Run currentRun = new Run();
     /**
-     * While a refresh runs, what {@link #addPropertySource(PropertySource)} and
-     * {@link #removePropertySource(PropertySource)} have changed since it started. A refresh that
-     * fails puts back the property sources it started with, and then these changes. Guarded by
-     * the monitor of {@link #propertySources}.
+     * The start or refresh in progress, if any.
      */
-    private @Nullable RefreshChanges changedWhileRefreshing;
+    private @Nullable RefreshInProgress refreshInProgress;
     /**
-     * How many snapshots of the registered property sources starts and refreshes have taken. Guarded by the
-     * monitor of {@link #propertySources}, which an add holds to register a property source and a read holds to
-     * take its snapshot, so one always comes before the other.
+     * The property sources the last refresh loaded itself (configuration files, default sources,
+     * bootstrap sources) and registered, by name. The next refresh, and a stop, drop whatever is
+     * registered under these names, as 5.2.x did. A name maps to {@code null} when an add or a
+     * remove of that name happened during the last refresh: that refresh did not register its own
+     * source, and the next one does.
      */
-    private long registrySnapshots;
+    private Map<String, @Nullable PropertySource> loadedSources = Map.of();
+    /**
+     * The property source being added under each name, by the latest call. An add publishes only
+     * if it is still the latest add of its name when it is done.
+     */
+    private final Map<String, PropertySource> addsInFlight = new HashMap<>();
 
     // For configuration maps, sets with low access - it's enough to use Collections.synchronized
 
@@ -231,44 +248,153 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return !configurationExcludes.contains(name) && (configurationIncludes.isEmpty() || configurationIncludes.contains(name));
     }
 
+    /**
+     * Adds a property source.
+     *
+     * <ul>
+     * <li>On a stopped environment, or during a refresh that has not taken its snapshot of the
+     * added sources yet, it is only registered: the start or the refresh processes it.</li>
+     * <li>Otherwise it is processed on this thread, with no lock held, into a pending state built on
+     * the published properties. It is then registered and published in one step, unless a later
+     * add or a remove of the same name happened meanwhile.</li>
+     * <li>During a refresh that has taken its snapshot, it is also kept as a late add: the refresh
+     * applies it again, in its order, when it publishes. Not if the refresh processes that same
+     * instance itself; it then replaces an earlier late add of its name.</li>
+     * </ul>
+     *
+     * <p>Adding the property source already registered under its name processes it again on top. A
+     * configuration watch relies on this: it adds the registered property sources again in their
+     * order to keep their precedence. Adding a property source while that same one is being added
+     * does nothing.</p>
+     *
+     * <p>If processing fails, the property source stays registered, so the next refresh processes it,
+     * and what it processed before it failed is published. During a refresh nothing of it is
+     * published, and the failure is logged, not thrown, as 5.2.x only registered an add made during
+     * a refresh.</p>
+     *
+     * @param propertySource The property source
+     * @return This environment
+     */
     @Override
     public DefaultEnvironment addPropertySource(PropertySource propertySource) {
-        long snapshotsWhenRegistered;
+        String name = propertySource.getName();
+        RefreshInProgress duringRefresh;
         synchronized (propertySources) {
-            internalAddPropertySource(propertySource);
-            noteChangeWhileRefreshing(propertySource.getName(), propertySource);
-            snapshotsWhenRegistered = registrySnapshots;
+            if (addsInFlight.get(name) == propertySource) {
+                return this;
+            }
+            if (!isRunning() || (refreshInProgress != null && refreshInProgress.addedSnapshot == null)) {
+                addsInFlight.remove(name);
+                register(name, propertySource);
+                return this;
+            }
+            addsInFlight.put(name, propertySource);
+            duringRefresh = refreshInProgress;
         }
-        if (isRunning() && !reading.get()) {
+        if (duringRefresh == null) {
+            // Expressions such as ${random.port} resolve again after an add. They are forgotten before it, so what a
+            // lookup resolves meanwhile stays. During a refresh they are kept, as the refresh keeps them.
             propertyPlaceholderResolver.resetCachesAndRememberedValues();
-            propertyPlaceholderResolver.processAddedPropertySource(propertySource, propertySource.getConvention(), snapshotsWhenRegistered);
+        }
+        PendingState pending = propertyPlaceholderResolver.startPendingAdd(true);
+        try {
+            internalProcessPropertySource(propertySource);
+        } catch (Throwable e) {
+            // Throwable, as a property source written in Groovy or Kotlin can throw a checked exception
+            synchronized (propertySources) {
+                if (addsInFlight.get(name) == propertySource) {
+                    addsInFlight.remove(name);
+                    register(name, propertySource);
+                    if (duringRefresh == null && isRunning() && refreshInProgress == null) {
+                        propertyPlaceholderResolver.publishAdd(pending);
+                    }
+                }
+            }
+            if (duringRefresh == null) {
+                throw e;
+            }
+            logFailure("Failed to process property source {} added during a refresh", name, e);
+            return this;
+        } finally {
+            propertyPlaceholderResolver.endPending(pending);
+        }
+        synchronized (propertySources) {
+            if (addsInFlight.get(name) != propertySource) {
+                // a later add or a remove of the same name happened meanwhile
+                return this;
+            }
+            addsInFlight.remove(name);
+            register(name, propertySource);
+            if (isRunning()) {
+                propertyPlaceholderResolver.publishAdd(pending);
+                RefreshInProgress refresh = refreshInProgress;
+                if (refresh != null && refresh.addedSnapshot != null) {
+                    // the latest add of a name decides; re-inserted, so the late adds stay in the order they were made
+                    refresh.lateAdds.remove(name);
+                    if (!refresh.processesItself(name, propertySource)) {
+                        refresh.lateAdds.put(name, pending);
+                    }
+                }
+            }
         }
         return this;
     }
 
+    /**
+     * Removes the property source registered under the name of the given one. Its properties stay
+     * until the next refresh.
+     *
+     * @param propertySource The property source
+     * @return This environment
+     */
     @Override
     public Environment removePropertySource(PropertySource propertySource) {
+        String name = propertySource.getName();
+        boolean reset;
         synchronized (propertySources) {
-            propertySources.remove(propertySource.getName());
-            noteChangeWhileRefreshing(propertySource.getName(), null);
+            propertySources.remove(name);
+            addsInFlight.remove(name);
+            RefreshInProgress refresh = refreshInProgress;
+            if (refresh != null) {
+                refresh.namesChanged.add(name);
+                refresh.lateAdds.remove(name);
+            }
+            reset = isRunning() && refresh == null;
         }
-        if (isRunning() && !reading.get()) {
+        if (reset) {
             propertyPlaceholderResolver.resetCachesAndRememberedValues();
         }
         return this;
     }
 
     /**
-     * Notes, while a refresh runs, what a name is registered with after a change. Called with the
-     * monitor of {@link #propertySources} held.
+     * Registers an added property source. Called with the monitor of {@link #propertySources} held.
      *
-     * @param name   The name of the property source
-     * @param source The property source registered by that name, {@code null} when it was removed
+     * @param name           The name of the property source
+     * @param propertySource The property source
      */
-    private void noteChangeWhileRefreshing(String name, @Nullable PropertySource source) {
-        RefreshChanges changes = changedWhileRefreshing;
-        if (changes != null) {
-            changes.note(name, source);
+    private void register(String name, PropertySource propertySource) {
+        if (propertySources.get(name) != propertySource) {
+            propertySources.put(name, propertySource);
+            if (refreshInProgress != null) {
+                refreshInProgress.namesChanged.add(name);
+            }
+        }
+    }
+
+    /**
+     * Logs a failure that is not thrown to the caller. A failure that cannot be described, whose
+     * message fails for one, is not let out by the logging.
+     *
+     * @param message The message, with a placeholder for the argument
+     * @param argument The argument
+     * @param failure The failure
+     */
+    private void logFailure(String message, Object argument, Throwable failure) {
+        try {
+            log.error(message, argument, failure);
+        } catch (RuntimeException e) {
+            // the failure cannot be described
         }
     }
 
@@ -306,11 +432,21 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return this.names;
     }
 
+    /**
+     * The registered property sources. On the thread of a refresh in progress, they are the ones
+     * that refresh sees, see {@link #sourcesSeenBy(RefreshInProgress)}.
+     *
+     * @return A copy of the property sources
+     */
     @Override
     public Collection<PropertySource> getPropertySources() {
         // A copy taken under the monitor of the map: property sources are added and removed while
         // the environment runs, and iterating a view of the map would then fail
         synchronized (propertySources) {
+            RefreshInProgress refresh = refreshInProgress;
+            if (refresh != null && refresh.thread == Thread.currentThread()) {
+                return List.copyOf(sourcesSeenBy(refresh).values());
+            }
             return List.copyOf(propertySources.values());
         }
     }
@@ -319,64 +455,142 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     public Environment start() {
         if (running.compareAndSet(false, true)) {
             log.debug("Starting environment {} for active names {}", this, getActiveNames());
-            readProperties();
+            refreshProperties(true);
         }
         return this;
     }
 
-    private void readProperties() {
-        if (reading.compareAndSet(false, true)) {
-            try {
-                loadProperties();
-            } finally {
-                reading.set(false);
+    @Override
+    public Environment refresh() {
+        refreshProperties(false);
+        return this;
+    }
+
+    /**
+     * Loads and processes all property sources again. One refresh runs at a time.
+     *
+     * <p>If the refresh in progress does not end within {@link #REFRESH_WAIT_SECONDS}, the caller
+     * asks it to run once more before it ends, and returns. That extra run publishes what the
+     * caller asked for. A refresh called on the refreshing thread, by a property source or a
+     * locator, asks for the same, at most once per refresh, so that code that refreshes every time
+     * it runs cannot keep the refresh going forever.</p>
+     *
+     * @param starting Whether the environment starts
+     */
+    private void refreshProperties(boolean starting) {
+        Run run;
+        synchronized (propertySources) {
+            run = currentRun;
+        }
+        if (run.refreshLock.isHeldByCurrentThread()) {
+            if (!run.refreshedFromInside) {
+                run.refreshedFromInside = true;
+                synchronized (propertySources) {
+                    run.refreshRequested = true;
+                }
             }
+            return;
+        }
+        if (!lockOrRequestRefresh(run)) {
+            return;
+        }
+        run.refreshedFromInside = false;
+        try {
+            refreshOnce(run, starting);
+        } finally {
+            refreshAgainIfRequestedAndUnlock(run);
         }
     }
 
-    private void dropProperties() {
-        for (PropertySource refreshable : refreshablePropertySources) {
-            propertySources.remove(refreshable.getName());
+    /**
+     * Takes the refresh lock, waiting at most {@link #REFRESH_WAIT_SECONDS}. If the refresh in
+     * progress has not ended by then, it is asked to run once more instead.
+     *
+     * @param run The run of the environment
+     * @return Whether the lock was taken
+     */
+    private boolean lockOrRequestRefresh(Run run) {
+        ReentrantLock refreshLock = run.refreshLock;
+        try {
+            if (refreshLock.tryLock(REFRESH_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                return true;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        propertyPlaceholderResolver.reset();
-    }
-
-    private void refreshProperties() {
-        // Rebuild into a replacement catalog and publish it in one step, so a concurrent lookup
-        // sees the properties either as they were before the refresh or as they are after it.
-        propertyPlaceholderResolver.refresh(() -> {
-            Map<String, PropertySource> previousSources;
-            RefreshChanges changes;
+        while (true) {
             synchronized (propertySources) {
-                previousSources = new LinkedHashMap<>(propertySources);
-                changes = new RefreshChanges(previousSources);
-                changedWhileRefreshing = changes;
+                // the refresh in progress checks the request and unlocks under this monitor, so the request cannot be missed
+                if (refreshLock.isLocked()) {
+                    run.refreshRequested = true;
+                    return false;
+                }
             }
-            List<PropertySource> previousRefreshable = new ArrayList<>(refreshablePropertySources);
-            boolean completed = false;
+            // the refresh in progress has just ended
+            if (refreshLock.tryLock()) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Refreshes again for as long as another caller has asked for it, then unlocks. A failure is
+     * logged, as the callers that asked have already returned.
+     *
+     * @param run The run of the environment, whose refresh lock the current thread holds
+     */
+    private void refreshAgainIfRequestedAndUnlock(Run run) {
+        while (true) {
+            synchronized (propertySources) {
+                if (!run.refreshRequested || run != currentRun) {
+                    run.refreshRequested = false;
+                    run.refreshLock.unlock();
+                    return;
+                }
+                run.refreshRequested = false;
+            }
             try {
-                dropProperties();
-                readProperties();
-                completed = true;
+                refreshOnce(run, false);
+            } catch (Throwable e) {
+                // Throwable, as a property source written in Groovy or Kotlin can throw a checked exception
+                logFailure("Failed to refresh {} again", this, e);
+            }
+        }
+    }
+
+    /**
+     * Refreshes once: processes all property sources into a pending state, off to the side, and
+     * publishes it in one step. A concurrent lookup sees the properties as they were before or as
+     * they are after. A refresh that a stop has overtaken publishes and registers
+     * nothing. A refresh that fails publishes and registers nothing, but a start that fails
+     * publishes what it has processed.
+     *
+     * @param run      The run of the environment
+     * @param starting Whether the environment starts
+     */
+    private void refreshOnce(Run run, boolean starting) {
+        PendingState pending = propertyPlaceholderResolver.startPendingRefresh();
+        try {
+            RefreshInProgress refresh;
+            synchronized (propertySources) {
+                if (run != currentRun) {
+                    return;
+                }
+                refresh = new RefreshInProgress(run, pending, loadedSources, propertySources.keySet());
+                refreshInProgress = refresh;
+            }
+            try {
+                loadAndProcess(refresh, starting);
             } finally {
                 synchronized (propertySources) {
-                    changedWhileRefreshing = null;
-                    if (!completed) {
-                        // The resolver keeps the catalog it published when the rebuild fails. Put back the
-                        // property sources that catalog was built from, so the next refresh drops and reads
-                        // the same sources again, and then what addPropertySource and removePropertySource
-                        // changed while the failed refresh ran, so that those changes are not undone.
-                        propertySources.clear();
-                        propertySources.putAll(previousSources);
-                        changes.applyTo(propertySources);
+                    if (refreshInProgress == refresh) {
+                        refreshInProgress = null;
                     }
                 }
-                if (!completed) {
-                    refreshablePropertySources.clear();
-                    refreshablePropertySources.addAll(previousRefreshable);
-                }
             }
-        });
+        } finally {
+            propertyPlaceholderResolver.endPending(pending);
+        }
     }
 
     @Override
@@ -384,11 +598,24 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return running.get();
     }
 
+    /**
+     * Stops the environment without waiting for a refresh in progress. When it returns, the
+     * properties are empty, and whatever is registered under the names the last refresh loaded
+     * itself is unregistered, as 5.2.x did. A refresh in progress publishes and registers nothing.
+     *
+     * @return This environment
+     */
     @Override
     public Environment stop() {
-        running.set(false);
-        reading.set(false);
-        dropProperties();
+        synchronized (propertySources) {
+            running.set(false);
+            currentRun = new Run();
+            refreshInProgress = null;
+            // by name: what an add registered in place of a loaded source goes too, so the next start loads that name again
+            loadedSources.keySet().forEach(propertySources::remove);
+            loadedSources = Map.of();
+            propertyPlaceholderResolver.publishEmpty();
+        }
         if (mutableConversionService instanceof DefaultMutableConversionService defaultMutableConversionService) {
             defaultMutableConversionService.reset();
         }
@@ -398,12 +625,6 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     @Override
     public Map<String, Object> refreshAndDiff() {
         return propertyPlaceholderResolver.diff(this::refresh);
-    }
-
-    @Override
-    public Environment refresh() {
-        refreshProperties();
-        return this;
     }
 
     @Override
@@ -431,122 +652,186 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return resourceLoader.forBase(basePath);
     }
 
-    private void loadProperties() {
-        // what the last read loaded itself, which stays refreshable if a configuration watch adds it again during this read
-        Set<PropertySource> loadedBefore = Collections.newSetFromMap(new IdentityHashMap<>());
-        loadedBefore.addAll(refreshablePropertySources);
-        refreshablePropertySources.clear();
-        Set<String> locations = new LinkedHashSet<>();
-        readingFiles = locations;
-        List<PropertySource> propertySources = new ArrayList<>(configLocations.size());
-        Set<String> preExistingSourceNames;
-        synchronized (this.propertySources) {
-            // copied under the monitor: another thread can add or remove a property source meanwhile
-            preExistingSourceNames = new LinkedHashSet<>(this.propertySources.keySet());
-        }
+    /**
+     * Loads the configuration files and the default property sources, runs the locators, takes the
+     * snapshot of the added property sources, and processes them all, in their order, into the
+     * pending state of the refresh. Then registers what the refresh loaded itself and publishes.
+     *
+     * @param refresh  The refresh
+     * @param starting Whether the environment starts, which publishes what it has processed also if it fails
+     */
+    private void loadAndProcess(RefreshInProgress refresh, boolean starting) {
+        List<PropertySource> loaded = new ArrayList<>(configLocations.size());
         if (configuration.isEnableDefaultPropertySources()) {
-            propertySources.addAll(readPropertySourceList(applicationName));
-            List<PropertySource> defaultPropertySources = new ArrayList<>(4);
-            addDefaultPropertySources(defaultPropertySources);
-            propertySources.addAll(defaultPropertySources);
+            loaded.addAll(readPropertySourceList(applicationName));
+            addDefaultPropertySources(refresh, loaded);
             String propertySourcesSystemProperty = CachedEnvironment.getProperty(Environment.PROPERTY_SOURCES_KEY);
             if (propertySourcesSystemProperty != null) {
-                propertySources.addAll(readPropertySourceListFromFiles(propertySourcesSystemProperty));
+                loaded.addAll(readPropertySourceListFromFiles(propertySourcesSystemProperty));
             }
             String propertySourcesEnv = CachedEnvironment.getenv(ENV_PROPERTY_SOURCES_KEY);
             if (propertySourcesEnv != null) {
-                propertySources.addAll(readPropertySourceListFromFiles(propertySourcesEnv));
-            }
-
-        } else {
-            propertySources = new ArrayList<>(this.propertySources.size());
-        }
-        // what the read takes from the registry rather than loading itself, such as a property source added meanwhile
-        Set<PropertySource> registered = Collections.newSetFromMap(new IdentityHashMap<>());
-        Set<String> registeredNames = new HashSet<>();
-        long snapshotNumber;
-        List<PropertySource> snapshot;
-        synchronized (this.propertySources) {
-            // numbered with the copy: an add that registered a property source before it leaves it to this read
-            snapshotNumber = ++registrySnapshots;
-            snapshot = List.copyOf(this.propertySources.values());
-        }
-        for (PropertySource propertySource : snapshot) {
-            if (!propertySources.contains(propertySource)) {
-                propertySources.add(propertySource);
-                registered.add(propertySource);
-                registeredNames.add(propertySource.getName());
+                loaded.addAll(readPropertySourceListFromFiles(propertySourcesEnv));
             }
         }
-
-        // What the read took from the registry is registered already: registering it again would bring back one that
-        // another thread has removed meanwhile. A registered property source keeps its name over one the read loaded.
-        for (PropertySource propertySource : propertySources) {
-            if (!registered.contains(propertySource) && !registeredNames.contains(propertySource.getName())) {
-                internalAddPropertySource(propertySource);
-            }
-        }
-
-        // what the locators return to this read, also when the same instance is registered already
-        Set<PropertySource> located = Collections.newSetFromMap(new IdentityHashMap<>());
-        if (!propertySourcesLocators.isEmpty()) {
-            for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
-                Collection<PropertySource> sources = propertySourcesLocator.load(this);
-                propertySources.addAll(sources);
-                located.addAll(sources);
-                for (PropertySource source : sources) {
-                    // a located source read from a file, such as one a locator of the application reads, or an import
-                    String location = source.getOrigin().location();
-                    if (location.startsWith(ClassPathResourceLoader.PREFIX) || location.startsWith(CLASSPATH_ALL_PREFIX)
-                        || location.startsWith(FileSystemResourceLoader.PREFIX)) {
-                        recordConfigurationFile(location);
-                    }
-                }
-                if (propertySourcesLocator instanceof BootstrapLocatorMarker bootstrapLocator) {
-                    for (String location : bootstrapLocator.getConfigurationFiles()) {
-                        recordConfigurationFile(location);
-                    }
-                    for (PropertySource source : sources) {
-                        internalAddPropertySource(source);
-                    }
+        refresh.addLoaded(loaded, propertySources);
+        // what a bootstrap locator returns is registered like the configuration files; what other locators return is not
+        List<PropertySource> located = new ArrayList<>();
+        for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
+            Collection<PropertySource> sources = propertySourcesLocator.load(this);
+            located.addAll(sources);
+            for (PropertySource source : sources) {
+                // a located source read from a file, such as one a locator of the application reads, or an import
+                String location = source.getOrigin().location();
+                if (location.startsWith(ClassPathResourceLoader.PREFIX) || location.startsWith(CLASSPATH_ALL_PREFIX)
+                    || location.startsWith(FileSystemResourceLoader.PREFIX)) {
+                    recordConfigurationFile(location);
                 }
             }
-        }
-
-        for (PropertySource propertySource : propertySources) {
-            // only what a read loaded or located itself is refreshable: the next refresh drops it and loads it again
-            boolean loaded = !registered.contains(propertySource) || located.contains(propertySource) || loadedBefore.contains(propertySource);
-            if (loaded && !PropertySource.CONTEXT.equals(propertySource.getName()) && !preExistingSourceNames.contains(propertySource.getName())) {
-                refreshablePropertySources.add(propertySource);
+            if (propertySourcesLocator instanceof BootstrapLocatorMarker bootstrapLocator) {
+                bootstrapLocator.getConfigurationFiles().forEach(this::recordConfigurationFile);
+                refresh.addLoaded(sources, propertySources);
             }
         }
 
-        OrderUtil.sortOrdered(propertySources);
-        // what this read processes from the registry, which an add that waited for it does not process again
-        PropertySourcePropertyResolver.RegistrySnapshot registrySnapshot = new PropertySourcePropertyResolver.RegistrySnapshot(snapshotNumber, registered);
-        propertyPlaceholderResolver.startProcessing(registrySnapshot);
+        List<PropertySource> sources = new ArrayList<>(loaded);
+        for (PropertySource added : snapshotAdded(refresh)) {
+            if (!sources.contains(added)) {
+                sources.add(added);
+            }
+        }
+        sources.addAll(located);
+        // taken with no lock held, as getName() is code of the property source
+        Map<String, PropertySource> locatedByName = CollectionUtils.newLinkedHashMap(located.size());
+        located.forEach(source -> locatedByName.put(source.getName(), source));
+        OrderUtil.sortOrdered(sources);
         try {
-            for (PropertySource propertySource : propertySources) {
+            for (PropertySource propertySource : sources) {
+                if (isOvertaken(refresh)) {
+                    // a property source is not read for a refresh that publishes nothing
+                    return;
+                }
                 internalProcessPropertySource(propertySource);
             }
-            configurationFiles = Set.copyOf(locations);
-            readingFiles = new LinkedHashSet<>();
-            // not in the finally: a read that fails leaves no processed snapshot, so an add that waited for it processes its property source
-            propertyPlaceholderResolver.finishProcessing(registrySnapshot);
-        } finally {
-            // what a start has processed is published in one step, also if it fails
-            propertyPlaceholderResolver.publishStartCopy();
+        } catch (Throwable e) {
+            // Throwable, as a property source written in Groovy or Kotlin can throw a checked exception
+            if (starting) {
+                // a start that fails leaves what it has processed, so that what reports the failure can read it
+                synchronized (propertySources) {
+                    if (refresh.run == currentRun) {
+                        publish(refresh);
+                    }
+                }
+            }
+            throw e;
+        }
+
+        synchronized (propertySources) {
+            if (refresh.run != currentRun) {
+                return;
+            }
+            // Whatever is registered under a name the last refresh loaded goes, by name, as 5.2.x
+            // dropped such names on every refresh, unless it was added or removed during this one.
+            refresh.previouslyLoaded.keySet().forEach(name -> {
+                if (refresh.reloads(name)) {
+                    propertySources.remove(name);
+                }
+            });
+            Map<String, PropertySource> registeredNow = new LinkedHashMap<>();
+            refresh.loaded.forEach((name, source) -> {
+                boolean remembered = !PropertySource.CONTEXT.equals(name);
+                if (refresh.namesChanged.contains(name)) {
+                    // What was added or removed under the name during the refresh stays until the
+                    // next refresh, which replaces it, as 5.2.x dropped such a name on its next refresh.
+                    if (remembered) {
+                        registeredNow.put(name, null);
+                    }
+                } else if (!propertySources.containsKey(name)) {
+                    // A property source registered under a name that no refresh loaded stays,
+                    // as 5.2.x kept a name registered before a refresh.
+                    propertySources.put(name, source);
+                    if (remembered) {
+                        registeredNow.put(name, source);
+                    }
+                }
+            });
+            locatedByName.forEach((name, source) -> {
+                // Added during this refresh, which a locator has returned it to as well: the next refresh drops
+                // it as one that this refresh loaded, so it goes once the locator no longer returns it.
+                if (propertySources.get(name) == source && refresh.namesChanged.contains(name) && !refresh.registeredBefore.contains(name)) {
+                    registeredNow.put(name, source);
+                }
+            });
+            loadedSources = registeredNow;
+            configurationFiles = Set.copyOf(refresh.configurationFiles);
+            publish(refresh);
         }
     }
 
-    private void internalAddPropertySource(PropertySource propertySource) {
-        propertySources.put(propertySource.getName(), propertySource);
+    /**
+     * Whether the environment was stopped since a refresh started, so that the refresh publishes nothing.
+     *
+     * @param refresh The refresh
+     * @return Whether a stop has overtaken the refresh
+     */
+    private boolean isOvertaken(RefreshInProgress refresh) {
+        synchronized (propertySources) {
+            return refresh.run != currentRun;
+        }
+    }
+
+    /**
+     * The registered property sources as a refresh sees them: without those it replaces, see
+     * {@link RefreshInProgress#replaces(String, PropertySource)}, and with those this refresh has
+     * loaded so far, which it registers when it ends. Called with the monitor of
+     * {@link #propertySources} held.
+     *
+     * @param refresh The refresh
+     * @return The property sources, by name
+     */
+    private Map<String, PropertySource> sourcesSeenBy(RefreshInProgress refresh) {
+        Map<String, PropertySource> seen = new LinkedHashMap<>(propertySources);
+        seen.entrySet().removeIf(registered -> refresh.replaces(registered.getKey(), registered.getValue()));
+        refresh.loaded.forEach(seen::putIfAbsent);
+        return seen;
+    }
+
+    /**
+     * Takes the snapshot of the added property sources that a refresh processes: the registered
+     * ones it does not replace, see {@link RefreshInProgress#replaces(String, PropertySource)}. A
+     * property source added after this is a late add, see {@link #addPropertySource(PropertySource)}.
+     *
+     * @param refresh The refresh
+     * @return The added property sources, in the order they are registered
+     */
+    private List<PropertySource> snapshotAdded(RefreshInProgress refresh) {
+        synchronized (propertySources) {
+            List<PropertySource> added = new ArrayList<>(propertySources.size());
+            propertySources.forEach((name, source) -> {
+                if (!refresh.replaces(name, source)) {
+                    added.add(source);
+                }
+            });
+            Set<PropertySource> snapshot = Collections.newSetFromMap(new IdentityHashMap<>());
+            snapshot.addAll(added);
+            refresh.addedSnapshot = snapshot;
+            return added;
+        }
+    }
+
+    /**
+     * Publishes what a refresh has processed so far, with its late adds, in their order. Called
+     * with the monitor of {@link #propertySources} held.
+     *
+     * @param refresh The refresh
+     */
+    private void publish(RefreshInProgress refresh) {
+        propertyPlaceholderResolver.publishRefresh(refresh.pending, refresh.lateAdds.values());
     }
 
     private void internalProcessPropertySource(PropertySource propertySource) {
         log.debug("Processing property source: {} convention: {}", propertySource.getName(), propertySource.getConvention());
-        // within a start into a copy of the published catalogs, which lookups on other threads keep reading until it is published
-        propertyPlaceholderResolver.processReadPropertySource(propertySource, propertySource.getConvention());
+        propertyPlaceholderResolver.processPropertySource(propertySource, propertySource.getConvention());
     }
 
     /**
@@ -644,8 +929,20 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         }
     }
 
+    /**
+     * Records a file that the refresh of the current thread looks for. Each refresh has its own, so
+     * a file read outside of a refresh, or by one that a stop has overtaken, is not recorded.
+     *
+     * @param location The location
+     */
     private void recordConfigurationFile(String location) {
-        readingFiles.add(normalizeConfigurationFile(location));
+        RefreshInProgress refresh;
+        synchronized (propertySources) {
+            refresh = refreshInProgress;
+        }
+        if (refresh != null && refresh.thread == Thread.currentThread()) {
+            refresh.configurationFiles.add(normalizeConfigurationFile(location));
+        }
     }
 
     /**
@@ -700,15 +997,20 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     /**
-     * Adds default property sources.
+     * Adds the default property sources that are not registered, as the refresh sees them.
      *
+     * @param refresh         The refresh
      * @param propertySources The list of property sources
      */
-    private void addDefaultPropertySources(List<PropertySource> propertySources) {
-        if (!this.propertySources.containsKey(SystemPropertiesPropertySource.NAME)) {
+    private void addDefaultPropertySources(RefreshInProgress refresh, List<PropertySource> propertySources) {
+        Map<String, PropertySource> registered;
+        synchronized (this.propertySources) {
+            registered = sourcesSeenBy(refresh);
+        }
+        if (!registered.containsKey(SystemPropertiesPropertySource.NAME)) {
             propertySources.add(new SystemPropertiesPropertySource());
         }
-        if (configuration.isEnvironmentPropertySource() && !this.propertySources.containsKey(EnvironmentPropertySource.NAME)) {
+        if (configuration.isEnvironmentPropertySource() && !registered.containsKey(EnvironmentPropertySource.NAME)) {
             List<String> includes = configuration.getEnvironmentVariableIncludes();
             List<String> excludes = configuration.getEnvironmentVariableExcludes();
             if (this.names.contains(Environment.KUBERNETES)) {
@@ -754,11 +1056,11 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     /**
-     * Drops the property source loaders, so that the next read of the property sources creates new
-     * instances. The bootstrap context, which refreshes its environment rather than being created
-     * again, calls this before each refresh: a loader then sees a refresh as it did when every read
-     * of the bootstrap configuration had a new environment, and one that returns its property source
-     * only once keeps returning it.
+     * Drops the property source loaders, so that the next refresh creates new instances. The
+     * bootstrap context, which refreshes its environment rather than being created again, calls
+     * this before each refresh: a loader then sees a refresh as it did when every read of the
+     * bootstrap configuration had a new environment, and one that returns its property source only
+     * once keeps returning it.
      */
     void resetPropertySourceLoaders() {
         synchronized (this) {
@@ -1214,12 +1516,18 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     @Override
     public void close() {
         // Everything is closed and the environment is stopped even when something fails to close:
-        // the first failure is thrown at the end, with the later ones suppressed by it.
+        // the first failure is thrown at the end, with the later ones suppressed by it. It is stopped
+        // first, so that a refresh in progress reads nothing more from a locator closed after.
         RuntimeException failure = null;
+        try {
+            stop();
+        } catch (RuntimeException e) {
+            failure = e;
+        }
         try {
             propertyPlaceholderResolver.close();
         } catch (Exception e) {
-            failure = new RuntimeException("Failed to close property placeholder resolver: " + e.getMessage(), e);
+            failure = addFailure(failure, new RuntimeException("Failed to close property placeholder resolver: " + e.getMessage(), e));
         }
         for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
             if (propertySourcesLocator instanceof Closeable closeable) {
@@ -1229,11 +1537,6 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                     failure = addFailure(failure, new RuntimeException("Failed to close property sources locator " + propertySourcesLocator.getClass() + ": " + e.getMessage(), e));
                 }
             }
-        }
-        try {
-            stop();
-        } catch (RuntimeException e) {
-            failure = addFailure(failure, e);
         }
         if (failure != null) {
             throw failure;
@@ -1254,73 +1557,141 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     /**
-     * The property sources added and removed while a refresh runs, which a refresh that fails
-     * applies to the property sources it puts back. They end as if each call had been made on
-     * those property sources, in the order the calls were made: a property source that replaces
-     * one still registered by its name takes its place, and one added under a name that is not
-     * registered goes last. It holds one entry per name.
+     * One run of the environment, from a start to the stop. A refresh that started in an earlier
+     * run publishes and registers nothing.
      */
-    private static final class RefreshChanges {
+    private static final class Run {
         /**
-         * The property sources registered when the refresh started.
+         * Held by the refresh in progress, so that one runs at a time.
          */
-        private final Map<String, PropertySource> before;
+        private final ReentrantLock refreshLock = new ReentrantLock();
         /**
-         * By name, the property source registered after the last change, {@code null} once it was
-         * removed. A name added while it was not registered is moved last, so those names are in
-         * the order in which they go last.
+         * Whether another caller asked the refresh in progress to run once more before it ends.
+         * Guarded by the monitor of {@link DefaultEnvironment#propertySources}.
          */
-        private final Map<String, @Nullable PropertySource> changes = new LinkedHashMap<>();
+        private boolean refreshRequested;
         /**
-         * The names added while they were not registered, which go last rather than where they were.
+         * Whether the refreshing thread has asked for a refresh itself since it took the lock. Only
+         * that thread uses it.
          */
-        private final Set<String> appended = new HashSet<>();
+        private boolean refreshedFromInside;
+    }
 
-        RefreshChanges(Map<String, PropertySource> before) {
-            this.before = before;
+    /**
+     * A start or a refresh in progress. Its fields that are not final are guarded by the monitor of
+     * {@link DefaultEnvironment#propertySources}.
+     */
+    private static final class RefreshInProgress {
+        private final Run run;
+        /**
+         * The properties being built, which are published when the refresh ends.
+         */
+        private final PendingState pending;
+        /**
+         * The refreshing thread. It sees the property sources returned by
+         * {@link DefaultEnvironment#sourcesSeenBy(RefreshInProgress)}.
+         */
+        private final Thread thread = Thread.currentThread();
+        /**
+         * The configuration files this refresh has looked for so far. Only the refreshing thread uses it.
+         */
+        private final Set<String> configurationFiles = new LinkedHashSet<>();
+        /**
+         * What the last refresh loaded itself, by name, see {@link DefaultEnvironment#loadedSources}.
+         * This refresh drops their names, see {@link #reloads(String)}.
+         */
+        private final Map<String, @Nullable PropertySource> previouslyLoaded;
+        /**
+         * The names registered when this refresh started, without those the last refresh loaded.
+         */
+        private final Set<String> registeredBefore;
+        /**
+         * What this refresh has loaded itself so far, by name: configuration files, default
+         * property sources and what a bootstrap locator returned. Registered when it ends.
+         */
+        private final Map<String, PropertySource> loaded = new LinkedHashMap<>();
+        /**
+         * The added property sources that this refresh processes, by identity. {@code null} until
+         * the refresh takes this snapshot, see {@link DefaultEnvironment#snapshotAdded(RefreshInProgress)}.
+         * Before that, an added property source is only registered, and lands in the snapshot.
+         */
+        private @Nullable Set<PropertySource> addedSnapshot;
+        /**
+         * The property sources added after the snapshot, the latest by each name, in the order
+         * they were added. The refresh applies them again, in their order, when it publishes.
+         */
+        private final Map<String, PendingState> lateAdds = new LinkedHashMap<>();
+        /**
+         * The names under which a property source was added or removed during the refresh. The
+         * refresh does not register what it loaded itself under such a name.
+         */
+        private final Set<String> namesChanged = new HashSet<>();
+
+        private RefreshInProgress(Run run, PendingState pending, Map<String, @Nullable PropertySource> previouslyLoaded, Set<String> registered) {
+            this.run = run;
+            this.pending = pending;
+            this.previouslyLoaded = previouslyLoaded;
+            this.registeredBefore = new HashSet<>(registered);
+            this.registeredBefore.removeAll(previouslyLoaded.keySet());
         }
 
         /**
-         * Notes a change.
+         * Adds property sources that this refresh has loaded itself. Their names are taken with no
+         * lock held, as {@link PropertySource#getName()} is code of the property source.
          *
-         * @param name   The name of the property source
-         * @param source The property source registered by that name, {@code null} when it was removed
+         * @param sources The property sources
+         * @param monitor The monitor that guards the refresh
          */
-        void note(String name, @Nullable PropertySource source) {
-            boolean registered = changes.containsKey(name) ? changes.get(name) != null : before.containsKey(name);
-            if (source == null) {
-                changes.put(name, null);
-                appended.remove(name);
-            } else if (registered) {
-                // takes the place of the property source it replaces
-                changes.put(name, source);
-            } else {
-                // goes last
-                changes.remove(name);
-                changes.put(name, source);
-                appended.add(name);
+        private void addLoaded(Collection<PropertySource> sources, Object monitor) {
+            Map<String, PropertySource> named = new LinkedHashMap<>();
+            for (PropertySource source : sources) {
+                named.put(source.getName(), source);
+            }
+            synchronized (monitor) {
+                loaded.putAll(named);
             }
         }
 
         /**
-         * Applies the changes to the property sources the refresh started with.
+         * Whether this refresh processes the given property source itself: it is in the snapshot,
+         * this refresh loaded it, or the last refresh loaded it and this one loads it again. Called
+         * with the monitor of {@link DefaultEnvironment#propertySources} held.
          *
-         * @param propertySources The property sources, as they were when the refresh started
+         * @param name   The name of the property source
+         * @param source The property source
+         * @return Whether the refresh processes it
          */
-        void applyTo(Map<String, PropertySource> propertySources) {
-            changes.forEach((name, source) -> {
-                if (source == null) {
-                    propertySources.remove(name);
-                } else if (!appended.contains(name)) {
-                    propertySources.put(name, source);
-                }
-            });
-            changes.forEach((name, source) -> {
-                if (source != null && appended.contains(name)) {
-                    propertySources.remove(name);
-                    propertySources.put(name, source);
-                }
-            });
+        private boolean processesItself(String name, PropertySource source) {
+            return (addedSnapshot != null && addedSnapshot.contains(source))
+                || loaded.get(name) == source
+                || previouslyLoaded.get(name) == source;
+        }
+
+        /**
+         * Whether this refresh drops, when it ends, whatever is registered under the given name:
+         * the last refresh loaded that name, and nobody added or removed it during this one. 5.2.x
+         * dropped such names on every refresh. Called with the monitor of
+         * {@link DefaultEnvironment#propertySources} held.
+         *
+         * @param name The name
+         * @return Whether the refresh drops the name
+         */
+        private boolean reloads(String name) {
+            return previouslyLoaded.containsKey(name) && !namesChanged.contains(name);
+        }
+
+        /**
+         * Whether this refresh replaces the given registered property source, so it neither sees
+         * it nor processes it: it drops its name, see {@link #reloads(String)}, or it is the very
+         * instance the last refresh loaded, which this one loads again. Called with the monitor of
+         * {@link DefaultEnvironment#propertySources} held.
+         *
+         * @param name       The name
+         * @param registered The property source registered under the name
+         * @return Whether the refresh replaces it
+         */
+        private boolean replaces(String name, PropertySource registered) {
+            return reloads(name) || previouslyLoaded.get(name) == registered;
         }
     }
 }

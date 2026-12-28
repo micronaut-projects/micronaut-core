@@ -832,33 +832,121 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         private final ApplicationContextConfiguration bootstrapConfiguration;
         private final ApplicationContext parentContext;
         /**
+         * Held by a load, so that loads run one at a time, as they share the bootstrap context and
+         * its environment. {@link #close()} never takes it.
+         */
+        private final Object loadLock = new Object();
+        /**
          * The bootstrap context, from the first successful {@link #load(Environment)} until this
-         * locator is closed.
+         * locator is closed. Guarded by this locator's monitor, which is only held to read or
+         * replace the fields: a close never waits for a load.
          */
         private @Nullable ApplicationContext bootstrapContext;
         private volatile Set<String> configurationFiles = Set.of(); // NOSONAR java:S3077 published whole; the set is immutable
+        /**
+         * How often this locator has been closed, so that a load can tell that a close came while
+         * it ran. Guarded by this locator's monitor.
+         */
+        private long closes;
+        /**
+         * Whether a load is in progress. A close leaves the bootstrap context to that load, which
+         * closes it when it ends. Guarded by this locator's monitor.
+         */
+        private boolean loading;
 
         private BootstrapPropertySourcesLocator(ApplicationContextConfiguration bootstrapConfiguration, ApplicationContext parentContext) {
             this.bootstrapConfiguration = bootstrapConfiguration;
             this.parentContext = parentContext;
         }
 
+        /**
+         * Reads the bootstrap configuration. A load for an environment that is not running reads
+         * nothing: it comes from a refresh that a stop has overtaken, which publishes nothing, and
+         * this locator may be closed already.
+         *
+         * @param environment The environment
+         * @return The bootstrap property sources
+         */
         @Override
-        public synchronized Collection<PropertySource> load(Environment environment) {
-            LOG.info("Reading bootstrap environment configuration");
-
-            ApplicationContext bootstrapContext = this.bootstrapContext;
-            if (bootstrapContext != null) {
-                // A refresh reuses the bootstrap context and its beans, which run until the
-                // application context stops. Its environment reads the bootstrap configuration
-                // again, with new property source loaders, and its locator reads the distributed
-                // configuration again. Beans built from the bootstrap configuration keep the values
-                // they were built with.
-                BootstrapLocatorMarker.refreshBootstrapEnvironment(bootstrapContext.getEnvironment());
-                return readPropertySources(bootstrapContext);
+        public Collection<PropertySource> load(Environment environment) {
+            synchronized (loadLock) {
+                ApplicationContext reused;
+                long closesBefore;
+                synchronized (this) {
+                    // the environment is stopped before this locator is closed, see DefaultApplicationContext.stop()
+                    if (!environment.isRunning()) {
+                        return List.of();
+                    }
+                    reused = this.bootstrapContext;
+                    closesBefore = closes;
+                    loading = true;
+                }
+                LOG.info("Reading bootstrap environment configuration");
+                // the bootstrap context this load uses, which it closes when it ends if a close came meanwhile
+                ApplicationContext used = reused;
+                boolean read = false;
+                Throwable failure = null;
+                try {
+                    Collection<PropertySource> bootstrapPropertySources;
+                    if (reused != null) {
+                        // A refresh reuses the bootstrap context and its beans, which run until the
+                        // application context stops. Its environment reads the bootstrap configuration
+                        // again, with new property source loaders, and its locator reads the distributed
+                        // configuration again. Beans built from the bootstrap configuration keep the values
+                        // they were built with.
+                        BootstrapLocatorMarker.refreshBootstrapEnvironment(reused.getEnvironment());
+                        bootstrapPropertySources = readPropertySources(reused);
+                    } else {
+                        used = startBootstrapContext(environment);
+                        bootstrapPropertySources = readPropertySources(used);
+                    }
+                    read = true;
+                    return bootstrapPropertySources;
+                } catch (Throwable e) {
+                    // Throwable, as a locator written in Groovy or Kotlin can throw a checked exception
+                    failure = e;
+                    throw e;
+                } finally {
+                    boolean closeUsed;
+                    // in one step with clearing loading, so that a close either sees the load running or the context kept
+                    synchronized (this) {
+                        loading = false;
+                        if (closes != closesBefore) {
+                            // a close took the bootstrap context out, or found none yet, and left it to this load
+                            closeUsed = true;
+                        } else if (reused == null) {
+                            // a new bootstrap context is kept for the next loads once it has read the configuration
+                            closeUsed = !read;
+                            if (read) {
+                                this.bootstrapContext = used;
+                            }
+                        } else {
+                            // a refresh that failed to read keeps the bootstrap context of the start
+                            closeUsed = false;
+                        }
+                    }
+                    if (closeUsed && used != null) {
+                        try {
+                            used.close();
+                        } catch (RuntimeException | Error closeFailure) {
+                            if (failure == null) {
+                                throw closeFailure;
+                            }
+                            failure.addSuppressed(closeFailure);
+                        }
+                    }
+                }
             }
+        }
 
-            bootstrapContext = new DefaultApplicationContext(bootstrapConfiguration);
+        /**
+         * Creates and starts a bootstrap context. One that fails to start is closed.
+         *
+         * @param environment The environment of the application context
+         * @return The bootstrap context
+         */
+        private ApplicationContext startBootstrapContext(Environment environment) {
+            ApplicationContext bootstrapContext = new DefaultApplicationContext(bootstrapConfiguration);
             try {
                 PropertySource contextSource = contextSource(environment);
                 if (contextSource != null) {
@@ -866,9 +954,7 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                 }
                 bootstrapContext.registerSingleton(BootstrapContextAccess.class, () -> parentContext, null, false);
                 bootstrapContext.start();
-                Collection<PropertySource> bootstrapPropertySources = readPropertySources(bootstrapContext);
-                this.bootstrapContext = bootstrapContext;
-                return bootstrapPropertySources;
+                return bootstrapContext;
             } catch (Throwable e) {
                 // Throwable, as a locator written in Groovy or Kotlin can throw a checked exception
                 try {
@@ -918,12 +1004,20 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
             return configurationFiles;
         }
 
+        /**
+         * Closes the bootstrap context without waiting for a load in progress. While a load runs,
+         * the load closes the bootstrap context when it ends, whether it reused it or created it.
+         */
         @Override
-        public synchronized void close() {
-            ApplicationContext bootstrapContext = this.bootstrapContext;
-            this.bootstrapContext = null;
-            if (bootstrapContext != null) {
-                bootstrapContext.close();
+        public void close() {
+            ApplicationContext toClose;
+            synchronized (this) {
+                toClose = loading ? null : this.bootstrapContext;
+                this.bootstrapContext = null;
+                closes++;
+            }
+            if (toClose != null) {
+                toClose.close();
             }
         }
     }
