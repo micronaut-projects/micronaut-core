@@ -3,6 +3,7 @@ package io.micronaut.http.client.netty
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClientConfiguration
 import io.micronaut.http.client.exceptions.HttpClientException
+import io.netty.channel.DefaultEventLoop
 import io.netty.channel.DefaultEventLoopGroup
 import io.netty.channel.EventLoop
 import io.netty.channel.EventLoopGroup
@@ -14,6 +15,8 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -142,6 +145,74 @@ class Pool49ShutdownSpec extends Specification {
         new PollingConditions(timeout: 5).eventually {
             assert pool.localPools[0].localPendingRequests.isEmpty()
         }
+    }
+
+    def 'a cancelled request is removed although the task queue of its event loop is full'() {
+        given:
+        def busyGroup = new BusyEventLoopGroup()
+        def pool = pool(config(0), true, busyGroup)
+        def busyLoop = busyGroup.next()
+        def request = pool.createPendingRequest(null)
+        busyLoop.submit({ request.dispatch() } as Runnable).get(10, TimeUnit.SECONDS)
+        assert pool.localPools[0].localPendingRequests.size() == 1
+
+        when:
+        busyGroup.full = true
+        request.flow().cancel()
+
+        then:
+        pool.localPools[0].localPendingRequests.size() == 1
+
+        when:
+        busyGroup.full = false
+
+        then:
+        new PollingConditions(timeout: 5).eventually {
+            assert pool.localPools[0].localPendingRequests.isEmpty()
+        }
+
+        cleanup:
+        busyGroup.shutdownGracefully(0, 0, TimeUnit.SECONDS)
+    }
+
+    def 'the notifications of an event loop arrive although its task queue was full'() {
+        given: 'a request that waits for capacity in the local queue'
+        def busyGroup = new BusyEventLoopGroup()
+        def limit = new AtomicInteger(0)
+        def config = new HttpClientConfiguration.ConnectionPoolConfiguration() {
+            @Override
+            int getMaxPendingConnections() {
+                return limit.get()
+            }
+        }
+        def pool = pool(config, true, busyGroup)
+        def localPool = pool.localPools[0]
+        def request = pool.createPendingRequest(null)
+        CompletableFuture<?> acquired = request.flow().toCompletableFuture()
+        busyGroup.next().submit({ request.dispatch() } as Runnable).get(10, TimeUnit.SECONDS)
+
+        when:
+        busyGroup.full = true
+        limit.set(1)
+        pool.openGlobalConnectionIfNecessary()
+        localPool.notifyGlobalPendingRequestQueued()
+
+        then:
+        !acquired.isDone()
+        localPool.dispatchPendingRequestsQueued.get()
+
+        when: 'the request gets a connection attempt, which fails on this event loop'
+        busyGroup.full = false
+        acquired.get(10, TimeUnit.SECONDS)
+
+        then:
+        thrown(ExecutionException)
+        new PollingConditions(timeout: 5).eventually {
+            assert !localPool.dispatchPendingRequestsQueued.get()
+        }
+
+        cleanup:
+        busyGroup.shutdownGracefully(0, 0, TimeUnit.SECONDS)
     }
 
     def 'capacity that frees up while a request is queued on its own loop is used'() {
@@ -327,5 +398,38 @@ class Pool49ShutdownSpec extends Specification {
 
     private <T> T onLoop(Closure<T> task) {
         return loop.submit(task as Callable<T>).get(10, TimeUnit.SECONDS)
+    }
+
+    /**
+     * One event loop that rejects tasks while {@link #full} is set, like one with a full task queue.
+     */
+    private static class BusyEventLoopGroup extends DefaultEventLoopGroup {
+        volatile boolean full
+
+        BusyEventLoopGroup() {
+            super(1)
+        }
+
+        @Override
+        protected EventLoop newChild(Executor executor, Object... args) {
+            return new BusyEventLoop(this, executor)
+        }
+    }
+
+    private static class BusyEventLoop extends DefaultEventLoop {
+        private final BusyEventLoopGroup busyGroup
+
+        BusyEventLoop(BusyEventLoopGroup group, Executor executor) {
+            super(group, executor)
+            this.busyGroup = group
+        }
+
+        @Override
+        void execute(Runnable task) {
+            if (busyGroup.full) {
+                throw new RejectedExecutionException('full')
+            }
+            super.execute(task)
+        }
     }
 }

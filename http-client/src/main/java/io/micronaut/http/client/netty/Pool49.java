@@ -27,6 +27,7 @@ import io.micronaut.http.netty.channel.loom.EventLoopVirtualThreadScheduler;
 import io.netty.channel.EventLoop;
 import io.netty.channel.SingleThreadIoEventLoop;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.internal.ThreadExecutorMap;
 import org.slf4j.Logger;
 
@@ -42,6 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
@@ -56,6 +58,11 @@ import java.util.function.Supplier;
 @NullUnmarked
 @Internal
 final class Pool49 implements Pool {
+    /**
+     * Delay before a task is offered again to an event loop whose task queue was full.
+     */
+    private static final long REJECTED_RETRY_MILLIS = 10;
+
     private final Listener listener;
     private final Logger log;
     private final HttpClientConfiguration.ConnectionPoolConfiguration connectionPoolConfiguration;
@@ -281,13 +288,8 @@ final class Pool49 implements Pool {
             if (pool.loop.inEventLoop()) {
                 failAll(pool.localPendingRequests, error);
             } else {
-                try {
-                    pool.loop.execute(() -> failAll(pool.localPendingRequests, error));
-                } catch (RejectedExecutionException e) {
-                    // the loop is shut down (e.g. a shared group closed before this client). It may
-                    // still run its last tasks, which use the local queue, so wait for the end
-                    pool.loop.terminationFuture().addListener(f -> failAll(pool.localPendingRequests, error));
-                }
+                Runnable drain = () -> failAll(pool.localPendingRequests, error);
+                executeEventually(pool.loop, drain, drain);
             }
         }
     }
@@ -302,6 +304,29 @@ final class Pool49 implements Pool {
         PendingRequest request;
         while ((request = queue.poll()) != null) {
             request.tryCompleteExceptionally(error.get());
+        }
+    }
+
+    /**
+     * Run a task on an event loop, even if the loop rejects it at first.
+     *
+     * @param loop             The event loop
+     * @param task             The task to run on the loop
+     * @param afterTermination Run instead of the task, on any thread, if the loop is shut down (e.g.
+     *                         a shared group closed before this client). The loop may still run its
+     *                         last tasks, which use the local queue, so this waits for the end
+     */
+    private static void executeEventually(EventExecutor loop, Runnable task, @Nullable Runnable afterTermination) {
+        try {
+            loop.execute(task);
+        } catch (RejectedExecutionException e) {
+            if (!loop.isShuttingDown()) {
+                // the task queue of the loop is full
+                GlobalEventExecutor.INSTANCE.schedule(
+                    () -> executeEventually(loop, task, afterTermination), REJECTED_RETRY_MILLIS, TimeUnit.MILLISECONDS);
+            } else if (afterTermination != null) {
+                loop.terminationFuture().addListener(f -> afterTermination.run());
+            }
         }
     }
 
@@ -372,11 +397,7 @@ final class Pool49 implements Pool {
             // when there's high contention
             for (LocalPoolPair pool : RandomOffsetIterator.iterable(localPools)) {
                 if (pool.needPendingConnection) {
-                    try {
-                        pool.loop.execute(pool::openLocalConnectionIfNecessary);
-                    } catch (RejectedExecutionException ignored) {
-                        // the loop has terminated, continue with the others
-                    }
+                    pool.notifyLocalCapacity();
                 }
             }
         }
@@ -441,6 +462,7 @@ final class Pool49 implements Pool {
          */
         int localPendingConnections = 0;
         final AtomicBoolean dispatchPendingRequestsQueued = new AtomicBoolean(false);
+        final AtomicBoolean openLocalConnectionQueued = new AtomicBoolean(false);
 
         /**
          * Pending requests that will definitely run on this event loop.
@@ -467,14 +489,24 @@ final class Pool49 implements Pool {
             if (!dispatchPendingRequestsQueued.compareAndSet(false, true)) {
                 return;
             }
-            try {
-                loop.execute(() -> {
-                    dispatchPendingRequestsQueued.set(false);
-                    dispatchPendingRequests();
-                });
-            } catch (RejectedExecutionException ignored) {
-                // the loop has terminated and has no connections anymore
+            // a terminated loop has no connections anymore
+            executeEventually(loop, () -> {
+                dispatchPendingRequestsQueued.set(false);
+                dispatchPendingRequests();
+            }, null);
+        }
+
+        /**
+         * Notify us that there may be capacity to open a connection for our local requests.
+         */
+        void notifyLocalCapacity() {
+            if (!openLocalConnectionQueued.compareAndSet(false, true)) {
+                return;
             }
+            executeEventually(loop, () -> {
+                openLocalConnectionQueued.set(false);
+                openLocalConnectionIfNecessary();
+            }, null);
         }
 
         /**
@@ -1090,12 +1122,9 @@ final class Pool49 implements Pool {
                 if (pool.loop.inEventLoop()) {
                     pool.removeLocalPendingRequest(this);
                 } else {
-                    try {
-                        pool.loop.execute(() -> pool.removeLocalPendingRequest(this));
-                    } catch (RejectedExecutionException e) {
-                        // the loop is shut down, but may still run its last tasks, see shutdown
-                        pool.loop.terminationFuture().addListener(f -> pool.localPendingRequests.remove(this));
-                    }
+                    executeEventually(pool.loop,
+                        () -> pool.removeLocalPendingRequest(this),
+                        () -> pool.localPendingRequests.remove(this));
                 }
             }
             // whoever moves a request between the queues checks for cancellation after the move
