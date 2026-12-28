@@ -33,6 +33,9 @@ public class ServerSslConfiguration extends SslConfiguration {
      */
     public static final String PREFIX = "micronaut.server.ssl";
 
+    private @Nullable KeyStoreConfiguration inheritedKeyStore;
+    private @Nullable TrustStoreConfiguration inheritedTrustStore;
+
     private @Nullable String contextName;
 
     /**
@@ -50,6 +53,8 @@ public class ServerSslConfiguration extends SslConfiguration {
             DefaultSslConfiguration.DefaultKeyStoreConfiguration defaultKeyStoreConfiguration,
             SslConfiguration.TrustStoreConfiguration defaultTrustStoreConfiguration) {
         readExisting(defaultSslConfiguration, defaultKeyConfiguration, defaultKeyStoreConfiguration, defaultTrustStoreConfiguration);
+        this.inheritedKeyStore = defaultKeyStoreConfiguration;
+        this.inheritedTrustStore = defaultTrustStoreConfiguration;
     }
 
     /**
@@ -104,7 +109,8 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setKeyStore(@Nullable DefaultKeyStoreConfiguration keyStoreConfiguration) {
         if (keyStoreConfiguration != null) {
-            super.setKeyStore(inheritKeyStore(keyStoreConfiguration, getKeyStore()));
+            super.setKeyStore(inheritedKeyStore == null ? keyStoreConfiguration
+                : new InheritingKeyStoreConfiguration(keyStoreConfiguration, inheritedKeyStore));
         }
     }
 
@@ -118,7 +124,8 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setTrustStore(@Nullable DefaultTrustStoreConfiguration trustStore) {
         if (trustStore != null) {
-            super.setTrustStore(inheritTrustStore(trustStore, getTrustStore()));
+            super.setTrustStore(inheritedTrustStore == null ? trustStore
+                : new InheritingTrustStoreConfiguration(trustStore, inheritedTrustStore));
         }
     }
 

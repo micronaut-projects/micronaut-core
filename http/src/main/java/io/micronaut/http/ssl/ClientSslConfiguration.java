@@ -36,6 +36,9 @@ public class ClientSslConfiguration extends AbstractClientSslConfiguration {
      */
     public static final String PREFIX = "micronaut.http.client.ssl";
 
+    private @Nullable KeyStoreConfiguration inheritedKeyStore;
+    private @Nullable TrustStoreConfiguration inheritedTrustStore;
+
     /**
      * Overrides the default constructor and sets {@link #isEnabled()} to true.
      *
@@ -51,6 +54,8 @@ public class ClientSslConfiguration extends AbstractClientSslConfiguration {
             DefaultSslConfiguration.DefaultKeyStoreConfiguration defaultKeyStoreConfiguration,
             SslConfiguration.TrustStoreConfiguration defaultTrustStoreConfiguration) {
         readExisting(defaultSslConfiguration, defaultKeyConfiguration, defaultKeyStoreConfiguration, defaultTrustStoreConfiguration);
+        this.inheritedKeyStore = defaultKeyStoreConfiguration;
+        this.inheritedTrustStore = defaultTrustStoreConfiguration;
         // a post-quantum policy set under micronaut.ssl is meant for the server: a strict policy
         // would make every outbound call fail against servers without post-quantum support
         setPqcPolicy(null);
@@ -86,7 +91,8 @@ public class ClientSslConfiguration extends AbstractClientSslConfiguration {
     @Inject
     void setKeyStore(@Nullable DefaultKeyStoreConfiguration keyStoreConfiguration) {
         if (keyStoreConfiguration != null) {
-            super.setKeyStore(inheritKeyStore(keyStoreConfiguration, getKeyStore()));
+            super.setKeyStore(inheritedKeyStore == null ? keyStoreConfiguration
+                : new InheritingKeyStoreConfiguration(keyStoreConfiguration, inheritedKeyStore));
         }
     }
 
@@ -100,7 +106,8 @@ public class ClientSslConfiguration extends AbstractClientSslConfiguration {
     @Inject
     void setTrustStore(@Nullable DefaultTrustStoreConfiguration trustStore) {
         if (trustStore != null) {
-            super.setTrustStore(inheritTrustStore(trustStore, getTrustStore()));
+            super.setTrustStore(inheritedTrustStore == null ? trustStore
+                : new InheritingTrustStoreConfiguration(trustStore, inheritedTrustStore));
         }
     }
 

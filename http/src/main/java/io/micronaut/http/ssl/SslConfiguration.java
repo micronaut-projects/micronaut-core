@@ -419,48 +419,6 @@ public class SslConfiguration implements Toggleable {
     }
 
     /**
-     * Combine the key store set in a configuration block with the inherited one. A key store with its own path is
-     * used as is, because the other settings of the inherited store belong to a different file.
-     *
-     * @param own       The key store of the block
-     * @param inherited The inherited key store
-     * @return The key store to use
-     */
-    static KeyStoreConfiguration inheritKeyStore(KeyStoreConfiguration own, KeyStoreConfiguration inherited) {
-        if (own.getPath().isPresent() || own.getKeyPath() != null || own.getCertificatePath() != null) {
-            return own;
-        }
-        KeyStoreConfiguration merged = new KeyStoreConfiguration();
-        inherited.getPath().ifPresent(merged::setPath);
-        merged.setKeyPath(inherited.getKeyPath());
-        merged.setCertificatePath(inherited.getCertificatePath());
-        own.getPassword().or(inherited::getPassword).ifPresent(merged::setPassword);
-        own.getType().or(inherited::getType).ifPresent(merged::setType);
-        own.getProvider().or(inherited::getProvider).ifPresent(merged::setProvider);
-        return merged;
-    }
-
-    /**
-     * Combine the trust store set in a configuration block with the inherited one. A trust store with its own path
-     * is used as is, because the other settings of the inherited store belong to a different file.
-     *
-     * @param own       The trust store of the block
-     * @param inherited The inherited trust store
-     * @return The trust store to use
-     */
-    static TrustStoreConfiguration inheritTrustStore(TrustStoreConfiguration own, TrustStoreConfiguration inherited) {
-        if (own.getPath().isPresent()) {
-            return own;
-        }
-        TrustStoreConfiguration merged = new TrustStoreConfiguration();
-        inherited.getPath().ifPresent(merged::setPath);
-        own.getPassword().or(inherited::getPassword).ifPresent(merged::setPassword);
-        own.getType().or(inherited::getType).ifPresent(merged::setType);
-        own.getProvider().or(inherited::getProvider).ifPresent(merged::setProvider);
-        return merged;
-    }
-
-    /**
      * Reads an existing config.
      *
      * @param defaultSslConfiguration The default SSL config
@@ -752,6 +710,146 @@ public class SslConfiguration implements Toggleable {
          */
         public void setProvider(String provider) {
             this.provider = provider;
+        }
+    }
+
+    /**
+     * The key store of a configuration block that inherits from the key store of {@code micronaut.ssl}. Without
+     * a path in the block, the inherited store stays in use, and the other settings of the block take precedence.
+     * With a path, nothing is inherited, because the other settings belong to a different file. This is a view, so
+     * that it reflects a configuration refresh of either store.
+     */
+    static final class InheritingKeyStoreConfiguration extends KeyStoreConfiguration {
+        private final KeyStoreConfiguration own;
+        private final KeyStoreConfiguration inherited;
+
+        InheritingKeyStoreConfiguration(KeyStoreConfiguration own, KeyStoreConfiguration inherited) {
+            this.own = own;
+            this.inherited = inherited;
+        }
+
+        private boolean hasOwnPath() {
+            return own.getPath().isPresent() || own.getKeyPath() != null || own.getCertificatePath() != null;
+        }
+
+        @Override
+        public Optional<String> getPath() {
+            return hasOwnPath() ? own.getPath() : own.getPath().or(inherited::getPath);
+        }
+
+        @Override
+        public Optional<String> getPassword() {
+            return hasOwnPath() ? own.getPassword() : own.getPassword().or(inherited::getPassword);
+        }
+
+        @Override
+        public Optional<String> getType() {
+            return hasOwnPath() ? own.getType() : own.getType().or(inherited::getType);
+        }
+
+        @Override
+        public Optional<String> getProvider() {
+            return hasOwnPath() ? own.getProvider() : own.getProvider().or(inherited::getProvider);
+        }
+
+        @Override
+        public @Nullable String getKeyPath() {
+            return hasOwnPath() ? own.getKeyPath() : inherited.getKeyPath();
+        }
+
+        @Override
+        public @Nullable String getCertificatePath() {
+            return hasOwnPath() ? own.getCertificatePath() : inherited.getCertificatePath();
+        }
+
+        @Override
+        public void setPath(String path) {
+            own.setPath(path);
+        }
+
+        @Override
+        public void setPassword(String password) {
+            own.setPassword(password);
+        }
+
+        @Override
+        public void setType(String type) {
+            own.setType(type);
+        }
+
+        @Override
+        public void setProvider(String provider) {
+            own.setProvider(provider);
+        }
+
+        @Override
+        public void setKeyPath(@Nullable String keyPath) {
+            own.setKeyPath(keyPath);
+        }
+
+        @Override
+        public void setCertificatePath(@Nullable String certificatePath) {
+            own.setCertificatePath(certificatePath);
+        }
+    }
+
+    /**
+     * The trust store of a configuration block that inherits from the trust store of {@code micronaut.ssl}. Without
+     * a path in the block, the inherited store stays in use, and the other settings of the block take precedence.
+     * With a path, nothing is inherited, because the other settings belong to a different file. This is a view, so
+     * that it reflects a configuration refresh of either store.
+     */
+    static final class InheritingTrustStoreConfiguration extends TrustStoreConfiguration {
+        private final TrustStoreConfiguration own;
+        private final TrustStoreConfiguration inherited;
+
+        InheritingTrustStoreConfiguration(TrustStoreConfiguration own, TrustStoreConfiguration inherited) {
+            this.own = own;
+            this.inherited = inherited;
+        }
+
+        private boolean hasOwnPath() {
+            return own.getPath().isPresent();
+        }
+
+        @Override
+        public Optional<String> getPath() {
+            return hasOwnPath() ? own.getPath() : own.getPath().or(inherited::getPath);
+        }
+
+        @Override
+        public Optional<String> getPassword() {
+            return hasOwnPath() ? own.getPassword() : own.getPassword().or(inherited::getPassword);
+        }
+
+        @Override
+        public Optional<String> getType() {
+            return hasOwnPath() ? own.getType() : own.getType().or(inherited::getType);
+        }
+
+        @Override
+        public Optional<String> getProvider() {
+            return hasOwnPath() ? own.getProvider() : own.getProvider().or(inherited::getProvider);
+        }
+
+        @Override
+        public void setPath(String path) {
+            own.setPath(path);
+        }
+
+        @Override
+        public void setPassword(String password) {
+            own.setPassword(password);
+        }
+
+        @Override
+        public void setType(String type) {
+            own.setType(type);
+        }
+
+        @Override
+        public void setProvider(String provider) {
+            own.setProvider(provider);
         }
     }
 }

@@ -16,6 +16,8 @@
 package io.micronaut.http.ssl
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.env.PropertySource
+import io.micronaut.runtime.context.scope.refresh.ConfigurationRefresher
 import spock.lang.Specification
 
 class DefaultSslConfigurationSpec extends Specification {
@@ -170,5 +172,41 @@ class DefaultSslConfigurationSpec extends Specification {
         type                   | prefix
         ClientSslConfiguration | 'micronaut.http.client.ssl'
         ServerSslConfiguration | 'micronaut.server.ssl'
+    }
+
+    void 'a #type.simpleName store block follows a refresh of its own settings and of micronaut.ssl, refreshAll #all'(Class<? extends SslConfiguration> type, String prefix, boolean all) {
+        given:
+        Map<String, Object> config = [
+                'micronaut.ssl.key-store.path': 'oldkey',
+                'micronaut.ssl.trust-store.path': 'oldtrust',
+                (prefix + '.key-store.password'): 'oldpw',
+                (prefix + '.trust-store.password'): 'oldpw',
+        ]
+        ApplicationContext ctx = ApplicationContext.run(PropertySource.of('test', config))
+        ConfigurationRefresher refresher = ctx.getBean(ConfigurationRefresher)
+        SslConfiguration ssl = ctx.getBean(type)
+
+        when:
+        config.put('micronaut.ssl.key-store.path', 'newkey')
+        config.put('micronaut.ssl.trust-store.path', 'newtrust')
+        config.put(prefix + '.key-store.password', 'newpw')
+        config.put(prefix + '.trust-store.password', 'newpw')
+        all ? refresher.refreshAll() : refresher.refresh()
+
+        then:
+        ssl.keyStore.path.get() == 'newkey'
+        ssl.keyStore.password.get() == 'newpw'
+        ssl.trustStore.path.get() == 'newtrust'
+        ssl.trustStore.password.get() == 'newpw'
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type                   | prefix                      | all
+        ClientSslConfiguration | 'micronaut.http.client.ssl' | false
+        ClientSslConfiguration | 'micronaut.http.client.ssl' | true
+        ServerSslConfiguration | 'micronaut.server.ssl'      | false
+        ServerSslConfiguration | 'micronaut.server.ssl'      | true
     }
 }
