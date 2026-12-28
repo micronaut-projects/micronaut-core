@@ -1683,6 +1683,10 @@ public class DefaultMutableConversionService implements MutableConversionService
         try {
             registrar.register(internalMutableConversionService);
         } catch (TypeNotPresentException | NoClassDefFoundError e) {
+            if (e.getCause() instanceof ExceptionInInitializerError) {
+                // The class is there, but its static initializer failed earlier
+                throw e;
+            }
             // the logger is only created here, so that a quiet environment doesn't load the logger factory
             LoggerFactory.getLogger(DefaultMutableConversionService.class)
                 .debug("Skipping type converter registrar [{}] because an optional dependency is not available", registrar.getClass().getName(), e);

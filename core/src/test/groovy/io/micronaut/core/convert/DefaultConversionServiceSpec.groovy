@@ -33,13 +33,21 @@ class DefaultConversionServiceSpec extends Specification {
     void "test other errors of a registrar are not hidden"() {
         given:
         def conversionService = new DefaultMutableConversionService()
-        TypeConverterRegistrar registrar = { throw new ExceptionInInitializerError("broken") }
+        TypeConverterRegistrar registrar = { throw error }
 
         when:
         conversionService.registerInternalTypeConverters([registrar])
 
         then:
-        thrown(ExceptionInInitializerError)
+        def e = thrown(LinkageError)
+        e.is(error)
+
+        where:
+        error << [
+            new ExceptionInInitializerError("broken"),
+            // thrown by the JVM when the class is used again
+            new NoClassDefFoundError("Could not initialize class Broken").tap { initCause(new ExceptionInInitializerError("broken")) }
+        ]
     }
 
     void "test default conversion service converts a #sourceObject.class.name to a #targetType.name"() {
