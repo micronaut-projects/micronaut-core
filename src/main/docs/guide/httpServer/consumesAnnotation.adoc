@@ -8,7 +8,7 @@ snippet::io.micronaut.docs.server.consumes.ConsumesController[tags="imports,claz
 
 === Customizing Processed Content Types
 
-JSON is read and written for `application/json` and a few other well-known JSON media types, such as `application/hal+json` and `application/problem+json`. Other media types with the `+json` suffix, such as the vendor type `application/vnd.acme+json`, are not handled by default. A route that produces one of them fails with a `CodecException` saying that no possible encoders were found.
+JSON is read and written for `application/json` and a few other well-known JSON media types, such as `application/hal+json` and `application/problem+json`. Other media types with the `+json` suffix, such as the vendor type `application/vnd.acme+json`, are not handled by default. A route that returns an object to be written as one of them fails with a `CodecException` saying that no possible encoders were found.
 
 To read and write another media type as JSON, add it to the `additional-types` of the `json` codec configuration (see api:io.micronaut.http.codec.CodecConfiguration[]):
 
