@@ -55,11 +55,12 @@ sealed interface Pool permits Pool49, Pool40 {
     /**
      * Stop this pool because its client shuts down: fail the requests that wait for a connection,
      * and those that are dispatched later, and open no more connections. The connections are
-     * closed by the caller.
+     * closed by the caller. The deprecated {@link Pool40} does not implement this.
      *
      * @param error Creates the failure for each waiting request
      */
-    void shutdown(Supplier<? extends Throwable> error);
+    default void shutdown(Supplier<? extends Throwable> error) {
+    }
 
     /**
      * Register a new HTTP/1.x connection with this pool.

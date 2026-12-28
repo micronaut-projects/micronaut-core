@@ -90,7 +90,7 @@ final class Pool40 implements Pool {
     }
 
     @Override
-    public void onNewConnectionFailure(EventLoop eventLoop, @Nullable Throwable error) throws Exception {
+    public void onNewConnectionFailure(EventLoop eventLoop, long startTime, @Nullable Throwable error) throws Exception {
         onNewConnectionFailure(error);
     }
 

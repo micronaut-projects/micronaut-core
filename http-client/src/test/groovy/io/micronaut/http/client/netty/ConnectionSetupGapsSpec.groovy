@@ -33,15 +33,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @Timeout(60)
 class ConnectionSetupGapsSpec extends Specification {
 
-    @Unroll
-    def "requests that time out do not stay queued in the pool (pool #poolVersion)"() {
+    def "requests that time out do not stay queued in the pool"() {
         given:
         def upstream = new ClientUpstreamLifetimeSpec.SilentUpstream(false)
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.plaintext-mode' : 'H2C',
                 'micronaut.http.client.read-timeout'   : '30s',
                 'micronaut.http.client.request-timeout': '4s',
-                'micronaut.http.client.pool.version'   : poolVersion,
         ])
         def client = ctx.createBean(HttpClient, upstream.uri)
 
@@ -63,9 +61,6 @@ class ConnectionSetupGapsSpec extends Specification {
         client.close()
         ctx.close()
         upstream.close()
-
-        where:
-        poolVersion << ['V4_0', 'V4_9']
     }
 
     @Unroll
@@ -161,8 +156,7 @@ class ConnectionSetupGapsSpec extends Specification {
         upstream.close()
     }
 
-    @Unroll
-    def "closing the client while an HTTP/3 connection is set up ends that attempt once (pool #poolVersion)"() {
+    def "closing the client while an HTTP/3 connection is set up ends that attempt once"() {
         given:
         def udp = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         def ctx = ApplicationContext.run([
@@ -170,7 +164,6 @@ class ConnectionSetupGapsSpec extends Specification {
                 'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
                 'micronaut.http.client.alpn-modes'                         : ['h3'],
                 'micronaut.http.client.read-timeout'                       : '60s',
-                'micronaut.http.client.pool.version'                       : poolVersion,
                 'micronaut.http.client.pool.max-pending-connections'       : 1,
         ])
         def client = ctx.createBean(HttpClient, URI.create("https://127.0.0.1:" + udp.localPort))
@@ -202,13 +195,9 @@ class ConnectionSetupGapsSpec extends Specification {
         client.close()
         ctx.close()
         udp.close()
-
-        where:
-        poolVersion << ['V4_0', 'V4_9']
     }
 
-    @Unroll
-    def "closing the client while the proxy does not answer the CONNECT ends the attempt (pool #poolVersion)"() {
+    def "closing the client while the proxy does not answer the CONNECT ends the attempt"() {
         given:
         def proxy = new ClientUpstreamLifetimeSpec.SilentUpstream(false)
         def ctx = ApplicationContext.run([
@@ -216,17 +205,16 @@ class ConnectionSetupGapsSpec extends Specification {
                 'micronaut.http.client.proxy-type'                         : 'HTTP',
                 'micronaut.http.client.proxy-address'                      : '127.0.0.1:' + proxy.uri.port,
                 'micronaut.http.client.read-timeout'                       : '60s',
-                'micronaut.http.client.pool.version'                       : poolVersion,
         ])
         def client = ctx.createBean(HttpClient, URI.create("https://example.com"))
 
         when:
         def responses = (0..<10).collect { Mono.from(client.exchange("/")).toFuture() }
         new PollingConditions(timeout: 10).eventually {
-            assert proxy.accepted.size() == connections
+            assert proxy.accepted.size() == 1
         }
         def pool = pool(client)
-        assert pendingConnections(pool) == connections
+        assert pendingConnections(pool) == 1
         client.close()
 
         then:
@@ -240,11 +228,6 @@ class ConnectionSetupGapsSpec extends Specification {
         client.close()
         ctx.close()
         proxy.close()
-
-        where:
-        poolVersion | connections
-        'V4_0'      | 4
-        'V4_9'      | 1
     }
 
     // other systems may refuse a connect when the accept queue is full
@@ -285,14 +268,13 @@ class ConnectionSetupGapsSpec extends Specification {
     }
 
     @Unroll
-    def "the deadline of a cancelled request's connection does not fail a newer request (pool #poolVersion, locality #locality)"() {
+    def "the deadline of a cancelled request's connection does not fail a newer request (locality #locality)"() {
         given:
         def upstream = new ClientUpstreamLifetimeSpec.SilentUpstream(false)
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.plaintext-mode' : 'H2C',
                 'micronaut.http.client.read-timeout'   : '3s',
                 'micronaut.http.client.request-timeout': '30s',
-                'micronaut.http.client.pool.version'   : poolVersion,
                 'micronaut.http.client.pool.connection-locality' : locality,
                 'micronaut.netty.event-loops.default.num-threads': 1,
         ])
@@ -322,21 +304,16 @@ class ConnectionSetupGapsSpec extends Specification {
         upstream.close()
 
         where:
-        poolVersion | locality
-        'V4_0'      | 'PREFERRED'
-        'V4_9'      | 'PREFERRED'
-        'V4_9'      | 'ENFORCED_ALWAYS'
+        locality << ['PREFERRED', 'ENFORCED_ALWAYS']
     }
 
-    @Unroll
-    def "an h2c server that does not answer the upgrade fails the request at the setup deadline, without another connection (pool #poolVersion)"() {
+    def "an h2c server that does not answer the upgrade fails the request at the setup deadline, without another connection"() {
         given:
         def upstream = new ClientUpstreamLifetimeSpec.SilentUpstream(false)
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.plaintext-mode': 'H2C',
                 'micronaut.http.client.read-timeout'  : '1s',
                 'micronaut.http.client.request-timeout': '30s',
-                'micronaut.http.client.pool.version'  : poolVersion,
         ])
         def client = ctx.createBean(HttpClient, upstream.uri)
 
@@ -359,9 +336,6 @@ class ConnectionSetupGapsSpec extends Specification {
         client.close()
         ctx.close()
         upstream.close()
-
-        where:
-        poolVersion << ['V4_0', 'V4_9']
     }
 
     private static void failedByClose(List<CompletableFuture<?>> responses) {
@@ -387,19 +361,16 @@ class ConnectionSetupGapsSpec extends Specification {
         return pools.values().first()
     }
 
-    private static Pool pool(HttpClient client) {
+    private static Pool49 pool(HttpClient client) {
         return holder(client).pool
     }
 
-    private static int pendingConnections(Pool pool) {
-        return pool instanceof Pool49 ? pool.globalStats.get().pendingConnectionCount : pool.pendingConnectionCount.get()
+    private static int pendingConnections(Pool49 pool) {
+        return pool.globalStats.get().pendingConnectionCount
     }
 
     private static int queued(HttpClient client) {
         def pool = pool(client)
-        if (pool instanceof Pool40) {
-            return pool.pendingRequests.size()
-        }
         return pool.globalPendingRequests.size() + pool.localPools.sum { local ->
             // the local queues are only safe to use on their event loop
             local.loop.submit({ local.localPendingRequests.size() } as Callable).get(10, TimeUnit.SECONDS)

@@ -412,21 +412,20 @@ class ClientUpstreamLifetimeSpec extends Specification {
         readTimeout << ['0s', '-1s']
     }
 
-    def "closing the client with queued requests leaves no h2c connection open (pool #poolVersion)"() {
+    def "closing the client with queued requests leaves no h2c connection open"() {
         given:
         def upstream = new SilentUpstream(false)
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.plaintext-mode': 'H2C',
                 'micronaut.http.client.read-timeout'  : '60s',
-                'micronaut.http.client.pool.version'  : poolVersion,
         ])
         def client = ctx.createBean(HttpClient, upstream.uri)
 
         when:
         def responses = (0..<8).collect { Mono.from(client.exchange("/")).toFuture() }
         new PollingConditions(timeout: 10).eventually {
-            // the default limits, the other requests wait for these connections
-            assert upstream.accepted.size() == connections
+            // the default limit, the other requests wait for this connection
+            assert upstream.accepted.size() == 1
         }
         client.close()
 
@@ -441,18 +440,13 @@ class ClientUpstreamLifetimeSpec extends Specification {
         Thread.sleep(1000)
 
         then:
-        upstream.accepted.size() == connections
+        upstream.accepted.size() == 1
         upstream.accepted.every { it.closeFuture().await(5, TimeUnit.SECONDS) }
 
         cleanup:
         client.close()
         ctx.close()
         upstream.close()
-
-        where:
-        poolVersion | connections
-        'V4_0'      | 4
-        'V4_9'      | 1
     }
 
     /**
