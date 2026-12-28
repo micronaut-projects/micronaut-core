@@ -75,6 +75,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -119,15 +120,20 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     private final Collection<PropertySourcesLocator> propertySourcesLocators;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean reading = new AtomicBoolean(false);
+    /**
+     * The start or the refresh that reads the property sources, {@code null} if none does. A refresh
+     * takes the place of a start that is reading, which then leaves the properties to the refresh.
+     */
+    private final AtomicReference<@Nullable Object> reading = new AtomicReference<>();
     /**
      * The configuration files the last read of the property sources looked for, published when the read ends.
      */
     private volatile Set<String> configurationFiles = Set.of(); // NOSONAR java:S3077 published whole; the set is immutable
     /**
-     * The configuration files the read in progress has looked for so far.
+     * The configuration files the read in progress has looked for so far. A start and a refresh that
+     * overtakes it can both record files here.
      */
-    private Set<String> readingFiles = new LinkedHashSet<>();
+    private volatile Set<String> readingFiles = ConcurrentHashMap.newKeySet(); // NOSONAR java:S3077 a concurrent set
     /**
      * While a refresh runs, what {@link #addPropertySource(PropertySource)} and
      * {@link #removePropertySource(PropertySource)} have changed since it started. A refresh that
@@ -239,7 +245,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             noteChangeWhileRefreshing(propertySource.getName(), propertySource);
             snapshotsWhenRegistered = registrySnapshots;
         }
-        if (isRunning() && !reading.get()) {
+        if (isRunning() && reading.get() == null) {
             propertyPlaceholderResolver.resetCachesAndRememberedValues();
             propertyPlaceholderResolver.processAddedPropertySource(propertySource, propertySource.getConvention(), snapshotsWhenRegistered);
         }
@@ -252,7 +258,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             propertySources.remove(propertySource.getName());
             noteChangeWhileRefreshing(propertySource.getName(), null);
         }
-        if (isRunning() && !reading.get()) {
+        if (isRunning() && reading.get() == null) {
             propertyPlaceholderResolver.resetCachesAndRememberedValues();
         }
         return this;
@@ -325,11 +331,23 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     private void readProperties() {
-        if (reading.compareAndSet(false, true)) {
+        Object read = new Object();
+        if (reading.compareAndSet(null, read)) {
             try {
-                loadProperties();
+                long refreshes;
+                synchronized (propertyPlaceholderResolver.catalogLock()) {
+                    if (reading.get() != read) {
+                        // a refresh has read the property sources since, or a stop has dropped them
+                        return;
+                    }
+                    refreshes = propertyPlaceholderResolver.publishedRefreshes();
+                }
+                loadProperties(refreshes);
             } finally {
-                reading.set(false);
+                // under the lock, as a refresh that fails puts back the read it took the place of
+                synchronized (propertyPlaceholderResolver.catalogLock()) {
+                    reading.compareAndSet(read, null);
+                }
             }
         }
     }
@@ -348,17 +366,34 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             Map<String, PropertySource> previousSources;
             RefreshChanges changes;
             synchronized (propertySources) {
+                if (changedWhileRefreshing != null && reading.get() != null) {
+                    // Called by code that a refresh on this thread runs while it reads. Dropping what that
+                    // refresh has read so far would leave it to publish only the rest.
+                    return;
+                }
                 previousSources = new LinkedHashMap<>(propertySources);
                 changes = new RefreshChanges(previousSources);
                 changedWhileRefreshing = changes;
             }
             List<PropertySource> previousRefreshable = new ArrayList<>(refreshablePropertySources);
+            // A start may be reading the property sources, on another thread or on this one. This refresh
+            // reads them all itself rather than publish the catalog it has emptied, and the start stops once
+            // it finds that a refresh has published. If this refresh fails, the start goes on.
+            Object read = new Object();
+            Object overtaken = reading.getAndSet(read);
+            Set<String> overtakenFiles = readingFiles;
             boolean completed = false;
             try {
                 dropProperties();
-                readProperties();
+                loadProperties(propertyPlaceholderResolver.publishedRefreshes());
                 completed = true;
             } finally {
+                if (!completed && overtaken != null) {
+                    // what the start has recorded meanwhile
+                    overtakenFiles.addAll(readingFiles);
+                }
+                readingFiles = overtakenFiles;
+                reading.compareAndSet(read, completed ? null : overtaken);
                 synchronized (propertySources) {
                     changedWhileRefreshing = null;
                     if (!completed) {
@@ -387,7 +422,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     @Override
     public Environment stop() {
         running.set(false);
-        reading.set(false);
+        reading.set(null);
         dropProperties();
         if (mutableConversionService instanceof DefaultMutableConversionService defaultMutableConversionService) {
             defaultMutableConversionService.reset();
@@ -431,19 +466,32 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return resourceLoader.forBase(basePath);
     }
 
-    private void loadProperties() {
+    /**
+     * Reads the property sources and processes them. What the read shares with other reads is only
+     * changed with the lock of the catalogs held, and only while no refresh has published since the
+     * read began. A refresh holds that lock for its whole read, so a start that it overtakes
+     * registers and publishes nothing more.
+     *
+     * @param refreshes The number of refreshes published when the read began
+     */
+    private void loadProperties(long refreshes) {
         // what the last read loaded itself, which stays refreshable if a configuration watch adds it again during this read
         Set<PropertySource> loadedBefore = Collections.newSetFromMap(new IdentityHashMap<>());
-        loadedBefore.addAll(refreshablePropertySources);
-        refreshablePropertySources.clear();
-        Set<String> locations = new LinkedHashSet<>();
-        readingFiles = locations;
-        List<PropertySource> propertySources = new ArrayList<>(configLocations.size());
+        Set<String> locations = ConcurrentHashMap.newKeySet();
         Set<String> preExistingSourceNames;
-        synchronized (this.propertySources) {
-            // copied under the monitor: another thread can add or remove a property source meanwhile
-            preExistingSourceNames = new LinkedHashSet<>(this.propertySources.keySet());
+        synchronized (propertyPlaceholderResolver.catalogLock()) {
+            if (propertyPlaceholderResolver.publishedRefreshes() != refreshes) {
+                return;
+            }
+            loadedBefore.addAll(refreshablePropertySources);
+            refreshablePropertySources.clear();
+            readingFiles = locations;
+            synchronized (this.propertySources) {
+                // copied under the monitor: another thread can add or remove a property source meanwhile
+                preExistingSourceNames = new LinkedHashSet<>(this.propertySources.keySet());
+            }
         }
+        List<PropertySource> propertySources = new ArrayList<>(configLocations.size());
         if (configuration.isEnableDefaultPropertySources()) {
             propertySources.addAll(readPropertySourceList(applicationName));
             List<PropertySource> defaultPropertySources = new ArrayList<>(4);
@@ -457,41 +505,48 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             if (propertySourcesEnv != null) {
                 propertySources.addAll(readPropertySourceListFromFiles(propertySourcesEnv));
             }
-
-        } else {
-            propertySources = new ArrayList<>(this.propertySources.size());
         }
         // what the read takes from the registry rather than loading itself, such as a property source added meanwhile
         Set<PropertySource> registered = Collections.newSetFromMap(new IdentityHashMap<>());
-        Set<String> registeredNames = new HashSet<>();
-        long snapshotNumber;
-        List<PropertySource> snapshot;
-        synchronized (this.propertySources) {
-            // numbered with the copy: an add that registered a property source before it leaves it to this read
-            snapshotNumber = ++registrySnapshots;
-            snapshot = List.copyOf(this.propertySources.values());
-        }
-        for (PropertySource propertySource : snapshot) {
-            if (!propertySources.contains(propertySource)) {
-                propertySources.add(propertySource);
-                registered.add(propertySource);
-                registeredNames.add(propertySource.getName());
-            }
-        }
-
-        // What the read took from the registry is registered already: registering it again would bring back one that
-        // another thread has removed meanwhile. A registered property source keeps its name over one the read loaded.
-        for (PropertySource propertySource : propertySources) {
-            if (!registered.contains(propertySource) && !registeredNames.contains(propertySource.getName())) {
-                internalAddPropertySource(propertySource);
-            }
-        }
-
-        // what the locators return to this read, also when the same instance is registered already
         Set<PropertySource> located = Collections.newSetFromMap(new IdentityHashMap<>());
-        if (!propertySourcesLocators.isEmpty()) {
-            for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
-                Collection<PropertySource> sources = propertySourcesLocator.load(this);
+        long snapshotNumber;
+        synchronized (propertyPlaceholderResolver.catalogLock()) {
+            if (propertyPlaceholderResolver.publishedRefreshes() != refreshes) {
+                return;
+            }
+            Set<String> registeredNames = new HashSet<>();
+            List<PropertySource> snapshot;
+            synchronized (this.propertySources) {
+                // numbered with the copy: an add that registered a property source before it leaves it to this read
+                snapshotNumber = ++registrySnapshots;
+                snapshot = List.copyOf(this.propertySources.values());
+            }
+            for (PropertySource propertySource : snapshot) {
+                if (!propertySources.contains(propertySource)) {
+                    propertySources.add(propertySource);
+                    registered.add(propertySource);
+                    registeredNames.add(propertySource.getName());
+                }
+            }
+
+            // What the read took from the registry is registered already: registering it again would bring back one that
+            // another thread has removed meanwhile. A registered property source keeps its name over one the read loaded.
+            for (PropertySource propertySource : propertySources) {
+                if (!registered.contains(propertySource) && !registeredNames.contains(propertySource.getName())) {
+                    internalAddPropertySource(propertySource);
+                }
+            }
+            // with the registration: a refresh that overtakes a start drops what the start has registered, and loads it again
+            updateRefreshable(propertySources, registered, located, loadedBefore, preExistingSourceNames);
+        }
+
+        // located holds what the locators return to this read, also when the same instance is registered already
+        for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
+            Collection<PropertySource> sources = propertySourcesLocator.load(this);
+            synchronized (propertyPlaceholderResolver.catalogLock()) {
+                if (propertyPlaceholderResolver.publishedRefreshes() != refreshes) {
+                    return;
+                }
                 propertySources.addAll(sources);
                 located.addAll(sources);
                 for (PropertySource source : sources) {
@@ -510,32 +565,56 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                         internalAddPropertySource(source);
                     }
                 }
-            }
-        }
-
-        for (PropertySource propertySource : propertySources) {
-            // only what a read loaded or located itself is refreshable: the next refresh drops it and loads it again
-            boolean loaded = !registered.contains(propertySource) || located.contains(propertySource) || loadedBefore.contains(propertySource);
-            if (loaded && !PropertySource.CONTEXT.equals(propertySource.getName()) && !preExistingSourceNames.contains(propertySource.getName())) {
-                refreshablePropertySources.add(propertySource);
+                updateRefreshable(propertySources, registered, located, loadedBefore, preExistingSourceNames);
             }
         }
 
         OrderUtil.sortOrdered(propertySources);
         // what this read processes from the registry, which an add that waited for it does not process again
         PropertySourcePropertyResolver.RegistrySnapshot registrySnapshot = new PropertySourcePropertyResolver.RegistrySnapshot(snapshotNumber, registered);
-        propertyPlaceholderResolver.startProcessing(registrySnapshot);
+        synchronized (propertyPlaceholderResolver.catalogLock()) {
+            if (propertyPlaceholderResolver.publishedRefreshes() != refreshes) {
+                return;
+            }
+            propertyPlaceholderResolver.startProcessing(registrySnapshot);
+        }
         try {
             for (PropertySource propertySource : propertySources) {
-                internalProcessPropertySource(propertySource);
+                internalProcessPropertySource(propertySource, refreshes);
             }
-            configurationFiles = Set.copyOf(locations);
-            readingFiles = new LinkedHashSet<>();
-            // not in the finally: a read that fails leaves no processed snapshot, so an add that waited for it processes its property source
-            propertyPlaceholderResolver.finishProcessing(registrySnapshot);
+            synchronized (propertyPlaceholderResolver.catalogLock()) {
+                if (propertyPlaceholderResolver.publishedRefreshes() == refreshes) {
+                    configurationFiles = Set.copyOf(locations);
+                    readingFiles = ConcurrentHashMap.newKeySet();
+                    // not in the finally: a read that fails leaves no processed snapshot, so an add that waited for it processes its property source
+                    propertyPlaceholderResolver.finishProcessing(registrySnapshot);
+                }
+            }
         } finally {
             // what a start has processed is published in one step, also if it fails
             propertyPlaceholderResolver.publishStartCopy();
+        }
+    }
+
+    /**
+     * Keeps which of the property sources of a read are refreshable: only what a read loaded or
+     * located itself, which the next refresh drops and loads again. Called with the lock of the
+     * catalogs held.
+     *
+     * @param propertySources        The property sources of the read so far
+     * @param registered             Those that the read took from the registry
+     * @param located                Those that the locators returned
+     * @param loadedBefore           Those that the last read loaded itself
+     * @param preExistingSourceNames The names registered when the read began
+     */
+    private void updateRefreshable(List<PropertySource> propertySources, Set<PropertySource> registered, Set<PropertySource> located,
+                                   Set<PropertySource> loadedBefore, Set<String> preExistingSourceNames) {
+        refreshablePropertySources.clear();
+        for (PropertySource propertySource : propertySources) {
+            boolean loaded = !registered.contains(propertySource) || located.contains(propertySource) || loadedBefore.contains(propertySource);
+            if (loaded && !PropertySource.CONTEXT.equals(propertySource.getName()) && !preExistingSourceNames.contains(propertySource.getName())) {
+                refreshablePropertySources.add(propertySource);
+            }
         }
     }
 
@@ -543,10 +622,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         propertySources.put(propertySource.getName(), propertySource);
     }
 
-    private void internalProcessPropertySource(PropertySource propertySource) {
+    private void internalProcessPropertySource(PropertySource propertySource, long refreshes) {
         log.debug("Processing property source: {} convention: {}", propertySource.getName(), propertySource.getConvention());
         // within a start into a copy of the published catalogs, which lookups on other threads keep reading until it is published
-        propertyPlaceholderResolver.processReadPropertySource(propertySource, propertySource.getConvention());
+        propertyPlaceholderResolver.processReadPropertySource(propertySource, propertySource.getConvention(), refreshes);
     }
 
     /**

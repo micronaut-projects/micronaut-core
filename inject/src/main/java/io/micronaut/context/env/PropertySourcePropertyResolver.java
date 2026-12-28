@@ -81,6 +81,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     private static final Object NO_VALUE = new Object();
     private static final PropertyCatalog[] CONVENTIONS = {PropertyCatalog.GENERATED, PropertyCatalog.RAW};
     private static final String WILD_CARD_SUFFIX = ".*";
+    /**
+     * For a property source that is processed whatever refreshes have published meanwhile.
+     */
+    private static final long ANY_REFRESHES = -1;
     private final ConversionService conversionService;
     protected final PropertyPlaceholderResolver propertyPlaceholderResolver;
     private final Logger log;
@@ -136,6 +140,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     @SuppressWarnings("java:S3077") // only read while no property source is processed into it
     private volatile ResolverState startCopy;
+    /**
+     * How many refreshes have published what they read, see {@link #publishedRefreshes()}. Guarded
+     * by {@link #catalogLock}.
+     */
+    private long publishedRefreshes;
     /**
      * The state that the lookups of the current thread are kept on while
      * {@link #onState(ResolverState, Supplier)} runs them a second time. The outermost second run
@@ -319,6 +328,29 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
+     * The lock of the catalogs, which a refresh holds from before it drops the properties until it
+     * has published what it read. The environment holds it to change what a start and a refresh
+     * share. It is taken before the environment locks its property sources, never after.
+     *
+     * @return The lock
+     */
+    Object catalogLock() {
+        return catalogLock;
+    }
+
+    /**
+     * How many refreshes have published what they read. A start whose read began at another number
+     * was overtaken by a refresh, which has read all the property sources after it: the start then
+     * leaves the catalogs as the refresh has published them. Called with the lock of the catalogs
+     * held.
+     *
+     * @return The number of refreshes
+     */
+    long publishedRefreshes() {
+        return publishedRefreshes;
+    }
+
+    /**
      * Rebuilds the catalogs. The writes performed by {@code rebuild} go into a replacement state
      * while lookups keep reading the current one, and the replacement is published in a single
      * step once {@code rebuild} completes. A concurrent lookup therefore observes the properties
@@ -348,6 +380,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 rebuild.run();
                 state = writeState;
                 revision.addAndGet(2);
+                publishedRefreshes++;
                 published = true;
             } finally {
                 adding = insideAdd;
@@ -430,11 +463,20 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * empty, as after a refresh of a stopped environment, a lookup on another thread can see such a
      * list change, or get a new random value each time, before the copy is published.</p>
      *
+     * <p>If a refresh has published since the read began, nothing more of the read is processed:
+     * the refresh has read all the property sources itself, and what an earlier read still holds
+     * would go on top of that. This also ends the processing of a property source that has itself
+     * refreshed the environment.</p>
+     *
      * @param propertySource The property source
      * @param convention     The property convention
+     * @param refreshes      The {@link #publishedRefreshes()} when the read began
      */
-    void processReadPropertySource(PropertySource propertySource, PropertySource.PropertyConvention convention) {
+    void processReadPropertySource(PropertySource propertySource, PropertySource.PropertyConvention convention, long refreshes) {
         synchronized (catalogLock) {
+            if (publishedRefreshes != refreshes) {
+                return;
+            }
             if (refreshingThread != null) {
                 // under the lock only this thread can be writing, within its own refresh or add, which publishes what is written
                 processPropertySource(propertySource, convention);
@@ -451,7 +493,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             adding = true;
             refreshingThread = current;
             try {
-                processPropertySource(propertySource, convention);
+                processPropertySource(propertySource, convention, refreshes);
             } finally {
                 refreshingThread = null;
                 adding = false;
@@ -1240,6 +1282,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     @SuppressWarnings("MagicNumber")
     protected void processPropertySource(PropertySource properties, PropertySource.PropertyConvention convention) {
+        processPropertySource(properties, convention, ANY_REFRESHES);
+    }
+
+    private void processPropertySource(PropertySource properties, PropertySource.PropertyConvention convention, long refreshes) {
         synchronized (catalogLock) {
             publishStartCopy();
             // The state the writes go into: the published one, or the replacement a refresh publishes
@@ -1247,7 +1293,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             // odd while its catalogs change
             target.revision.incrementAndGet();
             try {
-                processProperties(properties, convention);
+                processProperties(properties, convention, refreshes);
             } finally {
                 target.revision.incrementAndGet();
                 if (refreshingThread == null) {
@@ -1258,7 +1304,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
     }
 
-    private void processProperties(PropertySource properties, PropertySource.PropertyConvention convention) {
+    private void processProperties(PropertySource properties, PropertySource.PropertyConvention convention, long refreshes) {
         PropertySource.Origin origin = properties.getOrigin();
         boolean isEnv = convention == PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE;
         boolean trace = log.isTraceEnabled();
@@ -1276,6 +1322,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             }
 
             Object value = properties.get(property);
+            if (refreshes != ANY_REFRESHES && refreshes != publishedRefreshes) {
+                // the property source has refreshed the environment, which has read it, and those after it, in their order
+                return;
+            }
             // Re-read writeState after properties.get(): a property source may re-entrantly stop or refresh the resolver.
             ResolverState target = writeState;
 

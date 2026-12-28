@@ -409,13 +409,9 @@ class StartWhileLookingUpSpec extends Specification {
         env.stop()
 
         where:
-        // as before, a refresh while a start reads publishes no properties, and the start goes on
+        // a refresh publishes all the properties, and ends the start's read: see RefreshDuringStartSpec
         [operation, run, check, leaves, after] << [
                 ['stop()', { DefaultEnvironment e -> e.stop() }, { true },
-                 [:], [second: 'two', third: 'three', fourth: 'four']],
-                ['refresh()', { DefaultEnvironment e -> e.refresh() }, { true },
-                 [:], [second: 'two', third: 'three', fourth: 'four']],
-                ['refreshAndDiff()', { DefaultEnvironment e -> e.refreshAndDiff() }, { Map<String, Object> diff -> diff.keySet() == ['app.first'] as Set },
                  [:], [second: 'two', third: 'three', fourth: 'four']],
                 ['addPropertySource on the resolver',
                  { DefaultEnvironment e -> ((PropertySourcePropertyResolver) e.delegate()).addPropertySource(PropertySource.of('extra', ['app.extra': 'x'])) }, { true },
