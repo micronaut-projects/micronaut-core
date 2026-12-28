@@ -81,7 +81,7 @@ public final class ConfigurationUtils {
         String declaredPath = calculatePath(classElement, true);
         // Hyphenate the complete path, as the property keys are: hyphenating the segments one by one can give another result.
         // The entries of the raw catalog keep the names of the keys, so the declared prefix has to be kept to find them.
-        String finalPath = raw ? declaredPath : NameUtils.hyphenate(calculatePath(classElement, false));
+        String finalPath = raw ? declaredPath : hyphenate(calculatePath(classElement, false));
         classElement.annotate(ConfigurationReader.class, builder -> {
             builder.member(ConfigurationReader.PREFIX, finalPath)
                    .member(ConfigurationReader.PREFIX_CALCULATED, true);
@@ -148,7 +148,22 @@ public final class ConfigurationUtils {
             // Different spellings are different keys in the raw catalog
             return superType.get().stringValue(ConfigurationReader.class, DECLARED_PREFIX).orElse(superPath).equals(path);
         }
-        return superPath.equals(NameUtils.hyphenate(path));
+        return superPath.equals(hyphenate(path));
+    }
+
+    /**
+     * Hyphenates a path except for its placeholders, which are resolved later with the names as they are written.
+     */
+    private static String hyphenate(String path) {
+        int start = path.indexOf("${");
+        if (start == -1) {
+            return NameUtils.hyphenate(path);
+        }
+        int end = path.lastIndexOf('}') + 1;
+        if (end <= start) {
+            return path;
+        }
+        return NameUtils.hyphenate(path.substring(0, start)) + path.substring(start, end) + NameUtils.hyphenate(path.substring(end));
     }
 
     private static String combinePaths(String p1, String p2) {

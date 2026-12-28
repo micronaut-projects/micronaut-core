@@ -65,6 +65,20 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
         context.close()
     }
 
+    void "a placeholder in a prefix is kept as it is written"() {
+        given:
+        def context = ApplicationContext.run(
+                "CONFIG_ROOT": 'some-root',
+                "some-root.green.url": 'placeholder'
+        )
+
+        expect:
+        context.getBean(PlaceholderConfig, Qualifiers.byName("green")).name == 'green'
+
+        cleanup:
+        context.close()
+    }
+
     void "a camel case prefix is kept for the raw catalog"() {
         given:
         def context = ApplicationContext.run(
@@ -123,6 +137,15 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
     private static String prefix(ApplicationContext context, Class<?> type) {
         context.allBeanDefinitions.find { it.beanType == type }
                 .stringValue(ConfigurationReader, ConfigurationReader.PREFIX).get()
+    }
+
+    @EachProperty('${CONFIG_ROOT}')
+    static class PlaceholderConfig {
+        final String name
+
+        PlaceholderConfig(@Parameter String name) {
+            this.name = name
+        }
     }
 
     @ConfigurationProperties("clientPools")
