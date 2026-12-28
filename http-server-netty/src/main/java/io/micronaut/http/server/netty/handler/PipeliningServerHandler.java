@@ -234,7 +234,6 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
      * flushed, see {@link #flushAndClose()}. No further response is started.
      */
     private boolean closing = false;
-    private boolean quicWritePending = false;
     private boolean shuttingDown = false;
     /**
      * Whether the pipeline carries a {@link HttpAccessLogHandler}, see
@@ -647,19 +646,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
     @Override
     public void channelWritabilityChanged(ChannelHandlerContext ctx) {
-        if (quic) {
-            // QUIC can briefly report writable while draining its write queue, before updating its
-            // remaining capacity. Wait for that update before requesting more response content.
-            if (!quicWritePending) {
-                quicWritePending = true;
-                ctx.executor().execute(() -> {
-                    quicWritePending = false;
-                    writeSome();
-                });
-            }
-        } else {
-            writeSome();
-        }
+        writeSome();
     }
 
     @Override
