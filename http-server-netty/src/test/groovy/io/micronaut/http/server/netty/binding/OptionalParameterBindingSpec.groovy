@@ -42,6 +42,8 @@ class OptionalParameterBindingSpec extends AbstractMicronautSpec {
         '/optional/renamed?max-size=20'         | '20'
         '/optional/hyphenated?max-size=20'      | '20'
         '/optional/primitive?max=20'            | '20'
+        '/optional/char?initial=a'              | 'a'
+        '/optional/char?initial='               | 'none'
         '/optional/bean?name=a'                 | 'a none'
         '/optional/bean?name=a&age='            | 'a none'
         '/optional/bean?name=a&age=3'           | 'a 3'
@@ -64,7 +66,9 @@ class OptionalParameterBindingSpec extends AbstractMicronautSpec {
         '/optional/list?values=1&values=abc'    | 'values'
         '/optional/default?max=abc'             | 'max'
         '/optional/primitive?max=abc'           | 'max'
+        '/optional/char?initial=ab'             | 'initial'
         '/optional/bean?name=a&age=abc'         | 'bean'
+        '/optional/bean?name=a&initial=ab'      | 'bean'
         '/optional/bean?name=a&born=1941-01-05' | 'bean'
         '/optional/renamed?max-size=abc'        | 'maxSize'
         '/optional/hyphenated?max-size=abc'     | 'maxSize'
@@ -99,6 +103,11 @@ class OptionalParameterBindingSpec extends AbstractMicronautSpec {
             max.present ? max.asInt.toString() : 'none'
         }
 
+        @Get('/char')
+        String character(@QueryValue Optional<Character> initial) {
+            initial.map(Object::toString).orElse('none')
+        }
+
         @Get('/bean')
         String bean(@QueryValue OptionalBean bean) {
             "$bean.name ${bean.age.map(Object::toString).orElse('none')}${bean.born.map { " $it" }.orElse('')}"
@@ -120,10 +129,12 @@ class OptionalParameterBindingSpec extends AbstractMicronautSpec {
         final String name
         final Optional<Integer> age
         final Optional<LocalDate> born
+        final Optional<Character> initial
 
-        OptionalBean(String name, Optional<Integer> age, @Format('dd-MM-yyyy') Optional<LocalDate> born) {
+        OptionalBean(String name, Optional<Integer> age, Optional<Character> initial, @Format('dd-MM-yyyy') Optional<LocalDate> born) {
             this.name = name
             this.age = age ?: Optional.empty()
+            this.initial = initial ?: Optional.empty()
             this.born = born ?: Optional.empty()
         }
     }

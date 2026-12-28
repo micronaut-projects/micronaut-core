@@ -28,14 +28,18 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.convert.value.ConvertibleMultiValues;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.uri.UriMatchInfo;
 import io.micronaut.http.uri.UriMatchVariable;
 
+import java.nio.charset.Charset;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -175,49 +179,33 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             return doConvert(value, context);
         }
         if (argument.isOptional()) {
-            Optional<T> value = findOptionalValue(context, parameters, argument);
-            if (value.isPresent() && !context.hasErrors()) {
-                return () -> value;
-            }
-            // an absent or blank value, or a malformed one, which the context has the error of
+            return bindOptional(context, parameters, argument);
         }
         return doBind(context, parameters, BindingResult.unsatisfied());
     }
 
-    /**
-     * Finds the value that an {@link Optional} argument holds. The conversion to an {@link Optional} drops the error of
-     * a malformed value, so the parameter is converted to the type of the value instead.
-     *
-     * @param context    The context, which receives the error of a malformed value
-     * @param parameters The parameters
-     * @param argument   The argument of the {@link Optional} type
-     * @return The value
-     */
-    @SuppressWarnings("unchecked")
-    private Optional<T> findOptionalValue(ArgumentConversionContext<T> context,
+    private BindingResult<T> bindOptional(ArgumentConversionContext<T> context,
                                           ConvertibleMultiValues<String> parameters,
                                           Argument<T> argument) {
-        ArgumentConversionContext<?> valueContext = context.with(optionalValueArgument(argument));
-        String name = resolvedParameterName(argument);
-        if (!parameters.contains(name)) {
-            name = getFallbackFormat(argument);
+        OptionalConversionContext<T> optionalContext = new OptionalConversionContext<>(context);
+        BindingResult<T> result = doBind(optionalContext, parameters, BindingResult.unsatisfied());
+        if (result.isSatisfied() && result.getValue().isEmpty()) {
+            List<String> values = parameters.getAll(resolvedParameterName(argument));
+            if (values.isEmpty()) {
+                values = parameters.getAll(getFallbackFormat(argument));
+            }
+            if (optionalContext.isValueLost(values)) {
+                rejectLostValue(context, argument, values);
+                return propagateConversionError(context.getLastError());
+            }
         }
-        return (Optional<T>) parameters.get(name, valueContext);
+        return result;
     }
 
-    /**
-     * @param argument An argument of the {@link Optional} type
-     * @return The argument of the value that the {@link Optional} holds, with the annotations of the argument, if any
-     */
-    private static Argument<?> optionalValueArgument(Argument<?> argument) {
-        Argument<?> valueArgument = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
-        AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
-        return Argument.of(
-            valueArgument.getType(),
-            argument.getName(),
-            annotationMetadata.isEmpty() ? valueArgument.getAnnotationMetadata() : annotationMetadata,
-            valueArgument.getTypeParameters()
-        );
+    private static void rejectLostValue(ArgumentConversionContext<?> context, Argument<?> argument, List<String> values) {
+        Object value = values.size() == 1 ? values.get(0) : values;
+        String typeName = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT).getTypeString(true);
+        context.reject(value, new IllegalArgumentException("Cannot convert [" + value + "] to " + typeName));
     }
 
     private BindingResult<T> bindPojo(ArgumentConversionContext<T> context,
@@ -260,7 +248,13 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
                 converted = conversionService.convert(defaultValue, conversionContext);
             } else if (builderArg.isOptional()) {
                 ConversionError previousError = context.getLastError().orElse(null);
-                converted = Optional.of(conversionService.convert(values, context.with(optionalValueArgument(builderArg))));
+                OptionalConversionContext<?> optionalContext = new OptionalConversionContext<>(conversionContext);
+                converted = conversionService.convert(values, optionalContext);
+                if (context.getLastError().orElse(null) == previousError
+                    && converted.isPresent() && converted.get() instanceof Optional<?> optional && optional.isEmpty()
+                    && optionalContext.isValueLost(values)) {
+                    rejectLostValue(context, builderArg, values);
+                }
                 ConversionError error = context.getLastError().orElse(null);
                 if (error != null && error != previousError) {
                     context.reject(builderArg, error.getCause());
@@ -351,6 +345,92 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             introspection = resolved;
         }
         return resolved == NO_INTROSPECTION ? Optional.empty() : Optional.of((BeanIntrospection<T>) resolved);
+    }
+
+    /**
+     * The context of a conversion to an {@link Optional}. The conversion of the value that the {@link Optional} holds
+     * uses a context derived from this one, which would lose its errors when the argument has annotations: the contexts
+     * derived from this one report them to the context of the argument.
+     *
+     * @param <T> The argument type
+     */
+    private static final class OptionalConversionContext<T> implements ArgumentConversionContext<T> {
+
+        private final ArgumentConversionContext<T> context;
+        private final AnnotationMetadata annotationMetadata;
+        /**
+         * Whether the value that the {@link Optional} holds was converted on its own. A converter registered for
+         * {@link Optional} does not do that, and may convert any value to an empty {@link Optional}.
+         */
+        private boolean valueConverted;
+
+        OptionalConversionContext(ArgumentConversionContext<T> context) {
+            this(context, context.getAnnotationMetadata());
+        }
+
+        private OptionalConversionContext(ArgumentConversionContext<T> context, AnnotationMetadata annotationMetadata) {
+            this.context = context;
+            this.annotationMetadata = annotationMetadata;
+        }
+
+        /**
+         * @param values The supplied values, which were converted to an empty {@link Optional} without an error
+         * @return Whether the values are malformed, and not only blank
+         */
+        boolean isValueLost(List<String> values) {
+            return valueConverted && values.stream().anyMatch(StringUtils::hasText);
+        }
+
+        @Override
+        public <E> ArgumentConversionContext<E> with(Argument<E> argument) {
+            valueConverted = true;
+            return new OptionalConversionContext<>(context.with(argument));
+        }
+
+        @Override
+        public ArgumentConversionContext<T> with(AnnotationMetadata annotationMetadata) {
+            return new OptionalConversionContext<>(context, annotationMetadata);
+        }
+
+        @Override
+        public Argument<T> getArgument() {
+            return context.getArgument();
+        }
+
+        @Override
+        public AnnotationMetadata getAnnotationMetadata() {
+            return annotationMetadata;
+        }
+
+        @Override
+        public Locale getLocale() {
+            return context.getLocale();
+        }
+
+        @Override
+        public Charset getCharset() {
+            return context.getCharset();
+        }
+
+        @Override
+        public void reject(Exception exception) {
+            context.reject(exception);
+        }
+
+        @Override
+        public void reject(Object value, Exception exception) {
+            context.reject(value, exception);
+        }
+
+        @Override
+        public Iterator<ConversionError> iterator() {
+            return context.iterator();
+        }
+
+        @Override
+        public Optional<ConversionError> getLastError() {
+            return context.getLastError();
+        }
     }
 
 }
