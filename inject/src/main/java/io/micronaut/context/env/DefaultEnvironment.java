@@ -17,6 +17,7 @@ package io.micronaut.context.env;
 
 import io.micronaut.context.ApplicationContextConfiguration;
 import io.micronaut.context.PropertyResolverDelegate;
+import io.micronaut.context.env.PropertySourcePropertyResolver.Add;
 import io.micronaut.context.env.PropertySourcePropertyResolver.PendingState;
 import io.micronaut.context.env.yaml.YamlPropertySourceLoader;
 import io.micronaut.context.exceptions.ConfigurationException;
@@ -125,7 +126,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
     /**
      * The registered property sources. Its monitor also guards {@link #currentRun},
-     * {@link #refreshInProgress}, {@link #loadedSources} and {@link #addsInFlight}. Nothing but
+     * {@link #refreshInProgress}, {@link #loadedSources}, {@link #adds} and {@link #loadingLocators}. Nothing but
      * work in memory runs while it is held: no property source, loader or locator.
      */
     private final Map<String, PropertySource> propertySources = Collections.synchronizedMap(CollectionUtils.newLinkedHashMap(10));
@@ -154,10 +155,19 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      */
     private Map<String, @Nullable PropertySource> loadedSources = Map.of();
     /**
-     * The property source being added under each name, by the latest call. An add publishes only
-     * if it is still the latest add of its name when it is done.
+     * The latest add of each name, in flight or done. An add publishes only if it is still the
+     * latest add of its name when it is done. Each call has its own {@link Add}, so adds of the
+     * same instance are told apart.
      */
-    private final Map<String, PropertySource> addsInFlight = new HashMap<>();
+    private final Map<String, Add> adds = new HashMap<>();
+    /**
+     * How many refreshes, one that a stop has overtaken included, each locator loads for now.
+     */
+    private final Map<PropertySourcesLocator, Integer> loadingLocators = new IdentityHashMap<>();
+    /**
+     * The locators that a close found loading. The refresh that loads one closes it afterwards.
+     */
+    private final Set<PropertySourcesLocator> closeOnceLoaded = Collections.newSetFromMap(new IdentityHashMap<>());
 
     // For configuration maps, sets with low access - it's enough to use Collections.synchronized
 
@@ -278,17 +288,22 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     @Override
     public DefaultEnvironment addPropertySource(PropertySource propertySource) {
         String name = propertySource.getName();
+        Add add = new Add(propertySource);
         RefreshInProgress duringRefresh;
         synchronized (propertySources) {
-            if (addsInFlight.get(name) == propertySource) {
+            Add latest = adds.get(name);
+            if (latest != null && !latest.done && latest.source == propertySource) {
                 return this;
             }
             if (!isRunning() || (refreshInProgress != null && refreshInProgress.addedSnapshot == null)) {
-                addsInFlight.remove(name);
+                forgetAdd(name);
                 register(name, propertySource);
                 return this;
             }
-            addsInFlight.put(name, propertySource);
+            if (latest != null) {
+                add.replaces = latest.done ? latest : latest.replaces;
+            }
+            adds.put(name, add);
             duringRefresh = refreshInProgress;
         }
         if (duringRefresh == null) {
@@ -296,14 +311,14 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             // lookup resolves meanwhile stays. During a refresh they are kept, as the refresh keeps them.
             propertyPlaceholderResolver.resetCachesAndRememberedValues();
         }
-        PendingState pending = propertyPlaceholderResolver.startPendingAdd(true);
+        PendingState pending = propertyPlaceholderResolver.startPendingAdd(true, add);
         try {
             internalProcessPropertySource(propertySource);
         } catch (Throwable e) {
             // Throwable, as a property source written in Groovy or Kotlin can throw a checked exception
             synchronized (propertySources) {
-                if (addsInFlight.get(name) == propertySource) {
-                    addsInFlight.remove(name);
+                if (adds.get(name) == add) {
+                    add.complete();
                     register(name, propertySource);
                     if (duringRefresh == null && isRunning() && refreshInProgress == null) {
                         propertyPlaceholderResolver.publishAdd(pending);
@@ -319,11 +334,11 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             propertyPlaceholderResolver.endPending(pending);
         }
         synchronized (propertySources) {
-            if (addsInFlight.get(name) != propertySource) {
+            if (adds.get(name) != add) {
                 // a later add or a remove of the same name happened meanwhile
                 return this;
             }
-            addsInFlight.remove(name);
+            add.complete();
             register(name, propertySource);
             if (isRunning()) {
                 propertyPlaceholderResolver.publishAdd(pending);
@@ -353,7 +368,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         boolean reset;
         synchronized (propertySources) {
             propertySources.remove(name);
-            addsInFlight.remove(name);
+            forgetAdd(name);
             RefreshInProgress refresh = refreshInProgress;
             if (refresh != null) {
                 refresh.namesChanged.add(name);
@@ -365,6 +380,24 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             propertyPlaceholderResolver.resetCachesAndRememberedValues();
         }
         return this;
+    }
+
+    /**
+     * Forgets the latest add of a name, as the name was removed or registered anew. If the add is
+     * in flight, it publishes nothing. If it was made by the code of another property source that
+     * is still being added, or is a late add, that one no longer applies it either. Called with the
+     * monitor of {@link #propertySources} held.
+     *
+     * @param name The name
+     */
+    private void forgetAdd(String name) {
+        Add latest = adds.remove(name);
+        if (latest != null) {
+            latest.dropped = true;
+            if (latest.replaces != null) {
+                latest.replaces.dropped = true;
+            }
+        }
     }
 
     /**
@@ -453,16 +486,26 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
     @Override
     public Environment start() {
-        if (running.compareAndSet(false, true)) {
-            log.debug("Starting environment {} for active names {}", this, getActiveNames());
-            refreshProperties(true);
+        Run run;
+        synchronized (propertySources) {
+            if (!running.compareAndSet(false, true)) {
+                return this;
+            }
+            // with running, in one step: a stop from here on replaces this run, and the start then publishes nothing
+            run = currentRun;
         }
+        log.debug("Starting environment {} for active names {}", this, getActiveNames());
+        refreshProperties(run, true);
         return this;
     }
 
     @Override
     public Environment refresh() {
-        refreshProperties(false);
+        Run run;
+        synchronized (propertySources) {
+            run = currentRun;
+        }
+        refreshProperties(run, false);
         return this;
     }
 
@@ -475,18 +518,15 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      * locator, asks for the same, at most once per refresh, so that code that refreshes every time
      * it runs cannot keep the refresh going forever.</p>
      *
+     * @param run      The run of the environment that the caller starts or refreshes
      * @param starting Whether the environment starts
      */
-    private void refreshProperties(boolean starting) {
-        Run run;
-        synchronized (propertySources) {
-            run = currentRun;
-        }
+    private void refreshProperties(Run run, boolean starting) {
         if (run.refreshLock.isHeldByCurrentThread()) {
             if (!run.refreshedFromInside) {
                 run.refreshedFromInside = true;
                 synchronized (propertySources) {
-                    run.refreshRequested = true;
+                    requestRefresh(run);
                 }
             }
             return;
@@ -522,7 +562,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             synchronized (propertySources) {
                 // the refresh in progress checks the request and unlocks under this monitor, so the request cannot be missed
                 if (refreshLock.isLocked()) {
-                    run.refreshRequested = true;
+                    requestRefresh(run);
                     return false;
                 }
             }
@@ -534,6 +574,20 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     /**
+     * Asks the refresh in progress to run once more. If the caller wants to know what changes, that
+     * run keeps it for the next {@link #refreshAndDiff()}, as this one returns without it. Called
+     * with the monitor of {@link #propertySources} held.
+     *
+     * @param run The run of the environment
+     */
+    private void requestRefresh(Run run) {
+        run.refreshRequested = true;
+        if (propertyPlaceholderResolver.isDiffing()) {
+            run.diffRequested = true;
+        }
+    }
+
+    /**
      * Refreshes again for as long as another caller has asked for it, then unlocks. A failure is
      * logged, as the callers that asked have already returned.
      *
@@ -541,6 +595,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      */
     private void refreshAgainIfRequestedAndUnlock(Run run) {
         while (true) {
+            boolean keepChanges;
             synchronized (propertySources) {
                 if (!run.refreshRequested || run != currentRun) {
                     run.refreshRequested = false;
@@ -548,9 +603,19 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                     return;
                 }
                 run.refreshRequested = false;
+                // a refreshAndDiff on this thread reports what this refresh changes itself
+                keepChanges = run.diffRequested && !propertyPlaceholderResolver.isDiffing();
+                run.diffRequested = false;
             }
             try {
-                refreshOnce(run, false);
+                if (keepChanges) {
+                    Map<String, Object> changes = propertyPlaceholderResolver.diff(() -> refreshOnce(run, false));
+                    synchronized (propertySources) {
+                        PropertySourcePropertyResolver.addChanges(run.unreportedChanges, changes);
+                    }
+                } else {
+                    refreshOnce(run, false);
+                }
             } catch (Throwable e) {
                 // Throwable, as a property source written in Groovy or Kotlin can throw a checked exception
                 logFailure("Failed to refresh {} again", this, e);
@@ -608,6 +673,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     @Override
     public Environment stop() {
         synchronized (propertySources) {
+            // under the monitor, as start() sets it, together with the run it belongs to
             running.set(false);
             currentRun = new Run();
             refreshInProgress = null;
@@ -622,9 +688,27 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return this;
     }
 
+    /**
+     * Refreshes, and reports what that has changed. What a refresh run later on behalf of an
+     * earlier call has changed, one that could not wait for the refresh in progress, is reported
+     * too, so no change goes unreported.
+     *
+     * @return The properties that changed, with the value each had before
+     */
     @Override
     public Map<String, Object> refreshAndDiff() {
-        return propertyPlaceholderResolver.diff(this::refresh);
+        Map<String, Object> changes = propertyPlaceholderResolver.diff(this::refresh);
+        synchronized (propertySources) {
+            Map<String, Object> unreported = currentRun.unreportedChanges;
+            if (unreported.isEmpty()) {
+                return changes;
+            }
+            // first, as they were made before: a property changed again keeps the value it had at first
+            Map<String, Object> all = new LinkedHashMap<>(unreported);
+            unreported.clear();
+            PropertySourcePropertyResolver.addChanges(all, changes);
+            return all;
+        }
     }
 
     @Override
@@ -678,7 +762,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         // what a bootstrap locator returns is registered like the configuration files; what other locators return is not
         List<PropertySource> located = new ArrayList<>();
         for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
-            Collection<PropertySource> sources = propertySourcesLocator.load(this);
+            Collection<PropertySource> sources = loadUnlessOvertaken(refresh, propertySourcesLocator);
+            if (sources == null) {
+                return;
+            }
             located.addAll(sources);
             for (PropertySource source : sources) {
                 // a located source read from a file, such as one a locator of the application reads, or an import
@@ -700,6 +787,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                 sources.add(added);
             }
         }
+        // A source that a locator has added and returned is processed once, where the located ones come
+        Set<PropertySource> locatedInstances = Collections.newSetFromMap(new IdentityHashMap<>());
+        locatedInstances.addAll(located);
+        sources.removeIf(locatedInstances::contains);
         sources.addAll(located);
         // taken with no lock held, as getName() is code of the property source
         Map<String, PropertySource> locatedByName = CollectionUtils.newLinkedHashMap(located.size());
@@ -765,6 +856,60 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             loadedSources = registeredNow;
             configurationFiles = Set.copyOf(refresh.configurationFiles);
             publish(refresh);
+        }
+    }
+
+    /**
+     * Calls a locator, unless a stop has overtaken the refresh: the locator may be closed then. A
+     * close that comes while the locator loads leaves closing it to this thread.
+     *
+     * @param refresh The refresh
+     * @param locator The locator
+     * @return The property sources, {@code null} if a stop has overtaken the refresh
+     */
+    private @Nullable Collection<PropertySource> loadUnlessOvertaken(RefreshInProgress refresh, PropertySourcesLocator locator) {
+        synchronized (propertySources) {
+            if (refresh.run != currentRun) {
+                return null;
+            }
+            loadingLocators.merge(locator, 1, Integer::sum);
+        }
+        try {
+            return locator.load(this);
+        } finally {
+            boolean close;
+            synchronized (propertySources) {
+                close = loadingLocators.merge(locator, -1, (loads, one) -> loads == 1 ? null : loads - 1) == null
+                    && closeOnceLoaded.remove(locator);
+            }
+            if (close && locator instanceof Closeable closeable) {
+                try {
+                    closeable.close();
+                } catch (Exception e) {
+                    // the caller of close() has returned already
+                    logFailure("Failed to close property sources locator {}", locator.getClass(), e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether a locator loads now, and is then closed by the refresh it loads for, once it has loaded.
+     *
+     * @param locator The locator
+     * @return Whether closing it is left to that refresh
+     */
+    private boolean isClosedOnceLoaded(PropertySourcesLocator locator) {
+        if (locator instanceof BootstrapLocatorMarker) {
+            // coordinates a close with its loads itself
+            return false;
+        }
+        synchronized (propertySources) {
+            if (!loadingLocators.containsKey(locator)) {
+                return false;
+            }
+            closeOnceLoaded.add(locator);
+            return true;
         }
     }
 
@@ -1530,7 +1675,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             failure = addFailure(failure, new RuntimeException("Failed to close property placeholder resolver: " + e.getMessage(), e));
         }
         for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
-            if (propertySourcesLocator instanceof Closeable closeable) {
+            if (propertySourcesLocator instanceof Closeable closeable && !isClosedOnceLoaded(propertySourcesLocator)) {
                 try {
                     closeable.close();
                 } catch (Exception e) {
@@ -1570,6 +1715,15 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
          * Guarded by the monitor of {@link DefaultEnvironment#propertySources}.
          */
         private boolean refreshRequested;
+        /**
+         * Whether a caller that asked for it wants to know what it changes. Guarded by the same monitor.
+         */
+        private boolean diffRequested;
+        /**
+         * What refreshes run on behalf of such callers have changed, until the next
+         * {@link DefaultEnvironment#refreshAndDiff()} reports it. Guarded by the same monitor.
+         */
+        private final Map<String, Object> unreportedChanges = new LinkedHashMap<>();
         /**
          * Whether the refreshing thread has asked for a refresh itself since it took the lock. Only
          * that thread uses it.

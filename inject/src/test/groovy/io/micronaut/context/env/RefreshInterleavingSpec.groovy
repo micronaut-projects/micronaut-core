@@ -1,0 +1,395 @@
+package io.micronaut.context.env
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.ApplicationContextBuilder
+import io.micronaut.context.ApplicationContextConfiguration
+import io.micronaut.core.order.Ordered
+import spock.lang.Issue
+import spock.lang.Specification
+import spock.lang.Timeout
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Adds, removes, stops and refreshes that overlap at one given point. The threads are parked there,
+ * and every wait is bounded.
+ */
+@Issue('https://github.com/micronaut-projects/micronaut-core/issues/14161')
+@Timeout(60)
+class RefreshInterleavingSpec extends Specification {
+
+    static final int WAIT_SECONDS = 10
+
+    void "an add of an instance that was removed and is being added again does not publish the values it read before"() {
+        given: "a property source whose first two reads are parked once they have the values"
+        Map<String, Object> data = ['app.value': 'old']
+        List<Park> parks = [new Park(), new Park()]
+        AtomicInteger reads = new AtomicInteger()
+        PropertySource source = new TestSource('s', 0) {
+            @Override
+            Object get(String key) {
+                Object value = data.get(key)
+                int read = reads.getAndIncrement()
+                if (read < parks.size()) {
+                    parks[read].pass()
+                }
+                return value
+            }
+
+            @Override
+            Iterator<String> iterator() { ['app.value'].iterator() }
+        }
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.start()
+
+        when: "the first add is parked, the source is removed, changed and added again, and the first add ends first"
+        Worker first = new Worker('first', { env.addPropertySource(source) })
+        parks[0].awaitReached()
+        env.removePropertySource(source)
+        data.put('app.value', 'new')
+        Worker second = new Worker('second', { env.addPropertySource(source) })
+        parks[1].awaitReached()
+        parks[0].release.countDown()
+        first.finish()
+        String afterFirst = env.getProperty('app.value', String).orElse(null)
+        parks[1].release.countDown()
+        second.finish()
+
+        then:
+        afterFirst == null
+        env.getProperty('app.value', String).get() == 'new'
+
+        cleanup:
+        parks*.release*.countDown()
+        env.stop()
+    }
+
+    void "a refresh that a close overtakes in a locator calls no further locator, and closes the one that loads afterwards"() {
+        given:
+        Park park = new Park()
+        TestLocator loading = new TestLocator(park)
+        TestLocator next = new TestLocator(new Park())
+        DefaultEnvironment env = new DefaultEnvironment(builder()
+                .propertySourcesLocator(loading)
+                .propertySourcesLocator(next) as ApplicationContextConfiguration)
+        env.start()
+        int nextLoads = next.loads.get()
+
+        when:
+        loading.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        env.close()
+        int closedWhileLoading = loading.closes.get()
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        closedWhileLoading == 0
+        loading.closes.get() == 1
+        next.closes.get() == 1
+        next.loads.get() == nextLoads
+
+        cleanup:
+        park.release.countDown()
+    }
+
+    void "a property source added by the code of a late add, and then #change, does not come back when the refresh publishes"() {
+        given:
+        Park park = new Park()
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(gate(park))
+        env.start()
+        PropertySource child = PropertySource.of('child', ['child.value': 'child', 'child.other': 'child'])
+        PropertySource parent = new TestSource('parent', 0) {
+            @Override
+            Object get(String key) {
+                env.addPropertySource(child)
+                return 'parent'
+            }
+
+            @Override
+            Iterator<String> iterator() { ['parent.value'].iterator() }
+        }
+
+        when:
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        env.addPropertySource(parent)
+        if (change == 'removed') {
+            env.removePropertySource(child)
+        } else {
+            env.addPropertySource(PropertySource.of('child', ['child.value': 'replaced']))
+        }
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        env.getProperty('parent.value', String).get() == 'parent'
+        env.getProperty('child.value', String).orElse(null) == expected
+        !env.containsProperty('child.other')
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+
+        where:
+        change     | expected
+        'removed'  | null
+        'replaced' | 'replaced'
+    }
+
+    void "a refresh that publishes a late add does not read the lists and maps of its property source"() {
+        given:
+        Park park = new Park()
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(gate(park))
+        env.start()
+        Set<String> readers = Collections.synchronizedSet(new HashSet<String>())
+        List<String> lazy = new AbstractList<String>() {
+            @Override
+            String get(int index) {
+                readers.add(Thread.currentThread().name)
+                return 'item'
+            }
+
+            @Override
+            int size() {
+                readers.add(Thread.currentThread().name)
+                return 1
+            }
+        }
+
+        when:
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        env.addPropertySource(PropertySource.of('late', ['app.items': lazy, 'app.nested': [inner: lazy]]))
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        !readers.contains('refresher')
+        env.getProperty('app.items', List).get() == ['item']
+        env.getProperty('app.items[0]', String).get() == 'item'
+        env.getProperty('app.nested.inner[0]', String).get() == 'item'
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "a property source that a locator adds and returns is read once by a refresh"() {
+        given:
+        AtomicInteger reads = new AtomicInteger()
+        PropertySource source = new TestSource('both', 0) {
+            @Override
+            Object get(String key) { "read ${reads.incrementAndGet()}".toString() }
+
+            @Override
+            Iterator<String> iterator() { ['app.value'].iterator() }
+        }
+        DefaultEnvironment env = new DefaultEnvironment(builder()
+                .propertySourcesLocator({ Environment e ->
+                    e.addPropertySource(source)
+                    [source]
+                } as PropertySourcesLocator) as ApplicationContextConfiguration)
+
+        when:
+        env.start()
+
+        then:
+        reads.get() == 1
+        env.getProperty('app.value', String).get() == 'read 1'
+
+        when:
+        env.refresh()
+
+        then:
+        reads.get() == 2
+        env.getProperty('app.value', String).get() == 'read 2'
+
+        cleanup:
+        env.stop()
+    }
+
+    void "a refreshAndDiff that reads twice reports null for a property that had no value before the first read"() {
+        given:
+        Map<String, Object> data = ['app.value': null]
+        Park park = new Park()
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(park))
+        env.start()
+        Map<String, Object> diff = null
+
+        when: "the value is A when the first read takes it, and B when the read that another refresh asks for does"
+        data.put('app.value', 'A')
+        park.armed = true
+        Worker refresher = new Worker('refresher', { diff = env.refreshAndDiff() })
+        park.awaitReached()
+        data.put('app.value', 'B')
+        env.refresh()
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        env.getProperty('app.value', String).get() == 'B'
+        diff.containsKey('app.value')
+        diff.get('app.value') == null
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    void "the next refreshAndDiff reports the change of one that could not wait for a plain refresh"() {
+        given:
+        Map<String, Object> data = ['app.value': 'a', 'app.other': 'x']
+        Park park = new Park()
+        DefaultEnvironment env = new DefaultEnvironment(builder() as ApplicationContextConfiguration)
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate(park))
+        env.start()
+
+        when:
+        park.armed = true
+        Worker refresher = new Worker('refresher', { env.refresh() })
+        park.awaitReached()
+        data.put('app.value', 'b')
+        Map<String, Object> deferred = env.refreshAndDiff()
+        park.release.countDown()
+        refresher.finish()
+
+        then:
+        deferred == [:]
+        env.getProperty('app.value', String).get() == 'b'
+
+        when: "that property changes again, and another one"
+        data.put('app.value', 'c')
+        data.put('app.other', 'y')
+
+        then: "each is reported once, with the value it had before its first change"
+        env.refreshAndDiff() == ['app.value': 'a', 'app.other': 'x']
+        env.refreshAndDiff() == [:]
+
+        cleanup:
+        park.release.countDown()
+        env.stop()
+    }
+
+    private static ApplicationContextBuilder builder() {
+        ApplicationContext.builder()
+                .environments('test')
+                .deduceEnvironment(false)
+                .enableDefaultPropertySources(false)
+    }
+
+    /**
+     * A property source without properties, processed last, that parks the thread that reads it once armed.
+     */
+    private static PropertySource gate(Park park) {
+        new TestSource('gate', Ordered.LOWEST_PRECEDENCE) {
+            @Override
+            Object get(String key) { null }
+
+            @Override
+            Iterator<String> iterator() {
+                if (park.armed) {
+                    park.armed = false
+                    park.pass()
+                }
+                return Collections.emptyIterator()
+            }
+        }
+    }
+
+    static abstract class TestSource implements PropertySource {
+        private final String sourceName
+        private final int sourceOrder
+
+        TestSource(String sourceName, int sourceOrder) {
+            this.sourceName = sourceName
+            this.sourceOrder = sourceOrder
+        }
+
+        @Override
+        String getName() { this.@sourceName }
+
+        @Override
+        int getOrder() { this.@sourceOrder }
+    }
+
+    static class TestLocator implements PropertySourcesLocator, Closeable {
+        final AtomicInteger loads = new AtomicInteger()
+        final AtomicInteger closes = new AtomicInteger()
+        final Park park
+        volatile boolean armed
+
+        TestLocator(Park park) {
+            this.park = park
+        }
+
+        @Override
+        Collection<PropertySource> load(Environment environment) {
+            loads.incrementAndGet()
+            if (armed) {
+                park.pass()
+            }
+            return []
+        }
+
+        @Override
+        void close() {
+            closes.incrementAndGet()
+        }
+    }
+
+    static class Park {
+        final CountDownLatch reached = new CountDownLatch(1)
+        final CountDownLatch release = new CountDownLatch(1)
+        volatile boolean armed
+
+        void pass() {
+            reached.countDown()
+            if (!release.await(RefreshInterleavingSpec.WAIT_SECONDS, TimeUnit.SECONDS)) {
+                throw new IllegalStateException('the parked thread was never released')
+            }
+        }
+
+        void awaitReached() {
+            assert reached.await(RefreshInterleavingSpec.WAIT_SECONDS, TimeUnit.SECONDS)
+        }
+    }
+
+    /**
+     * Runs work on another thread, whose failure {@link #finish()} throws.
+     */
+    static class Worker {
+        private final Thread thread
+        private volatile Throwable failure
+
+        Worker(String name, Closure<?> work) {
+            thread = new Thread({
+                try {
+                    work()
+                } catch (Throwable t) {
+                    failure = t
+                }
+            }, name)
+            thread.daemon = true
+            thread.start()
+        }
+
+        void finish() {
+            thread.join(RefreshInterleavingSpec.WAIT_SECONDS * 1000L)
+            assert !thread.alive
+            if (failure != null) {
+                throw failure
+            }
+        }
+    }
+}

@@ -224,14 +224,15 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      *
      * @param keepRememberedValues Whether to keep what expressions such as {@code ${random.port}}
      *                             resolved to in the copied state
+     * @param add                  The add of the environment, {@code null} for one it does not track
      * @return The pending state
      */
-    PendingState startPendingAdd(boolean keepRememberedValues) {
+    PendingState startPendingAdd(boolean keepRememberedValues, @Nullable Add add) {
         PendingState outer = currentPending();
         ResolverState base = state;
         ResolverState from = outer != null ? outer.state : base;
         ResolverState copy = new ResolverState(from, keepRememberedValues ? from.rememberedValues : new ConcurrentHashMap<>(4));
-        return startPending(new PendingState(base, copy, keepRememberedValues, outer));
+        return startPending(new PendingState(base, copy, keepRememberedValues, outer, add));
     }
 
     /**
@@ -242,7 +243,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The pending state
      */
     PendingState startPendingRefresh() {
-        return startPending(new PendingState(null, new ResolverState(), false, currentPending()));
+        return startPending(new PendingState(null, new ResolverState(), false, currentPending(), null));
     }
 
     private PendingState startPending(PendingState pending) {
@@ -326,6 +327,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 // a stable sort: a late add comes after what the refresh processed with the same order
                 inOrder.sort(Comparator.comparingInt(ProcessedSource::order));
                 for (ProcessedSource source : inOrder) {
+                    if (source.isDropped()) {
+                        continue;
+                    }
                     for (RawEntry entry : source.entries()) {
                         processEntry(published, entry);
                     }
@@ -365,6 +369,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     private void replay(ResolverState target, PendingState pending) {
         for (ProcessedSource source : pending.processed) {
+            if (source.isDropped()) {
+                continue;
+            }
             for (RawEntry entry : source.entries()) {
                 processEntry(target, entry);
             }
@@ -413,12 +420,34 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
         Map<String, Object> changes = new LinkedHashMap<>();
         for (Publish publish : made) {
-            // a property that more than one publish has changed had the value of the first before
-            diffCatalog(publish.before().catalog, publish.after().catalog).forEach(changes::putIfAbsent);
+            addChanges(changes, diffCatalog(publish.before().catalog, publish.after().catalog));
         }
         return changes;
     }
 
+    /**
+     * Whether the current thread runs a change inside {@link #diff(Runnable)}.
+     *
+     * @return Whether what the thread publishes is compared
+     */
+    boolean isDiffing() {
+        return publishes.get() != null;
+    }
+
+    /**
+     * Adds later changes to earlier ones. A property that both have changed keeps the value it had
+     * before the first, which can be {@code null}, so {@code putIfAbsent} does not do.
+     *
+     * @param changes The earlier changes, which the later ones are added to
+     * @param later   The later changes
+     */
+    static void addChanges(Map<String, Object> changes, Map<String, Object> later) {
+        later.forEach((key, before) -> {
+            if (!changes.containsKey(key)) {
+                changes.put(key, before);
+            }
+        });
+    }
 
     private Map<String, Object> diffCatalog(@Nullable Map<String, DefaultPropertyEntry>[] original, @Nullable Map<String, DefaultPropertyEntry>[] newCatalog) {
         Map<String, Object> changes = new LinkedHashMap<>();
@@ -1128,7 +1157,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             processInto(pending, properties, convention);
             return;
         }
-        PendingState add = startPendingAdd(true);
+        PendingState add = startPendingAdd(true, null);
         try {
             processInto(add, properties, convention);
         } finally {
@@ -1143,6 +1172,8 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         boolean trace = log.isTraceEnabled();
         // identifies this processing of the property source among the runs of what was processed
         Object processing = new Object();
+        // one copy of each container, as a property source can give the same one under two keys
+        Map<Object, Object> copies = new IdentityHashMap<>(4);
         for (String property : properties) {
             if (property.isEmpty()) {
                 continue;
@@ -1156,12 +1187,46 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 log.trace("Processing property key {}", property);
             }
 
-            RawEntry entry = new RawEntry(property, properties.get(property), convention, properties.getOrigin());
-            pending.record(processing, order, entry);
+            Object value = properties.get(property);
+            RawEntry entry = new RawEntry(property, value, convention, properties.getOrigin());
+            // a replay runs under locks, so it gets its own copy of a list or a map, which can be lazy
+            pending.record(processing, order, new RawEntry(property, copyContainers(value, copies), convention, entry.origin()));
             // read after the property source has run, which can reset the pending state
             processEntry(pending.state, entry);
         }
         resetCaches();
+    }
+
+    /**
+     * Copies a value given by a property source as far as it consists of lists and maps, so that
+     * reading the copy runs no code of the property source.
+     *
+     * @param value  The value
+     * @param copies The copies made so far, by the identity of what they copy
+     * @return The copy, or the value itself if it is neither a list nor a map
+     */
+    private static @Nullable Object copyContainers(@Nullable Object value, Map<Object, Object> copies) {
+        if (!(value instanceof List<?>) && !(value instanceof Map<?, ?>)) {
+            return value;
+        }
+        Object existing = copies.get(value);
+        if (existing != null) {
+            return existing;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>();
+            copies.put(value, copy);
+            for (Object item : list) {
+                copy.add(copyContainers(item, copies));
+            }
+            return copy;
+        }
+        Map<Object, Object> copy = new LinkedHashMap<>();
+        copies.put(value, copy);
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            copy.put(entry.getKey(), copyContainers(entry.getValue(), copies));
+        }
+        return copy;
     }
 
     private void processEntry(ResolverState target, RawEntry rawEntry) {
@@ -1920,12 +1985,17 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
          * that, with the adds that are still late adds.
          */
         private boolean tookNestedAdds;
+        /**
+         * The add this state is prepared for, {@code null} for a refresh and an add that is not tracked.
+         */
+        private final @Nullable Add add;
 
-        private PendingState(@Nullable ResolverState base, ResolverState state, boolean keepsRememberedValues, @Nullable PendingState outer) {
+        private PendingState(@Nullable ResolverState base, ResolverState state, boolean keepsRememberedValues, @Nullable PendingState outer, @Nullable Add add) {
             this.base = base;
             this.state = state;
             this.keepsRememberedValues = keepsRememberedValues;
             this.outer = outer;
+            this.add = add;
         }
 
         /**
@@ -1938,7 +2008,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         private void record(Object processing, int order, RawEntry entry) {
             ProcessedSource last = processed.isEmpty() ? null : processed.getLast();
             if (last == null || last.processing() != processing) {
-                last = new ProcessedSource(processing, order, new ArrayList<>());
+                last = new ProcessedSource(processing, add, order, new ArrayList<>());
                 processed.add(last);
             }
             last.entries().add(entry);
@@ -1949,10 +2019,56 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * A run of properties that a pending state processed from one property source.
      *
      * @param processing Identifies the processing of the property source the run belongs to
+     * @param add        The add the run was processed for, which keeps it when it becomes part of an outer add
      * @param order      The order of the property source
      * @param entries    The properties, in the order they were processed
      */
-    private record ProcessedSource(Object processing, int order, List<RawEntry> entries) {
+    private record ProcessedSource(Object processing, @Nullable Add add, int order, List<RawEntry> entries) {
+
+        /**
+         * Whether the property source was removed or replaced since, so that a replay leaves it out.
+         *
+         * @return Whether the run is left out
+         */
+        private boolean isDropped() {
+            return add != null && add.dropped;
+        }
+    }
+
+    /**
+     * One call that adds a property source to the environment. All but the source is guarded by the
+     * monitor that the environment guards its property sources with, which it also holds when it
+     * publishes an add or a refresh.
+     */
+    static final class Add {
+        final PropertySource source;
+        /**
+         * Whether the property source was processed and registered.
+         */
+        boolean done;
+        /**
+         * Whether the property source was removed or replaced since.
+         */
+        boolean dropped;
+        /**
+         * While this add is in flight, the add of the same name that it replaces once it is done.
+         */
+        @Nullable Add replaces;
+
+        Add(PropertySource source) {
+            this.source = source;
+        }
+
+        /**
+         * Ends the add, which replaces the one before it.
+         */
+        void complete() {
+            done = true;
+            if (replaces != null) {
+                replaces.dropped = true;
+                replaces = null;
+            }
+        }
     }
 
     /**

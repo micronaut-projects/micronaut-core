@@ -24,11 +24,12 @@ class BootstrapLoadRefreshDeadlockSpec extends Specification {
         ApplicationContext ctx = ApplicationContext.builder()
                 .properties(['spec.name': 'BootstrapLoadRefreshDeadlockSpec'])
                 .bootstrapEnvironment(true).build()
-        Thread starter = new Thread({ ctx.start() }, 'S')
+        List<Throwable> failures = Collections.synchronizedList([])
+        Thread starter = new Thread({ recordFailure(failures) { ctx.start() } }, 'S')
         starter.daemon = true
         starter.start()
         assert entered.await(20, TimeUnit.SECONDS)
-        Thread refresher = new Thread({ ctx.environment.refresh() }, 'R')
+        Thread refresher = new Thread({ recordFailure(failures) { ctx.environment.refresh() } }, 'R')
         refresher.daemon = true
         refresher.start()
         refresher.join(1000)
@@ -37,13 +38,32 @@ class BootstrapLoadRefreshDeadlockSpec extends Specification {
         release.countDown()
         starter.join(8000)
         refresher.join(8000)
+        if (!failures.empty) {
+            throw failures.first()
+        }
 
         then:
         !starter.alive
         !refresher.alive
+        ctx.running
+
+        cleanup:
+        release.countDown()
+        if (!starter.alive && !refresher.alive) {
+            // closing would wait for a start that hangs
+            ctx.close()
+        }
 
         where:
         act << ['nothing', 'add', 'refresh']
+    }
+
+    private static void recordFailure(List<Throwable> failures, Closure<?> work) {
+        try {
+            work()
+        } catch (Throwable t) {
+            failures.add(t)
+        }
     }
 
     @BootstrapContextCompatible
