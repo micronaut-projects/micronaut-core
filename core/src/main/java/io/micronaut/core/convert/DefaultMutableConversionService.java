@@ -484,6 +484,21 @@ public class DefaultMutableConversionService implements MutableConversionService
         return resolveTypeConverter(sourceType, targetType, null) != UNCONVERTIBLE;
     }
 
+    /**
+     * Whether a converter is registered from {@link Map} to the given type or one of its super types other
+     * than {@link Object}. A type that any object converts to does not count.
+     *
+     * @param targetType The target type
+     * @return True if there is such a converter
+     * @since 5.3.4
+     */
+    @Internal
+    public final boolean hasMapConverter(Class<?> targetType) {
+        return canConvert(Map.class, targetType)
+            && !canConvert(Object.class, targetType)
+            && resolveTypeConverter(Map.class, targetType, null) != resolveTypeConverter(Map.class, Object.class, null);
+    }
+
     @Nullable
     private <T, S> TypeConverter<T, S> findConverter(ConvertiblePair pair, ConverterCache cache) {
         TypeConverter typeConverter = internalConverters.get(pair);

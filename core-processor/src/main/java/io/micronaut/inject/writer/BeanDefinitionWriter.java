@@ -475,6 +475,14 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
         BeanContext.class,
         String.class);
 
+    private static final Method CONTAINS_CONVERTIBLE_PROPERTY_VALUE_METHOD = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanDefinition.class,
+        "containsConvertiblePropertyValue",
+        BeanResolutionContext.class,
+        BeanContext.class,
+        String.class,
+        Class.class);
+
     private static final ClassTypeDef TYPE_ABSTRACT_BEAN_DEFINITION_AND_REFERENCE = ClassTypeDef.of(AbstractInitializableBeanDefinitionAndReference.class);
 
     private static final Method METHOD_OPTIONAL_EMPTY = ReflectionUtils.getRequiredMethod(Optional.class, "empty");
@@ -2319,12 +2327,29 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                                                    AnnotationMetadata annotationMetadata) {
         String propertyName = findProperty(annotationMetadata).orElseThrow();
 
-        return aThis.invoke(
-            isMultiValueProperty(type) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
+        return invokeContainsProperty(aThis, methodParameters.get(0), methodParameters.get(1), type, propertyName);
+    }
 
-            methodParameters.get(0),
-            methodParameters.get(1),
-            ExpressionDef.constant(propertyName)
+    private ExpressionDef.InvokeInstanceMethod invokeContainsProperty(VariableDef.This aThis,
+                                                                      ExpressionDef beanResolutionContext,
+                                                                      ExpressionDef beanContext,
+                                                                      ClassElement type,
+                                                                      String propertyName) {
+        if (isMultiValueProperty(type)) {
+            return aThis.invoke(CONTAINS_PROPERTIES_VALUE_METHOD, beanResolutionContext, beanContext, ExpressionDef.constant(propertyName));
+        }
+        ClassElement valueType = type.isOptional() ? type.getFirstTypeArgument().orElse(type) : type;
+        if (valueType.isPrimitive() || valueType.isArray() || ClassUtils.isJavaLangType(valueType.getName())) {
+            // never resolved from sub-properties
+            return aThis.invoke(CONTAINS_PROPERTY_VALUE_METHOD, beanResolutionContext, beanContext, ExpressionDef.constant(propertyName));
+        }
+        return aThis.invoke(
+            CONTAINS_CONVERTIBLE_PROPERTY_VALUE_METHOD,
+
+            beanResolutionContext,
+            beanContext,
+            ExpressionDef.constant(propertyName),
+            ExpressionDef.constant(TypeDef.erasure(valueType))
         );
     }
 
@@ -3487,12 +3512,12 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                                                    String propertyValue,
                                                    String propertyName) {
 
-        ExpressionDef.InvokeInstanceMethod containsProperty = injectMethodSignature.aThis.invoke(
-            isMultiValueProperty(propertyType) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
-
+        ExpressionDef.InvokeInstanceMethod containsProperty = invokeContainsProperty(
+            injectMethodSignature.aThis,
             injectMethodSignature.beanResolutionContext,
             injectMethodSignature.beanContext,
-            ExpressionDef.constant(propertyValue) // property name
+            propertyType,
+            propertyValue
         );
 
         String cliProperty = getCliPrefix(propertyName);

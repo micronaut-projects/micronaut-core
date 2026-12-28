@@ -42,6 +42,7 @@ import io.micronaut.core.bind.annotation.Bindable;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.DefaultMutableConversionService;
 import io.micronaut.core.naming.Named;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.reflect.ClassUtils;
@@ -2560,6 +2561,27 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         value = substituteWildCards(resolutionContext, value);
 
         return propertyResolver.containsProperty(value);
+    }
+
+    /**
+     * Whether the property has a value, or has sub-properties that a converter registered from {@link Map}
+     * to the given type can convert. The conversion of any map to any object, which the JSON modules
+     * register, is not considered: the sub-properties of other types are left alone.
+     *
+     * @param resolutionContext The resolution context
+     * @param context           The bean context
+     * @param value             The property name
+     * @param type              The type of the value
+     * @return True if a value can be resolved
+     * @since 5.3.4
+     */
+    @Internal
+    @UsedByGeneratedCode
+    protected final boolean containsConvertiblePropertyValue(BeanResolutionContext resolutionContext, BeanContext context, String value, Class<?> type) {
+        return containsPropertyValue(resolutionContext, context, value)
+            || containsPropertiesValue(resolutionContext, context, value)
+            && context.getConversionService() instanceof DefaultMutableConversionService conversionService
+            && conversionService.hasMapConverter(type);
     }
 
     private boolean resolveContainsValue(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, Argument<?> argument, boolean isValuePrefix) {
