@@ -507,10 +507,13 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
             for (int i = 0; i < expressions.size(); i++) {
                 String expression = expressions.get(i);
                 // the expressions are resolved in order, so one is only resolved if those before it are not set
-                T value = lookups == null && memory == null
-                    ? resolveExpression(placeholder, expression, type)
-                    : resolveExpression(placeholder, expression, type, lookups != null ? lookups : environment,
-                        memory != null ? memory.forExpression(index, i) : null);
+                T value;
+                if (lookups == null && memory == null) {
+                    value = resolveExpression(placeholder, expression, type);
+                } else {
+                    PropertyResolver from = lookups != null ? lookups : environment;
+                    value = resolveExpression(placeholder, expression, type, from, memory != null ? memory.forExpression(index, i) : null);
+                }
                 if (value != null) {
                     return value;
                 }

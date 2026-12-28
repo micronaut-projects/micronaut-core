@@ -670,7 +670,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             }
         }
         try {
-            if (refreshLock.tryLock(REFRESH_WAIT_SECONDS, TimeUnit.SECONDS)) {
+            if (refreshLock.tryLock(REFRESH_WAIT_SECONDS, TimeUnit.SECONDS)) { // NOSONAR java:S2222 the caller unlocks it, in refreshAgainIfRequestedAndUnlock
                 return true;
             }
         } catch (InterruptedException e) {
@@ -688,7 +688,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                 }
             }
             // the refresh in progress has just ended
-            if (refreshLock.tryLock()) {
+            if (refreshLock.tryLock()) { // NOSONAR java:S2222 the caller unlocks it, in refreshAgainIfRequestedAndUnlock
                 return true;
             }
         }
@@ -847,7 +847,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                 loaded.addAll(readPropertySourceListFromFiles(propertySourcesEnv));
             }
         }
-        refresh.addLoaded(loaded, propertySources);
+        addLoaded(refresh, loaded);
         // what a bootstrap locator returns is registered like the configuration files; what other locators return is not
         List<PropertySource> located = new ArrayList<>();
         for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
@@ -866,7 +866,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             }
             if (propertySourcesLocator instanceof BootstrapLocatorMarker bootstrapLocator) {
                 bootstrapLocator.getConfigurationFiles().forEach(this::recordConfigurationFile);
-                refresh.addLoaded(sources, propertySources);
+                addLoaded(refresh, sources);
             }
         }
 
@@ -917,7 +917,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                     unregister(name);
                 }
             });
-            Map<String, PropertySource> registeredNow = new LinkedHashMap<>();
+            Map<String, @Nullable PropertySource> registeredNow = new LinkedHashMap<>();
             refresh.loaded.forEach((name, source) -> {
                 boolean remembered = !PropertySource.CONTEXT.equals(name);
                 if (refresh.namesChanged.contains(name)) {
@@ -949,6 +949,23 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     /**
+     * Adds property sources that a refresh has loaded itself. Their names are taken with no lock
+     * held, as {@link PropertySource#getName()} is code of the property source.
+     *
+     * @param refresh The refresh
+     * @param sources The property sources
+     */
+    private void addLoaded(RefreshInProgress refresh, Collection<PropertySource> sources) {
+        Map<String, PropertySource> named = new LinkedHashMap<>();
+        for (PropertySource source : sources) {
+            named.put(source.getName(), source);
+        }
+        synchronized (propertySources) {
+            refresh.loaded.putAll(named);
+        }
+    }
+
+    /**
      * Calls a locator, unless a stop has overtaken the refresh: the locator may be closed then. A
      * close that comes while the locator loads leaves closing it to this thread.
      *
@@ -970,8 +987,14 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         } finally {
             boolean close;
             synchronized (propertySources) {
-                close = loadingLocators.merge(locator, -1, (loads, one) -> loads == 1 ? null : loads - 1) == null
-                    && closeOnceLoaded.remove(locator);
+                int loads = loadingLocators.getOrDefault(locator, 1);
+                if (loads > 1) {
+                    loadingLocators.put(locator, loads - 1);
+                    close = false;
+                } else {
+                    loadingLocators.remove(locator);
+                    close = closeOnceLoaded.remove(locator);
+                }
             }
             if (close && locator instanceof Closeable closeable) {
                 try {
@@ -1893,23 +1916,6 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             this.previouslyLoaded = previouslyLoaded;
             this.registeredBefore = new HashSet<>(registered);
             this.registeredBefore.removeAll(previouslyLoaded.keySet());
-        }
-
-        /**
-         * Adds property sources that this refresh has loaded itself. Their names are taken with no
-         * lock held, as {@link PropertySource#getName()} is code of the property source.
-         *
-         * @param sources The property sources
-         * @param monitor The monitor that guards the refresh
-         */
-        private void addLoaded(Collection<PropertySource> sources, Object monitor) {
-            Map<String, PropertySource> named = new LinkedHashMap<>();
-            for (PropertySource source : sources) {
-                named.put(source.getName(), source);
-            }
-            synchronized (monitor) {
-                loaded.putAll(named);
-            }
         }
 
         /**

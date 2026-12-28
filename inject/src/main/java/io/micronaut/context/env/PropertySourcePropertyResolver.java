@@ -1275,7 +1275,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             Map<Object, Object> contents = value instanceof List || value instanceof Map ? new IdentityHashMap<>(4) : Map.of();
             readContainers(value, contents);
             RawEntry entry = new RawEntry(property, value, contents, convention, properties.getOrigin());
-            pending.record(processing, order, entry);
+            pending.addProcessed(processing, order, entry);
             // read after the property source has run, which can reset the pending state
             processEntry(pending.state, entry);
         }
@@ -1941,13 +1941,13 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         /**
          * Orders the states by when they were created, see {@link #sequence}.
          */
-        private static final AtomicLong SEQUENCE = new AtomicLong();
+        private static final AtomicLong SEQUENCES = new AtomicLong();
 
         /**
          * Where the state comes in the order the states were created: one built on top of another
          * comes after it.
          */
-        private final long sequence = SEQUENCE.incrementAndGet();
+        private final long sequence = SEQUENCES.incrementAndGet();
 
         /**
          * Whether the state is published. A published state never changes, so the values cached
@@ -2101,7 +2101,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
          * @param order      The order of the property source
          * @param entry      The property
          */
-        private void record(Object processing, int order, RawEntry entry) {
+        private void addProcessed(Object processing, int order, RawEntry entry) {
             ProcessedSource last = processed.isEmpty() ? null : processed.getLast();
             if (last == null || last.processing() != processing) {
                 last = new ProcessedSource(processing, add, order, new ArrayList<>());

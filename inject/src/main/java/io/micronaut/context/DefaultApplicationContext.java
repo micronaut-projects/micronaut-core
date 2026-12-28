@@ -882,12 +882,9 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                     loading = true;
                 }
                 LOG.info("Reading bootstrap environment configuration");
-                // the bootstrap context this load uses, which it closes when it ends if a close came meanwhile
                 ApplicationContext used = reused;
-                boolean read = false;
-                Throwable failure = null;
+                Collection<PropertySource> bootstrapPropertySources;
                 try {
-                    Collection<PropertySource> bootstrapPropertySources;
                     if (reused != null) {
                         // A refresh reuses the bootstrap context and its beans, which run until the
                         // application context stops. Its environment reads the bootstrap configuration
@@ -900,43 +897,44 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                         used = startBootstrapContext(environment);
                         bootstrapPropertySources = readPropertySources(used);
                     }
-                    read = true;
-                    return bootstrapPropertySources;
                 } catch (Throwable e) {
                     // Throwable, as a locator written in Groovy or Kotlin can throw a checked exception
-                    failure = e;
-                    throw e;
-                } finally {
-                    boolean closeUsed;
-                    // in one step with clearing loading, so that a close either sees the load running or the context kept
-                    synchronized (this) {
-                        loading = false;
-                        if (closes != closesBefore) {
-                            // a close took the bootstrap context out, or found none yet, and left it to this load
-                            closeUsed = true;
-                        } else if (reused == null) {
-                            // a new bootstrap context is kept for the next loads once it has read the configuration
-                            closeUsed = !read;
-                            if (read) {
-                                this.bootstrapContext = used;
-                            }
-                        } else {
-                            // a refresh that failed to read keeps the bootstrap context of the start
-                            closeUsed = false;
-                        }
-                    }
-                    if (closeUsed && used != null) {
+                    ApplicationContext toClose = endLoad(used, reused != null, closesBefore);
+                    if (toClose != null) {
                         try {
-                            used.close();
+                            toClose.close();
                         } catch (RuntimeException | Error closeFailure) {
-                            if (failure == null) {
-                                throw closeFailure;
-                            }
-                            failure.addSuppressed(closeFailure);
+                            e.addSuppressed(closeFailure);
                         }
                     }
+                    throw e;
                 }
+                ApplicationContext toClose = endLoad(used, true, closesBefore);
+                if (toClose != null) {
+                    toClose.close();
+                }
+                return bootstrapPropertySources;
             }
+        }
+
+        /**
+         * Ends a load, in one step, so that a close either sees the load running or the bootstrap
+         * context kept. The context is kept for the next loads, unless a close came during the load,
+         * which left the context to it.
+         *
+         * @param used         The bootstrap context the load has used, {@code null} if none has started
+         * @param keep         Whether to keep the context: a new one that has not read the configuration is
+         *                     not kept, but a refresh that fails to read keeps the one of the start
+         * @param closesBefore How often this locator had been closed when the load began
+         * @return The bootstrap context that the load must close, {@code null} if it is kept or there is none
+         */
+        private synchronized @Nullable ApplicationContext endLoad(@Nullable ApplicationContext used, boolean keep, long closesBefore) {
+            loading = false;
+            if (closes != closesBefore || !keep) {
+                return used;
+            }
+            this.bootstrapContext = used;
+            return null;
         }
 
         /**
@@ -946,19 +944,19 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
          * @return The bootstrap context
          */
         private ApplicationContext startBootstrapContext(Environment environment) {
-            ApplicationContext bootstrapContext = new DefaultApplicationContext(bootstrapConfiguration);
+            ApplicationContext started = new DefaultApplicationContext(bootstrapConfiguration);
             try {
                 PropertySource contextSource = contextSource(environment);
                 if (contextSource != null) {
-                    bootstrapContext.getEnvironment().addPropertySource(contextSource);
+                    started.getEnvironment().addPropertySource(contextSource);
                 }
-                bootstrapContext.registerSingleton(BootstrapContextAccess.class, () -> parentContext, null, false);
-                bootstrapContext.start();
-                return bootstrapContext;
+                started.registerSingleton(BootstrapContextAccess.class, () -> parentContext, null, false);
+                started.start();
+                return started;
             } catch (Throwable e) {
                 // Throwable, as a locator written in Groovy or Kotlin can throw a checked exception
                 try {
-                    bootstrapContext.close();
+                    started.close();
                 } catch (Throwable closeFailure) {
                     e.addSuppressed(closeFailure);
                 }

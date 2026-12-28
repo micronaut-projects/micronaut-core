@@ -3,7 +3,8 @@ package io.micronaut.management.endpoint.refresh
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.env.Environment
 import io.micronaut.context.env.PropertySource
-import io.micronaut.context.event.ApplicationEventPublisher
+import io.micronaut.context.event.ApplicationEventListener
+import io.micronaut.runtime.context.scope.refresh.ConfigurationRefresher
 import io.micronaut.runtime.context.scope.refresh.RefreshEvent
 import spock.lang.Specification
 import spock.lang.Timeout
@@ -41,11 +42,11 @@ class RefreshEndpointDeferredReadSpec extends Specification {
                 return ['deferred.value'].iterator()
             }
         }
-        ApplicationContext context = ApplicationContext.builder().propertySources(source).start()
-        Environment environment = context.environment
         List<RefreshEvent> events = []
-        ApplicationEventPublisher<RefreshEvent> publisher = { Object event -> events.add((RefreshEvent) event) } as ApplicationEventPublisher<RefreshEvent>
-        RefreshEndpoint endpoint = new RefreshEndpoint(environment, publisher)
+        ApplicationContext context = ApplicationContext.builder().propertySources(source).start()
+        context.registerSingleton(new RecordingListener(events))
+        Environment environment = context.environment
+        RefreshEndpoint endpoint = new RefreshEndpoint(context.getBean(ConfigurationRefresher))
 
         when: "the endpoint is called while another thread refreshes"
         armed = true
@@ -75,5 +76,18 @@ class RefreshEndpointDeferredReadSpec extends Specification {
         cleanup:
         release.countDown()
         context.close()
+    }
+}
+
+class RecordingListener implements ApplicationEventListener<RefreshEvent> {
+    private final List<RefreshEvent> events
+
+    RecordingListener(List<RefreshEvent> events) {
+        this.events = events
+    }
+
+    @Override
+    void onApplicationEvent(RefreshEvent event) {
+        events.add(event)
     }
 }
