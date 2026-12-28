@@ -502,15 +502,15 @@ public class DefaultMutableConversionService implements MutableConversionService
     }
 
     /**
-     * Variation of {@link #hasMapConverter(Class, String)} for an argument.
+     * Variation of {@link #hasMapConverter(Class, String)} with the target and annotations of a context.
      *
-     * @param target The target argument
+     * @param context The conversion context
      * @return True if there is such a converter
      * @since 5.3.4
      */
     @Internal
-    public final boolean hasMapConverter(Argument<?> target) {
-        return hasMapConverter(target.getType(), formattingAnnotation(target.getAnnotationMetadata()));
+    public final boolean hasMapConverter(ArgumentConversionContext<?> context) {
+        return hasMapConverter(context.getArgument().getType(), formattingAnnotation(context.getAnnotationMetadata()));
     }
 
     @Nullable
