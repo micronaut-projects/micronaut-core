@@ -2,6 +2,7 @@ package io.micronaut.inject.foreach
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.ConfigurationProperties
+import io.micronaut.context.annotation.ConfigurationReader
 import io.micronaut.context.annotation.EachProperty
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Parameter
@@ -77,6 +78,89 @@ class EachPropertyNestedCamelCaseIssue11988Spec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "the declared prefix of an enclosing type is kept for the raw catalog"() {
+        given:
+        def context = ApplicationContext.run(
+                "clientPools.size": '3',
+                "clientPools.groups.blue.url": 'nested',
+                "eachPools.red.groups.blue.url": 'nested'
+        )
+
+        expect:
+        context.getBean(EnclosingConfig).size == 3
+        context.getBean(EnclosingConfig.GroupConfig, Qualifiers.byName("blue")).name == 'blue'
+
+        and: 'below an iterable configuration the path starts with the path of that configuration'
+        prefix(context, EnclosingEachConfig) == 'each-pools.*'
+        prefix(context, EnclosingEachConfig.GroupConfig) == 'each-pools.*.groups.*'
+
+        cleanup:
+        context.close()
+    }
+
+    void "different spellings of a raw prefix are different prefixes"() {
+        given:
+        def context = ApplicationContext.run()
+
+        expect:
+        prefix(context, CamelRawConfig) == 'clientPools.*'
+        prefix(context, SameRawConfig) == 'clientPools.*'
+        prefix(context, KebabRawConfig) == 'clientPools.*.client-pools.*'
+
+        and: 'but not for the normalized catalog'
+        prefix(context, KebabConfig) == 'normal-pools.*'
+
+        cleanup:
+        context.close()
+    }
+
+    private static String prefix(ApplicationContext context, Class<?> type) {
+        context.allBeanDefinitions.find { it.beanType == type }
+                .stringValue(ConfigurationReader, ConfigurationReader.PREFIX).get()
+    }
+
+    @ConfigurationProperties("clientPools")
+    static class EnclosingConfig {
+        int size
+
+        @EachProperty(value = "groups", catalog = PropertyCatalog.RAW)
+        static class GroupConfig {
+            final String name
+
+            GroupConfig(@Parameter String name) {
+                this.name = name
+            }
+        }
+    }
+
+    @EachProperty("eachPools")
+    static class EnclosingEachConfig {
+
+        @EachProperty(value = "groups", catalog = PropertyCatalog.RAW)
+        static class GroupConfig {
+        }
+    }
+
+    @EachProperty(value = "clientPools", catalog = PropertyCatalog.RAW)
+    static class CamelRawConfig {
+    }
+
+    @EachProperty(value = "clientPools", catalog = PropertyCatalog.RAW)
+    static class SameRawConfig extends CamelRawConfig {
+    }
+
+    @EachProperty(value = "client-pools", catalog = PropertyCatalog.RAW)
+    static class KebabRawConfig extends CamelRawConfig {
+    }
+
+    @EachProperty("normalPools")
+    static class CamelConfig {
+    }
+
+    @EachProperty("normal-pools")
+    static class KebabConfig extends CamelConfig {
     }
 
     static class RawPool {

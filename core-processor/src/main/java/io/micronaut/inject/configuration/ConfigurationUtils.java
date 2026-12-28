@@ -39,6 +39,10 @@ public final class ConfigurationUtils {
 
     private static final String EACH_PROPERTY_LIST_SUFFIX = "[*]";
     private static final String EACH_PROPERTY_MAP_SUFFIX = ".*";
+    /**
+     * The calculated prefix before it was hyphenated, only set if it is different.
+     */
+    private static final String DECLARED_PREFIX = "declaredPrefix";
 
     private ConfigurationUtils() {
     }
@@ -64,18 +68,22 @@ public final class ConfigurationUtils {
         if (classElement.isTrue(ConfigurationReader.class, ConfigurationReader.PREFIX_CALCULATED)) {
             return classElement.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX);
         }
+        boolean raw = usesRawCatalog(classElement);
         String path = getPath(classElement);
-        if (!redeclaresSuperclassIterablePrefix(classElement, path)) {
-            path = prependSuperclasses(classElement, path);
+        if (!redeclaresSuperclassIterablePrefix(classElement, path, raw)) {
+            path = prependSuperclasses(classElement, path, raw);
         }
-        path = prependInners(classElement, path);
+        String declaredPath = prependInners(classElement, path, raw);
         // Hyphenate the complete path, as the property keys are: hyphenating the segments one by one can give another result.
         // The entries of the raw catalog keep the names of the keys, so the declared prefix has to be kept to find them.
-        String finalPath = usesRawCatalog(classElement) ? path : NameUtils.hyphenate(path);
-        classElement.annotate(ConfigurationReader.class, builder ->
+        String finalPath = raw ? declaredPath : NameUtils.hyphenate(declaredPath);
+        classElement.annotate(ConfigurationReader.class, builder -> {
             builder.member(ConfigurationReader.PREFIX, finalPath)
-                   .member(ConfigurationReader.PREFIX_CALCULATED, true)
-        );
+                   .member(ConfigurationReader.PREFIX_CALCULATED, true);
+            if (!finalPath.equals(declaredPath)) {
+                builder.member(DECLARED_PREFIX, declaredPath);
+            }
+        });
         return Optional.of(finalPath);
     }
 
@@ -92,11 +100,26 @@ public final class ConfigurationUtils {
     }
 
     /**
+     * The prefix that was calculated for a configuration that another one is nested in or extends.
+     *
+     * @param parent The type with the calculated prefix
+     * @param raw    Whether the other configuration uses the raw catalog, whose entries are found by the declared names
+     */
+    private static String getCalculatedPrefix(ClassElement parent, boolean raw) {
+        String prefix = parent.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX).orElse(StringUtils.EMPTY_STRING);
+        // The path of a configuration nested in an iterable one has to start with the path of the latter at runtime
+        if (raw && prefix.indexOf('*') == -1) {
+            return parent.stringValue(ConfigurationReader.class, DECLARED_PREFIX).orElse(prefix);
+        }
+        return prefix;
+    }
+
+    /**
      * Whether the type declares {@link EachProperty} with the iterable prefix of the configuration
      * superclass it extends, e.g. a subclass that replaces an {@link EachProperty} configuration:
      * the prefix is then the same as the superclass one rather than nested in it.
      */
-    private static boolean redeclaresSuperclassIterablePrefix(ClassElement classElement, String path) {
+    private static boolean redeclaresSuperclassIterablePrefix(ClassElement classElement, String path, boolean raw) {
         if (classElement.isInterface() || !classElement.hasDeclaredAnnotation(EachProperty.class)) {
             return false;
         }
@@ -104,9 +127,15 @@ public final class ConfigurationUtils {
         while (superType.isPresent() && !superType.get().hasStereotype(ConfigurationReader.class)) {
             superType = superType.get().getSuperType();
         }
-        return superType.isPresent()
-            && superType.get().hasDeclaredAnnotation(EachProperty.class)
-            && getTypePath(superType.get()).map(NameUtils::hyphenate).map(NameUtils.hyphenate(path)::equals).orElse(false);
+        if (superType.isEmpty() || !superType.get().hasDeclaredAnnotation(EachProperty.class)) {
+            return false;
+        }
+        String superPath = getRequiredTypePath(superType.get());
+        if (raw) {
+            // Different spellings are different keys in the raw catalog
+            return superType.get().stringValue(ConfigurationReader.class, DECLARED_PREFIX).orElse(superPath).equals(path);
+        }
+        return superPath.equals(NameUtils.hyphenate(path));
     }
 
     private static String combinePaths(String p1, String p2) {
@@ -161,20 +190,22 @@ public final class ConfigurationUtils {
         }
     }
 
-    private static String prependInners(ClassElement classElement, String path) {
+    private static String prependInners(ClassElement classElement, String path, boolean raw) {
         Optional<ClassElement> inner = classElement.getEnclosingType();
         while (classElement.isInner() && inner.isPresent()) {
             ClassElement enclosingType = inner.get();
+            if (raw) {
+                // Calculate it now, so that the result doesn't depend on which type is visited first
+                getTypePath(enclosingType);
+            }
             if (enclosingType.isTrue(ConfigurationReader.class, ConfigurationReader.PREFIX_CALCULATED)) {
-                String parentPrefix = enclosingType.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX)
-                        .orElse(StringUtils.EMPTY_STRING);
-                path = combinePaths(parentPrefix, path);
+                path = combinePaths(getCalculatedPrefix(enclosingType, raw), path);
                 break;
             } else {
                 String parentPrefix = getPath(enclosingType);
                 path = combinePaths(parentPrefix, path);
-                if (!redeclaresSuperclassIterablePrefix(enclosingType, parentPrefix)) {
-                    path = prependSuperclasses(enclosingType, path);
+                if (!redeclaresSuperclassIterablePrefix(enclosingType, parentPrefix, raw)) {
+                    path = prependSuperclasses(enclosingType, path, raw);
                 }
             }
             inner = enclosingType.getEnclosingType();
@@ -182,7 +213,7 @@ public final class ConfigurationUtils {
         return path;
     }
 
-    private static String prependSuperclasses(ClassElement declaringType, String path) {
+    private static String prependSuperclasses(ClassElement declaringType, String path, boolean raw) {
         if (declaringType.isInterface()) {
             path = prependInterfaces(declaringType, path);
         } else {
@@ -190,9 +221,7 @@ public final class ConfigurationUtils {
             while (optionalSuperType.isPresent()) {
                 ClassElement superType = optionalSuperType.get();
                 if (superType.isTrue(ConfigurationReader.class, ConfigurationReader.PREFIX_CALCULATED)) {
-                    String parentPrefix = superType.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX)
-                            .orElse(StringUtils.EMPTY_STRING);
-                    path = combinePaths(parentPrefix, path);
+                    path = combinePaths(getCalculatedPrefix(superType, raw), path);
                     break;
                 } else {
                     String parentConfig = getPath(superType);
