@@ -31,23 +31,19 @@ import java.net.JarURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLConnection;
 import java.nio.file.FileSystem;
-import java.nio.file.FileSystemAlreadyExistsException;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.ProviderNotFoundException;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -158,48 +154,12 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         if (startsWithBase(url)) {
             try {
                 URI uri = url.toURI();
-                if (uri.getScheme().equals("jar") && isEntryOfJarFile(uri)) {
-                    return readJarEntry(url);
-                } else if (uri.getScheme().equals("jar")) {
-                    synchronized (DefaultClassPathResourceLoader.class) {
-                        FileSystem fileSystem = null;
-                        try {
-                            try {
-                                fileSystem = FileSystems.getFileSystem(uri);
-                            } catch (FileSystemNotFoundException e) {
-                                //no-op
-                            }
-                            if (fileSystem == null || !fileSystem.isOpen()) {
-                                try {
-                                    fileSystem = FileSystems.newFileSystem(uri, Collections.emptyMap(), classLoader);
-                                } catch (FileSystemAlreadyExistsException e) {
-                                    fileSystem = FileSystems.getFileSystem(uri);
-                                }
-                            }
-                            Path pathObject = fileSystem.getPath(path);
-                            if (!Files.exists(pathObject) && uri.toString().contains("!/")) {
-                                // Gracefully transform a URL: "jar:file:/{JAR_PATH}!/{PREFIX}!/{RESOURCE}" to path: "{PREFIX}/{RESOURCE}"
-                                final String altPath = Arrays.stream(uri.toString().split("\\!\\/")).skip(1).collect(Collectors.joining("/"));
-                                final Path altPathObject = fileSystem.getPath(altPath);
-                                if (Files.exists(altPathObject) && !Files.isDirectory(pathObject)) {
-                                    // Use this path only if the resource exists at that location
-                                    pathObject = altPathObject;
-                                }
-                            }
-                            if (Files.isDirectory(pathObject)) {
-                                return Optional.empty();
-                            }
-                            return Optional.of(new ByteArrayInputStream(Files.readAllBytes(pathObject)));
-                        } finally {
-                            if (fileSystem != null && fileSystem.isOpen()) {
-                                try {
-                                    fileSystem.close();
-                                } catch (IOException e) {
-                                    log.debug("Error shutting down JAR file system [{}]: {}", fileSystem, e.getMessage(), e);
-                                }
-                            }
-                        }
+                if (uri.getScheme().equals("jar")) {
+                    if (url.toExternalForm().endsWith("/")) {
+                        // a directory, do not read it: the root of a nested jar can have the whole jar as content
+                        return Optional.empty();
                     }
+                    return readJarEntry(prefixPath(path), url);
                 } else if (uri.getScheme().equals("file")) {
                     Path pathObject = Paths.get(uri);
                     if (Files.isDirectory(pathObject)) {
@@ -227,55 +187,64 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
     }
 
     /**
-     * Whether the URI names an entry of a jar file, {@code jar:file:/app.jar!/entry}, rather than an entry of a
-     * jar nested in another one or of a jar that is not on the file system.
+     * Reads an entry of a jar through the connection of its URL. The protocol handler of the class loader finds an
+     * entry of a nested jar, and closes the jar with the stream if it opened the jar for this connection. The jar is
+     * not closed here, because a class loader can return the one that it reads its classes from.
      *
-     * @param uri The jar URI
-     * @return True if the URI names an entry of a jar file
-     */
-    private static boolean isEntryOfJarFile(URI uri) {
-        String spec = uri.getRawSchemeSpecificPart();
-        int sep = spec.indexOf("!/");
-        return sep != -1 && spec.indexOf("!/", sep + 2) == -1 && spec.startsWith("file:");
-    }
-
-    /**
-     * Reads an entry of a jar file through the jar the class loader has already opened. Opening the jar as a zip file
-     * system instead reads and indexes its whole central directory again, on every call.
+     * <p>Some class loaders name an entry below a directory of a jar
+     * {@code jar:file:/app.war!/WEB-INF/classes!/entry}. If the protocol handler does not support that, this reads
+     * {@code jar:file:/app.war!/WEB-INF/classes/entry}.</p>
      *
-     * @param url The URL of the entry
+     * @param name The name of the resource, with the base path
+     * @param url  The URL the class loader resolved for the name
      * @return The content of the entry, or empty if it is a directory
      * @throws IOException If the entry cannot be read
      */
-    private static Optional<InputStream> readJarEntry(URL url) throws IOException {
-        JarURLConnection connection = (JarURLConnection) url.openConnection();
-        // do not keep the jar open in the cache of the jar protocol handler, closing the stream closes the jar
-        connection.setUseCaches(false);
-        JarFile jarFile = connection.getJarFile();
+    private Optional<InputStream> readJarEntry(String name, URL url) throws IOException {
         try {
-            JarEntry entry = connection.getJarEntry();
-            if (entry == null || entry.isDirectory()) {
-                return Optional.empty();
+            return readJarEntry(name, url, url);
+        } catch (IOException e) {
+            String location = url.toExternalForm();
+            int entry = location.indexOf("!/") + 2;
+            if (entry == 1 || location.indexOf("!/", entry) == -1) {
+                throw e;
             }
-            try (InputStream input = jarFile.getInputStream(entry)) {
-                return Optional.of(new ByteArrayInputStream(input.readAllBytes()));
-            }
-        } finally {
-            jarFile.close();
+            String entryName = location.substring(entry).replace("!/", "/").replaceAll("/{2,}", "/");
+            return readJarEntry(name, url, URI.create(location.substring(0, entry) + entryName).toURL());
         }
     }
 
-    private static boolean isDirectoryEntry(URL url) throws IOException {
-        JarURLConnection connection = (JarURLConnection) url.openConnection();
-        // do not keep the jar open in the cache of the jar protocol handler, closing it closes the jar
+    private Optional<InputStream> readJarEntry(String name, URL resolved, URL readable) throws IOException {
+        URLConnection connection = readable.openConnection();
+        // do not keep the jar open in the cache of the jar protocol handler, closing the stream closes the jar
         connection.setUseCaches(false);
-        JarFile jarFile = connection.getJarFile();
-        try {
-            JarEntry entry = connection.getJarEntry();
-            return entry == null || entry.isDirectory();
-        } finally {
-            jarFile.close();
+        byte[] content;
+        try (InputStream input = connection.getInputStream()) {
+            content = input.readAllBytes();
         }
+        // a directory of a jar has no content, but another kind of connection can answer with a list of its files
+        if ((content.length == 0 || !(connection instanceof JarURLConnection)) && isDirectoryOfJar(name, resolved)) {
+            return Optional.empty();
+        }
+        return Optional.of(new ByteArrayInputStream(content));
+    }
+
+    /**
+     * Whether an entry of a jar is a directory. A class loader finds a name with a trailing slash only if it is a
+     * directory. It can find a directory in another jar than a file with the same name, so the URLs are compared.
+     *
+     * @param name The name of the resource, with the base path
+     * @param url  The URL the class loader resolved for the name
+     * @return True if the entry is a directory
+     */
+    private boolean isDirectoryOfJar(String name, URL url) {
+        String location = url.toExternalForm();
+        if (location.endsWith("/")) {
+            // the name has the slash, or the class loader adds it, as the JDK does for a multi-release jar
+            return true;
+        }
+        URL directory = classLoader.getResource(name + "/");
+        return directory != null && directory.toExternalForm().equals(location + "/");
     }
 
     /**
@@ -426,39 +395,14 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
     @SuppressWarnings("ConstantConditions")
     private boolean isDirectory(String path) {
         return isDirectoryCache.computeIfAbsent(path, s -> {
-            URL url = classLoader.getResource(prefixPath(path));
+            String name = prefixPath(path);
+            URL url = classLoader.getResource(name);
             if (url != null) {
                 try {
                     URI uri = url.toURI();
                     Path pathObject;
-                    if (uri.getScheme().equals("jar") && isEntryOfJarFile(uri)) {
-                        // the entry the class loader resolved, under the base path
-                        return isDirectoryEntry(url);
-                    } else if (uri.getScheme().equals("jar")) {
-                        synchronized (DefaultClassPathResourceLoader.class) {
-                            FileSystem fileSystem = null;
-                            try {
-                                try {
-                                    fileSystem = FileSystems.getFileSystem(uri);
-                                } catch (FileSystemNotFoundException e) {
-                                    //no-op
-                                }
-                                if (fileSystem == null || !fileSystem.isOpen()) {
-                                    fileSystem = FileSystems.newFileSystem(uri, Collections.emptyMap(), classLoader);
-                                }
-
-                                pathObject = fileSystem.getPath(path);
-                                return pathObject == null || Files.isDirectory(pathObject);
-                            } finally {
-                                if (fileSystem != null && fileSystem.isOpen()) {
-                                    try {
-                                        fileSystem.close();
-                                    } catch (IOException e) {
-                                        log.debug("Error shutting down JAR file system [{}]: {}", fileSystem, e.getMessage(), e);
-                                    }
-                                }
-                            }
-                        }
+                    if (uri.getScheme().equals("jar")) {
+                        return isDirectoryOfJar(name, url);
                     } else if ("jrt".equals(uri.getScheme())) {
                         FileSystem fileSystem = null;
                         try {
