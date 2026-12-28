@@ -3436,7 +3436,7 @@ public class ConnectionManager {
                 long oldest = times[resetIndex];
                 // Pool40 (deprecated) counts a connection toward the limits until it is closed. New
                 // requests would have to wait for the running ones, so keep the connection there
-                if (now - oldest < HTTP2_RESET_WINDOW_NANOS && !windDownConnection && !(pool instanceof Pool40)) {
+                if (now - oldest < HTTP2_RESET_WINDOW_NANOS && !windDownConnection && pool instanceof Pool49) {
                     log.debug("Sent {} HTTP/2 stream resets on connection {} within {}s, retiring it", HTTP2_RESET_BUDGET, channel, TimeUnit.NANOSECONDS.toSeconds(HTTP2_RESET_WINDOW_NANOS));
                     windDownConnection();
                 }
