@@ -18,6 +18,9 @@ package io.micronaut.json.bind;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Primary;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.bind.BeanPropertyBinder;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionError;
@@ -75,8 +78,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     @Override
     public BindingResult<Object> bind(ArgumentConversionContext<Object> context, Map<CharSequence, ? super Object> source) {
         try {
-            JsonNode objectNode = buildSourceObjectNode(source.entrySet());
-            Object result = jsonMapper.readValueFromTree(objectNode, context.getArgument());
+            Object result = readValue(context.getArgument(), source.entrySet());
             return () -> Optional.ofNullable(result);
         } catch (Exception e) {
             context.reject(e);
@@ -102,8 +104,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     @Override
     public <T2> T2 bind(Class<T2> type, Set<? extends Map.Entry<? extends CharSequence, Object>> source) throws ConversionErrorException {
         try {
-            JsonNode objectNode = buildSourceObjectNode(source);
-            return Objects.requireNonNull(jsonMapper.readValueFromTree(objectNode, type));
+            return Objects.requireNonNull(readValue(Argument.of(type), source));
         } catch (Exception e) {
             throw newConversionError(null, e);
         }
@@ -112,7 +113,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     @Override
     public <T2> T2 bind(T2 object, ArgumentConversionContext<T2> context, Set<? extends Map.Entry<? extends CharSequence, Object>> source) {
         try {
-            JsonNode objectNode = buildSourceObjectNode(source);
+            JsonNode objectNode = buildSourceObjectNode(source, Argument.of(object.getClass()), new IndexedKeys(false));
             jsonMapper.updateValueFromTree(object, objectNode);
         } catch (Exception e) {
             context.reject(e);
@@ -123,7 +124,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     @Override
     public <T2> T2 bind(T2 object, Set<? extends Map.Entry<? extends CharSequence, Object>> source) throws ConversionErrorException {
         try {
-            JsonNode objectNode = buildSourceObjectNode(source);
+            JsonNode objectNode = buildSourceObjectNode(source, Argument.of(object.getClass()), new IndexedKeys(false));
             jsonMapper.updateValueFromTree(object, objectNode);
         } catch (Exception e) {
             throw newConversionError(object, e);
@@ -147,7 +148,26 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         return new ConversionErrorException(Argument.of(type), e);
     }
 
-    private JsonNode buildSourceObjectNode(Set<? extends Map.Entry<? extends CharSequence, Object>> source) throws IOException {
+    private <T2> @Nullable T2 readValue(Argument<T2> type, Set<? extends Map.Entry<? extends CharSequence, Object>> source) throws IOException {
+        var indexedKeys = new IndexedKeys(false);
+        JsonNode objectNode = buildSourceObjectNode(source, type, indexedKeys);
+        try {
+            return jsonMapper.readValueFromTree(objectNode, type);
+        } catch (Exception e) {
+            if (!indexedKeys.assumedArray) {
+                throw e;
+            }
+            // the type has no introspection that says whether "a[0]" is an element of a list or
+            // an entry of a map: it was read as a list, which failed, so try a map
+            try {
+                return jsonMapper.readValueFromTree(buildSourceObjectNode(source, type, new IndexedKeys(true)), type);
+            } catch (Exception ignored) {
+                throw e;
+            }
+        }
+    }
+
+    private JsonNode buildSourceObjectNode(Set<? extends Map.Entry<? extends CharSequence, Object>> source, Argument<?> type, IndexedKeys indexedKeys) throws IOException {
         if (isFlatSource(source)) {
             Map<String, JsonNode> values = CollectionUtils.newLinkedHashMap(source.size());
             for (Map.Entry<? extends CharSequence, Object> entry : source) {
@@ -166,7 +186,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             }
             return JsonNode.createObjectNode(values);
         }
-        var rootNode = new ObjectBuilder();
+        var rootNode = new ObjectBuilder(type);
         // array padding is bounded by the threshold plus the size of the keys, so a key can not
         // allocate much more than its own length, however deeply it nests indexed segments
         long paddingBudget = arraySizeThreshold;
@@ -193,14 +213,24 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                 }
 
                 if (!tokenIterator.hasNext()) {
-                    if (index != null) {
-                        current = getOrCreateObjectAtKey(current, index);
-                    }
                     JsonNode valueNode = jsonMapper.writeValueToTree(value);
-                    if (current == rootNode && valueNode.isValueNode()) {
+                    if (index != null) {
+                        if (index.isEmpty()) {
+                            // "a[]" names no element
+                            continue;
+                        }
+                        if (isArrayIndex(current, token, index, indexedKeys)) {
+                            ArrayBuilder arrayNode = getOrCreateArrayAtKey(current, token);
+                            int arrayIndex = Integer.parseInt(index);
+                            paddingBudget -= padArray(arrayIndex, arrayNode, paddingBudget);
+                            arrayNode.values.set(arrayIndex, new FixedValue(valueNode));
+                        } else {
+                            getOrCreateObjectAtKey(current, token).values.put(index, new FixedValue(valueNode));
+                        }
+                    } else if (current == rootNode && valueNode.isValueNode()) {
                         // Store root values as an array of a single value to
                         // simplify deserialization cases of usersId=1&usersId=2 vs usersId=1 into a collection
-                        ArrayBuilder array = new ArrayBuilder();
+                        ArrayBuilder array = new ArrayBuilder(null);
                         array.values.add(new FixedValue(valueNode));
                         current.values.put(token, array);
                     } else {
@@ -208,15 +238,10 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                     }
                 } else {
                     if (index != null) {
-                        if (StringUtils.isDigits(index)) {
+                        if (isArrayIndex(current, token, index, indexedKeys)) {
                             ArrayBuilder arrayNode = getOrCreateArrayAtKey(current, token);
                             int arrayIndex = Integer.parseInt(index);
-                            paddingBudget -= expandArrayToThreshold(arrayIndex, arrayNode);
-                            if (paddingBudget < 0) {
-                                throw new IllegalArgumentException(
-                                    "Array indexes exceed the maximum allowed threshold of " + arraySizeThreshold
-                                );
-                            }
+                            paddingBudget -= padArray(arrayIndex, arrayNode, paddingBudget);
                             current = getOrCreateNodeAtIndex(arrayNode, arrayIndex);
                         } else {
                             ObjectBuilder objectNode = getOrCreateObjectAtKey(current, token);
@@ -245,12 +270,36 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         return true;
     }
 
+    /**
+     * Whether the index of a key such as {@code a[0]} is a position in an array, and not the key of a map.
+     *
+     * @param parent      The object that has the property
+     * @param property    The name of the property
+     * @param index       The text between the brackets
+     * @param indexedKeys How to read an index of a property of an unknown type
+     * @return Whether the index is a position in an array
+     */
+    private static boolean isArrayIndex(ObjectBuilder parent, String property, String index, IndexedKeys indexedKeys) {
+        if (!StringUtils.isDigits(index)) {
+            return false;
+        }
+        Argument<?> type = parent.typeOf(property);
+        if (type != null) {
+            return !Map.class.isAssignableFrom(type.getType());
+        }
+        if (indexedKeys.unknownAsMap) {
+            return false;
+        }
+        indexedKeys.assumedArray = true;
+        return true;
+    }
+
     private ObjectBuilder getOrCreateObjectAtKey(ObjectBuilder objectNode, String key) {
         ValueBuilder valueBuilder = objectNode.values.get(key);
         if (valueBuilder instanceof ObjectBuilder objectBuilder) {
             return objectBuilder;
         }
-        ObjectBuilder objectBuilder = new ObjectBuilder();
+        ObjectBuilder objectBuilder = new ObjectBuilder(objectNode.typeOf(key));
         objectNode.values.put(key, objectBuilder);
         return objectBuilder;
     }
@@ -260,7 +309,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         if (valueBuilder instanceof ArrayBuilder arrayBuilder) {
             return arrayBuilder;
         }
-        var arrayBuilder = new ArrayBuilder();
+        var arrayBuilder = new ArrayBuilder(elementType(objectNode.typeOf(key)));
         objectNode.values.put(key, arrayBuilder);
         return arrayBuilder;
     }
@@ -270,9 +319,19 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         if (jsonNode instanceof ObjectBuilder objectBuilder) {
             return objectBuilder;
         }
-        var objectBuilder = new ObjectBuilder();
+        var objectBuilder = new ObjectBuilder(arrayNode.elementType);
         arrayNode.values.set(arrayIndex, objectBuilder);
         return objectBuilder;
+    }
+
+    private int padArray(int arrayIndex, ArrayBuilder arrayNode, long paddingBudget) {
+        int added = expandArrayToThreshold(arrayIndex, arrayNode);
+        if (added > paddingBudget) {
+            throw new IllegalArgumentException(
+                "Array indexes exceed the maximum allowed threshold of " + arraySizeThreshold
+            );
+        }
+        return added;
     }
 
     private int expandArrayToThreshold(int arrayIndex, ArrayBuilder arrayNode) {
@@ -287,6 +346,53 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             added++;
         }
         return added;
+    }
+
+    private static @Nullable Argument<?> elementType(@Nullable Argument<?> type) {
+        if (type == null) {
+            return null;
+        }
+        if (type.getType().isArray()) {
+            return Argument.of(type.getType().getComponentType());
+        }
+        return Iterable.class.isAssignableFrom(type.getType()) ? type.getFirstTypeVariable().orElse(null) : null;
+    }
+
+    /**
+     * The type of a property as it is named in the source.
+     *
+     * @param type     The type that has the property, or {@code null} if unknown
+     * @param property The name of the property
+     * @return The type, or {@code null} if unknown
+     */
+    private static @Nullable Argument<?> propertyType(@Nullable Argument<?> type, String property) {
+        if (type == null) {
+            return null;
+        }
+        Argument<?> propertyType;
+        if (Map.class.isAssignableFrom(type.getType())) {
+            propertyType = type.getTypeVariable("V").orElse(null);
+        } else {
+            BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type.getType()).orElse(null);
+            propertyType = introspection == null ? null : introspection.getProperty(property).map(BeanProperty::asArgument).orElse(null);
+        }
+        if (propertyType != null && propertyType.isOptional()) {
+            propertyType = propertyType.getFirstTypeVariable().orElse(null);
+        }
+        // anything can be assigned to an Object, so it says nothing about the structure
+        return propertyType == null || propertyType.getType() == Object.class ? null : propertyType;
+    }
+
+    /**
+     * How the numeric indexes of the properties of an unknown type are read.
+     */
+    private static final class IndexedKeys {
+        final boolean unknownAsMap;
+        boolean assumedArray;
+
+        IndexedKeys(boolean unknownAsMap) {
+            this.unknownAsMap = unknownAsMap;
+        }
     }
 
     private interface ValueBuilder {
@@ -310,6 +416,15 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
 
     private static final class ObjectBuilder implements ValueBuilder {
         final Map<String, ValueBuilder> values = new LinkedHashMap<>();
+        final @Nullable Argument<?> type;
+
+        ObjectBuilder(@Nullable Argument<?> type) {
+            this.type = type;
+        }
+
+        @Nullable Argument<?> typeOf(String key) {
+            return propertyType(type, key);
+        }
 
         @Override
         public JsonNode build() {
@@ -323,6 +438,11 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
 
     private static final class ArrayBuilder implements ValueBuilder {
         final List<ValueBuilder> values = new ArrayList<>();
+        final @Nullable Argument<?> elementType;
+
+        ArrayBuilder(@Nullable Argument<?> elementType) {
+            this.elementType = elementType;
+        }
 
         @Override
         public JsonNode build() {

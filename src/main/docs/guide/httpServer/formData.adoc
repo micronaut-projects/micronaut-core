@@ -8,6 +8,8 @@ In practice this means that to bind regular form data, the only change required 
 
 snippet::io.micronaut.docs.server.form.PersonController[tags="class,formbinding,endclass", title="Binding Form Data to POJOs"]
 
+A form field can set one entry of a `Map` or one element of a `List` with its key or index in square brackets. For example, `messages[en]=Hello&messages[0]=Hi` binds to a `Map<String, String> messages` property, and `tags[0]=a&tags[1]=b` binds to a `List<String> tags` property. Annotate the POJO with ann:core.annotation.Introspected[], so that the type of the property decides whether a numeric index is a map key or a list position.
+
 TIP: To avoid denial-of-service attacks, collection types and arrays created during binding are limited by the setting `jackson.arraySizeThreshold` in your configuration file (e.g `application.yml`). The nesting depth of a form key is limited to 100 levels, and the total array padding of a request is limited to the threshold plus the length of its keys.
 
 Alternatively, instead of using a POJO you can bind form data directly to method parameters (which works with JSON too!):

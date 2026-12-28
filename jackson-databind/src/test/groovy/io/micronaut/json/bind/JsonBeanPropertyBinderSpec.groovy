@@ -69,6 +69,61 @@ class JsonBeanPropertyBinderSpec extends Specification {
 
     }
 
+    @Unroll
+    void "bind indexed values #map to #type.simpleName"() {
+        given:
+        ConversionService conversionService = context.getBean(ConversionService)
+
+        expect:
+        conversionService.convertRequired(map, type) == expected
+
+        where:
+        type              | map                                                  | expected
+        IndexedValues     | ['messages[0]': 'a', 'messages[1]': 'b']             | new IndexedValues(messages: ['0': 'a', '1': 'b'])
+        IndexedValues     | ['messages[en]': 'a', 'messages[es]': 'b']           | new IndexedValues(messages: [en: 'a', es: 'b'])
+        IndexedValues     | ['messages[500]': 'a']                               | new IndexedValues(messages: ['500': 'a'])
+        IndexedValues     | ['tags[1]': 'b', 'tags[0]': 'a']                     | new IndexedValues(tags: ['a', 'b'])
+        IndexedValues     | ['tags[1]': 'b']                                     | new IndexedValues(tags: [null, 'b'])
+        IndexedValues     | ['messages[0]': 'a', 'tags[0]': 'b']                 | new IndexedValues(messages: ['0': 'a'], tags: ['b'])
+        IndexedValues     | ['lists[0]': ['a', 'b'], 'lists[1]': 'c']            | new IndexedValues(lists: ['0': ['a', 'b'], '1': ['c']])
+        IndexedValues     | ['renamed_values[0]': 'a', 'tags[0]': 'b']           | new IndexedValues(renamed: ['0': 'a'], tags: ['b'])
+        IndexedValues     | ['children[0].messages[0]': 'a']                     | new IndexedValues(children: [new IndexedValues(messages: ['0': 'a'])])
+        IndexedValues     | ['childrenById[7].tags[0]': 'a']                     | new IndexedValues(childrenById: ['7': new IndexedValues(tags: ['a'])])
+        IndexedValues     | ['tags[]': 'a']                                      | new IndexedValues()
+        NotIntrospected   | ['messages[0]': 'a', 'messages[1]': 'b']             | new NotIntrospected(messages: ['0': 'a', '1': 'b'])
+        NotIntrospected   | ['messages[en]': 'a']                                | new NotIntrospected(messages: [en: 'a'])
+        NotIntrospected   | ['tags[0]': 'a', 'tags[1]': 'b']                     | new NotIntrospected(tags: ['a', 'b'])
+    }
+
+    void "the index of a list element is limited"() {
+        when:
+        context.getBean(ConversionService).convertRequired(['tags[999]': 'a'], IndexedValues)
+
+        then:
+        def e = thrown(ConversionErrorException)
+        e.message.contains('Array index 999 exceeds the maximum allowed threshold of 100')
+    }
+
+    @Introspected
+    @EqualsAndHashCode
+    @ToString
+    static class IndexedValues {
+        Map<String, String> messages
+        List<String> tags
+        Map<String, List<String>> lists
+        @JsonProperty("renamed_values")
+        Map<String, String> renamed
+        List<IndexedValues> children
+        Map<String, IndexedValues> childrenById
+    }
+
+    @EqualsAndHashCode
+    @ToString
+    static class NotIntrospected {
+        Map<String, String> messages
+        List<String> tags
+    }
+
     void "test convert map to immutable object"() {
         when:
         def mapToObjectConverter = context.getBean(ConversionService)
