@@ -154,6 +154,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -166,6 +167,13 @@ import java.util.function.Supplier;
 public class ConnectionManager {
 
     final NettyClientCustomizer clientCustomizer;
+    /**
+     * Incremented by {@link #refresh()}. Each connection keeps the value from when it started, so
+     * that a connection that was still being set up during a refresh, and therefore uses the old
+     * TLS and proxy configuration, is not used after it.
+     * Not private for tests.
+     */
+    final AtomicLong refreshGeneration = new AtomicLong();
 
     private final HttpVersionSelection httpVersion;
     private final Logger log;
@@ -286,6 +294,9 @@ public class ConnectionManager {
             wsContextLoaded = false;
         }
         initBootstrap();
+        // after the new SSL context and bootstrap are in place: connections that start later use
+        // them. Connections that started earlier are wound down below, or once they are established
+        refreshGeneration.incrementAndGet();
         running.set(true);
         for (PoolHolder pool : pools.values()) {
             pool.pool.forEachConnection(c -> ((PoolHolder.ConnectionHolder) c).windDownConnection());
@@ -868,7 +879,7 @@ public class ConnectionManager {
      * @param ch The plaintext channel
      * @param connectionCustomizer Customizer for the connection
      */
-    private void initHttp2(PoolHolder pool, Channel ch, NettyClientCustomizer connectionCustomizer, boolean priorKnowledge) {
+    private void initHttp2(PoolHolder pool, Channel ch, NettyClientCustomizer connectionCustomizer, long generation, boolean priorKnowledge) {
         Http2MultiplexHandler multiplexHandler = new Http2MultiplexHandler(new ChannelInitializer<Http2StreamChannel>() {
             @Override
             protected void initChannel(Http2StreamChannel ch) throws Exception {
@@ -882,7 +893,7 @@ public class ConnectionManager {
                 ch.close();
             }
         });
-        PoolHolder.Http2ConnectionHolder connectionHolder = pool.new Http2ConnectionHolder(ch, connectionCustomizer);
+        PoolHolder.Http2ConnectionHolder connectionHolder = pool.new Http2ConnectionHolder(ch, connectionCustomizer, generation);
         ch.pipeline().addLast(multiplexHandler);
         if (priorKnowledge) {
             ch.pipeline().addLast(new ActivityHandler() {
@@ -972,11 +983,14 @@ public class ConnectionManager {
         private final Supplier<@Nullable SslContext> sslContext;
         private final String host;
         private final int port;
+        private final long generation;
 
         AdaptiveAlpnChannelInitializer(PoolHolder pool,
                                        Supplier<@Nullable SslContext> sslContext,
                                        String host,
-                                       int port) {
+                                       int port,
+                                       long generation) {
+            this.generation = generation;
             this.pool = pool;
             this.sslContext = sslContext;
             this.host = host;
@@ -1015,11 +1029,10 @@ public class ConnectionManager {
                             if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
                                 ctx.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, makeFrameCodec());
                                 Channel ch1 = ctx.channel();
-                                initHttp2(pool, ch1, channelCustomizer, false);
+                                initHttp2(pool, ch1, channelCustomizer, generation, false);
                             } else if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
                                 initHttp1(ctx.channel());
-                                pool.new Http1ConnectionHolder(ch, channelCustomizer).init(false);
-                                ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
+                                pool.new Http1ConnectionHolder(ch, channelCustomizer, generation).init(false);
                             } else {
                                 ctx.close();
                                 throw decorate(new HttpClientException("Unknown Protocol: " + protocol));
@@ -1058,9 +1071,11 @@ public class ConnectionManager {
      */
     private final class Http2UpgradeInitializer extends CustomizerAwareInitializer {
         private final PoolHolder pool;
+        private final long generation;
 
-        Http2UpgradeInitializer(PoolHolder pool) {
+        Http2UpgradeInitializer(PoolHolder pool, long generation) {
             this.pool = pool;
+            this.generation = generation;
         }
 
         @Override
@@ -1080,7 +1095,7 @@ public class ConnectionManager {
                     @Override
                     protected void initChannel(Channel ch) throws Exception {
                         ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, frameCodec);
-                        initHttp2(pool, ch, connectionCustomizer, false);
+                        initHttp2(pool, ch, connectionCustomizer, generation, false);
                     }
                 });
             HttpClientUpgradeHandler upgradeHandler = new HttpClientUpgradeHandler(sourceCodec, upgradeCodec, 65536);
@@ -1115,9 +1130,11 @@ public class ConnectionManager {
      */
     private final class Http2PriorKnowledgeInitializer extends CustomizerAwareInitializer {
         private final PoolHolder pool;
+        private final long generation;
 
-        Http2PriorKnowledgeInitializer(PoolHolder pool) {
+        Http2PriorKnowledgeInitializer(PoolHolder pool, long generation) {
             this.pool = pool;
+            this.generation = generation;
         }
 
         @Override
@@ -1129,7 +1146,7 @@ public class ConnectionManager {
             configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, makeFrameCodec());
             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
-            initHttp2(pool, ch, connectionCustomizer, true);
+            initHttp2(pool, ch, connectionCustomizer, generation, true);
 
             connectionCustomizer.onInitialPipelineBuilt();
         }
@@ -1140,11 +1157,13 @@ public class ConnectionManager {
 
         private final String host;
         private final int port;
+        private final long generation;
 
         @Nullable
         private NettyClientCustomizer bootstrappedCustomizer;
 
-        Http3ChannelInitializer(PoolHolder pool, String host, int port) {
+        Http3ChannelInitializer(PoolHolder pool, String host, int port, long generation) {
+            this.generation = generation;
             this.pool = pool;
             this.host = host;
             this.port = port;
@@ -1203,7 +1222,7 @@ public class ConnectionManager {
                                 public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
                                     if (msg instanceof Http3SettingsFrame) {
                                         ch.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
-                                        pool.new Http3ConnectionHolder(ch, quicChannel, channelCustomizer).init();
+                                        pool.new Http3ConnectionHolder(ch, quicChannel, channelCustomizer, generation).init();
                                     }
                                     super.channelRead(ctx, msg);
                                 }
@@ -1386,10 +1405,12 @@ public class ConnectionManager {
         }
 
         private ChannelFuture openConnectionFuture(EventLoop eventLoop) {
+            // read before the bootstrap and SSL context are taken
+            long generation = refreshGeneration.get();
             CustomizerAwareInitializer initializer;
             if (requestKey.isSecure()) {
                 if (httpVersion.isHttp3()) {
-                    Http3ChannelInitializer channelInitializer = new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort());
+                    Http3ChannelInitializer channelInitializer = new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort(), generation);
                     Bootstrap localBootstrap = Objects.requireNonNull(udpBootstrap).clone()
                         .handler(channelInitializer)
                         .localAddress(0)
@@ -1402,7 +1423,8 @@ public class ConnectionManager {
                     this,
                     () -> buildSslContext(requestKey),
                     requestKey.getHost(),
-                    requestKey.getPort()
+                    requestKey.getPort(),
+                    generation
                 );
             } else {
                 initializer = switch (httpVersion.getPlaintextMode()) {
@@ -1417,13 +1439,13 @@ public class ConnectionManager {
                                 public void channelActive0(ChannelHandlerContext ctx) throws Exception {
                                     ctx.pipeline().remove(this);
                                     NettyClientCustomizer channelCustomizer = Objects.requireNonNull(bootstrappedCustomizer).specializeForChannel(ch, NettyClientCustomizer.ChannelRole.CONNECTION);
-                                    new Http1ConnectionHolder(ch, channelCustomizer).init(true);
+                                    new Http1ConnectionHolder(ch, channelCustomizer, generation).init(true);
                                 }
                             });
                         }
                     };
-                    case H2C -> new Http2UpgradeInitializer(this);
-                    case H2C_PRIOR_KNOWLEDGE -> new Http2PriorKnowledgeInitializer(this);
+                    case H2C -> new Http2UpgradeInitializer(this, generation);
+                    case H2C_PRIOR_KNOWLEDGE -> new Http2PriorKnowledgeInitializer(this, generation);
                 };
             }
             return doConnect(requestKey, initializer, eventLoop);
@@ -1446,13 +1468,18 @@ public class ConnectionManager {
             @Nullable
             ScheduledFuture<?> ttlFuture;
             volatile boolean windDownConnection = false;
+            /**
+             * The {@link #refreshGeneration} when this connection was started.
+             */
+            final long startGeneration;
 
             @Nullable
             private ReadTimeoutHandler readTimeoutHandler;
 
-            ConnectionHolder(Channel channel, NettyClientCustomizer connectionCustomizer) {
+            ConnectionHolder(Channel channel, NettyClientCustomizer connectionCustomizer, long startGeneration) {
                 this.channel = channel;
                 this.connectionCustomizer = connectionCustomizer;
+                this.startGeneration = startGeneration;
             }
 
             /**
@@ -1532,6 +1559,19 @@ public class ConnectionManager {
             }
 
             /**
+             * Check whether this connection was started before the last {@link #refresh()}. Such
+             * a connection was set up with the old TLS and proxy configuration. A refresh only
+             * winds down connections that are established, so this is checked again when the
+             * connection is established and on every dispatch. Such a connection must not serve
+             * any further request.
+             *
+             * @return {@code true} if this connection must be closed instead of being used
+             */
+            final boolean startedBeforeRefresh() {
+                return startGeneration != refreshGeneration.get();
+            }
+
+            /**
              * Send the finished pool handle to the given requester, if possible.
              *
              * @param sink The request for a pool handle
@@ -1596,8 +1636,8 @@ public class ConnectionManager {
             private final Pool.Http1PoolEntry poolEntry;
             private volatile boolean hasLiveRequest = false;
 
-            Http1ConnectionHolder(Channel channel, NettyClientCustomizer connectionCustomizer) {
-                super(channel, connectionCustomizer);
+            Http1ConnectionHolder(Channel channel, NettyClientCustomizer connectionCustomizer, long startGeneration) {
+                super(channel, connectionCustomizer, startGeneration);
                 poolEntry = pool.createHttp1PoolEntry(channel.eventLoop(), this);
             }
 
@@ -1620,7 +1660,23 @@ public class ConnectionManager {
                 // request is added after this handler
                 channel.pipeline().addLast("unsolicited-messages", new UnsolicitedDataHandler());
 
+                // up to here, an exception (e.g. from a customizer) is a failed connection attempt.
+                // From now on the pool tracks this connection, and closing it is no failure
+                if (channel.pipeline().get(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR) != null) {
+                    channel.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
+                }
+
+                // a connection started before a refresh is still handed to the pool, to undo the
+                // pending connection bookkeeping, but dispatch0 returns any request to the pool
+                if (startedBeforeRefresh()) {
+                    windDownConnection = true;
+                }
                 poolEntry.onConnectionEstablished();
+                // checked again: a refresh since the first check may not have found this connection
+                // in the pool
+                if (startedBeforeRefresh()) {
+                    windDownConnection();
+                }
             }
 
             @Override
@@ -1635,7 +1691,9 @@ public class ConnectionManager {
 
             @Override
             void dispatch0(Pool.PendingRequest sink) {
-                if (!channel.isActive() || windDownConnection) {
+                // a refresh may have happened after this connection was checked in init, and
+                // after the refresh wound down the established connections
+                if (!channel.isActive() || windDownConnection || startedBeforeRefresh()) {
                     // make sure the request isn't dispatched to this connection again. A
                     // connection that winds down, e.g. after a refresh, is only still available
                     // until the wind down reaches its event loop
@@ -1743,8 +1801,8 @@ public class ConnectionManager {
             private final Pool.Http2PoolEntry poolEntry;
             private final AtomicInteger liveRequests = new AtomicInteger(0);
 
-            Http2ConnectionHolder(Channel channel, NettyClientCustomizer customizer) {
-                super(channel, customizer);
+            Http2ConnectionHolder(Channel channel, NettyClientCustomizer customizer, long startGeneration) {
+                super(channel, customizer, startGeneration);
                 this.poolEntry = pool.createHttp2PoolEntry(channel.eventLoop(), this);
             }
 
@@ -1753,7 +1811,17 @@ public class ConnectionManager {
 
                 connectionCustomizer.onStreamPipelineBuilt();
 
+                // a connection started before a refresh is still handed to the pool, to undo the
+                // pending connection bookkeeping, but dispatch0 returns any request to the pool
+                if (startedBeforeRefresh()) {
+                    windDownConnection = true;
+                }
                 poolEntry.onConnectionEstablished(maxStreamCount());
+                // checked again: a refresh since the first check may not have found this connection
+                // in the pool
+                if (startedBeforeRefresh()) {
+                    windDownConnection();
+                }
             }
 
             /**
@@ -1804,7 +1872,9 @@ public class ConnectionManager {
 
             @Override
             final void dispatch0(Pool.PendingRequest sink) {
-                if (!channel.isActive() || windDownConnection) {
+                // a refresh may have happened after this connection was checked in init, and
+                // after the refresh wound down the established connections
+                if (!channel.isActive() || windDownConnection || startedBeforeRefresh()) {
                     // make sure the request isn't dispatched to this connection again
                     windDownConnection();
 
@@ -1921,8 +1991,8 @@ public class ConnectionManager {
             private final Channel udpChannel;
             private final QuicChannel quicChannel;
 
-            Http3ConnectionHolder(Channel channel, QuicChannel quicChannel, NettyClientCustomizer customizer) {
-                super(quicChannel, customizer);
+            Http3ConnectionHolder(Channel channel, QuicChannel quicChannel, NettyClientCustomizer customizer, long startGeneration) {
+                super(quicChannel, customizer, startGeneration);
                 this.udpChannel = channel;
                 this.quicChannel = quicChannel;
             }
