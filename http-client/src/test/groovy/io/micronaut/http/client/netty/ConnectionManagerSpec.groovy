@@ -76,6 +76,7 @@ import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler
 import io.netty.handler.ssl.SslContextBuilder
 import io.netty.handler.ssl.util.SelfSignedCertificate
 import io.netty.util.AsciiString
+import io.netty.util.ReferenceCountUtil
 import jakarta.inject.Singleton
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.function.Executable
@@ -481,6 +482,207 @@ class ConnectionManagerSpec extends Specification {
         conn2.testExchangeResponse(conn2.testExchangeRequest(client))
 
         assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    // redispatching the requests to a new connection is covered by RefreshPendingConnectionSpec:
+    // this harness cannot model a request that moves to a connection on another event loop
+    def 'http1 tls connection pending during refresh carries no request'() {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1Tls()
+        conn1.openFuture = new CompletableFuture<>() // delay open
+        // the request is redispatched to a new connection, which never opens in this test
+        def spare = new EmbeddedTestConnectionHttp1()
+        spare.setupHttp1Tls()
+        spare.openFuture = new CompletableFuture<>()
+        patch(client, conn1, spare)
+
+        when:
+        def future1 = conn1.testExchangeRequest(client)
+        // the connection starts, but the TLS handshake has not completed when the refresh happens
+        conn1.openFuture.complete(null)
+        client.refresh()
+        conn1.advance()
+
+        then:
+        // the request that was waiting before the refresh is not sent on the connection, and the
+        // connection is closed
+        conn1.serverChannel.readInbound() == null
+        !conn1.clientChannel.isActive()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http2 connection pending during refresh carries no request'() {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.pool.max-pending-connections': 1,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp2()
+        conn1.setupHttp2Tls()
+        // the requests are redispatched to a new connection, which never opens in this test
+        def spare = new EmbeddedTestConnectionHttp2()
+        spare.setupHttp2Tls()
+        spare.openFuture = new CompletableFuture<>()
+        patch(client, conn1, spare)
+
+        when:
+        // the connection starts, but neither TLS nor SETTINGS are done when the refresh happens.
+        // r1 was waiting before the refresh, r2 and r3 are issued after it
+        conn1.testExchangeRequest(client)
+        client.refresh()
+        conn1.testExchangeRequest(client)
+        conn1.testExchangeRequest(client)
+        conn1.exchangeSettings()
+        List<Class<?>> frameTypes = []
+        Object frame
+        while ((frame = conn1.serverChannel.readInbound()) != null) {
+            frameTypes.add(frame.getClass())
+            ReferenceCountUtil.release(frame)
+        }
+
+        then:
+        // none of the requests is sent on the connection, and the connection is closed
+        frameTypes.every { !Http2HeadersFrame.isAssignableFrom(it) }
+        !conn1.clientChannel.isActive()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http1 tls connection that fails to initialize is reported to the pool'() {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+        client.connectionManager.clientCustomizer.add(new NettyClientCustomizer() {
+            Channel channel
+
+            @Override
+            NettyClientCustomizer specializeForChannel(Channel channel, NettyClientCustomizer.ChannelRole role) {
+                this.channel = channel
+                return this
+            }
+
+            @Override
+            void onStreamPipelineBuilt() {
+                // makes the client fail when it adds its own handler of that name
+                channel.pipeline().addLast("unsolicited-messages", new ChannelInboundHandlerAdapter())
+            }
+        })
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1Tls()
+        patch(client, conn1)
+
+        when:
+        def future = conn1.testExchangeRequest(client)
+        conn1.advance()
+
+        then:
+        // the request fails instead of waiting for a connection that never enters the pool
+        future.isDone()
+        !conn1.clientChannel.isActive()
+        assertPoolConnections(client, 0)
+
+        when:
+        future.get()
+        then:
+        def e = thrown(ExecutionException)
+        e.cause.message.contains("Duplicate handler name")
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    // a refresh that happens between the check in init and the connection entering the pool
+    // does not wind the connection down. This simulates that outcome: the generation changes
+    // while the connection is pooled, without a wind-down
+    def 'http1 pooled connection with a stale generation carries no further request'() {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1Tls()
+        // the request is redispatched to a new connection, which never opens in this test
+        def spare = new EmbeddedTestConnectionHttp1()
+        spare.setupHttp1Tls()
+        spare.openFuture = new CompletableFuture<>()
+        patch(client, conn1, spare)
+
+        conn1.testExchangeResponse(conn1.testExchangeRequest(client))
+        assertPoolConnections(client, 1)
+
+        when:
+        client.connectionManager.refreshGeneration.incrementAndGet()
+        conn1.testExchangeRequest(client)
+
+        then:
+        conn1.serverChannel.readInbound() == null
+        !conn1.clientChannel.isActive()
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http2 pooled connection with a stale generation carries no further request'() {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.pool.max-pending-connections': 1,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp2()
+        conn1.setupHttp2Tls()
+        // the request is redispatched to a new connection, which never opens in this test
+        def spare = new EmbeddedTestConnectionHttp2()
+        spare.setupHttp2Tls()
+        spare.openFuture = new CompletableFuture<>()
+        patch(client, conn1, spare)
+
+        def future = conn1.testExchangeRequest(client)
+        conn1.exchangeSettings()
+        conn1.testExchangeResponse(future)
+        assertPoolConnections(client, 1)
+
+        when:
+        client.connectionManager.refreshGeneration.incrementAndGet()
+        conn1.testExchangeRequest(client)
+        conn1.advance()
+        List<Class<?>> frameTypes = []
+        Object frame
+        while ((frame = conn1.serverChannel.readInbound()) != null) {
+            frameTypes.add(frame.getClass())
+            ReferenceCountUtil.release(frame)
+        }
+
+        then:
+        frameTypes.every { !Http2HeadersFrame.isAssignableFrom(it) }
+        !conn1.clientChannel.isActive()
 
         cleanup:
         client.close()
