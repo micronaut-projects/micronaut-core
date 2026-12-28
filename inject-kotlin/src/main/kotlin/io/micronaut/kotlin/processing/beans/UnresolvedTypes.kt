@@ -30,7 +30,7 @@ internal class UnresolvedTypes {
 
     /**
      * Checks the types that the class, its nested classes and the super types declared in the same sources refer to:
-     * super types, constructor and method parameters, return types and properties. Method bodies are not checked.
+     * super types, constructor and method parameters, extension receivers, return types and properties. Method bodies are not checked.
      *
      * @param declaration The class
      * @return `true` if one of the types cannot be resolved
@@ -48,13 +48,15 @@ internal class UnresolvedTypes {
                     is KSClassDeclaration -> isReferredToBy(member)
                     is KSFunctionDeclaration -> isReferredToBy(member)
                     is KSPropertyDeclaration -> isUnresolved(member.type)
+                        || member.extensionReceiver?.let(::isUnresolved) == true
                     else -> false
                 }
             }
     }
 
     private fun isReferredToBy(function: KSFunctionDeclaration): Boolean =
-        function.parameters.any { isUnresolved(it.type) }
+        function.extensionReceiver?.let(::isUnresolved) == true
+            || function.parameters.any { isUnresolved(it.type) }
             || function.returnType?.let(::isUnresolved) == true
             || function.typeParameters.any { it.bounds.any(::isUnresolved) }
 
@@ -63,7 +65,10 @@ internal class UnresolvedTypes {
         if (isUnresolved(type)) {
             return true
         }
-        val declaration = type.declaration
+        var declaration = type.declaration
+        while (declaration is KSTypeAlias) {
+            declaration = declaration.type.resolve().declaration
+        }
         // the members of a super type are inherited, and only those of a source can refer to a generated type
         return declaration is KSClassDeclaration
             && declaration.containingFile != null

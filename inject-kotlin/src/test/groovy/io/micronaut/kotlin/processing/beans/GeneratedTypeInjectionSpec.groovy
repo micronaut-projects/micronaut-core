@@ -89,6 +89,19 @@ class Consumer : Base() {
     fun injected(): Any = service
 }
 '''
+        'property of an aliased super type' | '''
+abstract class Base {
+    @jakarta.inject.Inject
+    lateinit var service: GeneratedService
+}
+
+typealias Parent = Base
+
+@jakarta.inject.Singleton
+class Consumer : Parent() {
+    fun injected(): Any = service
+}
+'''
         'factory method'          | '''
 class Consumer(private val service: Any) {
     fun injected(): Any = service
@@ -117,6 +130,29 @@ class Outer {
 
         expect:
         getBean(context, 'demo.GeneratedService').is(getBean(context, 'demo.Outer$Consumer').injected())
+
+        cleanup:
+        context.close()
+    }
+
+    void "test an executable method extends a type another processor generates"() {
+        given:
+        def context = startContext('''
+package demo
+
+@jakarta.inject.Singleton
+class Consumer {
+    @io.micronaut.context.annotation.Executable
+    fun GeneratedService.ping(): Any = this
+}
+''', [[GeneratedService: GENERATED_SERVICE]])
+
+        when:
+        def service = getBean(context, 'demo.GeneratedService')
+        def method = getBeanDefinition(context, 'demo.Consumer').getRequiredMethod('ping', service.getClass())
+
+        then:
+        method.invoke(getBean(context, 'demo.Consumer'), service).is(service)
 
         cleanup:
         context.close()
