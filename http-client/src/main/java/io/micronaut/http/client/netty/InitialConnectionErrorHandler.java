@@ -23,11 +23,14 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.EventLoop;
+import io.netty.util.Attribute;
 import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.ScheduledFuture;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Handler for connection failures that happen during the handshake phases of a connection.
@@ -35,19 +38,26 @@ import java.util.concurrent.TimeUnit;
 @Internal
 @ChannelHandler.Sharable
 abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapter {
-    private static final AttributeKey<Throwable> FAILURE_KEY =
-        AttributeKey.valueOf(InitialConnectionErrorHandler.class, "FAILURE_KEY");
-    private static final AttributeKey<ScheduledFuture<?>> SETUP_DEADLINE_KEY =
-        AttributeKey.valueOf(InitialConnectionErrorHandler.class, "SETUP_DEADLINE_KEY");
-    private static final AttributeKey<Boolean> SETUP_ENDED_KEY =
-        AttributeKey.valueOf(InitialConnectionErrorHandler.class, "SETUP_ENDED_KEY");
-    private static final AttributeKey<Long> START_TIME_KEY =
-        AttributeKey.valueOf(InitialConnectionErrorHandler.class, "START_TIME_KEY");
+    private static final AttributeKey<SetupState> STATE_KEY =
+        AttributeKey.valueOf(InitialConnectionErrorHandler.class, "STATE_KEY");
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
         setFailureCause(ctx.channel(), cause);
         ctx.close();
+    }
+
+    private static SetupState state(Channel channel) {
+        Attribute<SetupState> attribute = channel.attr(STATE_KEY);
+        SetupState state = attribute.get();
+        if (state == null) {
+            state = new SetupState();
+            SetupState existing = attribute.setIfAbsent(state);
+            if (existing != null) {
+                state = existing;
+            }
+        }
+        return state;
     }
 
     /**
@@ -58,7 +68,7 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
      * @param cause   The cause
      */
     static void setFailureCause(Channel channel, Throwable cause) {
-        channel.attr(FAILURE_KEY).compareAndSet(null, cause);
+        state(channel).failure.compareAndSet(null, cause);
     }
 
     /**
@@ -68,7 +78,7 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
      */
     @Nullable
     static Throwable getFailureCause(Channel channel, @Nullable Throwable cause) {
-        Throwable recorded = channel.attr(FAILURE_KEY).get();
+        Throwable recorded = state(channel).failure.get();
         return recorded == null ? cause : recorded;
     }
 
@@ -79,7 +89,7 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
      * @param startTime The {@link System#nanoTime()}
      */
     static void setStartTime(Channel channel, long startTime) {
-        channel.attr(START_TIME_KEY).set(startTime);
+        state(channel).startTime = startTime;
     }
 
     /**
@@ -93,7 +103,7 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
      * notify the pool. {@code false} if the pool was notified already
      */
     static boolean endSetup(Channel channel) {
-        return channel.attr(SETUP_ENDED_KEY).compareAndSet(null, Boolean.TRUE);
+        return state(channel).ended.compareAndSet(false, true);
     }
 
     /**
@@ -104,31 +114,55 @@ abstract class InitialConnectionErrorHandler extends ChannelInboundHandlerAdapte
      * @param timeout The timeout, or {@code null} for no timeout
      */
     static void startSetupDeadline(Channel channel, @Nullable Duration timeout) {
-        if (timeout == null || timeout.isNegative() || timeout.isZero() || channel.hasAttr(SETUP_DEADLINE_KEY)) {
+        if (timeout == null || timeout.isNegative() || timeout.isZero()) {
             return;
         }
-        channel.attr(SETUP_DEADLINE_KEY).set(channel.eventLoop().schedule(() -> {
+        SetupState state = state(channel);
+        if (state.deadline != null) {
+            return;
+        }
+        state.deadline = channel.eventLoop().schedule(() -> {
             setFailureCause(channel, new ConnectTimeoutException("Connection setup did not complete within " + timeout.toMillis() + "ms"));
             channel.close();
-        }, timeout.toNanos(), TimeUnit.NANOSECONDS));
+        }, timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     @Override
     public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
         super.handlerRemoved(ctx);
         Channel channel = ctx.channel();
+        SetupState state = state(channel);
         // setup is done, or the channel is closed
-        ScheduledFuture<?> deadline = channel.attr(SETUP_DEADLINE_KEY).getAndSet(null);
+        ScheduledFuture<?> deadline = state.deadline;
         if (deadline != null) {
             deadline.cancel(false);
         }
         // A closed channel removes all its handlers. This does not rely on channelInactive, because
         // other handlers may not forward that, e.g. the ProxyHandler while it connects.
         if (!channel.isOpen() && endSetup(channel)) {
-            Long startTime = channel.attr(START_TIME_KEY).get();
+            Long startTime = state.startTime;
             onNewConnectionFailure(channel.eventLoop(), startTime == null ? System.nanoTime() : startTime, getFailureCause(channel, null));
         }
     }
 
     protected abstract void onNewConnectionFailure(EventLoop eventLoop, long startTime, @Nullable Throwable cause) throws Exception;
+
+    /**
+     * The state of the setup of one connection, shared by all handlers of the channel. A connection
+     * attempt may start and fail outside the event loop, so the fields are safe to use on any thread.
+     */
+    private static final class SetupState {
+        final AtomicReference<@Nullable Throwable> failure = new AtomicReference<>();
+        final AtomicBoolean ended = new AtomicBoolean();
+        /**
+         * The {@link System#nanoTime()} when the connection attempt started.
+         */
+        @Nullable
+        volatile Long startTime;
+        /**
+         * Stays set when the setup is done, so that no other deadline is scheduled.
+         */
+        @Nullable
+        volatile ScheduledFuture<?> deadline;
+    }
 }
