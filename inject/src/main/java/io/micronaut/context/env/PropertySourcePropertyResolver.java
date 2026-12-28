@@ -22,6 +22,7 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.DefaultMutableConversionService;
 import io.micronaut.core.convert.format.MapFormat;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.naming.conventions.StringConvention;
@@ -974,7 +975,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             } else if (PropertyResolver.class.isAssignableFrom(requiredType)) {
                 Map<String, Object> subMap = resolveSubMap(currentState, name, entries, conversionContext);
                 return Optional.of((T) new MapPropertyResolver(subMap, conversionService));
-            } else if (isMapConvertible(requiredType)) {
+            } else if (isMapConvertible(conversionContext.getArgument())) {
                 Map<String, Object> subMap = resolveSubMap(currentState, name, entries, conversionContext);
                 if (subMap.isEmpty()) {
                     return Optional.empty();
@@ -1061,10 +1062,15 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * sub-map resolution, as that would change the meaning of unrelated {@code @Value} injection
      * points.</p>
      *
-     * @param requiredType The required type
+     * @param argument The required argument
      * @return True if sub-properties should be resolved and converted into the required type
      */
-    private boolean isMapConvertible(Class<?> requiredType) {
+    private boolean isMapConvertible(Argument<?> argument) {
+        if (conversionService instanceof DefaultMutableConversionService defaultConversionService
+            && defaultConversionService.hasMapConverter(argument)) {
+            return true;
+        }
+        Class<?> requiredType = argument.getType();
         return conversionService.canConvert(Map.class, requiredType)
             && !conversionService.canConvert(Object.class, requiredType);
     }

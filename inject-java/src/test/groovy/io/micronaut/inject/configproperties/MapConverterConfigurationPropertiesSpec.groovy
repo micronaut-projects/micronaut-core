@@ -36,6 +36,51 @@ class ModelConverter implements TypeConverter<Map<String, String>, Model> {
     }
 }
 
+// both a map and any object convert to this type
+class Both {
+    final String name;
+    Both(String name) { this.name = name; }
+    @Override public String toString() { return name; }
+}
+
+@Singleton
+class MapToBothConverter implements TypeConverter<Map<String, String>, Both> {
+    @Override
+    public Optional<Both> convert(Map<String, String> map, Class<Both> targetType, ConversionContext context) {
+        return Optional.of(new Both("map " + map.get("key1")));
+    }
+}
+
+@Singleton
+class ObjectToBothConverter implements TypeConverter<Object, Both> {
+    @Override
+    public Optional<Both> convert(Object object, Class<Both> targetType, ConversionContext context) {
+        return Optional.of(new Both("object"));
+    }
+}
+
+@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+@java.lang.annotation.Target({java.lang.annotation.ElementType.FIELD, java.lang.annotation.ElementType.PARAMETER, java.lang.annotation.ElementType.TYPE_USE})
+@io.micronaut.core.convert.format.Format("")
+@interface Upper {
+}
+
+@Singleton
+class UpperConverter implements io.micronaut.core.convert.format.FormattingTypeConverter<Map<String, String>, Formatted, Upper> {
+    @Override
+    public Class<Upper> annotationType() { return Upper.class; }
+    @Override
+    public Optional<Formatted> convert(Map<String, String> map, Class<Formatted> targetType, ConversionContext context) {
+        return Optional.of(new Formatted(map.get("key1").toUpperCase()));
+    }
+}
+
+class Formatted {
+    final String name;
+    Formatted(String name) { this.name = name; }
+    @Override public String toString() { return name; }
+}
+
 // the JSON modules register a converter of any map to any object
 @Singleton
 class AnyConverter implements TypeConverter<Map, Object> {
@@ -63,7 +108,7 @@ class MyConfig {
 """, ['app.main.my-model.key1': 'one', 'app.main.my-model.key2': 'two'])
 
         expect:
-        getBean(context, 'test.MyConfig').value().toString() == expected
+        String.valueOf((Object) getBean(context, 'test.MyConfig').value()) == expected
 
         cleanup:
         context.close()
@@ -73,6 +118,12 @@ class MyConfig {
         'setter'          | 'one'           | 'private Model myModel; public void setMyModel(Model m) { myModel = m; } public Model getMyModel() { return myModel; }'
         'field'           | 'one'           | 'protected Model myModel;'
         'optional setter' | 'Optional[one]' | 'private Optional<Model> myModel = Optional.empty(); public void setMyModel(Optional<Model> m) { myModel = m; } public Optional<Model> getMyModel() { return myModel; }'
+        'type any object converts to' | 'map one' | 'private Both myModel; public void setMyModel(Both m) { myModel = m; } public Both getMyModel() { return myModel; }'
+        'formatted setter parameter'  | 'ONE'     | 'private Formatted myModel; public void setMyModel(@Upper Formatted m) { myModel = m; } public Formatted getMyModel() { return myModel; }'
+        'formatted property field'    | 'ONE'     | '@Upper private Formatted myModel; public void setMyModel(Formatted m) { myModel = m; } public Formatted getMyModel() { return myModel; }'
+        'formatted field'             | 'ONE'     | '@Upper protected Formatted myModel;'
+        'optional formatted value'    | 'Optional[ONE]' | 'private Optional<@Upper Formatted> myModel = Optional.empty(); public void setMyModel(Optional<@Upper Formatted> m) { myModel = m; } public Optional<@Upper Formatted> getMyModel() { return myModel; }'
+        'unformatted setter'          | 'null'    | 'private Formatted myModel; public void setMyModel(Formatted m) { myModel = m; } public Formatted getMyModel() { return myModel; }'
     }
 
     void "test a converter from Map is used for each property"() {

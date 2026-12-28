@@ -485,18 +485,32 @@ public class DefaultMutableConversionService implements MutableConversionService
     }
 
     /**
-     * Whether a converter is registered from {@link Map} to the given type or one of its super types other
-     * than {@link Object}. A type that any object converts to does not count.
+     * Whether the converter of a {@link Map} to the given type is one registered for maps and the type or one
+     * of its super types, not one that converts any object to the type or any map to {@link Object}.
      *
-     * @param targetType The target type
+     * @param targetType           The target type
+     * @param formattingAnnotation The name of the {@link Format} annotation of the target, if any
      * @return True if there is such a converter
      * @since 5.3.4
      */
     @Internal
-    public final boolean hasMapConverter(Class<?> targetType) {
-        return canConvert(Map.class, targetType)
-            && !canConvert(Object.class, targetType)
-            && resolveTypeConverter(Map.class, targetType, null) != resolveTypeConverter(Map.class, Object.class, null);
+    public final boolean hasMapConverter(Class<?> targetType, @Nullable String formattingAnnotation) {
+        TypeConverter<Object, ?> converter = resolveTypeConverter(Map.class, targetType, formattingAnnotation);
+        return converter != UNCONVERTIBLE
+            && converter != resolveTypeConverter(Object.class, targetType, formattingAnnotation)
+            && converter != resolveTypeConverter(Map.class, Object.class, formattingAnnotation);
+    }
+
+    /**
+     * Variation of {@link #hasMapConverter(Class, String)} for an argument.
+     *
+     * @param target The target argument
+     * @return True if there is such a converter
+     * @since 5.3.4
+     */
+    @Internal
+    public final boolean hasMapConverter(Argument<?> target) {
+        return hasMapConverter(target.getType(), formattingAnnotation(target.getAnnotationMetadata()));
     }
 
     @Nullable

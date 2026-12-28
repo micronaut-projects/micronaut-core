@@ -2572,16 +2572,20 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
      * @param context           The bean context
      * @param value             The property name
      * @param type              The type of the value
+     * @param format            The name of the {@link io.micronaut.core.convert.format.Format} annotation of the value, if any
      * @return True if a value can be resolved
      * @since 5.3.4
      */
     @Internal
     @UsedByGeneratedCode
-    protected final boolean containsConvertiblePropertyValue(BeanResolutionContext resolutionContext, BeanContext context, String value, Class<?> type) {
-        return containsPropertyValue(resolutionContext, context, value)
-            || containsPropertiesValue(resolutionContext, context, value)
-            && context.getConversionService() instanceof DefaultMutableConversionService conversionService
-            && conversionService.hasMapConverter(type);
+    protected final boolean containsConvertiblePropertyValue(BeanResolutionContext resolutionContext, BeanContext context, String value, Class<?> type, @Nullable String format) {
+        if (containsPropertyValue(resolutionContext, context, value)) {
+            return true;
+        }
+        // the converter first: the search for sub-properties goes through the keys of the catalog
+        return context.getConversionService() instanceof DefaultMutableConversionService conversionService
+            && conversionService.hasMapConverter(type, format)
+            && containsPropertiesValue(resolutionContext, context, value);
     }
 
     private boolean resolveContainsValue(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, Argument<?> argument, boolean isValuePrefix) {
