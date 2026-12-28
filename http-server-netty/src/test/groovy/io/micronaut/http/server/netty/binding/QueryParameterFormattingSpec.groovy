@@ -76,7 +76,7 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
 
     void "test deep-object object conversion error returns bad request"() {
         when:
-        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, '/formatted/o/deep-error?filter[id]=blah')
+        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, '/formatted/o/deep-error?filter[id]=blah&id=b1b2b3b4-0000-0000-0000-000000000000')
         Publisher<HttpResponse<?>> exchange = httpClient.exchange(req, String)
         Flux.from(exchange).blockFirst()
 
