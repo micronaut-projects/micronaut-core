@@ -40,6 +40,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * This class handles the concurrent aspects of pooling for {@link ConnectionManager}.
@@ -85,6 +87,11 @@ final class Pool49 implements Pool {
      * requests can be picked up by any idle connection on any event loop.
      */
     private final Queue<PendingRequest> globalPendingRequests = new LinkedBlockingQueue<>();
+    /**
+     * The failure for requests once the client shuts down, see {@link #shutdown(Supplier)}.
+     */
+    @Nullable
+    private volatile Supplier<? extends Throwable> shutdownError; // NOSONAR java:S3077 only the reference is published; the supplier is immutable and stateless
 
     // for testing
     @SuppressWarnings("checkstyle:DeclarationOrder")
@@ -127,15 +134,16 @@ final class Pool49 implements Pool {
      * Called when an {@link Listener#openNewConnection(EventLoop)} operation fails asynchronously.
      *
      * @param eventLoop The event loop where the connection attempt was made
+     * @param startTime When the connection attempt started
      * @param error The optional error
      */
     @Override
-    public void onNewConnectionFailure(EventLoop eventLoop, @Nullable Throwable error) throws Exception {
+    public void onNewConnectionFailure(EventLoop eventLoop, long startTime, @Nullable Throwable error) throws Exception {
         // todo: implement a circuit breaker here? right now, we just fail one connection in the
         //  subclass implementation, but maybe we should do more.
         LocalPoolPair poolPair = localPoolsByLoop.get(eventLoop);
         assert poolPair != null;
-        poolPair.onNewConnectionFailure(listener.wrapError(error));
+        poolPair.onNewConnectionFailure(startTime, listener.wrapError(error));
     }
 
     @Override
@@ -230,6 +238,9 @@ final class Pool49 implements Pool {
      * @see LocalPoolPair#openConnectionStep3()
      */
     private boolean openConnectionStep1() {
+        if (shutdownError != null) {
+            return false;
+        }
         while (true) {
             GlobalStats oldStats = globalStats.get();
             if (limitsHit(oldStats)) {
@@ -261,11 +272,47 @@ final class Pool49 implements Pool {
             ));
     }
 
+    @Override
+    public void shutdown(Supplier<? extends Throwable> error) {
+        // before the queues are drained: a request queued after a drain sees the error
+        shutdownError = error;
+        failAll(globalPendingRequests, error);
+        for (LocalPoolPair pool : localPools) {
+            if (pool.loop.inEventLoop()) {
+                failAll(pool.localPendingRequests, error);
+            } else {
+                try {
+                    pool.loop.execute(() -> failAll(pool.localPendingRequests, error));
+                } catch (RejectedExecutionException e) {
+                    // the loop is shut down (e.g. a shared group closed before this client). It may
+                    // still run its last tasks, which use the local queue, so wait for the end
+                    pool.loop.terminationFuture().addListener(f -> failAll(pool.localPendingRequests, error));
+                }
+            }
+        }
+    }
+
+    /**
+     * Fail all requests of the given queue.
+     *
+     * @param queue The queue
+     * @param error Creates the error for each request
+     */
+    private static void failAll(Queue<PendingRequest> queue, Supplier<? extends Throwable> error) {
+        PendingRequest request;
+        while ((request = queue.poll()) != null) {
+            request.tryCompleteExceptionally(error.get());
+        }
+    }
+
     /**
      * Open a connection on any event loop, if necessary. This can be called e.g. when another
      * connection closes.
      */
     private void openGlobalConnectionIfNecessary() {
+        if (shutdownError != null) {
+            return;
+        }
         while (true) {
             if (globalPendingRequests.isEmpty()) {
                 // best-effort check
@@ -283,16 +330,36 @@ final class Pool49 implements Pool {
             } else {
                 pool = request.preferredPool;
             }
-            pool.loop.execute(() -> {
-                pool.openConnectionStep2();
+            try {
+                pool.loop.execute(() -> {
+                    if (request != null) {
+                        // set the pool before the check, a cancellation after the check uses it
+                        request.destPool = pool;
+                        if (request.get()) {
+                            // cancelled while it was in neither queue. Undo step 1, another
+                            // request may use the capacity
+                            globalStats.updateAndGet(s -> s.addPendingConnectionCount(-1));
+                            openGlobalConnectionIfNecessary();
+                            return;
+                        }
+                    }
+                    pool.openConnectionStep2();
 
+                    if (request != null) {
+                        pool.addLocalPendingRequest(request);
+                    }
+
+                    pool.openConnectionStep3();
+                });
+            } catch (RejectedExecutionException e) {
+                // the loop has terminated (e.g. a shared group closed before this client): undo
+                // the reservation, and fail the request that was taken off the queue
+                globalStats.updateAndGet(s -> s.addPendingConnectionCount(-1));
                 if (request != null) {
-                    request.destPool = pool;
-                    pool.addLocalPendingRequest(request);
+                    request.failRejected(e);
                 }
-
-                pool.openConnectionStep3();
-            });
+                return;
+            }
             if (request == null) {
                 break;
             }
@@ -427,7 +494,26 @@ final class Pool49 implements Pool {
          */
         private void addLocalPendingRequest(PendingRequest request) {
             localPendingRequests.add(request);
-            needPendingConnection = true;
+            updateNeedPendingConnection();
+        }
+
+        /**
+         * Update {@link #needPendingConnection}. Must be called after each change to
+         * {@link #localPendingRequests} or {@link #localPendingConnections}.
+         */
+        private void updateNeedPendingConnection() {
+            needPendingConnection = localPendingConnections < localPendingRequests.size();
+        }
+
+        /**
+         * Remove a cancelled request from the local pending queue.
+         *
+         * @param request The request
+         */
+        private void removeLocalPendingRequest(PendingRequest request) {
+            assert loop.inEventLoop();
+            localPendingRequests.remove(request);
+            updateNeedPendingConnection();
         }
 
         /**
@@ -438,10 +524,15 @@ final class Pool49 implements Pool {
             while (!localPendingRequests.isEmpty()) {
                 PoolEntry poolEntry = findAvailablePoolEntry();
                 if (poolEntry == null) {
+                    updateNeedPendingConnection();
                     return;
                 }
                 PendingRequest request = localPendingRequests.poll();
                 assert request != null;
+                if (request.get()) {
+                    // cancelled while waiting
+                    continue;
+                }
                 request.dispatchTo(poolEntry);
             }
             needPendingConnection = false;
@@ -458,6 +549,10 @@ final class Pool49 implements Pool {
                 if (request == null) {
                     return;
                 }
+                if (request.get()) {
+                    // cancelled while waiting
+                    continue;
+                }
                 request.dispatchTo(poolEntry);
             }
         }
@@ -471,7 +566,7 @@ final class Pool49 implements Pool {
          */
         void openConnectionStep2() {
             localPendingConnections++;
-            needPendingConnection = localPendingConnections < localPendingRequests.size();
+            updateNeedPendingConnection();
         }
 
         /**
@@ -486,7 +581,7 @@ final class Pool49 implements Pool {
             try {
                 listener.openNewConnection((EventLoop) loop);
             } catch (Exception e) {
-                onNewConnectionFailure(e);
+                onNewConnectionFailure(System.nanoTime(), e);
             }
         }
 
@@ -509,23 +604,26 @@ final class Pool49 implements Pool {
          * and undo housekeeping from {@link #openConnectionStep1()} and
          * {@link #openConnectionStep2()}.
          *
+         * @param startTime When the connection attempt started
          * @param error The error to send to the pending request
          */
-        void onNewConnectionFailure(Throwable error) {
+        void onNewConnectionFailure(long startTime, Throwable error) {
             assert loop.inEventLoop();
             globalStats.updateAndGet(s -> s.addPendingConnectionCount(-1)); // TODO: is this called for websockets?
             localPendingConnections--;
 
-            PendingRequest local = localPendingRequests.poll();
-            if (local != null) {
-                local.tryCompleteExceptionally(error);
-            } else {
-                PendingRequest global = globalPendingRequests.poll();
-                if (global != null) {
-                    global.tryCompleteExceptionally(error);
-                } else {
-                    log.error("Failed to connect to remote", error);
-                }
+            // Fail one request, unless there is another pending connection for each of them: this
+            // may be the connection of an older request that was cancelled in the meantime. For the
+            // same reason, do not fail a request that is newer than the attempt. Those requests,
+            // and the ones in the global queue, get their own connection below, now that there is
+            // capacity for it.
+            boolean failed = false;
+            while (!failed && localPendingRequests.size() > localPendingConnections && localPendingRequests.element().createdAt - startTime <= 0) {
+                failed = localPendingRequests.remove().tryCompleteExceptionally(error);
+            }
+            updateNeedPendingConnection();
+            if (!failed && shutdownError == null) {
+                log.error("Failed to connect to remote", error);
             }
             openLocalConnectionIfNecessary();
             openGlobalConnectionIfNecessary();
@@ -723,6 +821,7 @@ final class Pool49 implements Pool {
             checkInEventLoop();
 
             poolPair.localPendingConnections--;
+            poolPair.updateNeedPendingConnection();
 
             GlobalStats oldStats;
             while (true) {
@@ -924,6 +1023,10 @@ final class Pool49 implements Pool {
          */
         final @Nullable BlockHint blockHint;
         /**
+         * When this request was created, to compare with the start of a connection attempt.
+         */
+        private final long createdAt = System.nanoTime();
+        /**
          * {@link ExecutionFlow} that completes with the connection.
          */
         private final DelayedExecutionFlow<ConnectionManager.PoolHandle> sink = DelayedExecutionFlow.create();
@@ -958,9 +1061,33 @@ final class Pool49 implements Pool {
             preferredPool = pickPreferredPool();
             permitStealing = preferredPool == null ||
                 connectionPoolConfiguration.getConnectionLocality() == HttpClientConfiguration.ConnectionPoolConfiguration.ConnectionLocality.PREFERRED;
-            if (globalPending != null) {
-                sink.onCancel(this::releasePermit);
+            sink.onCancel(this::onCancelled);
+        }
+
+        /**
+         * Called when the caller cancels the acquisition, e.g. because the request timed out.
+         * Removes this request from the pending queues, so that it is not retained until a
+         * connection attempt succeeds or fails for it.
+         */
+        private void onCancelled() {
+            releasePermit();
+            if (!compareAndSet(false, true)) {
+                return;
             }
+            globalPendingRequests.remove(this);
+            LocalPoolPair pool = destPool;
+            if (pool != null) {
+                if (pool.loop.inEventLoop()) {
+                    pool.removeLocalPendingRequest(this);
+                } else {
+                    try {
+                        pool.loop.execute(() -> pool.removeLocalPendingRequest(this));
+                    } catch (RejectedExecutionException ignored) {
+                        // the loop has terminated, nothing uses its queue anymore
+                    }
+                }
+            }
+            // whoever moves a request between the queues checks for cancellation after the move
         }
 
         private synchronized int debugId() {
@@ -1050,8 +1177,33 @@ final class Pool49 implements Pool {
             if (destPool.loop.inEventLoop()) {
                 dispatchLocal();
             } else {
-                destPool.loop.execute(this::dispatchLocal);
+                executeDispatchLocal(destPool);
             }
+        }
+
+        /**
+         * Continue {@link #dispatchLocal()} on the loop of the given pool.
+         *
+         * @param pool The pool
+         */
+        private void executeDispatchLocal(LocalPoolPair pool) {
+            try {
+                pool.loop.execute(this::dispatchLocal);
+            } catch (RejectedExecutionException e) {
+                // the loop has terminated, and nothing else holds this request
+                failRejected(e);
+            }
+        }
+
+        /**
+         * Fail this request because the loop it was handed to has terminated.
+         *
+         * @param e The rejection
+         */
+        private void failRejected(RejectedExecutionException e) {
+            Supplier<? extends Throwable> error = shutdownError;
+            tryCompleteExceptionally(error != null ? error.get()
+                : new HttpClientException("The event loop of the connection pool has terminated", e));
         }
 
         /**
@@ -1059,6 +1211,16 @@ final class Pool49 implements Pool {
          */
         private void dispatchLocal() {
             assert destPool.loop.inEventLoop();
+            if (get()) {
+                // cancelled before we got here
+                return;
+            }
+            Supplier<? extends Throwable> error = shutdownError;
+            if (error != null) {
+                // the local queues of this loop were drained already, or are drained after this
+                tryCompleteExceptionally(error.get());
+                return;
+            }
             boolean traceEnabled = log.isTraceEnabled();
             if (traceEnabled) {
                 log.trace("{}: Attempting dispatch on {}", this, destPool);
@@ -1074,7 +1236,7 @@ final class Pool49 implements Pool {
                 for (LocalPoolPair pool : RandomOffsetIterator.iterable(localPools)) {
                     if (pool != destPool && (pool.http1.firstAvailable != null || pool.http2.firstAvailable != null)) {
                         destPool = pool;
-                        pool.loop.execute(this::dispatchLocal);
+                        executeDispatchLocal(pool);
                         return;
                     }
                 }
@@ -1087,7 +1249,7 @@ final class Pool49 implements Pool {
                 }
                 // move back to preferred pool first
                 destPool = preferredPool;
-                destPool.loop.execute(this::dispatchLocal);
+                executeDispatchLocal(destPool);
                 return;
             }
 
@@ -1114,9 +1276,24 @@ final class Pool49 implements Pool {
                 }
                 destPool = null;
                 globalPendingRequests.add(this);
+                // read the field again: shutdown may have drained the queue before the add above
+                Supplier<? extends Throwable> lateError = shutdownError;
+                if (lateError != null) {
+                    failAll(globalPendingRequests, lateError);
+                    return;
+                }
+                if (get()) {
+                    // cancelled before the add above
+                    globalPendingRequests.remove(this);
+                    return;
+                }
                 for (LocalPoolPair pool : localPools) {
                     pool.notifyGlobalPendingRequestQueued();
                 }
+                // Capacity may have been freed after openConnectionStep1 saw the limit, but before
+                // this request was queued, so that whoever freed it found no request. Check again
+                // now that the request is visible.
+                openGlobalConnectionIfNecessary();
             }
 
             if (open) {
@@ -1134,6 +1311,13 @@ final class Pool49 implements Pool {
          * @param entry The connection
          */
         private void dispatchTo(PoolEntry entry) {
+            Supplier<? extends Throwable> error = shutdownError;
+            if (error != null) {
+                // the connection was established after the pool shut down. The caller fails the
+                // rest of the queue the same way, and the connection is closed by its holder
+                tryCompleteExceptionally(error.get());
+                return;
+            }
             if (log.isTraceEnabled()) {
                 log.trace("{}: Dispatching to connection {}", this, entry);
             }

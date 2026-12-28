@@ -31,8 +31,14 @@ import io.netty.handler.codec.http2.Http2FrameCodecBuilder
 import io.netty.handler.codec.http2.Http2HeadersFrame
 import io.netty.handler.codec.http2.Http2Settings
 import io.netty.handler.codec.http2.Http2SettingsFrame
+import io.netty.handler.ssl.ApplicationProtocolConfig
+import io.netty.handler.ssl.SslContextBuilder
+import io.netty.handler.ssl.SslHandler
+import io.netty.handler.ssl.SslHandshakeCompletionEvent
+import io.netty.handler.ssl.util.SelfSignedCertificate
 import io.netty.util.ReferenceCountUtil
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import reactor.core.publisher.Sinks
 import spock.lang.Specification
 import spock.lang.Timeout
@@ -315,6 +321,211 @@ class ClientUpstreamLifetimeSpec extends Specification {
         cleanup:
         client.close()
         upstream.close()
+    }
+
+    def "an h2 connection whose server never sends SETTINGS is closed after the read timeout"() {
+        given:
+        def upstream = new SilentUpstream(true)
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.alpn-modes'                         : ['h2', 'http/1.1'],
+                'micronaut.http.client.read-timeout'                       : '1s',
+                'micronaut.http.client.request-timeout'                    : '5s',
+        ])
+        def client = ctx.createBean(HttpClient, upstream.uri)
+
+        when:
+        Mono.from(client.exchange("/")).toFuture().get(10, TimeUnit.SECONDS)
+
+        then:
+        def e = thrown(ExecutionException)
+        e.cause.message.contains("Connection setup did not complete within 1000ms")
+        !upstream.handshakes.isEmpty()
+
+        when:
+        def connection = upstream.handshakes.get(0)
+
+        then:
+        // without a deadline, the connection stays open until the server closes it
+        connection.closeFuture().await(5, TimeUnit.SECONDS)
+
+        cleanup:
+        client.close()
+        ctx.close()
+        upstream.close()
+    }
+
+    def "closing the client closes an h2 connection that is waiting for SETTINGS"() {
+        given:
+        def upstream = new SilentUpstream(true)
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.alpn-modes'                         : ['h2', 'http/1.1'],
+                'micronaut.http.client.read-timeout'                       : '60s',
+        ])
+        def client = ctx.createBean(HttpClient, upstream.uri)
+
+        when:
+        Mono.from(client.exchange("/")).toFuture()
+        new PollingConditions(timeout: 10).eventually {
+            assert upstream.handshakes.size() == 1
+        }
+        def connection = upstream.handshakes.get(0)
+        client.close()
+
+        then:
+        connection.closeFuture().await(5, TimeUnit.SECONDS)
+
+        cleanup:
+        client.close()
+        ctx.close()
+        upstream.close()
+    }
+
+    def "an h2 connection waiting for SETTINGS is closed after the connect timeout when the read timeout is disabled"() {
+        given:
+        def upstream = new SilentUpstream(true)
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.alpn-modes'                         : ['h2', 'http/1.1'],
+                'micronaut.http.client.read-timeout'                       : readTimeout,
+                'micronaut.http.client.connect-timeout'                    : '1s',
+                'micronaut.http.client.request-timeout'                    : '30s',
+        ])
+        def client = ctx.createBean(HttpClient, upstream.uri)
+
+        when:
+        Mono.from(client.exchange("/")).toFuture().get(10, TimeUnit.SECONDS)
+
+        then:
+        def e = thrown(ExecutionException)
+        e.cause.message.contains("Connection setup did not complete within 1000ms")
+        !upstream.handshakes.isEmpty()
+        upstream.handshakes.get(0).closeFuture().await(5, TimeUnit.SECONDS)
+
+        cleanup:
+        client.close()
+        ctx.close()
+        upstream.close()
+
+        where:
+        readTimeout << ['0s', '-1s']
+    }
+
+    def "closing the client with queued requests leaves no h2c connection open (pool #poolVersion)"() {
+        given:
+        def upstream = new SilentUpstream(false)
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.plaintext-mode': 'H2C',
+                'micronaut.http.client.read-timeout'  : '60s',
+                'micronaut.http.client.pool.version'  : poolVersion,
+        ])
+        def client = ctx.createBean(HttpClient, upstream.uri)
+
+        when:
+        def responses = (0..<8).collect { Mono.from(client.exchange("/")).toFuture() }
+        new PollingConditions(timeout: 10).eventually {
+            // the default limits, the other requests wait for these connections
+            assert upstream.accepted.size() == connections
+        }
+        client.close()
+
+        then:
+        new PollingConditions(timeout: 5).eventually {
+            assert responses.every { it.isDone() }
+        }
+        responses.every { it.isCompletedExceptionally() }
+
+        when:
+        // a replacement connection opened after close would show up here
+        Thread.sleep(1000)
+
+        then:
+        upstream.accepted.size() == connections
+        upstream.accepted.every { it.closeFuture().await(5, TimeUnit.SECONDS) }
+
+        cleanup:
+        client.close()
+        ctx.close()
+        upstream.close()
+
+        where:
+        poolVersion | connections
+        'V4_0'      | 4
+        'V4_9'      | 1
+    }
+
+    /**
+     * An upstream that never sends anything. With TLS, it selects h2 via ALPN.
+     */
+    static class SilentUpstream implements Closeable {
+        final def group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory())
+        /**
+         * Server side of each accepted connection.
+         */
+        final List<Channel> accepted = new CopyOnWriteArrayList<>()
+        /**
+         * Server side of each connection that completed the TLS handshake and negotiated h2.
+         */
+        final List<Channel> handshakes = new CopyOnWriteArrayList<>()
+        final SelfSignedCertificate certificate
+        final boolean tls
+        final Channel server
+
+        SilentUpstream(boolean tls) {
+            this.tls = tls
+            def sslContext = null
+            if (tls) {
+                certificate = new SelfSignedCertificate()
+                sslContext = SslContextBuilder.forServer(certificate.key(), certificate.cert())
+                        .applicationProtocolConfig(new ApplicationProtocolConfig(
+                                ApplicationProtocolConfig.Protocol.ALPN,
+                                ApplicationProtocolConfig.SelectorFailureBehavior.NO_ADVERTISE,
+                                ApplicationProtocolConfig.SelectedListenerFailureBehavior.ACCEPT,
+                                "h2"))
+                        .build()
+            }
+            server = new ServerBootstrap()
+                    .group(group)
+                    .channel(NioServerSocketChannel)
+                    .childHandler(new ChannelInitializer<Channel>() {
+                        @Override
+                        protected void initChannel(Channel ch) throws Exception {
+                            accepted.add(ch)
+                            if (sslContext != null) {
+                                ch.pipeline().addLast(sslContext.newHandler(ch.alloc()))
+                            }
+                            ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                                @Override
+                                void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+                                    if (evt instanceof SslHandshakeCompletionEvent && evt.isSuccess()
+                                            && ctx.pipeline().get(SslHandler).applicationProtocol() == "h2") {
+                                        handshakes.add(ctx.channel())
+                                    }
+                                    super.userEventTriggered(ctx, evt)
+                                }
+
+                                @Override
+                                void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+                                    // the request (h2c upgrade, or client preface and SETTINGS), ignored
+                                    ReferenceCountUtil.release(msg)
+                                }
+                            })
+                        }
+                    })
+                    .bind(InetAddress.getLoopbackAddress(), 0).sync().channel()
+        }
+
+        URI getUri() {
+            return URI.create((tls ? "https" : "http") + "://127.0.0.1:" + ((InetSocketAddress) server.localAddress()).port)
+        }
+
+        @Override
+        void close() {
+            server.close()
+            group.shutdownGracefully()
+            certificate?.delete()
+        }
     }
 
     /**

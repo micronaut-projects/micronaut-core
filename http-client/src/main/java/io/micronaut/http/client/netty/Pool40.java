@@ -40,6 +40,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Supplier;
 
 /**
  * This class handles the sizing of a connection pool to conform to the configuration in
@@ -63,9 +64,18 @@ final class Pool40 implements Pool {
 
     private final AtomicInteger pendingConnectionCount = new AtomicInteger(0);
 
+    /**
+     * Guards the choice of a request to fail, so that concurrent failures see each other.
+     */
+    private final Object failureLock = new Object();
     private final Deque<PendingRequest> pendingRequests = new ConcurrentLinkedDeque<>();
     private final ConnectionList http1Connections = new ConnectionList();
     private final ConnectionList http2Connections = new ConnectionList();
+    /**
+     * The failure for requests once the client shuts down, see {@link #shutdown(Supplier)}.
+     */
+    @Nullable
+    private volatile Supplier<? extends Throwable> shutdownError; // NOSONAR java:S3077 only the reference is published; the supplier is immutable and stateless
 
     Pool40(Pool.Listener listener, Logger log, HttpClientConfiguration.ConnectionPoolConfiguration connectionPoolConfiguration, EventLoopGroup group) {
         this.listener = listener;
@@ -90,8 +100,8 @@ final class Pool40 implements Pool {
     }
 
     @Override
-    public void onNewConnectionFailure(EventLoop eventLoop, @Nullable Throwable error) throws Exception {
-        onNewConnectionFailure(error);
+    public void onNewConnectionFailure(EventLoop eventLoop, long startTime, @Nullable Throwable error) throws Exception {
+        onNewConnectionFailure(startTime, error);
     }
 
     private void dirty() {
@@ -175,11 +185,26 @@ final class Pool40 implements Pool {
     }
 
     private void doSomeWork() {
+        Supplier<? extends Throwable> error = this.shutdownError;
+        if (error != null) {
+            // fail the waiting requests, and open no connections for them
+            PendingRequest request;
+            while ((request = pendingRequests.pollFirst()) != null) {
+                request.tryCompleteExceptionally(error.get());
+            }
+            return;
+        }
         BlockHint blockedPendingRequests = null;
         while (true) {
             PendingRequest toDispatch = pendingRequests.pollFirst();
             if (toDispatch == null) {
                 break;
+            }
+            error = this.shutdownError;
+            if (error != null) {
+                // shut down while this loop runs
+                toDispatch.tryCompleteExceptionally(error.get());
+                continue;
             }
             boolean dispatched = false;
             for (PoolEntry c : sort(toDispatch, http2Connections)) {
@@ -198,6 +223,11 @@ final class Pool40 implements Pool {
             }
             if (!dispatched) {
                 pendingRequests.addFirst(toDispatch);
+                if (toDispatch.get()) {
+                    // cancelled while it was not in the queue
+                    pendingRequests.remove(toDispatch);
+                    continue;
+                }
                 blockedPendingRequests =
                     BlockHint.combine(blockedPendingRequests, toDispatch.blockHint);
                 break;
@@ -240,7 +270,7 @@ final class Pool40 implements Pool {
                     openNewConnection(blockedPendingRequests, preferredThread);
                 } catch (Exception e) {
                     try {
-                        onNewConnectionFailure(e);
+                        onNewConnectionFailure(System.nanoTime(), e);
                     } catch (Exception f) {
                         log.error("Internal error", f);
                     }
@@ -290,7 +320,7 @@ final class Pool40 implements Pool {
             target = group.next();
         }
         if (blockedPendingRequests != null && blockedPendingRequests.blocks(target)) {
-            onNewConnectionFailure(BlockHint.createException());
+            onNewConnectionFailure(System.nanoTime(), BlockHint.createException());
             return;
         }
         listener.openNewConnection(target);
@@ -305,19 +335,40 @@ final class Pool40 implements Pool {
         return false;
     }
 
-    void onNewConnectionFailure(@Nullable Throwable error) throws Exception {
+    void onNewConnectionFailure(long startTime, @Nullable Throwable error) throws Exception {
         // todo: implement a circuit breaker here? right now, we just fail one connection in the
         //  subclass implementation, but maybe we should do more.
-        pendingConnectionCount.decrementAndGet();
-        dirty();
-
-        PendingRequest pending = pollPendingRequest();
-        if (pending != null) {
-            if (pending.tryCompleteExceptionally(listener.wrapError(error))) {
-                return;
+        // Fail one request, unless there is another pending connection for each of them, or the
+        // request is newer than this attempt. This happens before the dirty() call, so that no
+        // connection is opened for that request
+        PendingRequest toFail = null;
+        synchronized (failureLock) {
+            int pendingConnections = pendingConnectionCount.decrementAndGet();
+            while (toFail == null && pendingRequests.size() > pendingConnections) {
+                PendingRequest first = pendingRequests.pollFirst();
+                if (first == null) {
+                    break;
+                }
+                if (first.get()) {
+                    // cancelled
+                    continue;
+                }
+                if (first.createdAt - startTime > 0) {
+                    pendingRequests.addFirst(first);
+                    if (first.get()) {
+                        // cancelled while it was not in the queue
+                        pendingRequests.remove(first);
+                        continue;
+                    }
+                    break;
+                }
+                toFail = first;
             }
         }
-        log.error("Failed to connect to remote", error);
+        if ((toFail == null || !toFail.tryCompleteExceptionally(listener.wrapError(error))) && shutdownError == null) {
+            log.error("Failed to connect to remote", error);
+        }
+        dirty();
     }
 
     void onNewConnectionEstablished1(Http1 connection) {
@@ -352,12 +403,10 @@ final class Pool40 implements Pool {
         dirty();
     }
 
-    PendingRequest pollPendingRequest() {
-        PendingRequest req = pendingRequests.pollFirst();
-        if (req != null) {
-            dirty();
-        }
-        return req;
+    @Override
+    public void shutdown(Supplier<? extends Throwable> error) {
+        shutdownError = error;
+        dirty();
     }
 
     void markConnectionAvailable() {
@@ -454,6 +503,10 @@ final class Pool40 implements Pool {
 
     final class PendingRequest extends AtomicBoolean implements Pool.PendingRequest {
         final Thread requestingThread = Thread.currentThread();
+        /**
+         * When this request was created, to compare with the start of a connection attempt.
+         */
+        final long createdAt = System.nanoTime();
         final @Nullable BlockHint blockHint;
         private final DelayedExecutionFlow<ConnectionManager.PoolHandle> sink = DelayedExecutionFlow.create();
         /**
@@ -464,6 +517,11 @@ final class Pool40 implements Pool {
 
         PendingRequest(@Nullable BlockHint blockHint) {
             this.blockHint = blockHint;
+            sink.onCancel(() -> {
+                if (compareAndSet(false, true)) {
+                    pendingRequests.remove(this);
+                }
+            });
         }
 
         @Override

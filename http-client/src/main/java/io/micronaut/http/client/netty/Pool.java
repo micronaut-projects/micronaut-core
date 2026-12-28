@@ -22,6 +22,7 @@ import io.netty.channel.EventLoop;
 import io.netty.util.concurrent.EventExecutor;
 
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * API for connection pool implementations. The pool is responsible for event loop management,
@@ -37,9 +38,11 @@ sealed interface Pool permits Pool49, Pool40 {
      * Called when a {@link Listener#openNewConnection(EventLoop)} operation fails.
      *
      * @param eventLoop The event loop this failure happened on
+     * @param startTime When the operation started ({@link System#nanoTime()}). A request that was
+     *                  created later is not failed, it gets a new connection instead
      * @param error     The failure
      */
-    void onNewConnectionFailure(EventLoop eventLoop, @Nullable Throwable error) throws Exception;
+    void onNewConnectionFailure(EventLoop eventLoop, long startTime, @Nullable Throwable error) throws Exception;
 
     /**
      * Create a new {@link PendingRequest} that can be used to claim a connection from this pool.
@@ -48,6 +51,15 @@ sealed interface Pool permits Pool49, Pool40 {
      * @return The request handle
      */
     PendingRequest createPendingRequest(@Nullable BlockHint blockHint);
+
+    /**
+     * Stop this pool because its client shuts down: fail the requests that wait for a connection,
+     * and those that are dispatched later, and open no more connections. The connections are
+     * closed by the caller.
+     *
+     * @param error Creates the failure for each waiting request
+     */
+    void shutdown(Supplier<? extends Throwable> error);
 
     /**
      * Register a new HTTP/1.x connection with this pool.
