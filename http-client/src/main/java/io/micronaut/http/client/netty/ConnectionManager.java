@@ -92,6 +92,7 @@ import io.netty.handler.codec.http2.Http2GoAwayFrame;
 import io.netty.handler.codec.http2.Http2HeadersFrame;
 import io.netty.handler.codec.http2.Http2MultiplexHandler;
 import io.netty.handler.codec.http2.Http2PingFrame;
+import io.netty.handler.codec.http2.Http2ResetFrame;
 import io.netty.handler.codec.http2.Http2Settings;
 import io.netty.handler.codec.http2.Http2SettingsAckFrame;
 import io.netty.handler.codec.http2.Http2SettingsFrame;
@@ -213,6 +214,17 @@ public class ConnectionManager {
      * pool nor the connect timeout is set to a positive duration: the connect timeout of Netty.
      */
     static final Duration DEFAULT_LOOKUP_QUEUE_WAIT = Duration.ofSeconds(30);
+    /**
+     * When the client sends this many RST_STREAM frames on one HTTP/2 connection within
+     * {@link #HTTP2_RESET_WINDOW_NANOS}, the connection is retired: new requests go to another
+     * connection, and the requests still running on it may finish. Servers close connections
+     * that send too many resets (rapid reset protection, netty's server default is 200 per
+     * 30s), which would fail all other requests on the shared connection. The budget is chosen
+     * for netty's defaults and leaves room for the resets of the streams that are still running
+     * when the connection is retired (netty's default MAX_CONCURRENT_STREAMS is 100).
+     */
+    private static final int HTTP2_RESET_BUDGET = 50;
+    private static final long HTTP2_RESET_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
@@ -1886,6 +1898,22 @@ public class ConnectionManager {
             }
         });
         PoolHolder.Http2ConnectionHolder connectionHolder = pool.new Http2ConnectionHolder(ch, connectionCustomizer);
+        // stream channels write their RST_STREAM frames through the multiplex handler context,
+        // so they pass this handler on the way to the frame codec. This does not see the additional
+        // RST_STREAM frames that netty sends for each DATA frame that arrives after a stream was
+        // reset. They are not counted on purpose: there can be dozens for one abandoned response,
+        // and netty servers don't count them either
+        ch.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                boolean reset = msg instanceof Http2ResetFrame;
+                // pass the frame on first, onResetSent may close the connection
+                super.write(ctx, msg, promise);
+                if (reset) {
+                    connectionHolder.onResetSent();
+                }
+            }
+        });
         ch.pipeline().addLast(multiplexHandler);
         if (priorKnowledge) {
             ch.pipeline().addLast(new ActivityHandler() {
@@ -3307,6 +3335,12 @@ public class ConnectionManager {
             private final Pool.Http2PoolEntry poolEntry;
             private final AtomicInteger liveRequests = new AtomicInteger(0);
             private final Http2StreamLimit streamLimit = new Http2StreamLimit(configuration.getConnectionPoolConfiguration().getMaxConcurrentRequestsPerHttp2Connection());
+            /**
+             * Ring buffer of the send times of the last {@link #HTTP2_RESET_BUDGET} RST_STREAM
+             * frames, including the current one. Only accessed on the event loop.
+             */
+            private long @Nullable [] resetTimes;
+            private int resetIndex;
 
             Http2ConnectionHolder(Channel channel, NettyClientCustomizer customizer) {
                 super(channel, customizer);
@@ -3378,6 +3412,34 @@ public class ConnectionManager {
             public void closeAfterReadTimeout() {
                 windDownConnection = true;
                 channel.close();
+            }
+
+            /**
+             * Called on the event loop when the client sends a RST_STREAM frame on this
+             * connection, e.g. for an abandoned, cancelled or timed out exchange. If this is the
+             * {@link #HTTP2_RESET_BUDGET}th reset within the window, retire this connection: stop
+             * dispatching new requests to it, close it once the running requests are done, and let
+             * the pool open a replacement if it needs one. This makes it less likely that the
+             * server's reset limit is reached while other requests use the connection.
+             */
+            void onResetSent() {
+                long now = eventLoop.ticker().nanoTime();
+                long[] times = resetTimes;
+                if (times == null) {
+                    times = new long[HTTP2_RESET_BUDGET];
+                    Arrays.fill(times, now - HTTP2_RESET_WINDOW_NANOS);
+                    resetTimes = times;
+                }
+                times[resetIndex] = now;
+                resetIndex = (resetIndex + 1) % times.length;
+                // the oldest of the last HTTP2_RESET_BUDGET resets, including this one
+                long oldest = times[resetIndex];
+                // Pool40 (deprecated) counts a connection toward the limits until it is closed. New
+                // requests would have to wait for the running ones, so keep the connection there
+                if (now - oldest < HTTP2_RESET_WINDOW_NANOS && !windDownConnection && !(pool instanceof Pool40)) {
+                    log.debug("Sent {} HTTP/2 stream resets on connection {} within {}s, retiring it", HTTP2_RESET_BUDGET, channel, TimeUnit.NANOSECONDS.toSeconds(HTTP2_RESET_WINDOW_NANOS));
+                    windDownConnection();
+                }
             }
 
             @Override

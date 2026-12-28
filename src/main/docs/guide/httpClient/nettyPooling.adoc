@@ -18,9 +18,12 @@ busy but there are still pending requests, a decision is made on whether to crea
 
 * The maximum number of pending connections (i.e. connections that are still being established) may not exceed
 `max-pending-connections` (default: 4).
-* For HTTP/1.1, the maximum number of connections may not exceed `max-concurrent-http1-connections` (no limit by
-default).
+* For HTTP/1.1, the maximum number of connections may not exceed `max-concurrent-http1-connections` (default:
+1000).
 * For HTTP/2.0, the maximum number of connections may not exceed `max-concurrent-http2-connections` (default: 1).
+If the pool is enabled, a connection that takes no new requests but still has running ones does not count toward this
+limit. This happens, for example, when the server sends a GOAWAY frame, or when the client resets 50 streams on the
+connection within 30 seconds, because servers may close connections with too many resets.
 * There will be at most as many pending connections as there are pending requests.
 
 These limits also apply to requests sent with the api:http.client.ProxyHttpClient[]. A proxied response occupies its
