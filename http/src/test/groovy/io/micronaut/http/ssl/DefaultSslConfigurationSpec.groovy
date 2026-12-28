@@ -133,6 +133,18 @@ class DefaultSslConfigurationSpec extends Specification {
         defaults.keyStore.password.get() == 'defaultkeypw'
         defaults.trustStore.type.get() == 'JKS'
 
+        when: 'the stores are changed in code'
+        ssl.keyStore.path = 'ownkey'
+        ssl.trustStore.path = 'owntrust'
+
+        then: 'nothing is inherited any more, and the shared defaults are not modified'
+        ssl.keyStore.path.get() == 'ownkey'
+        ssl.keyStore.type.empty
+        ssl.trustStore.path.get() == 'owntrust'
+        ssl.trustStore.password.empty
+        defaults.keyStore.path.get() == 'defaultkey'
+        defaults.trustStore.path.get() == 'defaulttrust'
+
         cleanup:
         ctx.close()
 
@@ -186,9 +198,19 @@ class DefaultSslConfigurationSpec extends Specification {
         ConfigurationRefresher refresher = ctx.getBean(ConfigurationRefresher)
         SslConfiguration ssl = ctx.getBean(type)
 
-        when:
+        when: 'only the inherited stores change'
         config.put('micronaut.ssl.key-store.path', 'newkey')
         config.put('micronaut.ssl.trust-store.path', 'newtrust')
+        all ? refresher.refreshAll() : refresher.refresh()
+
+        then:
+        ctx.getBean(type).is(ssl)
+        ssl.keyStore.path.get() == 'newkey'
+        ssl.keyStore.password.get() == 'oldpw'
+        ssl.trustStore.path.get() == 'newtrust'
+        ssl.trustStore.password.get() == 'oldpw'
+
+        when: 'only the settings of the block change'
         config.put(prefix + '.key-store.password', 'newpw')
         config.put(prefix + '.trust-store.password', 'newpw')
         all ? refresher.refreshAll() : refresher.refresh()
