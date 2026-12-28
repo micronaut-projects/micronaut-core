@@ -16,6 +16,7 @@
 package io.micronaut.inject.replacedcontextbean;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.RuntimeBeanDefinition;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.EachBean;
 import io.micronaut.context.annotation.EachProperty;
@@ -32,6 +33,8 @@ import jakarta.inject.Singleton;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +124,46 @@ class ReplacedContextBeanTest {
     }
 
     @Test
+    void contextEachBeanReplacedByTheNameOfItsTypeKeepsTheOthers() {
+        try (ApplicationContext context = run(Map.of(
+            "each-replacement", "type-name",
+            "replaced-context.sources.source.url", "x",
+            "replaced-context.sources.two.url", "x"))) {
+            assertEquals(List.of("original-two"), CREATED);
+            assertEquals("original-two", context.getBean(Source.class, Qualifiers.byName("two")).name());
+        }
+    }
+
+    @Test
+    void contextBeanReplacedThroughComposedAnnotationIsNotCreated() {
+        try (ApplicationContext context = run(Map.of("replacement", "composed"))) {
+            assertEquals(List.of("composed"), CREATED);
+            assertEquals("composed", context.getBean(Service.class).name());
+        }
+    }
+
+    @Test
+    void contextBeanOfUnrelatedTypeWithTheReplacedNameIsCreated() {
+        try (ApplicationContext context = run(Map.of("unrelated", "true"))) {
+            assertEquals(List.of("unrelated"), CREATED);
+        }
+    }
+
+    @Test
+    void contextBeanOfUnrelatedTypeWithTheNameReplacedAtRuntimeIsCreated() {
+        try (ApplicationContext context = ApplicationContext.builder(Map.of(
+            "spec.name", "ReplacedContextBeanTest", "unrelated", "runtime")).build()) {
+            context.registerBeanDefinition(RuntimeBeanDefinition.builder(Service.class, () -> () -> "runtime")
+                .named("shared")
+                .singleton(true)
+                .replaces(OriginalService.class)
+                .build());
+            context.start();
+            assertEquals(List.of("unrelated"), CREATED);
+        }
+    }
+
+    @Test
     void parallelBeanReplacedBySingletonIsNotCreated() throws InterruptedException {
         try (ApplicationContext context = run(Map.of("parallel", "true"))) {
             // the parallel beans are being created, closing the context awaits those in flight
@@ -157,6 +200,7 @@ class ReplacedContextBeanTest {
     @Requires(property = "spec.name", value = "ReplacedContextBeanTest")
     @Requires(missingProperty = "each-replacement")
     @Requires(missingProperty = "parallel")
+    @Requires(missingProperty = "unrelated")
     @Context
     static class OriginalService extends RecordedService {
         OriginalService() {
@@ -236,6 +280,53 @@ class ReplacedContextBeanTest {
         @Named("one")
         Source source() {
             return new Source("replacement-one");
+        }
+    }
+
+    @Requires(property = "spec.name", value = "ReplacedContextBeanTest")
+    @Requires(property = "each-replacement", value = "type-name")
+    @Factory
+    static class TypeNameReplacementSourceFactory {
+        @Replaces(value = Source.class, named = "source")
+        @Singleton
+        @Named("source")
+        Source source() {
+            return new Source("replacement-source");
+        }
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Replaces(OriginalService.class)
+    @interface ReplacesOriginalService {
+    }
+
+    @Requires(property = "spec.name", value = "ReplacedContextBeanTest")
+    @Requires(property = "replacement", value = "composed")
+    @ReplacesOriginalService
+    @Context
+    static class ComposedService extends RecordedService {
+        ComposedService() {
+            super("composed");
+        }
+    }
+
+    @Requires(property = "spec.name", value = "ReplacedContextBeanTest")
+    @Requires(property = "unrelated")
+    @Context
+    @Named("shared")
+    static class Unrelated {
+        Unrelated() {
+            CREATED.add("unrelated");
+        }
+    }
+
+    @Requires(property = "spec.name", value = "ReplacedContextBeanTest")
+    @Requires(property = "unrelated", value = "true")
+    @Replaces(named = "shared")
+    @Singleton
+    static class NameOnlyReplacement {
+        NameOnlyReplacement() {
+            CREATED.add("name-only");
         }
     }
 

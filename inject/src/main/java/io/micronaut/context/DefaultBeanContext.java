@@ -3128,6 +3128,23 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     }
 
     /**
+     * Removes the replaced definitions that produce a single bean. Those that are expanded are matched once they are, as
+     * a replacement may apply to some of the beans they produce only.
+     *
+     * @param definitions  The definitions of the beans to create at startup
+     * @param replacements The definitions that replace another
+     */
+    private void removeReplacedEagerBeans(Collection<BeanDefinition<Object>> definitions, List<BeanDefinition<Object>> replacements) {
+        if (!replacements.isEmpty()) {
+            definitions.removeIf(definition -> !isExpanded(definition) && checkIfReplacementExists(replacements, definition));
+        }
+    }
+
+    private static boolean isExpanded(BeanDefinition<?> definition) {
+        return definition.isIterable() || definition.hasStereotype(ConfigurationReader.class.getName());
+    }
+
+    /**
      * Finds every enabled definition that replaces another, whatever its type and scope.
      *
      * @return The definitions that declare a replacement
@@ -3746,7 +3763,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             } while (iterator.hasNext());
             // the replacement is not necessarily an eager bean itself
             List<BeanDefinition<Object>> replacements = eagerInit.isEmpty() ? List.of() : findReplacements();
-            removeReplacedBeans(eagerInit, replacements);
+            removeReplacedEagerBeans(eagerInit, replacements);
             OrderUtil.sortOrdered(eagerInit);
             for (BeanDefinition<Object> eagerInitDefinition : eagerInit) {
                 try {
@@ -4197,7 +4214,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
         // the replacement is not necessarily a parallel bean itself
         List<BeanDefinition<Object>> replacements = parallelDefinitions.isEmpty() ? List.of() : findReplacements();
-        removeReplacedBeans(parallelDefinitions, replacements);
+        removeReplacedEagerBeans(parallelDefinitions, replacements);
 
         for (BeanDefinition<Object> beanDefinition : parallelDefinitions) {
             if (isParallelStartupAborted()) {
@@ -4584,7 +4601,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     private void initializeEagerBean(BeanDefinition<Object> beanDefinition,
                                      List<BeanDefinition<Object>> replacements,
                                      @Nullable Consumer<BeanRegistration<Object>> registrationConsumer) {
-        if (beanDefinition.isIterable() || beanDefinition.hasStereotype(ConfigurationReader.class.getName())) {
+        if (isExpanded(beanDefinition)) {
             Set<BeanDefinition<Object>> beanCandidates = new HashSet<>(5);
 
             collectIterableBeans(
@@ -4593,7 +4610,6 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 beanCandidates,
                 Argument.OBJECT_ARGUMENT
             );
-            // a replacement by name applies to one of the beans the definition produces, not to the definition
             removeReplacedBeans(beanCandidates, replacements);
             for (BeanDefinition beanCandidate : beanCandidates) {
                 BeanRegistration<Object> registration = intializeEagerBean(

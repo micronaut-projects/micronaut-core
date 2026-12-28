@@ -525,7 +525,7 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         List<BeanDefinitionProducer> producers = new ArrayList<>(2);
         for (BeanDefinitionProducer producer : current.all) {
             BeanDefinitionReference<?> reference = producer.reference;
-            if (reference != null && reference.hasAnnotation(Replaces.class)) {
+            if (reference != null && reference.hasStereotype(Replaces.class)) {
                 producers.add(producer);
             }
         }

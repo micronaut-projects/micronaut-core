@@ -20,6 +20,7 @@ import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.inject.AdvisedBeanType;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ProxyBeanDefinition;
@@ -128,15 +129,17 @@ public record DefaultReplacesDefinition<T>(Class<T> beanType,
         if (!replaces(beanDefinition)) {
             return false;
         }
-        if (qualifier == null || beanTypeToReplace == null || checkIfTypeMatches(beanDefinition, beanTypeToReplace)) {
+        if (qualifier == null || beanTypeToReplace != null && checkIfTypeMatches(beanDefinition, beanTypeToReplace)) {
             return true;
         }
-        // A bean the qualifier selects that is not of the bean type named next to it is replaced when it is of a type
+        // A bean the qualifier selects that is not of a bean type named next to it is replaced when it is of a type
         // the replacing bean is too, as the candidates of a lookup by that type are; not one of an unrelated type
         Set<Class<?>> replacingTypes = replacingDefinition.getExposedTypes();
         if (replacingTypes.isEmpty()) {
-            // compiled without its exposed types
-            return true;
+            // compiled without its exposed types, or registered at runtime
+            @SuppressWarnings("NoReflection")
+            Set<Class<?>> hierarchy = ReflectionUtils.getAllClassesInHierarchy(replacingDefinition.getBeanType());
+            replacingTypes = hierarchy;
         }
         Class<?> replacedType = getCanonicalBeanType(beanDefinition);
         for (Class<?> type : replacingTypes) {
