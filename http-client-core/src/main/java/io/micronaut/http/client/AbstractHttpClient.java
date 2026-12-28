@@ -856,6 +856,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         }
     }
 
+    @SuppressWarnings("java:S107") // the parameters are the state of one exchange, kept out of the request a filter may replace
     private ExecutionFlow<HttpResponse<?>> sendRequestWithRedirectsNoFilter(
         PropagatedContext propagatedContext,
         AtomicReference<ScheduledExecutorService> preferredScheduler,
