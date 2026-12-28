@@ -24,13 +24,19 @@ import org.jspecify.annotations.Nullable;
  * @param property The normalized property key
  * @param value    The property value
  * @param raw      The raw property key that originated the property
- * @param origin
+ * @param origin   The origin of the property source
+ * @param order    The position among the writes to the raw catalog, or zero if the entry was not written there as such
  */
 @Experimental
 record DefaultPropertyEntry(
     String property,
     @Nullable Object value,
     String raw,
-    PropertySource.Origin origin
+    PropertySource.Origin origin,
+    long order
 ) implements PropertyEntry {
+
+    DefaultPropertyEntry(String property, @Nullable Object value, String raw, PropertySource.Origin origin) {
+        this(property, value, raw, origin, 0);
+    }
 }

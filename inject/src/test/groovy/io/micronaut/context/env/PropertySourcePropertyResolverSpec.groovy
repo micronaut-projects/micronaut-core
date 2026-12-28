@@ -1276,9 +1276,10 @@ class PropertySourcePropertyResolverSpec extends Specification {
         ]
     }
 
-    void "test a RAW map lookup does not fail when only an environment variable starts with the letter"() {
+    void "test RAW sub-properties that are only set by environment variables are normalized, with other properties #others"() {
         given:
         PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", others),
                 PropertySource.of("env", ['FOO_BAR_KEY': 'x'], PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE)
         )
 
@@ -1286,12 +1287,52 @@ class PropertySourcePropertyResolverSpec extends Specification {
         resolver.getProperties('foo.bar', StringConvention.RAW) == [key: 'x']
         resolver.getProperty('foo.bar', rawContext(Map, 'FLAT')).get() == [key: 'x']
         resolver.getProperty('foo.bar', rawContext(Properties, 'FLAT')).get() == [key: 'x']
+
+        where:
+        others << [[:], ['foo.other': 'y']]
+    }
+
+    void "test RAW keys that only differ in their spelling are kept when their parents are written differently"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("low", ['Foo.barBlah.someKey': 'low']),
+                PropertySource.of("high", ['foo.bar-blah.someKey': 'high']),
+                PropertySource.of("other", ['foo.bar-blah.some-key': 'other'])
+        )
+
+        expect:
+        resolver.getProperties('foo.bar-blah', StringConvention.RAW) == ['someKey': 'high', 'some-key': 'other']
+    }
+
+    void "test indexed RAW sub-properties are merged when their parents are written differently"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver()
+        sources.eachWithIndex { source, i -> resolver.addPropertySource(PropertySource.of("test$i", source)) }
+        def context = rawContext(Argument.of(Map, Argument.of(String, 'K'), Argument.of(List, 'V', Argument.of(String, 'E'))), 'FLAT')
+
+        expect: "the same as with one spelling, and again, as a lookup changes nothing"
+        2.times {
+            assert resolver.getProperty('foo.bar-blah', context).get() == [items: expected]
+        }
+
+        where:
+        sources                                                                                                       || expected
+        [['foo.barBlah.items[0]': 'a'], ['foo.bar-blah.items[1]': 'b']]                                               || ['a', 'b']
+        [['foo.bar-blah.items[1]': 'b'], ['foo.barBlah.items[0]': 'a']]                                               || ['a', 'b']
+        [['foo.barBlah.items[0]': 'a'], ['foo.bar-blah.items[0]': 'b'], ['foo.barBlah.items[1]': 'c']]                || ['b', 'c']
+        [['foo.barBlah.items': ['a', 'b']], ['foo.bar-blah.items[1]': 'c']]                                           || ['a', 'c']
+        [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': ['a']]]                                                || ['a']
+        [['foo.barBlah.items': ['a', 'b']], ['foo.barBlah.items[0]': 'c'], ['foo.bar-blah.items[1]': 'd']]            || ['c', 'd']
     }
 
     private static ArgumentConversionContext<?> rawContext(Class<?> type, String transformation) {
+        rawContext(Argument.of(type), transformation)
+    }
+
+    private static ArgumentConversionContext<?> rawContext(Argument<?> type, String transformation) {
         def metadata = new DefaultAnnotationMetadata([:], [:], [:],
                 [(MapFormat.name): [keyFormat: 'RAW', transformation: transformation] as Map<CharSequence, Object>], [:])
-        ConversionContext.of(Argument.of(type, 'test', metadata))
+        ConversionContext.of(Argument.of(type.type, 'test', metadata, type.typeParameters))
     }
 
     void "test indexed properties expand into the RAW catalog with the map key and base name as written"() {

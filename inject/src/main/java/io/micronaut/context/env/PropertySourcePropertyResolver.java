@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -150,6 +151,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * refresh has just overtaken a lookup, which lets every other lookup skip the per-thread check.
      */
     private final AtomicInteger pinnedThreads = new AtomicInteger();
+    /**
+     * The number of properties written to a RAW catalog, which orders its entries, see
+     * {@link #resolveRawEntries(ResolverState, String)}. Guarded by {@link #catalogLock}.
+     */
+    private long rawWrites;
     private final EnvironmentProperties environmentProperties = EnvironmentProperties.fork(CURRENT_ENV);
 
     /**
@@ -1409,7 +1415,8 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 property,
                 value,
                 property,
-                origin
+                origin,
+                ++rawWrites
             ));
         }
 
@@ -1434,7 +1441,8 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     baseName,
                     deepCopyForRawExpansion(existing.value()),
                     existing.raw(),
-                    existing.origin()
+                    existing.origin(),
+                    existing.order()
                 ));
             }
         }
@@ -1664,88 +1672,101 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * Resolves the entries of the RAW catalog to read the sub-properties of the given name from.
+     * Resolves the entries of the RAW catalog under the given name.
      *
      * <p>The RAW catalog keeps every key as written, while the name is usually in kebab case. So an
      * entry whose parent is spelled differently, such as {@code foo.barBlah.someKey} for the name
      * {@code foo.bar-blah}, is returned under the name that was asked for, with the rest of its key
      * as written: {@code foo.bar-blah.someKey}.</p>
      *
-     * @param resolverState The state to read the catalogs from
+     * @param resolverState The state to read the catalog from
      * @param name          The name of the parent property
-     * @return The entries, or {@code null} if there are none
+     * @return The entries, or {@code null} if the RAW catalog has none under the name
      */
     @Nullable
     private Map<String, DefaultPropertyEntry> resolveRawEntries(ResolverState resolverState, String name) {
-        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.RAW);
-        Map<String, DefaultPropertyEntry> result = collectRawEntries(resolverState, name, entries, null);
-        char firstChar = name.isEmpty() ? 0 : name.charAt(0);
+        String prefix = name + '.';
+        // the entries by their parent as written
+        Map<String, List<DefaultPropertyEntry>> spellings = new LinkedHashMap<>(2);
+        collectRawEntries(resolveEntriesForKey(resolverState, name, PropertyCatalog.RAW), prefix, spellings);
+        char firstChar = prefix.charAt(0);
         if (firstChar >= 'a' && firstChar <= 'z') {
             // the catalog is split by the first letter as written, which can be a capital one
             String capital = String.valueOf(Character.toUpperCase(firstChar));
-            result = collectRawEntries(resolverState, name, resolveEntriesForKey(resolverState, capital, PropertyCatalog.RAW), result);
+            collectRawEntries(resolveEntriesForKey(resolverState, capital, PropertyCatalog.RAW), prefix, spellings);
         }
-        return result != null ? result : entries;
-    }
-
-    /**
-     * Collects the entries under the given name, however their parent is spelled.
-     *
-     * @param resolverState The state to read the catalogs from
-     * @param name          The name of the parent property
-     * @param entries       The entries of the RAW catalog to look at
-     * @param collected     The entries collected so far, or {@code null} if there are none
-     * @return The entries collected, keyed by the given name, or {@code null} if there are none
-     */
-    @Nullable
-    private Map<String, DefaultPropertyEntry> collectRawEntries(
-        ResolverState resolverState,
-        String name,
-        @Nullable Map<String, DefaultPropertyEntry> entries,
-        @Nullable Map<String, DefaultPropertyEntry> collected) {
-        if (entries == null) {
-            return collected;
+        if (spellings.isEmpty()) {
+            return null;
         }
-        String prefix = name + '.';
-        long depth = prefix.chars().filter(c -> c == '.').count();
-        Map<String, DefaultPropertyEntry> result = collected;
-        for (Map.Entry<String, DefaultPropertyEntry> entry : entries.entrySet()) {
-            String key = entry.getKey();
-            int prefixLen = prefix.length();
-            if (!key.startsWith(prefix)) {
-                // hyphenation keeps the dots, so the parent ends at the same dot in every spelling
-                prefixLen = 0;
-                for (int i = 0; i < depth; i++) {
-                    prefixLen = key.indexOf('.', prefixLen) + 1;
-                    if (prefixLen == 0) {
-                        break;
-                    }
+        Map<String, DefaultPropertyEntry> result = new LinkedHashMap<>();
+        if (spellings.size() == 1) {
+            spellings.forEach((parent, entries) -> {
+                for (DefaultPropertyEntry entry : entries) {
+                    result.put(prefix + entry.property().substring(parent.length()), entry);
                 }
-                if (prefixLen == 0 || !NameUtils.hyphenate(key.substring(0, prefixLen), true).equals(prefix)) {
-                    continue;
+            });
+            return result;
+        }
+        // Written again in their order, as if all had the same parent. What indexed keys have been
+        // expanded into has no order of its own, and is expanded again.
+        record Write(String key, DefaultPropertyEntry entry) {
+        }
+        List<Write> writes = new ArrayList<>();
+        spellings.forEach((parent, entries) -> {
+            for (DefaultPropertyEntry entry : entries) {
+                if (entry.order() > 0) {
+                    writes.add(new Write(prefix + entry.property().substring(parent.length()), entry));
                 }
             }
-            if (result == null) {
-                result = new LinkedHashMap<>();
+        });
+        writes.sort(Comparator.comparingLong(write -> write.entry().order()));
+        for (Write write : writes) {
+            String key = write.key();
+            DefaultPropertyEntry entry = write.entry();
+            // copied, as the expansion below writes into the containers
+            result.put(key, new DefaultPropertyEntry(key, deepCopyForRawExpansion(entry.value()), entry.raw(), entry.origin()));
+            int bracket = key.indexOf('[');
+            if (bracket > prefix.length()) {
+                expandIndexedProperty(result, key.substring(0, bracket), key.substring(bracket),
+                    deepCopyForRawExpansion(entry.value()), entry.raw(), entry.origin());
             }
-            putRawEntry(resolverState, result, prefix + key.substring(prefixLen), entry.getValue());
         }
         return result;
     }
 
     /**
-     * Puts an entry of the RAW catalog under a key that another spelling of its parent may have put
-     * an entry under already. The one that was written last, which is the one that the GENERATED
-     * catalog holds, is kept.
+     * Collects the entries under the given prefix, however their parent is spelled.
+     *
+     * @param entries   The entries of the RAW catalog to look at
+     * @param prefix    The name of the parent property, with a dot at the end
+     * @param spellings The map to add the entries to, by their prefix as written
      */
-    private void putRawEntry(ResolverState resolverState, Map<String, DefaultPropertyEntry> entries, String key, DefaultPropertyEntry entry) {
-        DefaultPropertyEntry existing = entries.putIfAbsent(key, entry);
-        if (existing != null) {
-            Map<String, DefaultPropertyEntry> generated = resolveEntriesForKey(resolverState, key, PropertyCatalog.GENERATED);
-            DefaultPropertyEntry last = generated != null ? generated.get(NameUtils.hyphenate(key, true)) : null;
-            if (last == null || !existing.raw().equals(last.raw())) {
-                entries.put(key, entry);
+    private static void collectRawEntries(
+        @Nullable Map<String, DefaultPropertyEntry> entries,
+        String prefix,
+        Map<String, List<DefaultPropertyEntry>> spellings) {
+        if (entries == null) {
+            return;
+        }
+        long depth = prefix.chars().filter(c -> c == '.').count();
+        for (DefaultPropertyEntry entry : entries.values()) {
+            String key = entry.property();
+            String parent = prefix;
+            if (!key.startsWith(prefix)) {
+                // hyphenation keeps the dots, so the parent ends at the same dot in every spelling
+                int end = 0;
+                for (int i = 0; i < depth; i++) {
+                    end = key.indexOf('.', end) + 1;
+                    if (end == 0) {
+                        break;
+                    }
+                }
+                parent = key.substring(0, end);
+                if (end == 0 || !NameUtils.hyphenate(parent, true).equals(prefix)) {
+                    continue;
+                }
             }
+            spellings.computeIfAbsent(parent, k -> new ArrayList<>()).add(entry);
         }
     }
 
