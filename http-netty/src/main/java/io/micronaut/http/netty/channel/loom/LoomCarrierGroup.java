@@ -261,7 +261,15 @@ public final class LoomCarrierGroup extends MultiThreadIoEventLoopGroup {
                     }
                 };
             };
-            this.delegate = new ManualIoEventLoop(null, proxied);
+            this.delegate = new ManualIoEventLoop(null, proxied) {
+                @Override
+                protected boolean canBlock() {
+                    // The IO handler may ignore a wakeup() that arrives before it has announced
+                    // that it will block. It calls this method again after that announcement, so
+                    // a continuation submitted in between is noticed here.
+                    return globalLoomQueue.isEmpty();
+                }
+            };
         }
 
         @Override
@@ -402,7 +410,10 @@ public final class LoomCarrierGroup extends MultiThreadIoEventLoopGroup {
             ioThread.start();
             assert ioContinuationScheduled;
 
-            while (!delegate.isTerminated()) {
+            // Wait for the IO thread instead of delegate.isTerminated(): the event loop is marked as
+            // terminated before the IO thread has notified the termination listeners. That can
+            // block on a lock, and nobody else would run the IO thread again to pass the lock on.
+            while (ioThread.isAlive()) {
                 boolean ioContinuationScheduled = this.ioContinuationScheduled;
                 // Only park when there is no other work: continuations left over from the last
                 // time slice, or queued without an unpark (e.g. by a virtual thread mounted on this
