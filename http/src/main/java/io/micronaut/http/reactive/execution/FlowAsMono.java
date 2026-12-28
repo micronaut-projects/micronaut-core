@@ -62,7 +62,7 @@ final class FlowAsMono<T> extends Mono<T> implements Fuseable {
 
     private final class SubscriptionImpl implements QueueSubscription<T> {
         @SuppressWarnings("rawtypes")
-        private static final AtomicIntegerFieldUpdater<FlowAsMono.SubscriptionImpl> STATE = AtomicIntegerFieldUpdater.newUpdater(FlowAsMono.SubscriptionImpl.class, "state");
+        private static final AtomicIntegerFieldUpdater<FlowAsMono.SubscriptionImpl> STATE_UPDATER = AtomicIntegerFieldUpdater.newUpdater(FlowAsMono.SubscriptionImpl.class, "state");
         private static final int STATE_WAITING = 0;
         private static final int STATE_SUBSCRIBING = 1;
         private static final int STATE_DONE = 2;
@@ -87,9 +87,11 @@ final class FlowAsMono<T> extends Mono<T> implements Fuseable {
          * set the state to {@link #STATE_WAITING}. Once the flow completes, the completion handler
          * will see this state and forward the result immediately instead of holding it back.
          */
+        @SuppressWarnings("UnusedVariable") // read through STATE_UPDATER
         private volatile int state;
 
         private boolean requested;
+        private volatile boolean cancelled;
 
         private @Nullable T result;
         private @Nullable Throwable error;
@@ -101,7 +103,7 @@ final class FlowAsMono<T> extends Mono<T> implements Fuseable {
         void callOnSubscribe() {
             state = STATE_SUBSCRIBING;
             actual.onSubscribe(this);
-            if (STATE.getAndSet(this, STATE_WAITING) == STATE_DONE) {
+            if (STATE_UPDATER.getAndSet(this, STATE_WAITING) == STATE_DONE) {
                 // onComplete was already called but result held back to avoid reentrancy, need to
                 // forward its result
                 forward(result, error);
@@ -115,7 +117,7 @@ final class FlowAsMono<T> extends Mono<T> implements Fuseable {
                 flow.onComplete((v, e) -> {
                     result = v;
                     error = e;
-                    if (STATE.getAndSet(this, STATE_DONE) == STATE_WAITING) {
+                    if (STATE_UPDATER.getAndSet(this, STATE_DONE) == STATE_WAITING) {
                         // onSubscribe is already done so we can forward immediately
                         forward(v, e);
                     }
@@ -124,10 +126,19 @@ final class FlowAsMono<T> extends Mono<T> implements Fuseable {
         }
 
         private void forward(@Nullable T v, @Nullable Throwable e) {
+            if (cancelled) {
+                if (v != null) {
+                    Operators.onDiscard(v, actual.currentContext());
+                }
+                return;
+            }
             if (v != null) {
                 actual.onNext(v);
             }
-            if (error == null) {
+            if (cancelled) {
+                return;
+            }
+            if (e == null) {
                 actual.onComplete();
             } else {
                 actual.onError(e);
@@ -136,6 +147,7 @@ final class FlowAsMono<T> extends Mono<T> implements Fuseable {
 
         @Override
         public void cancel() {
+            cancelled = true;
             requested = true;
             flow.cancel();
         }

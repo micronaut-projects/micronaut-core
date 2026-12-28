@@ -22,9 +22,12 @@ import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.io.file.TemporaryFileResource;
+import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.body.InternalByteBody;
+import io.micronaut.http.body.stream.ReadBufferCoalescing;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.form.FormCapableHttpRequest;
@@ -35,6 +38,7 @@ import io.micronaut.http.multipart.FormFieldMetadata;
 import io.micronaut.http.multipart.RawFormField;
 import io.micronaut.http.multipart.StreamingFileUpload;
 import io.micronaut.http.server.HttpServerConfiguration;
+import io.micronaut.http.server.binding.FormBinding;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
@@ -42,7 +46,6 @@ import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.publisher.Flux;
 
 import java.io.Closeable;
 import java.io.File;
@@ -57,6 +60,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -70,6 +74,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class FormFactory {
     private static final String COMPLETER = FormRouteCompleter.class.getName();
     private static final Logger LOG = LoggerFactory.getLogger(FormFactory.class);
+    private static final Object CLOSED_SENTINEL = new Object();
+    private static final String CONCURRENT_CLOSE_MESSAGE = "Request terminated with upload in progress";
 
     private final Executor diskWriteExecutor;
     private final HttpServerConfiguration configuration;
@@ -84,6 +90,14 @@ public final class FormFactory {
     }
 
     /**
+     * @return The server configuration, for the limits of form content
+     * @since 5.3.0
+     */
+    public HttpServerConfiguration getConfiguration() {
+        return configuration;
+    }
+
+    /**
      * Get the completer for the given request, if it has been created by
      * {@link #getOrCreateCompleter(HttpRequest)}.
      *
@@ -92,7 +106,9 @@ public final class FormFactory {
      */
     @Nullable
     public static FormRouteCompleter getCompleterOrNull(HttpRequest<?> request) {
-        return request.getAttribute(COMPLETER, FormRouteCompleter.class).orElse(null);
+        // getAttribute(name) without a type: the typed lookup allocates a conversion context even
+        // when the attribute is absent, which it is for every non-form request
+        return request.getAttribute(COMPLETER).orElse(null) instanceof FormRouteCompleter completer ? completer : null;
     }
 
     /**
@@ -112,8 +128,13 @@ public final class FormFactory {
         if (completer != null) {
             return completer;
         }
+        // the fields cannot be read by name when a FormData or FormParts argument reads the form
+        FormBinding.checkFieldsCanBeRead(fchr);
         completer = new FormRouteCompleter(fchr);
         request.setAttribute(COMPLETER, completer);
+        // if the route fails before it returns, the fields of parameters that would only be
+        // subscribed to by the route are released
+        BasicHttpAttributes.addUnconsumedBodyDiscard(request, completer::discardUnsubscribed);
         return completer;
     }
 
@@ -141,10 +162,21 @@ public final class FormFactory {
      * @return A flow that completes when the full field has been buffered
      */
     public ExecutionFlow<CompletedAttribute> completeAttribute(FormCapableHttpRequest<?> request, RawFormField formField) {
-        return InternalByteBody.bufferFlow(formField.byteBody()).map(av -> {
+        // register the disposal up front: the attribute may only finish buffering after the
+        // request lifecycle has already ended, and must then be released right away
+        AtomicReference<@Nullable Object> closeResource = new AtomicReference<>();
+        request.addDisposalResource(() -> {
+            if (closeResource.getAndSet(CLOSED_SENTINEL) instanceof CompletedAttribute attr) {
+                attr.close();
+            }
+        });
+        return InternalByteBody.bufferFlow(formField.byteBody()).flatMap(av -> {
             CompletedAttribute attr = CompletedAttribute.create(formField.metadata(), av.toReadBuffer());
-            request.addDisposalResource(attr::close);
-            return attr;
+            if (closeResource.compareAndSet(null, attr)) {
+                return ExecutionFlow.just(attr);
+            }
+            attr.close();
+            return ExecutionFlow.error(new IllegalStateException(CONCURRENT_CLOSE_MESSAGE));
         });
     }
 
@@ -161,10 +193,46 @@ public final class FormFactory {
             formField.close();
             return ExecutionFlow.error(new HttpStatusException(HttpStatus.BAD_REQUEST, "Field [" + formField.metadata().name() + "] was expected to be a file upload, but is missing a file name"));
         }
+        if (formField.byteBody() instanceof AvailableByteBody abb) {
+            var mc = configuration.getMultipart();
+            long length = abb.length();
+            if (length > mc.getMaxFileSize()) {
+                formField.close();
+                return ExecutionFlow.error(new ContentLengthExceededException("The part named [" + formField.metadata().name() + "] exceeds the maximum allowed content length [" + mc.getMaxFileSize() + "]"));
+            }
+            if (!mc.isDisk() && (!mc.isMixed() || length <= mc.getThreshold())) {
+                CompletedFileUpload cfu = CompletedFileUpload.ofMemory(formField.metadata(), abb.toReadBuffer());
+                AtomicBoolean closed = new AtomicBoolean();
+                request.addDisposalResource(() -> {
+                    if (closed.compareAndSet(false, true)) {
+                        cfu.closeAsync(diskWriteExecutor);
+                    }
+                });
+                if (closed.get()) {
+                    return ExecutionFlow.error(new IllegalStateException(CONCURRENT_CLOSE_MESSAGE));
+                }
+                return ExecutionFlow.just(cfu);
+            }
+        }
         ToDiskSubscriber tds = new ToDiskSubscriber(formField.metadata(), request.byteBodyFactory().readBufferFactory());
-        Flux.from(formField.byteBody().toReadBufferPublisher()).subscribe(tds);
+        // register the cleanup before subscribing: the upload may complete synchronously, and
+        // a cleanup registered after the request was released runs right away
         request.addDisposalResource(tds::cleanup);
+        formField.byteBody().toReadBufferPublisher().subscribe(tds);
         return tds.result;
+    }
+
+    /**
+     * Limit the content of a part to the {@code max-file-size} of the server: reading more fails
+     * with a {@link ContentLengthExceededException}, like a buffered upload.
+     *
+     * @param request   The request
+     * @param formField The field
+     * @return The field with the limited content
+     * @since 5.3.0
+     */
+    public RawFormField limitFileSize(FormCapableHttpRequest<?> request, RawFormField formField) {
+        return new RawFormField(formField.metadata(), request.byteBodyFactory().limit(formField.byteBody(), configuration.getMultipart().getMaxFileSize()));
     }
 
     /**
@@ -227,8 +295,6 @@ public final class FormFactory {
      * This subscriber collects form data and saves it to disk when necessary.
      */
     private final class ToDiskSubscriber implements Subscriber<ReadBuffer> {
-        private static final Object CLOSED_SENTINEL = new Object();
-
         private final FormFieldMetadata metadata;
         private final ReadBufferFactory bufferFactory;
 
@@ -270,7 +336,7 @@ public final class FormFactory {
         }
 
         private RuntimeException concurrentClose(@org.jspecify.annotations.Nullable Closeable cl) {
-            RuntimeException e = new IllegalStateException("Request terminated with upload in progress");
+            RuntimeException e = new IllegalStateException(CONCURRENT_CLOSE_MESSAGE);
             if (cl != null) {
                 try {
                     cl.close();
@@ -288,6 +354,9 @@ public final class FormFactory {
             // check size
             if (total > mc.getMaxFileSize()) {
                 buffer.close();
+                // cancel before failing: this releases the demand on the part so the server can
+                // keep draining the rest of the body instead of stalling the client's write
+                Objects.requireNonNull(subscription).cancel();
                 onError(new ContentLengthExceededException("The part named [" + metadata.name() + "] exceeds the maximum allowed content length [" + mc.getMaxFileSize() + "]"));
                 return;
             }
@@ -307,7 +376,7 @@ public final class FormFactory {
                     latestPieceWritten = file;
                 } else {
                     // no transfer, just save to memory
-                    Objects.requireNonNull(memory).add(buffer);
+                    ReadBufferCoalescing.add(Objects.requireNonNull(memory), buffer, bufferFactory);
                     Objects.requireNonNull(subscription).request(1);
                     return;
                 }
@@ -390,9 +459,10 @@ public final class FormFactory {
                 // all in-memory
                 CompletedFileUpload cfu = CompletedFileUpload.ofMemory(metadata, bufferFactory.compose(Objects.requireNonNull(memory)));
                 if (closeResource.compareAndSet(null, cfu)) {
-                    result.complete(cfu);
+                    completeResult(cfu);
                 } else {
-                    result.completeExceptionally(concurrentClose(null));
+                    // The request ended while the part was arriving: release its content.
+                    result.completeExceptionally(concurrentClose(cfu));
                 }
             } else {
                 // wait for last piece to be written
@@ -419,14 +489,30 @@ public final class FormFactory {
                     CompletedFileUpload cfu = CompletedFileUpload.ofFile(metadata, ps.path, total);
                     if (!closeResource.compareAndSet(ps.path, cfu)) {
                         result.tryCompleteExceptionally(concurrentClose(cfu));
-                    } else if (!result.tryComplete(cfu)) {
-                        try {
-                            cfu.close();
-                        } catch (IOException e) {
-                            LOG.debug("Failed to close cancelled CompletedFileUpload", e);
-                        }
+                    } else {
+                        completeResult(cfu);
                     }
                 }, diskWriteExecutor);
+            }
+        }
+
+        /**
+         * Complete the result with the upload. When the result was cancelled, nobody waits for
+         * the upload anymore: it is released now, not when the request ends.
+         *
+         * @param cfu The upload, the close resource
+         */
+        private void completeResult(CompletedFileUpload cfu) {
+            if (!result.isCancelled() && result.tryComplete(cfu)) {
+                return;
+            }
+            // released once: the end of the request no longer closes it
+            if (closeResource.compareAndSet(cfu, CLOSED_SENTINEL)) {
+                try {
+                    cfu.close();
+                } catch (IOException e) {
+                    LOG.debug("Failed to close cancelled CompletedFileUpload", e);
+                }
             }
         }
 

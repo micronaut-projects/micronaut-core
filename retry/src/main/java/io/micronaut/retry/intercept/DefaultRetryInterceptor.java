@@ -19,37 +19,35 @@ import io.micronaut.aop.InterceptPhase;
 import io.micronaut.aop.InterceptedMethod;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
+import io.micronaut.context.BeanContext;
+import io.micronaut.context.WatchableBeanContext;
 import io.micronaut.context.event.ApplicationEventPublisher;
+import io.micronaut.context.watch.BeanExecutableMethod;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.AnnotationValue;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
-import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.inject.ExecutableMethod;
-import io.micronaut.retry.RetryState;
+import io.micronaut.retry.CircuitBreakerPolicy;
+import io.micronaut.retry.CircuitBreakerWindow;
+import io.micronaut.retry.RetryPolicy;
+import io.micronaut.retry.RetryRegistry;
 import io.micronaut.retry.annotation.CircuitBreaker;
 import io.micronaut.retry.annotation.Retryable;
 import io.micronaut.retry.event.RetryEvent;
 import io.micronaut.scheduling.TaskExecutors;
+import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.publisher.Flux;
 
-import java.time.Duration;
-import java.time.temporal.ChronoUnit;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
-import java.util.function.BiConsumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -63,13 +61,27 @@ import java.util.function.Supplier;
 public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object> {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultRetryInterceptor.class);
-    private static final int DEFAULT_CIRCUIT_BREAKER_TIMEOUT_IN_MILLIS = 20;
-
     private final ConversionService conversionService;
     @Nullable
     private final ApplicationEventPublisher eventPublisher;
     private final ScheduledExecutorService executorService;
-    private final Map<ExecutableMethod, CircuitBreakerRetry> circuitContexts = new ConcurrentHashMap<>();
+    /**
+     * The circuit breaker states of the methods, by the method and the annotations its circuit
+     * and its policy are resolved from: methods of different beans can share an
+     * {@link ExecutableMethod} that is equal, e.g. one inherited from a common superclass, and
+     * name different circuits or declare different policies on their classes.
+     */
+    private final Map<CircuitKey, CircuitBreakerRetry> circuitContexts = new ConcurrentHashMap<>();
+    private final DefaultRetryRunner retryRunner;
+    @Nullable
+    private final RetryRegistry retryRegistry;
+    /**
+     * The policies of the methods with a named policy, by their {@code @Retryable} value, from
+     * which alone the policy is built: methods of different beans can share an
+     * {@link ExecutableMethod} that is equal, e.g. one inherited from a common superclass.
+     */
+    private final Map<AnnotationValue<Retryable>, RetryPolicy> namedPolicies = new ConcurrentHashMap<>();
+    private final NamedCircuits namedCircuits;
 
     /**
      * Construct a default retry method interceptor with the event publisher.
@@ -82,9 +94,75 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
                                    @Nullable
                                    ApplicationEventPublisher eventPublisher,
                                    @Named(TaskExecutors.SCHEDULED) ExecutorService executorService) {
+        this(conversionService, eventPublisher, executorService, null, null, null);
+    }
+
+    /**
+     * Construct a default retry method interceptor with the event publisher and the registry of
+     * the named retry policies, which the methods annotated {@code @Retryable(name = "...")} use,
+     * and of the named circuit breakers, which the methods annotated
+     * {@code @CircuitBreaker(name = "...")} share.
+     *
+     * @param conversionService The conversion service
+     * @param eventPublisher The event publisher to publish retry events
+     * @param executorService The executor service to use for completable futures
+     * @param retryRegistry The registry of the named retry policies
+     * @param namedCircuits The circuits of the named circuit breakers
+     * @since 5.3.0
+     */
+    public DefaultRetryInterceptor(ConversionService conversionService,
+                                   @Nullable
+                                   ApplicationEventPublisher eventPublisher,
+                                   @Named(TaskExecutors.SCHEDULED) ExecutorService executorService,
+                                   @Nullable RetryRegistry retryRegistry,
+                                   @Nullable NamedCircuits namedCircuits) {
+        this(conversionService, eventPublisher, executorService, retryRegistry, namedCircuits, null);
+    }
+
+    /**
+     * Construct a default retry method interceptor with the event publisher, the registry of the
+     * named retry policies and the named circuit breakers, in a context whose circuit breaker methods
+     * are watched: the circuit of a method that went, or came back in a new generation, is dropped.
+     *
+     * @param conversionService The conversion service
+     * @param eventPublisher The event publisher to publish retry events
+     * @param executorService The executor service to use for completable futures
+     * @param retryRegistry The registry of the named retry policies
+     * @param namedCircuits The circuits of the named circuit breakers
+     * @param beanContext The bean context
+     * @since 5.3.0
+     */
+    @Inject
+    public DefaultRetryInterceptor(ConversionService conversionService,
+                                   @Nullable
+                                   ApplicationEventPublisher eventPublisher,
+                                   @Named(TaskExecutors.SCHEDULED) ExecutorService executorService,
+                                   @Nullable RetryRegistry retryRegistry,
+                                   @Nullable NamedCircuits namedCircuits,
+                                   @Nullable BeanContext beanContext) {
+        this.retryRegistry = retryRegistry;
         this.conversionService = conversionService;
         this.eventPublisher = eventPublisher;
         this.executorService = (ScheduledExecutorService) executorService;
+        this.retryRunner = new DefaultRetryRunner(this.executorService, this::sleep);
+        this.namedCircuits = namedCircuits == null ? new NamedCircuits() : namedCircuits;
+        if (beanContext instanceof WatchableBeanContext watchable) {
+            watchable.methods(CircuitBreaker.class).watch(change -> {
+                // a circuit belongs to the method it guards: a method that went, or came back changed, starts closed;
+                // a named circuit is shared by name and outlives any one method
+                for (BeanExecutableMethod<CircuitBreaker> gone : change.removed()) {
+                    circuitContexts.keySet().removeIf(key -> key.method().equals(gone.method()));
+                }
+            });
+        }
+    }
+
+    /**
+     * @return How many circuit breaker methods hold a circuit
+     */
+    @Internal
+    public int circuitContexts() {
+        return circuitContexts.size();
     }
 
     @Override
@@ -95,59 +173,97 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
-        Optional<AnnotationValue<Retryable>> opt = context.findAnnotation(Retryable.class);
-        if (opt.isEmpty()) {
+        // What the annotations say is kept by the method: only the retry state is created per call
+        RetryPlan plan = context.getCachedValue(RetryPlan.class, RetryPlan::of);
+        AnnotationValue<Retryable> retry = plan.retry();
+        if (retry == null) {
             return context.proceed();
         }
 
-        AnnotationValue<Retryable> retry = opt.get();
-        boolean isCircuitBreaker = context.hasStereotype(CircuitBreaker.class);
+        boolean isCircuitBreaker = plan.isCircuitBreaker();
         MutableRetryState retryState;
-        AnnotationRetryStateBuilder retryStateBuilder = new AnnotationRetryStateBuilder(
+        AnnotationRetryStateBuilder annotationRetryStateBuilder = new AnnotationRetryStateBuilder(
             context
         );
+        InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
 
-        if (isCircuitBreaker) {
-            long timeout = context
-                .getValue(CircuitBreaker.class, "reset", Duration.class)
-                .map(Duration::toMillis).orElse(Duration.ofSeconds(DEFAULT_CIRCUIT_BREAKER_TIMEOUT_IN_MILLIS).toMillis());
-            boolean wrapException = context
-                .getValue(CircuitBreaker.class, "throwWrappedException", Boolean.class)
-                .orElse(false);
-            retryState = circuitContexts.computeIfAbsent(
-                context.getExecutableMethod(),
-                method -> new CircuitBreakerRetry(timeout, retryStateBuilder, context, eventPublisher, wrapException)
-            );
-        } else {
-            retryState = (MutableRetryState) retryStateBuilder.build();
+        String name = plan.name();
+        RetryPolicy namedPolicy = null;
+        if (!name.isEmpty()) {
+            try {
+                namedPolicy = namedPolicies.computeIfAbsent(
+                    retry,
+                    value -> annotationRetryStateBuilder.retryPolicy(namedPolicy(name, context))
+                );
+            } catch (RuntimeException e) {
+                return interceptedMethod.handleException(e);
+            }
         }
 
-        MutableConvertibleValues<Object> attrs = context.getAttributes();
-        attrs.put(RetryState.class.getName(), retry);
+        // a circuit with a rolling window takes the permit of a publisher when it is subscribed
+        CircuitBreakerRetry windowedCircuit = null;
+        if (isCircuitBreaker) {
+            RetryPolicy retryPolicy = namedPolicy;
+            AnnotationValue<CircuitBreaker> circuitBreaker = plan.circuitBreaker();
+            CircuitBreakerRetry circuitBreakerRetry;
+            try {
+                circuitBreakerRetry = circuitContexts.computeIfAbsent(
+                    new CircuitKey(context.getTarget().getClass(), context.getExecutableMethod(), retry, circuitBreaker),
+                    key -> circuitBreakerRetry(context, annotationRetryStateBuilder, retryPolicy, circuitBreaker)
+                );
+            } catch (RuntimeException e) {
+                return interceptedMethod.handleException(e);
+            }
+            retryState = circuitBreakerRetry.newInvocation();
+            if (circuitBreakerRetry.circuit().getWindow() != null) {
+                windowedCircuit = circuitBreakerRetry;
+            }
+        } else if (plan.policy() != null) {
+            retryState = (MutableRetryState) new PolicyRetryStateBuilder(plan.policy()).build();
+        } else if (namedPolicy == null) {
+            retryState = (MutableRetryState) annotationRetryStateBuilder.build();
+        } else {
+            retryState = (MutableRetryState) new PolicyRetryStateBuilder(namedPolicy).build();
+        }
 
-        InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
         try {
-            retryState.open();
-            // Retry method call before we have actual Publisher/CompletionStage result
-            Object result = retrySync(context, retryState, interceptedMethod);
+            if (windowedCircuit == null || interceptedMethod.resultType() != InterceptedMethod.ResultType.PUBLISHER) {
+                retryState.open();
+            }
             switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
-                    Flux<Object> reactiveSequence = Flux.from((Publisher<?>) result);
-                    return interceptedMethod.handleResult(
-                        reactiveSequence.onErrorResume(retryFlowable(context, retryState, reactiveSequence))
-                            .doOnNext(o -> retryState.close(null))
-                    );
+                    Supplier<Publisher<Object>> supplier = () -> (Publisher<Object>) interceptedMethod.interceptResult(this);
+                    RetryEventEmitter retryEventEmitter = (state, exception) -> publishRetryEvent(context, state, exception);
+                    Publisher<Object> publisher;
+                    if (windowedCircuit == null) {
+                        publisher = retryRunner.executePublisher(supplier, retryState, context, retryEventEmitter);
+                    } else {
+                        CircuitBreakerRetry circuit = windowedCircuit;
+                        publisher = Flux.defer(() -> {
+                            MutableRetryState invocation = circuit.newInvocation();
+                            invocation.open();
+                            return retryRunner.executePublisher(supplier, invocation, context, retryEventEmitter);
+                        });
+                    }
+                    return interceptedMethod.handleResult(publisher);
                 }
                 case COMPLETION_STAGE -> {
-                    CompletableFuture<Object> newFuture = new CompletableFuture<>();
-                    Supplier<CompletionStage<?>> retrySupplier = () -> interceptedMethod.interceptResultAsCompletionStage(this);
-                    Objects.requireNonNull(result);
-                    ((CompletionStage<?>) result).whenComplete(retryCompletable(context, retryState, newFuture, retrySupplier));
-                    return interceptedMethod.handleResult(newFuture);
+                    return interceptedMethod.handleResult(
+                        retryRunner.executeCompletionStage(
+                            () -> interceptedMethod.interceptResultAsCompletionStage(this),
+                            retryState,
+                            context,
+                            (state, exception) -> publishRetryEvent(context, state, exception)
+                        )
+                    );
                 }
                 case SYNCHRONOUS -> {
-                    retryState.close(null);
-                    return result;
+                    return retryRunner.executeSync(
+                        () -> (Object) interceptedMethod.interceptResult(this),
+                        retryState,
+                        context,
+                        (state, exception) -> publishRetryEvent(context, state, exception)
+                    );
                 }
                 default -> {
                     return interceptedMethod.unsupported();
@@ -158,121 +274,80 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
         }
     }
 
-    private BiConsumer<Object, ? super Throwable> retryCompletable(MethodInvocationContext<Object, Object> context,
-                                                                   MutableRetryState retryState,
-                                                                   CompletableFuture<Object> newFuture,
-                                                                   Supplier<CompletionStage<?>> retryResultSupplier) {
-        return (Object value, Throwable exception) -> {
-            if (exception == null) {
-                retryState.close(null);
-                newFuture.complete(value);
-                return;
-            }
-            if (retryState.canRetry(exception)) {
-                long delay = retryState.nextDelay();
-                if (eventPublisher != null) {
-                    try {
-                        eventPublisher.publishEvent(new RetryEvent(context, retryState, exception));
-                    } catch (Exception e) {
-                        LOG.error("Error occurred publishing RetryEvent: {}", e.getMessage(), e);
-                    }
-                }
-                executorService.schedule(() -> {
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("Retrying execution for method [{}] after delay of {}ms for exception: {}", context, delay, exception.getMessage(), exception);
-                    }
-                    retryResultSupplier.get().whenComplete(retryCompletable(context, retryState, newFuture, retryResultSupplier));
-
-                }, delay, TimeUnit.MILLISECONDS);
-            } else {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("Cannot retry anymore. Rethrowing original exception for method: {}", context);
-                }
-                retryState.close(exception);
-                newFuture.completeExceptionally(exception);
-            }
-        };
+    private RetryPolicy namedPolicy(String name, MethodInvocationContext<Object, Object> context) {
+        if (retryRegistry == null) {
+            throw new IllegalStateException("No RetryRegistry for the retry policy [" + name + "] of " + context);
+        }
+        try {
+            return retryRegistry.getPolicy(name);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(e.getMessage() + ", used by @Retryable(name = \"" + name + "\") of " + context, e);
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    private <T> Function<? super Throwable, ? extends Publisher<? extends T>> retryFlowable(MethodInvocationContext<Object, Object> context, MutableRetryState retryState, Flux<Object> observable) {
-        return exception -> {
-            if (retryState.canRetry(exception)) {
-                Flux retryObservable = observable.onErrorResume(retryFlowable(context, retryState, observable));
-                long delay = retryState.nextDelay();
-                if (eventPublisher != null) {
-                    try {
-                        eventPublisher.publishEvent(new RetryEvent(context, retryState, exception));
-                    } catch (Exception e1) {
-                        LOG.error("Error occurred publishing RetryEvent: {}", e1.getMessage(), e1);
-                    }
-                }
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("Retrying execution for method [{}] after delay of {}ms for exception: {}", context, delay, exception.getMessage(), exception);
-                }
-                return retryObservable.delaySubscription(Duration.of(delay, ChronoUnit.MILLIS));
-            } else {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("Cannot retry anymore. Rethrowing original exception for method: {}", context);
-                }
-                retryState.close(exception);
-                return Flux.error(exception);
-            }
-        };
+    /**
+     * The circuit breaker state of a method: its policy is resolved once, and a method with a
+     * name joins the circuit of the name.
+     */
+    private CircuitBreakerRetry circuitBreakerRetry(MethodInvocationContext<Object, Object> context,
+                                                    AnnotationRetryStateBuilder annotationRetryStateBuilder,
+                                                    @Nullable RetryPolicy namedPolicy,
+                                                    @Nullable AnnotationValue<CircuitBreaker> circuitBreaker) {
+        CircuitBreakerPolicy circuitBreakerPolicy = namedPolicy == null
+            ? annotationRetryStateBuilder.circuitBreakerPolicy()
+            : annotationRetryStateBuilder.circuitBreakerPolicy(namedPolicy);
+        CircuitBreakerWindow window = annotationRetryStateBuilder.circuitBreakerWindow();
+        String name = circuitBreaker == null ? "" : circuitBreaker.stringValue("name").orElse("");
+        CircuitBreakerRetry.Circuit circuit;
+        if (circuitBreaker == null || name.isEmpty()) {
+            circuit = new CircuitBreakerRetry.Circuit(circuitBreakerPolicy.getResetTimeout().toMillis(), window);
+        } else {
+            boolean declaresReset = circuitBreaker.contains("reset");
+            String user = "@CircuitBreaker of " + context.getDeclaringType().getName() + "#" + context.getMethodName();
+            circuit = namedCircuits.join(name, circuitBreakerPolicy, window, declaresReset, user);
+        }
+        return new CircuitBreakerRetry(
+            circuit,
+            new PolicyRetryStateBuilder(circuitBreakerPolicy.asRetryPolicy()),
+            context,
+            eventPublisher,
+            circuitBreakerPolicy.isThrowWrappedException()
+        );
     }
 
-    @Nullable
-    private Object retrySync(MethodInvocationContext<Object, Object> context, MutableRetryState retryState, InterceptedMethod interceptedMethod) {
-        boolean firstCall = true;
-        while (true) {
+    private void publishRetryEvent(MethodInvocationContext<Object, Object> context,
+                                   MutableRetryState retryState,
+                                   Throwable exception) {
+        if (eventPublisher != null) {
             try {
-                if (firstCall) {
-                    firstCall = false;
-                    return interceptedMethod.interceptResult();
-                }
-                return interceptedMethod.interceptResult(this);
-            } catch (Throwable e) {
-                if (retryState.getCapturedException() != null && !retryState.getCapturedException().isAssignableFrom(e.getClass())) {
-                    throw e;
-                }
-
-                if (!retryState.canRetry(e)) {
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("Cannot retry anymore. Rethrowing original exception for method: {}", context);
-                    }
-                    retryState.close(e);
-                    throw e;
-                } else {
-                    long delayMillis = retryState.nextDelay();
-                    try {
-                        if (eventPublisher != null) {
-                            try {
-                                eventPublisher.publishEvent(new RetryEvent(context, retryState, e));
-                            } catch (Exception e1) {
-                                LOG.error("Error occurred publishing RetryEvent: {}", e1.getMessage(), e1);
-                            }
-                        }
-                        if (LOG.isDebugEnabled()) {
-                            LOG.debug("Retrying execution for method [{}] after delay of {}ms for exception: {}", context, delayMillis, e.getMessage());
-                        }
-                        sleep(delayMillis);
-                    } catch (InterruptedException e1) {
-                        Thread.currentThread().interrupt();
-                        throw e;
-                    }
-                }
+                eventPublisher.publishEvent(new RetryEvent(context, retryState, exception));
+            } catch (Exception eventException) {
+                LOG.error("Error occurred publishing RetryEvent: {}", eventException.getMessage(), eventException);
             }
         }
     }
 
     /**
-     * Performs the sleep between retries, can be overridden to customize the sleep behavior.
-     * The default implementation just calls {@link Thread#sleep(long)}.
+     * Performs the sleep between retries and can be overridden to customize sleep behavior.
      *
-     * @param delayMillis the delay in milliseconds
-     * @throws InterruptedException if the thread is interrupted during sleep
+     * @param delayMillis The delay in milliseconds
+     * @throws InterruptedException If the thread is interrupted during sleep
      */
     protected void sleep(long delayMillis) throws InterruptedException {
         Thread.sleep(delayMillis);
+    }
+
+    /**
+     * The key of the circuit breaker state of a method and bean.
+     *
+     * @param targetType The class of the intercepted target
+     * @param method The method
+     * @param retry The {@code @Retryable} value of the method, from which its policy is resolved
+     * @param circuitBreaker The {@code @CircuitBreaker} value of the method, from which its circuit is resolved
+     */
+    private record CircuitKey(Class<?> targetType,
+                              ExecutableMethod<?, ?> method,
+                              AnnotationValue<Retryable> retry,
+                              @Nullable AnnotationValue<CircuitBreaker> circuitBreaker) {
     }
 }

@@ -20,13 +20,16 @@ import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
-import org.jspecify.annotations.Nullable;
+import io.micronaut.inject.AdvisedBeanType;
 import io.micronaut.inject.BeanDefinition;
+import io.micronaut.inject.ProxyBeanDefinition;
 import io.micronaut.inject.ReplacesDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Represents the default implementation of the {@link ReplacesDefinition} interface, designed to define rules for replacing
@@ -47,6 +50,7 @@ public record DefaultReplacesDefinition<T>(Class<T> beanType,
                                            @Nullable Class<?> factoryClass) implements ReplacesDefinition<T> {
 
 
+    @SuppressWarnings("unchecked")
     public DefaultReplacesDefinition(Class<T> beanType, AnnotationValue<Replaces> replacesAnnotation) {
         this(
             beanType,
@@ -93,7 +97,9 @@ public record DefaultReplacesDefinition<T>(Class<T> beanType,
         if (factoryClass != null) {
             Optional<Class<?>> declaringType = beanDefinition.getDeclaringType();
             if (declaringType.isPresent()) {
-                if (factoryClass == declaringType.get()) {
+                // a bean type named next to the factory narrows the beans of the factory replaced to those of that type
+                if (factoryClass == declaringType.get()
+                    && (beanTypeToReplace == null || checkIfTypeMatches(beanDefinition, beanTypeToReplace))) {
                     if (DefaultBeanContext.LOG.isDebugEnabled()) {
                         if (beanTypeToReplace == null) {
                             DefaultBeanContext.LOG.debug("Bean [{}] replaces the factory type [{}]", beanType, factoryClass);
@@ -117,9 +123,47 @@ public record DefaultReplacesDefinition<T>(Class<T> beanType,
         return false; // No more replacement definition to check
     }
 
+    @Override
+    public boolean replaces(BeanDefinition<T> replacingDefinition, BeanDefinition<T> beanDefinition) {
+        if (!replaces(beanDefinition)) {
+            return false;
+        }
+        if (qualifier == null || beanTypeToReplace == null || checkIfTypeMatches(beanDefinition, beanTypeToReplace)) {
+            return true;
+        }
+        // A bean the qualifier selects that is not of the bean type named next to it is replaced when it is of a type
+        // the replacing bean is too, as the candidates of a lookup by that type are; not one of an unrelated type
+        Set<Class<?>> replacingTypes = replacingDefinition.getExposedTypes();
+        if (replacingTypes.isEmpty()) {
+            // compiled without its exposed types
+            return true;
+        }
+        Class<?> replacedType = getCanonicalBeanType(beanDefinition);
+        for (Class<?> type : replacingTypes) {
+            if (type != Object.class && type.isAssignableFrom(replacedType)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether this replacement names a narrower target than another: a subtype of the other's target, or the same
+     * target limited to a qualifier or factory.
+     *
+     * @param other The other replacement
+     * @return True if this replacement is narrower
+     */
+    boolean isNarrowerThan(DefaultReplacesDefinition<?> other) {
+        if (beanTypeToReplace != other.beanTypeToReplace) {
+            return beanTypeToReplace != null && other.beanTypeToReplace != null && other.beanTypeToReplace.isAssignableFrom(beanTypeToReplace);
+        }
+        return (qualifier != null || factoryClass != null) && other.qualifier == null && other.factoryClass == null;
+    }
+
     private boolean checkIfTypeMatches(BeanDefinition<T> definitionToBeReplaced,
                                        Class<T> beanTypeToReplace) {
-        Class<T> bt = definitionToBeReplaced.getBeanType();
+        Class<?> bt = getCanonicalBeanType(definitionToBeReplaced);
         Class<?> defaultImplementation = definitionToBeReplaced.getDefaultImplementation();
         if (defaultImplementation != null) {
             if (defaultImplementation == bt) {
@@ -129,5 +173,15 @@ public record DefaultReplacesDefinition<T>(Class<T> beanType,
             }
         }
         return beanTypeToReplace != Object.class && beanTypeToReplace.isAssignableFrom(bt);
+    }
+
+    private Class<?> getCanonicalBeanType(BeanDefinition<T> beanDefinition) {
+        if (beanDefinition instanceof AdvisedBeanType<?> advisedBeanType) {
+            return advisedBeanType.getInterceptedType();
+        }
+        if (beanDefinition instanceof ProxyBeanDefinition<?> proxyBeanDefinition) {
+            return proxyBeanDefinition.getTargetType();
+        }
+        return beanDefinition.getBeanType();
     }
 }

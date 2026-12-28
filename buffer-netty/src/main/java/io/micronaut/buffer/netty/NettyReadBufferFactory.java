@@ -24,6 +24,7 @@ import io.netty.buffer.ByteBufOutputStream;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.util.ReferenceCountUtil;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -34,7 +35,10 @@ import java.nio.CharBuffer;
 import java.nio.channels.ScatteringByteChannel;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Iterator;
+import java.util.List;
 
 /**
  * Netty-based {@link ReadBufferFactory}. Also has additional utilities for dealing with netty
@@ -44,6 +48,17 @@ import java.util.Iterator;
  * @since 4.10.0
  */
 public final class NettyReadBufferFactory extends ReadBufferFactory {
+    /**
+     * Maximum number of components of a buffer returned by {@link #compose(Iterable)} before the
+     * pieces are copied into one contiguous buffer. The allocator default is 16, which is exceeded
+     * by any body larger than a few pieces (a body of a few MiB arrives in 8 KiB pieces). This bound
+     * covers 32 MiB of 8 KiB pieces, so bodies of the usual sizes keep their pieces in place; a
+     * body split into more pieces than this is consolidated once, at the end, as before.
+     */
+    static final int MAX_COMPOSITE_COMPONENTS = 4096;
+
+    private static final NettyReadBufferFactory DEFAULT = new NettyReadBufferFactory(ByteBufAllocator.DEFAULT);
+
     private final ByteBufAllocator allocator;
 
     private NettyReadBufferFactory(ByteBufAllocator allocator) {
@@ -57,7 +72,7 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
      * @return The buffer factory
      */
     public static NettyReadBufferFactory of(ByteBufAllocator allocator) {
-        return new NettyReadBufferFactory(allocator);
+        return allocator == ByteBufAllocator.DEFAULT ? DEFAULT : new NettyReadBufferFactory(allocator);
     }
 
     @Override
@@ -67,6 +82,19 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
 
     @Override
     public ReadBuffer copyOf(CharSequence cs, Charset charset) {
+        if (cs instanceof String s && charset == StandardCharsets.UTF_8) {
+            // String.getBytes is intrinsified; ByteBufUtil.writeUtf8 loops over charAt, which slows down
+            // several times once any non-Latin-1 String went through charAt (JDK-8364043)
+            byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+            ByteBuf byteBuf = allocator.buffer(bytes.length);
+            try {
+                byteBuf.writeBytes(bytes);
+            } catch (Throwable e) {
+                byteBuf.release();
+                throw e;
+            }
+            return adapt(byteBuf);
+        }
         ByteBuf byteBuf = charset == StandardCharsets.UTF_8 ?
             ByteBufUtil.writeUtf8(allocator, cs) :
             ByteBufUtil.encodeString(allocator, CharBuffer.wrap(cs), charset);
@@ -176,7 +204,15 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
 
     @Override
     public <T extends Throwable> ReadBuffer buffer(ThrowingConsumer<? super OutputStream, T> writer) throws T {
-        ByteBuf buf = allocator.buffer();
+        return buffer(allocator.buffer(), writer);
+    }
+
+    @Override
+    public <T extends Throwable> ReadBuffer buffer(int expectedSize, ThrowingConsumer<? super OutputStream, T> writer) throws T {
+        return buffer(allocator.buffer(expectedSize), writer);
+    }
+
+    private <T extends Throwable> ReadBuffer buffer(ByteBuf buf, ThrowingConsumer<? super OutputStream, T> writer) throws T {
         boolean release = true;
         try {
             ByteBufOutputStream s = new ByteBufOutputStream(buf);
@@ -233,6 +269,8 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
             public void close() throws IOException {
                 ByteBufOutputStream out = this.out;
                 if (out != null) {
+                    // closing a closed stream has no effect
+                    this.out = null;
                     try {
                         out.close();
                     } finally {
@@ -255,14 +293,19 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
                 return first;
             }
         }
-        CompositeByteBuf composite = allocator.compositeBuffer();
+        // toByteBuf consumes each ReadBuffer, so if extraction fails partway, the ByteBufs
+        // already extracted have no owner anymore and must be released explicitly here.
+        List<ByteBuf> components = buffers instanceof Collection<?> collection
+            ? new ArrayList<>(collection.size())
+            : new ArrayList<>();
         try {
             for (ReadBuffer buffer : buffers) {
-                composite.addComponent(true, toByteBuf(buffer));
+                components.add(toByteBuf(buffer));
             }
-            return adapt(composite);
         } catch (Throwable e) {
-            composite.release();
+            for (ByteBuf component : components) {
+                ReferenceCountUtil.safeRelease(component);
+            }
             for (ReadBuffer buffer : buffers) {
                 try {
                     buffer.close();
@@ -270,6 +313,20 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
                     e.addSuppressed(f);
                 }
             }
+            throw e;
+        }
+        CompositeByteBuf composite = allocator.compositeBuffer(MAX_COMPOSITE_COMPONENTS);
+        try {
+            // addComponents consolidates at most once, at the end, and only when there are more
+            // than MAX_COMPOSITE_COMPONENTS pieces. Adding components one at a time calls
+            // consolidateIfNeeded() after each one, and each consolidation copies everything
+            // accumulated so far, making aggregation O(size^2 / chunkSize). addComponents also
+            // takes ownership of all components, releasing any it did not add, so from here on the
+            // composite is the only thing left to release.
+            composite.addComponents(true, components);
+            return adapt(composite);
+        } catch (Throwable e) {
+            composite.release();
             throw e;
         }
     }

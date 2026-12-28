@@ -37,6 +37,12 @@ import java.nio.charset.Charset;
  */
 public class ReadBufferFactory {
     private static final ReadBufferFactory INSTANCE = new ReadBufferFactory();
+    private static final ReadBufferFactory UNTRACKED = new ReadBufferFactory() {
+        @Override
+        public ReadBuffer adapt(ByteBuffer nioBuffer) {
+            return new NioReadBuffer(nioBuffer, false);
+        }
+    };
 
     /**
      * Internal constructor. Extension is only allowed in micronaut-core.
@@ -52,6 +58,19 @@ public class ReadBufferFactory {
      */
     public static ReadBufferFactory getJdkFactory() {
         return INSTANCE;
+    }
+
+    /**
+     * Get a {@link ReadBufferFactory} like {@link #getJdkFactory()}, whose buffers are not leak
+     * tracked: for heap data that holds no resource, created on threads that do not belong to
+     * the code that uses it, such as the threads of the JDK HTTP client.
+     *
+     * @return The factory
+     * @since 5.3.0
+     */
+    @Internal
+    public static ReadBufferFactory getUntrackedJdkFactory() {
+        return UNTRACKED;
     }
 
     /**
@@ -168,7 +187,25 @@ public class ReadBufferFactory {
      * @throws T If the writer throws an exception
      */
     public <T extends Throwable> ReadBuffer buffer(ThrowingConsumer<? super OutputStream, T> writer) throws T {
-        var s = new NoCopyByteArrayOutputStream(NoCopyByteArrayOutputStream.DEFAULT_CAPACITY);
+        return buffer(NoCopyByteArrayOutputStream.DEFAULT_CAPACITY, writer);
+    }
+
+    /**
+     * Write to a new buffer using an {@link OutputStream}, like {@link #buffer(ThrowingConsumer)},
+     * with a hint for the size of the data that will be written. The buffer starts out with room
+     * for that many bytes, so a writer that produces about that much data does not have to grow
+     * the buffer while writing. The hint is only a starting capacity: writing more than that is
+     * fine.
+     *
+     * @param expectedSize The expected number of bytes the writer will produce
+     * @param writer       The writer
+     * @param <T>          An exception thrown by the writer
+     * @return The written data
+     * @throws T If the writer throws an exception
+     * @since 5.2.2
+     */
+    public <T extends Throwable> ReadBuffer buffer(int expectedSize, ThrowingConsumer<? super OutputStream, T> writer) throws T {
+        var s = new NoCopyByteArrayOutputStream(expectedSize);
         writer.accept(s);
         return adapt(s.toByteBuffer());
     }

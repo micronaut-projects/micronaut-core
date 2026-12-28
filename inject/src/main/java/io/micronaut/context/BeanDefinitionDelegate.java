@@ -34,15 +34,19 @@ import io.micronaut.inject.InjectionPoint;
 import io.micronaut.inject.InstantiatableBeanDefinition;
 import io.micronaut.inject.ParametrizedInstantiatableBeanDefinition;
 import io.micronaut.inject.ValidatedBeanDefinition;
+import io.micronaut.inject.qualifiers.EachBeanQualifier;
 import io.micronaut.inject.qualifiers.PrimaryQualifier;
 import io.micronaut.inject.qualifiers.Qualifiers;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A delegate bean definition.
@@ -64,19 +68,31 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
     private final ConfigurationPath configurationPath;
 
     private final Map<String, List<Argument<?>>> typeArgumentsMap;
+    @Nullable
+    private final BeanDefinition<?> originatingDefinition;
+    @Nullable
+    Object singletonIdentity;
 
     private BeanDefinitionDelegate(BeanDefinition<T> definition,
                                    @Nullable Qualifier<T> qualifier,
                                    @Nullable ConfigurationPath configurationPath,
-                                   Map<String, List<Argument<?>>> typeArgumentsMap) {
+                                   Map<String, List<Argument<?>>> typeArgumentsMap,
+                                   @Nullable BeanDefinition<?> originatingDefinition) {
         this.definition = definition;
         this.qualifier = qualifier;
         this.configurationPath = configurationPath;
         this.typeArgumentsMap = typeArgumentsMap;
+        this.originatingDefinition = originatingDefinition;
     }
 
     @Override
     public int getOrder() {
+        if (originatingDefinition != null) {
+            return originatingDefinition.getOrder();
+        }
+        if (qualifier instanceof EachBeanQualifier<?> eachBeanQualifier) {
+            return eachBeanQualifier.getBeanDefinition().getOrder();
+        }
         return definition.getOrder();
     }
 
@@ -84,10 +100,32 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
         return Optional.ofNullable(configurationPath);
     }
 
+    /**
+     * Whether this delegate only qualifies its definition, as the one a lookup by a qualifier makes of a definition
+     * of any qualifier: it has no configuration path, type arguments or originating definition of its own, as the
+     * delegate of an {@link io.micronaut.context.annotation.EachBean @EachBean} or of a configuration has.
+     *
+     * @return True if the delegate adds nothing but its qualifier to the definition
+     */
+    boolean isQualifierOnly() {
+        return configurationPath == null && typeArgumentsMap.isEmpty() && originatingDefinition == null;
+    }
+
     @Override
     public List<Argument<?>> getTypeArguments(String type) {
         List<Argument<?>> arguments = typeArgumentsMap.get(type);
         return arguments == null ? getTarget().getTypeArguments(type) : arguments;
+    }
+
+    @Override
+    public Collection<String> getTypeArgumentKeys() {
+        Collection<String> targetKeys = getTarget().getTypeArgumentKeys();
+        if (typeArgumentsMap.isEmpty()) {
+            return targetKeys;
+        }
+        Set<String> keys = new LinkedHashSet<>(typeArgumentsMap.keySet());
+        keys.addAll(targetKeys);
+        return Collections.unmodifiableSet(keys);
     }
 
     @Override
@@ -322,7 +360,7 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
      * @return The new bean definition
      */
     static <T> BeanDefinitionDelegate<T> create(BeanDefinition<T> definition, @Nullable Qualifier<T> qualifier) {
-        return create(definition, qualifier, null, Map.of());
+        return create(definition, qualifier, null, Map.of(), null);
     }
 
     /**
@@ -337,7 +375,15 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
                                                 @Nullable
                                                 Qualifier<T> qualifier,
                                                 Map<String, List<Argument<?>>> typeArgumentsMap) {
-        return create(definition, qualifier, null, typeArgumentsMap);
+        return create(definition, qualifier, null, typeArgumentsMap, null);
+    }
+
+    static <T> BeanDefinitionDelegate<T> create(BeanDefinition<T> definition,
+                                                @Nullable
+                                                Qualifier<T> qualifier,
+                                                Map<String, List<Argument<?>>> typeArgumentsMap,
+                                                @Nullable BeanDefinition<?> originatingDefinition) {
+        return create(definition, qualifier, null, typeArgumentsMap, originatingDefinition);
     }
 
     /**
@@ -354,16 +400,26 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
                                                 @Nullable
                                                 ConfigurationPath path,
                                                 Map<String, List<Argument<?>>> typeArgumentsMap) {
+        return create(definition, qualifier, path, typeArgumentsMap, null);
+    }
+
+    static <T> BeanDefinitionDelegate<T> create(BeanDefinition<T> definition,
+                                                @Nullable
+                                                Qualifier<T> qualifier,
+                                                @Nullable
+                                                ConfigurationPath path,
+                                                Map<String, List<Argument<?>>> typeArgumentsMap,
+                                                @Nullable BeanDefinition<?> originatingDefinition) {
         if (definition instanceof InitializingBeanDefinition || definition instanceof DisposableBeanDefinition) {
             if (definition instanceof ValidatedBeanDefinition) {
-                return new LifeCycleValidatingDelegate<>(definition, qualifier, path, typeArgumentsMap);
+                return new LifeCycleValidatingDelegate<>(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
             } else {
-                return new LifeCycleDelegate<>(definition, qualifier, path, typeArgumentsMap);
+                return new LifeCycleDelegate<>(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
             }
         } else if (definition instanceof ValidatedBeanDefinition) {
-            return new ValidatingDelegate<>(definition, qualifier, path, typeArgumentsMap);
+            return new ValidatingDelegate<>(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
         }
-        return new BeanDefinitionDelegate<>(definition, qualifier, path, typeArgumentsMap);
+        return new BeanDefinitionDelegate<>(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
     }
 
     /**
@@ -376,7 +432,7 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
     static <T> BeanDefinitionDelegate<T> create(BeanDefinition<T> definition,
                                                 Qualifier<T> qualifier,
                                                 ConfigurationPath path) {
-        return create(definition, qualifier, path, Map.of());
+        return create(definition, qualifier, path, Map.of(), null);
     }
 
     @Override
@@ -444,8 +500,8 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
      * @param <T> The bean definition type
      */
     private static final class LifeCycleDelegate<T> extends BeanDefinitionDelegate<T> implements ProxyInitializingBeanDefinition<T>, ProxyDisposableBeanDefinition<T> {
-        private LifeCycleDelegate(BeanDefinition<T> definition, @Nullable Qualifier qualifier, @Nullable ConfigurationPath path, Map<String, List<Argument<?>>> typeArgumentsMap) {
-            super(definition, qualifier, path, typeArgumentsMap);
+        private LifeCycleDelegate(BeanDefinition<T> definition, @Nullable Qualifier qualifier, @Nullable ConfigurationPath path, Map<String, List<Argument<?>>> typeArgumentsMap, @Nullable BeanDefinition<?> originatingDefinition) {
+            super(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
         }
     }
 
@@ -453,8 +509,8 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
      * @param <T> The bean definition type
      */
     private static final class ValidatingDelegate<T> extends BeanDefinitionDelegate<T> implements ProxyValidatingBeanDefinition<T> {
-        private ValidatingDelegate(BeanDefinition<T> definition, @Nullable Qualifier qualifier, @Nullable ConfigurationPath path, Map<String, List<Argument<?>>> typeArgumentsMap) {
-            super(definition, qualifier, path, typeArgumentsMap);
+        private ValidatingDelegate(BeanDefinition<T> definition, @Nullable Qualifier qualifier, @Nullable ConfigurationPath path, Map<String, List<Argument<?>>> typeArgumentsMap, @Nullable BeanDefinition<?> originatingDefinition) {
+            super(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
         }
     }
 
@@ -462,8 +518,8 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
      * @param <T> The bean definition type
      */
     private static final class LifeCycleValidatingDelegate<T> extends BeanDefinitionDelegate<T> implements ProxyValidatingBeanDefinition<T>, ProxyInitializingBeanDefinition<T>, ProxyDisposableBeanDefinition<T> {
-        private LifeCycleValidatingDelegate(BeanDefinition<T> definition, @Nullable Qualifier qualifier, @Nullable ConfigurationPath path, Map<String, List<Argument<?>>> typeArgumentsMap) {
-            super(definition, qualifier, path, typeArgumentsMap);
+        private LifeCycleValidatingDelegate(BeanDefinition<T> definition, @Nullable Qualifier qualifier, @Nullable ConfigurationPath path, Map<String, List<Argument<?>>> typeArgumentsMap, @Nullable BeanDefinition<?> originatingDefinition) {
+            super(definition, qualifier, path, typeArgumentsMap, originatingDefinition);
         }
     }
 }

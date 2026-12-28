@@ -1,8 +1,8 @@
 package io.micronaut.context
 
 import io.micronaut.context.env.PropertySource
-import io.micronaut.context.exceptions.BeanContextException
 import io.micronaut.context.exceptions.NoSuchBeanException
+import io.micronaut.context.scope.CustomScopeRegistry
 import io.micronaut.runtime.ApplicationConfiguration
 import spock.lang.Specification
 
@@ -20,6 +20,24 @@ class ApplicationContextBuilderSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "test a builder other than Micronaut ignores the bean definition prefetch"() {
+        when:
+        ApplicationContextBuilder builder = ApplicationContext.builder()
+
+        then:
+        builder.beanDefinitionPrefetchEnabled(true).is(builder)
+
+        when:
+        def context = builder.start()
+
+        then:
+        context.isRunning()
+        context.getBean(ApplicationConfiguration)
+
+        cleanup:
+        context?.close()
     }
 
     void "test configure() context"() {
@@ -42,7 +60,7 @@ class ApplicationContextBuilderSpec extends Specification {
         context.getBean(ApplicationConfiguration)
 
         then:
-        thrown(BeanContextException)
+        thrown(IllegalStateException)
 
         when:"The context is started"
         context.start()
@@ -88,6 +106,56 @@ class ApplicationContextBuilderSpec extends Specification {
         config.environmentPropertySource
         !config.eagerInitConfiguration
         !config.eagerInitSingletons
+    }
+
+    void "test integration hook configuration"() {
+        given:
+        ApplicationContextBuilder builder = ApplicationContext.builder()
+        ApplicationContextConfiguration config = (ApplicationContextConfiguration) builder
+        BeanResolutionCustomizer customizer = new BeanResolutionCustomizer() {}
+        CustomScopeRegistryFactory scopeRegistryFactory = { BeanContext ignored -> null } as CustomScopeRegistryFactory
+
+        expect:
+        config.beanResolutionCustomizer().is(BeanResolutionCustomizer.DEFAULT)
+        config.customScopeRegistryFactory() == null
+
+        when:
+        builder.beanResolutionCustomizer(customizer)
+            .customScopeRegistry(scopeRegistryFactory)
+
+        then:
+        config.beanResolutionCustomizer().is(customizer)
+        config.customScopeRegistryFactory().is(scopeRegistryFactory)
+
+        when:
+        builder.beanResolutionCustomizer(null)
+            .customScopeRegistry(null)
+
+        then:
+        config.beanResolutionCustomizer().is(BeanResolutionCustomizer.DEFAULT)
+        config.customScopeRegistryFactory() == null
+    }
+
+    void "test custom scope registry factory is used"() {
+        given:
+        CustomScopeRegistry registry = null
+        ApplicationContext context = ApplicationContext.builder()
+            .bootstrapEnvironment(false)
+            .customScopeRegistry({ BeanContext beanContext ->
+                registry = new DefaultCustomScopeRegistry(beanContext)
+                registry
+            } as CustomScopeRegistryFactory)
+            .build()
+
+        when:
+        context.start()
+
+        then:
+        registry != null
+        ((DefaultApplicationContext) context).getCustomScopeRegistry().is(registry)
+
+        cleanup:
+        context.close()
     }
 
     void "test enable cloud environment deduce"() {
