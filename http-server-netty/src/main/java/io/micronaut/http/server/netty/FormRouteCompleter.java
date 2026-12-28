@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiFunction;
 
 /**
@@ -349,7 +350,7 @@ public final class FormRouteCompleter implements Subscriber<Object> {
             return sink.asFlux()
                 .doOnRequest(this::request)
                 .doOnTerminate(this::releaseNotForwarded)
-                .doOnCancel(this::releaseNotForwarded);
+                .doOnCancel(this::cancelled);
         }
 
         private void request(long n) {
@@ -397,6 +398,24 @@ public final class FormRouteCompleter implements Subscriber<Object> {
                 if (unsent != null) {
                     unsent.release();
                 }
+            }
+        }
+
+        /**
+         * The subscriber cancelled, on any thread. {@link #pending} is only touched on the event
+         * loop, like {@link #send}, so the cleanup goes there. In the loop it runs at once, which
+         * a cancel from inside the emitNext call of {@link #send} relies on.
+         */
+        private void cancelled() {
+            if (eventLoop.inEventLoop()) {
+                releaseNotForwarded();
+                return;
+            }
+            try {
+                eventLoop.execute(this::releaseNotForwarded);
+            } catch (RejectedExecutionException e) {
+                // the event loop is shut down, so send can no longer run
+                releaseNotForwarded();
             }
         }
 
