@@ -74,9 +74,9 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         var e = thrown(HttpClientResponseException)
     }
 
-    void "test deep-object object conversion error returns bad request"() {
+    void "test deep-object object conversion error returns bad request for #query"() {
         when:
-        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, '/formatted/o/deep-error?filter[id]=blah&id=b1b2b3b4-0000-0000-0000-000000000000')
+        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, "/formatted/o/deep-error?$query")
         Publisher<HttpResponse<?>> exchange = httpClient.exchange(req, String)
         Flux.from(exchange).blockFirst()
 
@@ -84,6 +84,27 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         def e = thrown(HttpClientResponseException)
         e.response.status == HttpStatus.BAD_REQUEST
         e.response.getBody(String).orElse('').contains('Failed to convert argument [filter]')
+
+        where:
+        query << [
+            'filter[id]=blah',
+            'filter[id]=blah&id=b1b2b3b4-0000-0000-0000-000000000000',
+            'filter[code]=AB',
+            'filter[other]=blah',
+            'filter[count]=abc',
+            'filter[letter]=AB',
+        ]
+    }
+
+    void "test deep-object object members can be left out or empty"() {
+        expect:
+        httpClient.toBlocking().retrieve("/formatted/o/deep-error?$query") == result
+
+        where:
+        query                              | result
+        'filter[count]=3'                  | 'null null null 3 null'
+        'filter[code]=A&filter[count]=3'   | 'null A null 3 null'
+        'filter[code]=&filter[letter]=B'   | 'null null null 0 B'
     }
 
     @Requires(property = 'spec.name', value = 'QueryParameterFormattingSpec')
@@ -166,16 +187,23 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
 
         @Get("o/deep-error")
         String deepObjectError(@QueryValue("filter") @Format("DEEP_OBJECT") RequestFilter filter) {
-            return String.valueOf(filter.id)
+            return "$filter.id $filter.code ${filter.other?.orElse(null)} $filter.count $filter.letter"
         }
     }
 
     @Introspected
     static class RequestFilter {
         final UUID id
+        final Character code
+        final Optional<UUID> other
+        int count
+        @Nullable
+        Character letter
 
-        RequestFilter(@Nullable UUID id) {
+        RequestFilter(@Nullable UUID id, @Nullable Character code, @Nullable Optional<UUID> other) {
             this.id = id
+            this.code = code
+            this.other = other
         }
     }
 
