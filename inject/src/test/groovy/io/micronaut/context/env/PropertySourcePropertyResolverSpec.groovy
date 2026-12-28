@@ -351,6 +351,19 @@ class PropertySourcePropertyResolverSpec extends Specification {
         resolver.getProperty('foo.bar.list', List).get() == [['foo': '10'], ['bar': 'baz']]
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/9609")
+    void "resolve placeholders in nested maps inside a list"() {
+        given:
+        def broker = [name: '${broker.name}', kafka: [settings: [clientId: '${broker.client-id}']]]
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", ['broker.name': 'events', 'broker.client-id': 'consumer', 'app.brokers': [broker]])
+        )
+
+        expect:
+        resolver.getRequiredProperty('app.brokers', List) == [[name: 'events', kafka: [settings: [clientId: 'consumer']]]]
+        broker.kafka.settings.clientId == '${broker.client-id}'
+    }
+
     void "test resolve placeholders for properties"() {
         given:
         def values = [
