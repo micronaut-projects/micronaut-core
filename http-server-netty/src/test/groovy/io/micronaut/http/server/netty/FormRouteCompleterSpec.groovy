@@ -84,9 +84,14 @@ class FormRouteCompleterSpec extends Specification {
         loop.shutdownGracefully()
     }
 
-    def 'cancelling off the event loop releases the pending reference on the event loop'() {
+    def 'cancelling off the event loop releases the pending reference at once, even if the loop is busy or full'() {
         given:
-        def loop = new DefaultEventLoop()
+        def loop = new DefaultEventLoop() {
+            @Override
+            protected Queue<Runnable> newTaskQueue(int maxPendingTasks) {
+                return new java.util.concurrent.LinkedBlockingQueue<Runnable>(1)
+            }
+        }
         def configuration = new NettyHttpServerConfiguration()
         def request = request(configuration)
         def routeMatch = Mock(RouteMatch) { getVariableValues() >> [:] }
@@ -107,30 +112,92 @@ class FormRouteCompleterSpec extends Specification {
         }.get()
         def before = parts[0].refCnt()
 
-        when: 'the event loop is busy, for example in send, and another thread cancels'
+        when: 'the event loop is busy (its queue full or not), and another thread cancels'
         loop.execute { blocked.countDown(); unblock.await() }
         blocked.await()
+        if (fillQueue) {
+            try { 10.times { loop.execute { } } } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+        }
         claimant.cancel()
 
-        then: 'the cleanup waits for the event loop, so it cannot interleave with send'
-        parts[0].refCnt() == before
-
-        when: 'the event loop is free again'
-        unblock.countDown()
-        loop.submit { }.get()
-
-        then: 'the claimant gave back its reference'
+        then: 'the reference is given back without waiting for the event loop'
         parts[0].refCnt() == before - 1
 
-        when: 'the part completes, which fails to emit but must not release again'
-        loop.submit {
-            source.tryEmitNext(content(SECOND, true))
-            source.tryEmitComplete()
-            completer.release()
-        }.get()
+        when: 'the event loop is free again, and the part completes, which must not release again'
+        unblock.countDown()
+        def done = false
+        while (!done) {
+            try {
+                loop.submit {
+                    source.tryEmitNext(content(SECOND, true))
+                    source.tryEmitComplete()
+                    completer.release()
+                }.get()
+                done = true
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                // the queue is still draining
+                Thread.sleep(1)
+            }
+        }
 
         then:
         parts[0].refCnt() == 0
+
+        cleanup:
+        unblock.countDown()
+        loop.shutdownGracefully()
+
+        where:
+        fillQueue << [false, true]
+    }
+
+    def 'a cancel racing with the first chunk neither leaks nor double releases the reference'() {
+        given:
+        def loop = new DefaultEventLoop()
+        def configuration = new NettyHttpServerConfiguration()
+        def routeMatch = Mock(RouteMatch) { getVariableValues() >> [:] }
+        def bad = 0
+
+        when:
+        3000.times {
+            def request = request(configuration)
+            List<InterfaceHttpData> parts = []
+            def source = Sinks.many().unicast().<HttpContent> onBackpressureBuffer()
+            // the subscriber owns what it is given
+            BaseSubscriber<Object> claimant = new BaseSubscriber<Object>() {
+                @Override
+                protected void hookOnNext(Object value) {
+                    ((io.netty.util.ReferenceCounted) value).release()
+                }
+            }
+            FormRouteCompleter completer
+            loop.submit {
+                completer = new FormRouteCompleter(routeMatch, loop)
+                HttpContentProcessorAsReactiveProcessor.<InterfaceHttpData> asPublisher(new FormDataHttpContentProcessor(request, configuration), source.asFlux())
+                    .doOnNext { parts.add(it) }
+                    .subscribe(completer)
+                completer.claimFieldsComplete("file").subscribe(claimant)
+            }.get()
+            def go = new java.util.concurrent.CountDownLatch(1)
+            def canceller = Thread.start { go.await(); claimant.cancel() }
+            loop.submit {
+                go.countDown()
+                source.tryEmitNext(content(FIRST))
+            }.get()
+            canceller.join()
+            // the completing chunk is sent after the cancel, which is what a late chunk looks like
+            loop.submit {
+                source.tryEmitNext(content(SECOND, true))
+                source.tryEmitComplete()
+                completer.release()
+            }.get()
+            if (parts[0].refCnt() != 0) {
+                bad++
+            }
+        }
+
+        then:
+        bad == 0
 
         cleanup:
         loop.shutdownGracefully()

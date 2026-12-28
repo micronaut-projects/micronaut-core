@@ -48,7 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 
 /**
@@ -340,9 +340,10 @@ public final class FormRouteCompleter implements Subscriber<Object> {
         private MicronautHttpData<?> last;
         /**
          * The data whose reference this claimant retained but has not handed to a subscriber
-         * yet. Whoever clears this field owns the release.
+         * yet. Whoever takes it out of here, on any thread, owns the release.
          */
-        private MicronautHttpData<?> pending;
+        private final AtomicReference<MicronautHttpData<?>> pending = new AtomicReference<>();
+        private volatile boolean cancelled;
         private boolean skipUnfinished = false;
         private FieldSplitter<?> splitter;
 
@@ -379,16 +380,26 @@ public final class FormRouteCompleter implements Subscriber<Object> {
                 // take ownership for this claimant. FormRouteCompleter also keeps ownership for asMap
                 data.retain();
                 last = data;
-                pending = data;
+                pending.set(data);
             }
 
             if (skipUnfinished && !data.isCompleted()) {
+                // a cancel before the set above found nothing to release, so look again
+                if (cancelled) {
+                    releaseNotForwarded();
+                }
                 return;
             }
             // the subscriber gets the reference, or it is released below. Cancel can be called by
             // the emitNext call, so it must not find the reference in pending then.
-            MicronautHttpData<?> unsent = pending;
-            pending = null;
+            MicronautHttpData<?> unsent = pending.getAndSet(null);
+            if (cancelled) {
+                // the subscriber is gone: do not emit, and release what cancel did not take
+                if (unsent != null) {
+                    unsent.release();
+                }
+                return;
+            }
 
             demand--;
             if (sink.tryEmitNext(data) != Sinks.EmitResult.OK) {
@@ -401,28 +412,17 @@ public final class FormRouteCompleter implements Subscriber<Object> {
             }
         }
 
-        /**
-         * The subscriber cancelled, on any thread. {@link #pending} is only touched on the event
-         * loop, like {@link #send}, so the cleanup goes there. In the loop it runs at once, which
-         * a cancel from inside the emitNext call of {@link #send} relies on.
-         */
         private void cancelled() {
-            if (eventLoop.inEventLoop()) {
-                releaseNotForwarded();
-                return;
-            }
-            try {
-                eventLoop.execute(this::releaseNotForwarded);
-            } catch (RejectedExecutionException e) {
-                // the event loop is shut down, so send can no longer run
-                releaseNotForwarded();
-            }
+            // any thread: the flag is set before pending is taken, and send reads it after setting
+            // pending, so one of the two sees the other. getAndSet makes the release happen once.
+            cancelled = true;
+            releaseNotForwarded();
         }
 
         void releaseNotForwarded() {
-            if (pending != null) {
-                pending.release();
-                pending = null;
+            MicronautHttpData<?> data = pending.getAndSet(null);
+            if (data != null) {
+                data.release();
             }
         }
 
