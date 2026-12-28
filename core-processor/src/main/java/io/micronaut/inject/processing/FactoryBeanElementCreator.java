@@ -18,6 +18,7 @@ package io.micronaut.inject.processing;
 import io.micronaut.aop.internal.intercepted.InterceptedMethodUtil;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.ConfigurationReader;
+import io.micronaut.context.annotation.EachBean;
 import io.micronaut.context.annotation.EachProperty;
 import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Value;
@@ -159,15 +160,39 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
 
     private AnnotationMetadata createProducedTypeAnnotationMetadata(ClassElement producedType, MemberElement producingElement) {
         // Original logic is to combine producing element annotation metadata (method or field) with the produced type's annotation metadata
-        MutableAnnotationMetadata producedAnnotationMetadata = new AnnotationMetadataHierarchy(
-            producedType.getAnnotationMetadata(),
-            getElementAnnotationMetadata(producingElement)
-        ).merge();
-        AnnotationMetadata producedTypeAnnotationMetadata = producedType.getAnnotationMetadata();
         AnnotationMetadata elementAnnotationMetadata = getElementAnnotationMetadata(producingElement);
+        AnnotationMetadata producedTypeAnnotationMetadata = withoutOverriddenIteration(producedType.getAnnotationMetadata(), elementAnnotationMetadata);
+        MutableAnnotationMetadata producedAnnotationMetadata = new AnnotationMetadataHierarchy(
+            producedTypeAnnotationMetadata,
+            elementAnnotationMetadata
+        ).merge();
 
         cleanupScopeAndQualifierAnnotations(producedAnnotationMetadata, producedTypeAnnotationMetadata, elementAnnotationMetadata);
         return producedAnnotationMetadata;
+    }
+
+    /**
+     * A producing element that declares {@link EachBean} creates a bean for each bean of another type. An
+     * {@link EachProperty} of the produced type is then left to the definition of the type itself, otherwise the
+     * produced beans would be created for the configuration entries of the type instead.
+     *
+     * @param producedTypeAnnotationMetadata     The annotation metadata of the produced type
+     * @param producingElementAnnotationMetadata The annotation metadata of the producing element
+     * @return The annotation metadata of the produced type to inherit from
+     */
+    private static AnnotationMetadata withoutOverriddenIteration(AnnotationMetadata producedTypeAnnotationMetadata,
+                                                                 AnnotationMetadata producingElementAnnotationMetadata) {
+        if (!producedTypeAnnotationMetadata.hasStereotype(EachProperty.class)
+            || !producingElementAnnotationMetadata.hasStereotype(EachBean.class)) {
+            return producedTypeAnnotationMetadata;
+        }
+        MutableAnnotationMetadata annotationMetadata = MutableAnnotationMetadata.of(producedTypeAnnotationMetadata);
+        for (String annotation : List.of(EachProperty.class.getName(), ConfigurationReader.class.getName())) {
+            // The prefix calculated for the type is a direct annotation next to the stereotype
+            annotationMetadata.removeAnnotation(annotation);
+            annotationMetadata.removeStereotype(annotation);
+        }
+        return annotationMetadata;
     }
 
     private void buildProducedBeanDefinition(ClassElement producedType,
