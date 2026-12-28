@@ -325,7 +325,8 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     /**
      * Whether the accessor is synthetic, for example of a Kotlin property, and is itself annotated with
      * {@link Executable}. The annotations of the property's field are merged into its accessors, so an annotation
-     * that has {@link Executable} as a stereotype doesn't count, as it can come from the field.
+     * that has {@link Executable} as a stereotype doesn't count, as it can come from the field. The accessor of a
+     * Kotlin property declares {@link Executable} if such an annotation is on the accessor itself.
      *
      * @param accessor The getter or setter
      * @return true if it is
@@ -714,7 +715,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         if (methodElement.isSynthetic() && !isExecutableAccessor(methodElement)) {
             return false;
         }
-        if (methodElement.isSynthetic() && !methodElement.getReturnType().isPrimitive() && methodElement.getReturnType().isNullable()) {
+        if (methodElement.isSynthetic() && methodElement.isNullable()) {
             // Unlike a method, the accessor of a property isn't annotated as nullable itself
             methodElement.annotate(AnnotationUtil.NULLABLE);
         }

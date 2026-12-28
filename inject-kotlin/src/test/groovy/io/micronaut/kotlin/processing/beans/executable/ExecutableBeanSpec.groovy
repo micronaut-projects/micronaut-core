@@ -312,6 +312,15 @@ class NullableProperty {
     @set:Executable
     var name: String? = null
 
+    @get:Executable
+    val numbers: IntArray? = null
+
+    @get:Executable
+    val names: Array<String>? = null
+
+    @get:Executable
+    val nullableNames: Array<String?> = arrayOf()
+
     @Executable
     fun find(): String? = null
 }
@@ -321,6 +330,45 @@ class NullableProperty {
         definition.getRequiredMethod("find").returnType.asArgument().nullable
         definition.getRequiredMethod("getName").returnType.asArgument().nullable
         definition.getRequiredMethod("setName", String).arguments[0].nullable
+        definition.getRequiredMethod("getNumbers").returnType.asArgument().nullable
+        definition.getRequiredMethod("getNames").returnType.asArgument().nullable
+        !definition.getRequiredMethod("getNullableNames").returnType.asArgument().nullable
+    }
+
+    @Issue('#11867')
+    void "test a stereotype annotation of an accessor makes only the accessor executable"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.AccessorAnnotated','''\
+package test
+
+import io.micronaut.context.annotation.Executable
+import io.micronaut.scheduling.annotation.Scheduled
+
+@Executable
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marked
+
+@jakarta.inject.Singleton
+class AccessorAnnotated {
+
+    @get:Marked
+    var name: String = ""
+
+    @set:Marked
+    var size: Int = 0
+
+    @get:Scheduled(fixedRate = "1h")
+    val job: String = ""
+
+    @Marked
+    var other: String = ""
+}
+''')
+
+        expect:
+        definition.executableMethods*.methodName as Set == ['getName', 'setSize', 'getJob'] as Set
+        definition.getRequiredMethod("getJob").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
+        !definition.getRequiredMethod("getName").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
     }
 
     @Issue('#11867')
