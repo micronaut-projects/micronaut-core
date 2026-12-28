@@ -71,7 +71,7 @@ class TargetFactory {
 
     void "test @EachBean factory that replaces an @EachProperty type"() {
         given:
-        def context = context(['source.one.x': '1', 'target.two.value': 'configured'], '@Replaces(Target.class) ' + EACH_BEAN_METHOD)
+        def context = context(['source.one.x': '1', 'target.one.value': 'configured', 'target.two.value': 'configured'], '@Replaces(Target.class) ' + EACH_BEAN_METHOD)
         def type = context.classLoader.loadClass('test.Target')
 
         expect:
