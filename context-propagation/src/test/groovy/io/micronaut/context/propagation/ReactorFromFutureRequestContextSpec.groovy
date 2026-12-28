@@ -2,12 +2,10 @@ package io.micronaut.context.propagation
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
-import io.micronaut.core.async.propagation.ReactorPropagation
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.HttpClient
-import io.micronaut.http.context.ServerHttpRequestContext
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.runtime.server.EmbeddedServer
 import reactor.core.publisher.Flux
@@ -61,9 +59,7 @@ class ReactorFromFutureRequestContextSpec extends Specification {
         Mono<String> reactorContext() {
             Mono.fromFuture(calculateAsync()).flatMap { v ->
                 Mono.deferContextual { contextView ->
-                    Mono.just(v + ReactorPropagation.findContextElement(contextView, ServerHttpRequestContext)
-                        .map { it.httpRequest.path }
-                        .orElse('nok'))
+                    Mono.just(v + ServerRequestContext.currentRequest(contextView).map { it.path }.orElse('nok'))
                 }
             }
         }
@@ -74,8 +70,11 @@ class ReactorFromFutureRequestContextSpec extends Specification {
 
         private static CompletableFuture<String> calculateAsync() {
             def future = new CompletableFuture<String>()
-            Thread.start {
-                sleep(200)
+            Thread.startDaemon {
+                // complete only once Reactor has registered its callback, so that the callback runs on this thread
+                while (future.numberOfDependents == 0) {
+                    sleep(1)
+                }
                 future.complete('Hello ')
             }
             future
