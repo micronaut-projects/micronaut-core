@@ -195,7 +195,7 @@ class ShutdownFailsWaitersTest {
             }
 
             Assertions.assertNotNull(failed);
-            Assertions.assertEquals("The event loop of the connection pool has terminated", clientException(failed).getMessage());
+            Assertions.assertEquals("The event loop of the connection pool rejected the request", clientException(failed).getMessage());
         } finally {
             twoLoops.shutdownGracefully(0, 5, TimeUnit.SECONDS);
         }

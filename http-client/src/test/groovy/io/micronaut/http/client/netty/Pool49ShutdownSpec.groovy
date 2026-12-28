@@ -168,7 +168,8 @@ class Pool49ShutdownSpec extends Specification {
 
         then:
         new PollingConditions(timeout: 5).eventually {
-            assert pool.localPools[0].localPendingRequests.isEmpty()
+            // the queue belongs to the loop
+            assert busyLoop.submit({ pool.localPools[0].localPendingRequests.isEmpty() } as Callable).get(1, TimeUnit.SECONDS)
         }
 
         cleanup:

@@ -1236,14 +1236,14 @@ final class Pool49 implements Pool {
         }
 
         /**
-         * Fail this request because the loop it was handed to has terminated.
+         * Fail this request because the loop it was handed to has terminated or has a full task queue.
          *
          * @param e The rejection
          */
         private void failRejected(RejectedExecutionException e) {
             Supplier<? extends Throwable> error = shutdownError;
             tryCompleteExceptionally(error != null ? error.get()
-                : new HttpClientException("The event loop of the connection pool has terminated", e));
+                : new HttpClientException("The event loop of the connection pool rejected the request", e));
         }
 
         /**
