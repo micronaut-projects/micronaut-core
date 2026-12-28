@@ -337,8 +337,11 @@ public final class FormRouteCompleter implements Subscriber<Object> {
         private final Sinks.Many<MicronautHttpData<?>> sink = Sinks.many().unicast().onBackpressureBuffer();
         private long demand;
         private MicronautHttpData<?> last;
-        private MicronautHttpData<?> lastEmitted;
-        private MicronautHttpData<?> unsentIncomplete;
+        /**
+         * The data whose reference this claimant retained but has not handed to a subscriber
+         * yet. Whoever clears this field owns the release.
+         */
+        private MicronautHttpData<?> pending;
         private boolean skipUnfinished = false;
         private FieldSplitter<?> splitter;
 
@@ -375,35 +378,32 @@ public final class FormRouteCompleter implements Subscriber<Object> {
                 // take ownership for this claimant. FormRouteCompleter also keeps ownership for asMap
                 data.retain();
                 last = data;
+                pending = data;
             }
 
             if (skipUnfinished && !data.isCompleted()) {
-                unsentIncomplete = data;
                 return;
             }
-            // cancel can be called by the emitNext call, so prevent release there
-            unsentIncomplete = null;
+            // the subscriber gets the reference, or it is released below. Cancel can be called by
+            // the emitNext call, so it must not find the reference in pending then.
+            MicronautHttpData<?> unsent = pending;
+            pending = null;
 
             demand--;
-            if (sink.tryEmitNext(data) == Sinks.EmitResult.OK) {
-                lastEmitted = data;
-            } else {
+            if (sink.tryEmitNext(data) != Sinks.EmitResult.OK) {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Failed to emit data for field {}", data.getName());
                 }
-                // the subscriber cancelled, so nobody took the reference retained above. If an
-                // earlier notification of the same data was emitted, that one carries it.
-                if (lastEmitted != data) {
-                    data.release();
-                    last = null;
+                if (unsent != null) {
+                    unsent.release();
                 }
             }
         }
 
         void releaseNotForwarded() {
-            if (unsentIncomplete != null) {
-                unsentIncomplete.release();
-                unsentIncomplete = null;
+            if (pending != null) {
+                pending.release();
+                pending = null;
             }
         }
 

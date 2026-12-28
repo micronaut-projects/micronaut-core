@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.http.netty.stream.StreamedHttpMessage;
 import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.multipart.InterfaceHttpData;
 import io.netty.util.ReferenceCounted;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
@@ -88,10 +89,11 @@ public final class HttpContentProcessorAsReactiveProcessor {
             }
         }))
             .doOnNext(owned::add)
-            // the elements that were decoded but not demanded when the route finished hold a
-            // reference of their own, unless the downstream already took it
+            // The elements that were decoded but not demanded when the route finished hold a
+            // reference of their own, unless the downstream already took it. Input entries that
+            // upstream delivered after the cancel each hold a reference as well.
             .doOnDiscard(ReferenceCounted.class, o -> {
-                if (owned.add(o)) {
+                if (!(o instanceof InterfaceHttpData) || owned.add(o)) {
                     o.release();
                 }
             });
