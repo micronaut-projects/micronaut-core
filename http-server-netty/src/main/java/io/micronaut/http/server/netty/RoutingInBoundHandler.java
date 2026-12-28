@@ -26,6 +26,7 @@ import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.PropagatedContextElement;
 import io.micronaut.core.propagation.ThreadPropagatedContextElement;
+import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.ByteBodyHttpResponseWrapper;
 import io.micronaut.http.HttpMethod;
@@ -534,7 +535,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 if (upgraded != null && !canSwitchProtocols(nettyHttpRequest.getChannelHandlerContext().pipeline())) {
                     // an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
                     // action takes the place of the response, so that the 502 can be written
-                    LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), nettyHttpRequest.getUri());
+                    LOG.warn("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
                     closeUpgraded(encodedResponse, upgraded);
                     outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
                     return;
@@ -678,7 +679,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 duplex.send(encodedResponse.byteBody().move());
             } catch (Throwable e) {
                 // the client has the 101 already: only closing both sides is left
-                LOG.warn("Failed to relay the switched protocol for {} {}, closing the connection", request.getMethodName(), request.getUri(), e);
+                LOG.warn("Failed to relay the switched protocol for {} {}, closing the connection", request.getMethodName(), routeTemplate(request), e);
                 closeUpgraded(encodedResponse, upgraded);
                 duplex.inbound().close();
                 channel.close();
@@ -689,6 +690,17 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 cleanupRequest(request);
             }
         });
+    }
+
+    /**
+     * The route of a request for a warning: unlike the URI, its template holds no values that the
+     * client sent.
+     *
+     * @param request The request
+     * @return The URI template of the route
+     */
+    private static String routeTemplate(HttpRequest<?> request) {
+        return BasicHttpAttributes.getUriTemplate(request).orElse("a request without a route");
     }
 
     /**
