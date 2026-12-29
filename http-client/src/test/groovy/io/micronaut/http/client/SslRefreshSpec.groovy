@@ -15,8 +15,6 @@ import io.micronaut.runtime.context.scope.refresh.RefreshEvent
 import io.micronaut.runtime.server.EmbeddedServer
 import io.netty.handler.ssl.SslHandler
 import io.netty.handler.ssl.util.SelfSignedCertificate
-import spock.lang.IgnoreIf
-import spock.lang.Shared
 import spock.lang.Specification
 
 import java.nio.file.Files
@@ -25,15 +23,18 @@ import java.security.KeyStore
 import java.security.cert.Certificate
 import java.security.cert.X509Certificate
 
-@IgnoreIf({ !os.isMacOs() })
-class SslRefreshMacSpec extends Specification {
+class SslRefreshSpec extends Specification {
 
-    @Shared List<String> ciphers = ['TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256']
+    // Use suites that the JDK, BoringSSL and the default cipher list of the client all have enabled.
+    // Current JDKs disable TLS_RSA_* through jdk.tls.disabledAlgorithms, which breaks the handshake.
+    List<String> ciphers = ['TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256',
+                            'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384']
+    List<String> refreshedCiphers = ['TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384']
 
-    @Shared Path keyStorePath
-    @Shared Path trustStorePath
-    @Shared Map<String, Object> config = [
-            'spec.name': 'SslRefreshMacSpec',
+    Path keyStorePath
+    Path trustStorePath
+    Map<String, Object> config = [
+            'spec.name': 'SslRefreshSpec',
             'micronaut.ssl.enabled': true,
             'micronaut.server.ssl.port':-1,
             'micronaut.server.ssl.client-authentication': 'NEED',
@@ -43,7 +44,7 @@ class SslRefreshMacSpec extends Specification {
             'micronaut.http.client.ssl.client-authentication': 'NEED',
             'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
             'micronaut.http.client.pool.enabled': false,
-            // need to force http1 because our ciphers are not supported by http2
+            // http1 because the controller reads the SslHandler from the pipeline of the request
             'micronaut.http.client.http-version': '1.1',
     ]
 
@@ -78,7 +79,6 @@ class SslRefreshMacSpec extends Specification {
     void "test server ssl refresh"() {
         given:
         makeClientCert(new SelfSignedCertificate("client1"))
-        config.put('micronaut.server.ssl.ciphers', ciphers)
 
         EmbeddedServer embeddedServer = ApplicationContext
                 .builder()
@@ -99,7 +99,7 @@ class SslRefreshMacSpec extends Specification {
         config.putAll('micronaut.server.ssl.key-store.path': 'classpath:keystore.p12',
                         'micronaut.server.ssl.key-store.password': 'foobar',
                         'micronaut.server.ssl.key-store.type': 'PKCS12',
-                        'micronaut.server.ssl.ciphers': ciphers)
+                        'micronaut.server.ssl.ciphers': refreshedCiphers)
         def diff = embeddedServer.applicationContext.environment.refreshAndDiff()
         embeddedServer.applicationContext
                 .getBean(Argument.of(ApplicationEventPublisher, RefreshEvent))
@@ -108,7 +108,7 @@ class SslRefreshMacSpec extends Specification {
 
         then:
         response.status() == HttpStatus.OK
-        response.body().ciphers == ciphers
+        response.body().ciphers == refreshedCiphers
         response.body().subjectDN == 'CN=example.local, OU=IT Department, O=Global Security, L=London, ST=London, C=GB'
 
         cleanup:
@@ -159,7 +159,7 @@ class SslRefreshMacSpec extends Specification {
     }
 
     @Controller("/ssl/refresh")
-    @Requires(property = 'spec.name', value = 'SslRefreshMacSpec')
+    @Requires(property = 'spec.name', value = 'SslRefreshSpec')
     static class TestSslRefresh {
         @Get("/server")
         HttpResponse<Map<String, Object>> testServer(HttpRequest request) {
