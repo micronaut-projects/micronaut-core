@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.reactor.mono
 import kotlinx.coroutines.runBlocking
 import reactor.core.publisher.Mono
+import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 // end::imports[]
@@ -52,7 +53,7 @@ class CoroutineBuilderController {
     fun reactive(): Mono<String> = mono(currentContext()) { requestPath() }
 
     @Get("/mono-in-chain")
-    fun reactiveChain(): Mono<String> = Mono.just("path: ").flatMap { prefix ->
+    fun reactiveChain(): Mono<String> = loadPrefix().flatMap { prefix ->
         Mono.deferContextual { view ->
             val propagated = ReactorPropagation.findPropagatedContext(view) // <3>
                 .orElseGet(PropagatedContext::getOrEmpty)
@@ -61,6 +62,9 @@ class CoroutineBuilderController {
             }
         }
     }
+
+    // Emits on a thread that has no propagated context, as a third-party client can
+    private fun loadPrefix(): Mono<String> = Mono.create { sink -> thread { sink.success("path: ") } }
 
     private fun currentContext(): CoroutineContext =
         KotlinCoroutinePropagation.addPropagatedContext(EmptyCoroutineContext, PropagatedContext.getOrEmpty())
