@@ -59,6 +59,33 @@ class BeanIntrospectionBuilderSpec extends Specification {
         result.name == "Fred"
     }
 
+    void 'test build with a creator method that takes an argument and returns a subtype'() {
+        given:
+        def introspection = BeanIntrospection.getIntrospection(TestBuildSubtypes.WithArgument)
+
+        expect:
+        introspection.builder().with("name", "Fred").build("Apple").name == "Apple Fred"
+    }
+
+    void 'test build with a builder that extends the implementation it builds'() {
+        given:
+        def introspection = BeanIntrospection.getIntrospection(TestBuildSubtypes.BuilderIsImplementation)
+        def builder = introspection.builder()
+
+        expect:
+        builder.buildMethodArguments.length == 0
+        builder.builderArguments*.name == ["name"]
+        builder.with("name", "Fred").build().name == "Fred"
+    }
+
+    void 'test build with the configured creator method of an introspected builder'() {
+        given:
+        def introspection = BeanIntrospection.getIntrospection(TestBuildSubtypes.IntrospectedBuilder)
+
+        expect:
+        introspection.builder().with("name", "Fred").build().name == "Fred"
+    }
+
     void 'test build type with builder class'() {
         given:
         def introspection = BeanIntrospection.getIntrospection(TestBuildMe)

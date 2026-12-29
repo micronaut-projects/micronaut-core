@@ -1211,22 +1211,23 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     BeanIntrospection<Object> builderIntrospection = (BeanIntrospection<Object>) BeanIntrospection.getIntrospection(builderClass);
                     Collection<BeanMethod<Object, Object>> beanMethods = builderIntrospection.getBeanMethods();
 
+                    String creatorName = builderAnn == null ? "build" : builderAnn.stringValue("creatorMethod").orElse("build");
+
                     // find the creator method
                     BeanMethod<Object, Object> constructorMethod = beanMethods.stream()
                         .filter(m -> m.getReturnType().getType().equals(getBeanType()))
                         .findFirst()
                         // the builder may declare a subtype, such as a generated implementation of this type
                         .or(() -> beanMethods.stream()
-                            .filter(m -> ArrayUtils.isEmpty(m.getArguments())
-                                && getBeanType().isAssignableFrom(m.getReturnType().getType())
-                                && !m.getReturnType().getType().isAssignableFrom(builderIntrospection.getBeanType()))
+                            .filter(m -> m.getName().equals(creatorName)
+                                && getBeanType().isAssignableFrom(m.getReturnType().getType()))
                             .findFirst())
                         .orElse(null);
                     if (constructorMethod == null) {
                         throw new IntrospectionException("No build method found in builder: " + builderClass.getName());
                     } else {
                         BeanMethod<Object, Object>[] builderMethods = beanMethods.stream()
-                            .filter(m ->
+                            .filter(m -> m != constructorMethod &&
                                 m.getReturnType().getType().isAssignableFrom(builderIntrospection.getBeanType())
                             )
                             .toArray(BeanMethod[]::new);

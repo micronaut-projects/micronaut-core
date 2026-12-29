@@ -539,7 +539,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 ElementQuery<MethodElement> builderMethodQuery = ElementQuery.ALL_METHODS
                     .onlyAccessible(classToBuild)
                     .onlyInstance()
-                    .filter(m ->
+                    .filter(m -> !m.equals(creatorMethodElement) &&
                         Arrays.stream(writePrefixes).anyMatch(m.getName()::startsWith) &&
                             builderType.isAssignable(m.getGenericReturnType()) && m.getParameters().length <= 1
                     );
@@ -568,8 +568,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 .onlyAccessible(classToBuild)
                 .onlyInstance()
                 .named(creatorMethod != null ? creatorMethod : DEFAULT_CREATOR_METHOD)
-                .filter(m -> !m.hasParameters()
-                    && !m.getGenericReturnType().isArray()
+                .filter(m -> !m.getGenericReturnType().isArray()
                     && m.getGenericReturnType().isAssignable(classToBuild.getName()))
         );
     }
