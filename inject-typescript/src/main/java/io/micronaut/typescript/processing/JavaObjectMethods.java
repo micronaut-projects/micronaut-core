@@ -74,7 +74,7 @@ final class JavaObjectMethods {
      */
     static List<MethodElement> abstractMethods(ClassElement type) {
         try {
-            return type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract());
+            return members(type, ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract());
         } catch (PostponeToNextRoundException e) {
             return List.of();
         }
