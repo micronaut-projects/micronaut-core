@@ -1211,18 +1211,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     BeanIntrospection<Object> builderIntrospection = (BeanIntrospection<Object>) BeanIntrospection.getIntrospection(builderClass);
                     Collection<BeanMethod<Object, Object>> beanMethods = builderIntrospection.getBeanMethods();
 
-                    String creatorName = builderAnn == null ? "build" : builderAnn.stringValue("creatorMethod").orElse("build");
-
                     // find the creator method
-                    BeanMethod<Object, Object> constructorMethod = beanMethods.stream()
-                        .filter(m -> m.getReturnType().getType().equals(getBeanType()))
-                        .findFirst()
-                        // the builder may declare a subtype, such as a generated implementation of this type
-                        .or(() -> beanMethods.stream()
-                            .filter(m -> m.getName().equals(creatorName)
-                                && getBeanType().isAssignableFrom(m.getReturnType().getType()))
-                            .findFirst())
-                        .orElse(null);
+                    BeanMethod<Object, Object> constructorMethod = findCreatorMethod(
+                        beanMethods,
+                        getAnnotationMetadata().stringValue(Introspected.class, "creatorMethod").orElse(null)
+                    );
                     if (constructorMethod == null) {
                         throw new IntrospectionException("No build method found in builder: " + builderClass.getName());
                     } else {
@@ -1276,6 +1269,41 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             }
         }
         return builderData;
+    }
+
+    /**
+     * Finds the method of the builder that creates the bean: the one with the configured name, otherwise one that
+     * returns the exact bean type, otherwise the default one. A builder may declare a subtype of the bean type, such
+     * as a generated implementation of an interface.
+     */
+    private @Nullable BeanMethod<Object, Object> findCreatorMethod(Collection<BeanMethod<Object, Object>> beanMethods, @Nullable String configuredName) {
+        String name = configuredName != null ? configuredName : "build";
+        BeanMethod<Object, Object> exact = null;
+        BeanMethod<Object, Object> namedExact = null;
+        BeanMethod<Object, Object> namedSubtype = null;
+        for (BeanMethod<Object, Object> beanMethod : beanMethods) {
+            Class<?> returnType = beanMethod.getReturnType().getType();
+            boolean named = beanMethod.getName().equals(name);
+            if (returnType.equals(getBeanType())) {
+                if (exact == null) {
+                    exact = beanMethod;
+                }
+                if (named && namedExact == null) {
+                    namedExact = beanMethod;
+                }
+            } else if (named && namedSubtype == null && getBeanType().isAssignableFrom(returnType)) {
+                namedSubtype = beanMethod;
+            }
+        }
+        if (configuredName != null) {
+            if (namedExact != null) {
+                return namedExact;
+            }
+            if (namedSubtype != null) {
+                return namedSubtype;
+            }
+        }
+        return exact != null ? exact : namedSubtype;
     }
 
     private static Argument<?> toWrapperIfNecessary(Argument<?> argument) {

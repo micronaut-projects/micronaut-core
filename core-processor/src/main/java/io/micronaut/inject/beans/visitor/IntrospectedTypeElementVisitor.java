@@ -364,6 +364,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 if (returnType.isPublic() || returnType.getPackageName().equals(element.getPackageName())) {
                     AnnotationValueBuilder<Introspected> replaceIntrospected = AnnotationValue.builder(introspected, RetentionPolicy.RUNTIME);
                     replaceIntrospected.member("builderClass", new AnnotationClassValue<>(returnType.getName()));
+                    recordCreatorMethod(replaceIntrospected, creatorMethod);
                     element.annotate(replaceIntrospected.build());
                     AnnotationMetadata methodMetadata = methodElement.getMethodAnnotationMetadata().getTargetAnnotationMetadata();
 
@@ -391,6 +392,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             if (builderClassElement != null) {
                 AnnotationValueBuilder<Introspected> replaceIntrospected = AnnotationValue.builder(introspected, RetentionPolicy.RUNTIME);
                 replaceIntrospected.member("builderClass", new AnnotationClassValue<>(builderClassElement.getName()));
+                recordCreatorMethod(replaceIntrospected, creatorMethod);
                 element.annotate(replaceIntrospected.build());
 
                 handleBuilder(
@@ -410,6 +412,16 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             }
         } else {
             throw new ProcessingException(element, "When specifying the 'builder' member of @Introspected you must supply either a builderClass or builderMethod");
+        }
+    }
+
+    /**
+     * Records the configured creator method beside the builder class, where the introspection reads it: the name may
+     * come from another annotation than {@link Introspected}, such as Lombok's.
+     */
+    private static void recordCreatorMethod(AnnotationValueBuilder<Introspected> introspected, @Nullable String creatorMethod) {
+        if (creatorMethod != null) {
+            introspected.member("creatorMethod", creatorMethod);
         }
     }
 

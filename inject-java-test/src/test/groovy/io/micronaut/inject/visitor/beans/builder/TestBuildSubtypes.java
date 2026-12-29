@@ -96,7 +96,7 @@ public final class TestBuildSubtypes {
             }
 
             @Executable
-            public Implementation preview() {
+            public IntrospectedBuilder preview() {
                 return new Implementation("preview");
             }
 
