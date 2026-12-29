@@ -26,6 +26,7 @@ class CorsLocalhostHostFormsSpec extends Specification {
     EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
             'spec.name'                   : 'CorsLocalhostHostFormsSpec',
             'micronaut.server.cors.enabled': true,
+            'micronaut.server.cors.configurations.any.allowed-origins': '*',
             'micronaut.server.host-resolution.allow-forwarded': true,
             'micronaut.server.host-resolution.allow-xforwarded': true,
     ])
@@ -40,6 +41,7 @@ class CorsLocalhostHostFormsSpec extends Specification {
             'spec.name'                   : 'CorsLocalhostHostFormsSpec',
             'micronaut.server.host'       : '127.0.0.1',
             'micronaut.server.cors.enabled': true,
+            'micronaut.server.cors.configurations.any.allowed-origins': '*',
     ])
 
     void "a cross-origin simple request is denied for loopback Host #host"(String host, Map<String, String> extraHeaders) {

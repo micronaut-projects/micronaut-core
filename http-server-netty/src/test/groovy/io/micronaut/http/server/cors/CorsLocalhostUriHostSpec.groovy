@@ -17,6 +17,7 @@ class CorsLocalhostUriHostSpec extends Specification {
     @AutoCleanup
     ApplicationContext context = ApplicationContext.run([
             'micronaut.server.cors.enabled'               : true,
+            'micronaut.server.cors.configurations.any.allowed-origins': '*',
             'micronaut.server.host-resolution.host-header': 'X-Forwarded-Host',
     ])
 

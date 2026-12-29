@@ -22,6 +22,7 @@ import spock.lang.Specification
 
 @Property(name = "spec.name", value = "CorsVersionSpec")
 @Property(name = "micronaut.server.cors.enabled", value = StringUtils.TRUE)
+@Property(name = "micronaut.server.cors.configurations.any.allowed-origins", value = "*")
 @Property(name = "micronaut.router.versioning.enabled", value = StringUtils.TRUE)
 @Property(name = "micronaut.router.versioning.default-version", value = "1")
 @Property(name = "micronaut.router.versioning.header.enabled", value = StringUtils.TRUE)

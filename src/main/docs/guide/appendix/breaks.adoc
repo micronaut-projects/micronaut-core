@@ -1,6 +1,27 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== CORS allows any origin only if the configuration says so (5.4)
+
+A CORS configuration without `allowed-origins` and `allowed-origins-regex` used to allow any origin, and so did `micronaut.server.cors.enabled: true` without any `configurations`. A missing or misspelled property could therefore open an application to every site without a warning. Such a configuration now allows no origin, and a warning that names it is logged with the first request.
+
+If your application is meant to allow any origin, for example because it is a public API, set `allowed-origins` to `'*'`:
+
+[configuration]
+----
+micronaut:
+  server:
+    cors:
+      enabled: true
+      configurations:
+        all:
+          allowed-origins: '*'
+----
+
+Otherwise, list the origins to allow. A configuration that only sets other properties, such as `allowed-methods`, needs `allowed-origins` as well, or its settings are not used. This includes the `403 Forbidden` for a method that `allowed-methods` does not list.
+
+The same applies to code that creates a api:http.server.cors.CorsOriginConfiguration[]: call `setAllowedOrigins(CorsOriginConfiguration.ANY)` to allow any origin. The ann:http.server.cors.CrossOrigin[] annotation has not changed: without an origin, it still allows any origin for the annotated route.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

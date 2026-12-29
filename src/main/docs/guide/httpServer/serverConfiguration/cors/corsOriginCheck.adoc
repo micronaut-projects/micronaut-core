@@ -3,7 +3,7 @@ CORS decides whether a page of another origin may read a response. It does not s
 The CORS filter therefore answers some requests from other origins with `403 Forbidden` before they reach a route. A checked request that carries an `Origin` header is rejected unless:
 
 * the origin names the host and port of the request, or
-* a CORS configuration that applies to the request allows the origin by name or pattern: one of `micronaut.server.cors.configurations` while CORS is enabled, or the ann:http.server.cors.CrossOrigin[] annotation of the route. A configuration that allows any origin, such as the default configuration that `micronaut.server.cors.enabled: true` creates without any `configurations`, does not count.
+* a CORS configuration that applies to the request allows the origin by name or pattern: one of `micronaut.server.cors.configurations` while CORS is enabled, or the ann:http.server.cors.CrossOrigin[] annotation of the route. A configuration that allows any origin with `allowed-origins: '*'` does not count.
 
 Browsers send `Origin` with cross-origin requests and with same-origin requests other than `GET` and `HEAD`, so the application's own pages keep working. Clients that are not browsers, such as `curl` or a monitoring agent, usually do not send it and are not affected. The opaque origin `null`, which sandboxed frames send, is rejected, unless the browser marks the request with `Sec-Fetch-Site: same-origin`, as it does for the own requests of a page with `Referrer-Policy: no-referrer`.
 

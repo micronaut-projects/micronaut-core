@@ -137,7 +137,9 @@ public class HandlerRouteAnyMethodTest {
     }
 
     private static ServerUnderTest server() {
-        return ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME, Map.of("micronaut.server.cors.enabled", true));
+        return ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME, Map.of(
+            "micronaut.server.cors.enabled", true,
+            "micronaut.server.cors.configurations.any.allowed-origins", "*"));
     }
 
     private static HttpResponse<?> text(String route, String body) {

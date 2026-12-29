@@ -19,7 +19,7 @@ class CorsHostResolutionSpec extends Specification {
 
     void "an application is served to its own pages behind a proxy that sends a loopback Host with #config, CORS enabled #cors and bound to #bind"() {
         given:
-        EmbeddedServer server = run(config + ['micronaut.server.cors.enabled': cors] + (bind ? ['micronaut.server.host': bind] : [:]))
+        EmbeddedServer server = run(config + ['micronaut.server.cors.enabled': cors, 'micronaut.server.cors.configurations.any.allowed-origins': '*'] + (bind ? ['micronaut.server.host': bind] : [:]))
 
         expect:
         send(server, 'POST', "127.0.0.1:${server.port}", 'https://app.example.com', headers + ['Sec-Fetch-Site': 'same-origin']).contains(' 200 ')
@@ -42,7 +42,7 @@ class CorsHostResolutionSpec extends Specification {
 
     void "a cross-origin request to localhost without the headers of a proxy is denied with #config"() {
         given:
-        EmbeddedServer server = run(config + ['micronaut.server.cors.enabled': cors])
+        EmbeddedServer server = run(config + ['micronaut.server.cors.enabled': cors, 'micronaut.server.cors.configurations.any.allowed-origins': '*'])
 
         expect:
         send(server, 'POST', "localhost:${server.port}", 'https://other.example', headers).contains(' 403 ')
@@ -67,6 +67,7 @@ class CorsHostResolutionSpec extends Specification {
                 (RESOLUTION + 'protocol-header')             : 'X-Scheme',
                 (RESOLUTION + 'port-header')                 : 'X-Port',
                 'micronaut.server.cors.enabled'              : true,
+                'micronaut.server.cors.configurations.any.allowed-origins': '*',
                 'micronaut.server.cors.localhost-pass-through': passThrough,
         ])
 
@@ -98,7 +99,7 @@ class CorsHostResolutionSpec extends Specification {
     void "a configuration that names the origin grants the preflight after one of any origin, origin check #originCheck"() {
         given:
         Map<String, Object> configurations = [:]
-        configurations['any'] = [:]
+        configurations['any'] = ['allowed-origins': '*']
         configurations['named'] = ['allowed-origins': ['https://app.example.com'], 'allowed-headers': ['X-Original-Host']]
         EmbeddedServer server = run([
                 (RESOLUTION + 'host-header')         : 'X-Original-Host',

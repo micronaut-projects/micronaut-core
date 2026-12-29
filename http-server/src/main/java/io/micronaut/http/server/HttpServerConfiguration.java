@@ -45,7 +45,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1127,8 +1126,6 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
 
         private Map<String, CorsOriginConfiguration> configurations = Collections.emptyMap();
 
-        private final Map<String, CorsOriginConfiguration> defaultConfiguration = new LinkedHashMap<>(1);
-
         /**
          * @return Whether cors is enabled. Defaults to false.
          */
@@ -1171,15 +1168,11 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         }
 
         /**
+         * The CORS configurations by name. Without any, CORS allows no origin, even if it is enabled.
+         *
          * @return The cors configurations
          */
         public Map<String, CorsOriginConfiguration> getConfigurations() {
-            if (enabled && configurations.isEmpty()) {
-                if (defaultConfiguration.isEmpty()) {
-                    defaultConfiguration.put("default", new CorsOriginConfiguration());
-                }
-                return defaultConfiguration;
-            }
             return configurations;
         }
 

@@ -113,7 +113,7 @@ class EndpointOriginCheckSpec extends Specification {
         when:
         server.close()
         client.close()
-        start(['micronaut.server.cors.enabled': true])
+        start(['micronaut.server.cors.enabled': true, 'micronaut.server.cors.configurations.any.allowed-origins': '*'])
 
         then:
         status(refresh().header('Host', 'example.com').header('Origin', 'https://evil.example')) == 403
@@ -174,6 +174,7 @@ class EndpointOriginCheckSpec extends Specification {
     void "a same-origin request with the opaque origin still follows the methods of a CORS configuration"() {
         given:
         start(['micronaut.server.cors.enabled': true,
+               'micronaut.server.cors.configurations.web.allowed-origins': '*',
                'micronaut.server.cors.configurations.web.allowed-methods': ['GET']])
 
         expect:
@@ -200,7 +201,8 @@ class EndpointOriginCheckSpec extends Specification {
 
     void "a page of another origin cannot name its own host with a forwarded header"() {
         given: 'any origin, and a host resolution that reads X-Forwarded-Host'
-        start(['micronaut.server.cors.enabled': true, 'micronaut.server.host-resolution.allow-xforwarded': true])
+        start(['micronaut.server.cors.enabled': true, 'micronaut.server.cors.configurations.any.allowed-origins': '*',
+               'micronaut.server.host-resolution.allow-xforwarded': true])
 
         expect: 'the preflight that would let the page send the header is refused'
         status(HttpRequest.OPTIONS('/refresh').header('Host', 'example.com').header('Origin', 'https://evil.example')
