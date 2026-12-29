@@ -1,0 +1,13 @@
+In a `suspend` controller method the current request, and everything else in the api:core.propagation.PropagatedContext[], follows the coroutine and its children across suspensions and dispatchers. You don't have to do anything.
+
+A regular function that starts a coroutine itself, with a builder such as `runBlocking` or `mono`, is different. Kotlin starts that coroutine without the propagated context, so `ServerRequestContext.currentRequest()` is empty as soon as the code runs on another thread, for example in `async(Dispatchers.IO)` or in a `mono` block.
+
+If you can't make the function a `suspend` function, pass the propagated context to the builder with api:core.async.propagation.KotlinCoroutinePropagation[]:
+
+snippet::io.micronaut.docs.propagation.coroutine.CoroutineBuilderController[tags="imports,class", indent=0, title="Passing the propagated context to coroutine builders"]
+
+<1> The context is read before the coroutine starts, while the function still runs on the request's thread.
+<2> Child coroutines inherit the context, on any dispatcher.
+<3> The operators of a reactive chain can run on another thread, so read the context from Reactor's context there.
+
+NOTE: A builder that is called on a scope of its own, such as `GlobalScope.launch` or `CoroutineScope(Dispatchers.IO).launch`, doesn't inherit the context either. Pass it in the same way.
