@@ -1291,6 +1291,22 @@ public abstract class AbstractBeanDefinitionBuilder implements BeanElementBuilde
         }
 
         @Override
+        public boolean isPackagePrivate() {
+            return fieldElement.isPackagePrivate();
+        }
+
+        @Override
+        public boolean isPrivate() {
+            return fieldElement.isPrivate();
+        }
+
+        @Override
+        public boolean isReflectionRequired() {
+            // The definition is written in the package of the originating type, not in the package of the bean
+            return isReflectionRequired(originatingType);
+        }
+
+        @Override
         public BeanFieldElement inject() {
             if (!AbstractBeanDefinitionBuilder.this.injectedFields.contains(this)) {
                 AbstractBeanDefinitionBuilder.this.injectedFields.add(this);
