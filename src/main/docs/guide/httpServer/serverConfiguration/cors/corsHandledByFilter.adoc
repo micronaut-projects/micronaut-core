@@ -1,0 +1,22 @@
+A CORS preflight request is answered only for a method that the requested path supports. The methods of routes and static resources are known, but not what a <<filters, filter>> does. A filter that answers requests itself, for example to <<proxyClient, proxy>> them to another server, declares the methods it answers with ann:http.annotation.HandlesMethods[]. Without the declaration, the preflight of a path that only the filter serves is answered with `403 Forbidden`.
+
+[source,java]
+----
+@ServerFilter("/proxy/**")
+@HandlesMethods({ HttpMethod.GET, HttpMethod.POST }) // <1>
+@Order(59000) // <2>
+class ProxyFilter {
+
+    @RequestFilter
+    @Nullable
+    Publisher<? extends HttpResponse<?>> proxy(HttpRequest<?> request) {
+        ...
+    }
+}
+----
+<1> A preflight for `GET` or `POST` under `/proxy` is answered. Any other method is still refused.
+<2> The filter runs after the CORS filter, so that the CORS filter checks the request and adds the CORS headers to the response. This is the order of `ServerFilterPhase.LAST`.
+
+The declaration does not grant access to other origins. The origins, methods and headers that `micronaut.server.cors.configurations` allows still apply. The ann:http.server.cors.CrossOrigin[] annotation has no effect on a filter.
+
+NOTE: ann:http.annotation.HandlesMethods[] does not change which requests the filter runs for. Use the `methods` member of ann:http.annotation.ServerFilter[] for that.

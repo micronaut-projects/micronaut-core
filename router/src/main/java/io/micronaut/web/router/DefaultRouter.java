@@ -26,6 +26,7 @@ import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Filter;
 import io.micronaut.http.annotation.FilterMatcher;
+import io.micronaut.http.annotation.HandlesMethods;
 import io.micronaut.http.filter.FilterPatternStyle;
 import io.micronaut.http.filter.FilterRunner;
 import io.micronaut.http.filter.GenericHttpFilter;
@@ -89,6 +90,8 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
     // ArrayList to avoid interface checkcast
     private final Supplier<ArrayList<GenericHttpFilter>> alwaysMatchesHttpFilters;
     private final Supplier<ArrayList<GenericHttpFilter>> preMatchingAlwaysMatchesHttpFilters;
+    // the filter routes that declare the methods they handle
+    private final Supplier<List<FilterRoute>> handlingFilterRoutes = SupplierUtil.memoized(this::findHandlingFilterRoutes);
 
     /**
      * Construct a new router for the given route builders.
@@ -977,6 +980,29 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
         }
         FilterRunner.sort(httpFilters);
         return Collections.unmodifiableList(httpFilters);
+    }
+
+    @Override
+    public boolean isHandledByFilter(HttpRequest<?> request, HttpMethod method) {
+        String path = request.getPath();
+        for (FilterRoute filterRoute : handlingFilterRoutes.get()) {
+            if (Arrays.asList(handledMethods(filterRoute)).contains(method) && filterRoute.match(method, path).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<FilterRoute> findHandlingFilterRoutes() {
+        return Stream.of(preMatchingAlwaysMatchesFilterRoutes, preMatchingPreconditionFilterRoutes, alwaysMatchesFilterRoutes, preconditionFilterRoutes)
+            .flatMap(List::stream)
+            // a filter bound to the routes with an annotation does not serve a path without a route
+            .filter(filterRoute -> handledMethods(filterRoute).length > 0 && filterRoute.findMatchingAnnotation() == null)
+            .toList();
+    }
+
+    private static HttpMethod[] handledMethods(FilterRoute filterRoute) {
+        return filterRoute.getAnnotationMetadata().enumValues(HandlesMethods.class, HttpMethod.class);
     }
 
     @Override

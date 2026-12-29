@@ -557,6 +557,11 @@ public final class DevRouter implements Router {
     }
 
     @Override
+    public boolean isHandledByFilter(HttpRequest<?> request, HttpMethod method) {
+        return current().isHandledByFilter(request, method);
+    }
+
+    @Override
     public <T, R> Optional<UriRouteMatch<T, R>> GET(CharSequence uri) {
         return current().GET(uri);
     }

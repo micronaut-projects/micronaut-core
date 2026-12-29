@@ -216,6 +216,11 @@ public class CorsFilter implements Ordered, ConditionalFilter {
                 return next == null ? ExecutionFlow.empty() : next;
             }));
         }
+        boolean handledByFilter = isHandledByFilter(request, routeMatches);
+        if (handledByFilter) {
+            // the request it asks for has no route, so the annotations of the routes for other methods do not apply to it
+            routeMatches = Collections.emptyList();
+        }
         CorsOriginConfiguration corsOriginConfiguration;
         if (requestsHostHeaderOfLocalTarget(request)) {
             corsOriginConfiguration = getNamedConfiguration(request, routeMatches);
@@ -230,9 +235,21 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             if (isAnyOrigin(corsOriginConfiguration) && shouldRejectCrossOriginPreflight(request, routeMatches)) {
                 return ExecutionFlow.just(crossOriginForbidden());
             }
-            return ExecutionFlow.just(handlePreflightRequest(request, corsOriginConfiguration, routeMatches));
+            return ExecutionFlow.just(handlePreflightRequest(request, corsOriginConfiguration, routeMatches, handledByFilter));
         }
         return null; // proceed
+    }
+
+    /**
+     * Whether no route serves the method a preflight request asks for, but a filter declares that it does.
+     */
+    private boolean isHandledByFilter(HttpRequest<?> request, List<UriRouteMatch<Object, Object>> routeMatches) {
+        if (router == null) {
+            return false;
+        }
+        HttpMethod method = methodToMatch(request);
+        return routeMatches.stream().noneMatch(routeMatch -> method.equals(routeMatch.getHttpMethod()))
+            && router.isHandledByFilter(request, method);
     }
 
     @RequestFilter
@@ -921,8 +938,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     private MutableHttpResponse<?> handlePreflightRequest(HttpRequest<?> request,
                                                           CorsOriginConfiguration corsOriginConfiguration,
-                                                          List<UriRouteMatch<Object, Object>> routeMatches) {
-        boolean isValid = validatePreflightRequest(request, corsOriginConfiguration, routeMatches);
+                                                          List<UriRouteMatch<Object, Object>> routeMatches,
+                                                          boolean handledByFilter) {
+        boolean isValid = validatePreflightRequest(request, corsOriginConfiguration, routeMatches, handledByFilter);
         if (!isValid) {
             return HttpResponse.status(HttpStatus.FORBIDDEN);
         }
@@ -934,7 +952,8 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     private boolean validatePreflightRequest(HttpRequest<?> request,
                                              CorsOriginConfiguration config,
-                                             List<UriRouteMatch<Object, Object>> routeMatches) {
+                                             List<UriRouteMatch<Object, Object>> routeMatches,
+                                             boolean handledByFilter) {
         Optional<HttpMethod> methodToMatchOptional = validateMethodToMatch(request, config);
         if (methodToMatchOptional.isEmpty()) {
             return false;
@@ -944,8 +963,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         if (!CorsUtil.isPreflightRequest(request)) {
             return false;
         }
-        List<HttpMethod> availableHttpMethods = availableHttpMethods(request, routeMatches);
-        if (availableHttpMethods.stream().noneMatch(method -> method.equals(methodToMatch))) {
+        if (!handledByFilter && availableHttpMethods(request, routeMatches).stream().noneMatch(method -> method.equals(methodToMatch))) {
             return false;
         }
 

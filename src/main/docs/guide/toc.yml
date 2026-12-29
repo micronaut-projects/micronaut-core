@@ -261,6 +261,7 @@ httpServer:
       corsMaxAge: Max Age
       corsMultipleHeaderValues: Multiple Header Values
       corsOriginCheck: Requests from Other Origins
+      corsHandledByFilter: Paths Served by a Filter
     https: Securing the Server with HTTPS
     dualProtocol: Enabling HTTP and HTTPS
     accessLogger: Enabling Access Logger

@@ -213,6 +213,11 @@ public class FilteredRouter implements Router {
     }
 
     @Override
+    public boolean isHandledByFilter(HttpRequest<?> request, HttpMethod method) {
+        return router.isHandledByFilter(request, method);
+    }
+
+    @Override
     public <T, R> Optional<UriRouteMatch<T, R>> GET(CharSequence uri) {
         return router.GET(uri);
     }
