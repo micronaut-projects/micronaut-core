@@ -49,7 +49,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -124,7 +123,7 @@ class StreamingRouteCancellationThreadTest {
             assertTrue(held.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         }
 
-        assertNotOnEventLoop(routes.finished.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertOnFallback(routes.finished.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertEquals(1, routes.release.getCount());
     }
 
@@ -135,12 +134,12 @@ class StreamingRouteCancellationThreadTest {
             ctx.getBean(ExecutorService.class, Qualifiers.byName(SINGLE)).shutdown();
         }
 
-        assertNotOnEventLoop(routes.finished.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertOnFallback(routes.finished.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
     }
 
-    private static void assertNotOnEventLoop(Finished finished) {
+    private static void assertOnFallback(Finished finished) {
         assertEquals(SignalType.CANCEL, finished.signal());
-        assertFalse(finished.thread().contains("eventLoop"), finished.thread());
+        assertTrue(finished.thread().startsWith("boundedElastic"), finished.thread());
     }
 
     private void disconnectAfterFirstEvent(String path) throws IOException {

@@ -99,6 +99,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.RejectedExecutionException;
@@ -575,36 +576,48 @@ public final class RouteExecutor {
             .subscribeOn(scheduler)
             // the server cancels on the event loop when the client disconnects, and the cancellation runs code of
             // the route, e.g. a doFinally, that may block
-            .cancelOn(Schedulers.fromExecutor(command -> executeCancellation(target, propagatedContext.wrap(command))))
+            .cancelOn(Schedulers.fromExecutor(command -> executeCancellation(target, Schedulers.boundedElastic(), propagatedContext.wrap(command))))
             .publishOn(scheduler);
     }
 
     /**
-     * Run the cancellation of a publisher of a route on the executor of the route. If the executor rejects it, or has
-     * no free thread for it in time, it runs on the bounded elastic scheduler instead: the threads of a bounded
-     * executor may all be held by publishers that only return once they are cancelled.
+     * Run the cancellation of a publisher of a route once, on the executor of the route. If the executor rejects it,
+     * or has no free thread for it in time, it runs on the fallback scheduler instead: the threads of a bounded
+     * executor may all be held by publishers that only return once they are cancelled. If neither accepts it, it runs
+     * on the calling thread, as a lost cancellation would leak what the publisher holds.
      *
      * @param executor     The executor of the route
+     * @param fallback     The scheduler to fall back to
      * @param cancellation The cancellation
      */
-    private static void executeCancellation(ExecutorService executor, Runnable cancellation) {
+    static void executeCancellation(Executor executor, Scheduler fallback, Runnable cancellation) {
         AtomicBoolean started = new AtomicBoolean();
-        Disposable fallback = Schedulers.boundedElastic().schedule(() -> {
+        Runnable once = () -> {
             if (started.compareAndSet(false, true)) {
                 cancellation.run();
             }
-        }, CANCELLATION_FALLBACK_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+        };
+        Disposable timer = null;
+        try {
+            timer = fallback.schedule(once, CANCELLATION_FALLBACK_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            LOG.debug("The fallback scheduler rejected the cancellation of a response", e);
+        }
+        Disposable acceptedTimer = timer;
         try {
             executor.execute(() -> {
                 if (started.compareAndSet(false, true)) {
-                    fallback.dispose();
+                    // only once the timer can't be running the cancellation: disposing it would interrupt that
+                    if (acceptedTimer != null) {
+                        acceptedTimer.dispose();
+                    }
                     cancellation.run();
                 }
             });
         } catch (RejectedExecutionException e) {
-            fallback.dispose();
-            if (started.compareAndSet(false, true)) {
-                Schedulers.boundedElastic().schedule(cancellation);
+            // else the timer runs it
+            if (acceptedTimer == null) {
+                once.run();
             }
         }
     }
