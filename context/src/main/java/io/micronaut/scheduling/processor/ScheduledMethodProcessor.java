@@ -38,6 +38,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.Executable;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.core.value.MapPropertyResolver;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
@@ -427,7 +428,9 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         try {
             List<AnnotationValue<Scheduled>> annotations = entry.method().getAnnotationValuesByType(Scheduled.class);
             List<Schedule> schedules = new ArrayList<>(annotations.size());
-            for (AnnotationValue<Scheduled> annotation : annotations) {
+            Supplier<?> bean = beanOf(entry);
+            for (AnnotationValue<Scheduled> declared : annotations) {
+                AnnotationValue<Scheduled> annotation = readable(declared, bean);
                 SchedulerBean scheduler = findScheduler(annotation).orElse(null);
                 if (scheduler == null) {
                     return null;
@@ -438,6 +441,22 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * The bean of a scheduled method, for the expressions of its schedules that refer to {@code this}. It is created
+     * only if one does, and once for all of them, since a prototype has an instance per lookup.
+     */
+    private Supplier<?> beanOf(BeanExecutableMethod<Scheduled> entry) {
+        return SupplierUtil.memoized(() -> beanContext.getBean(entry.definition()));
+    }
+
+    /**
+     * A schedule whose members can be read before the method is invoked, even if they refer to {@code this}. It holds
+     * the bean once read, so a timer must not capture it.
+     */
+    private static AnnotationValue<Scheduled> readable(AnnotationValue<Scheduled> annotation, Supplier<?> bean) {
+        return annotation instanceof EvaluatedAnnotationValue<Scheduled> evaluated ? evaluated.withThis(bean) : annotation;
     }
 
     /**
@@ -497,7 +516,9 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         List<Schedule> schedules = new ArrayList<>(scheduledAnnotations.size());
         // every schedule is read before any timer starts, so that one that cannot be read starts none
         List<Supplier<ScheduledFuture<?>>> timers = new ArrayList<>(scheduledAnnotations.size());
-        for (AnnotationValue<Scheduled> scheduledAnnotation : scheduledAnnotations) {
+        Supplier<?> scheduledBean = beanOf(entry);
+        for (AnnotationValue<Scheduled> declaredAnnotation : scheduledAnnotations) {
+            AnnotationValue<Scheduled> scheduledAnnotation = readable(declaredAnnotation, scheduledBean);
             String fixedRate = scheduledAnnotation.stringValue(MEMBER_FIXED_RATE).orElse(null);
 
             String initialDelayStr = scheduledAnnotation.stringValue(MEMBER_INITIAL_DELAY).orElse(null);
@@ -528,7 +549,7 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
                     BoundExecutable<B, ?> boundExecutable = binder.bind(executable, beanContext);
                     @Nullable Object[] arguments = executable.arguments(boundExecutable.getBoundArguments());
                     B bean = beanContext.getBean(currentDefinition);
-                    AnnotationValue<Scheduled> finalAnnotationValue = scheduledAnnotation;
+                    AnnotationValue<Scheduled> finalAnnotationValue = declaredAnnotation;
                     if (finalAnnotationValue instanceof EvaluatedAnnotationValue<Scheduled> evaluated) {
                         finalAnnotationValue = evaluated.withArguments(bean, arguments);
                     }

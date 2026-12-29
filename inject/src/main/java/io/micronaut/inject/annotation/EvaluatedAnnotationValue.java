@@ -25,6 +25,7 @@ import java.lang.annotation.Annotation;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -99,5 +100,18 @@ public final class EvaluatedAnnotationValue<A extends Annotation> extends Annota
         return new EvaluatedAnnotationValue<>(
             annotationValue,
             evaluationContext.withArguments(thisObject, args));
+    }
+
+    /**
+     * Provide a copy of this annotation value whose expressions obtain the object that represents this from the
+     * given supplier. It is for a caller that has no instance at hand and should create one only if needed: the
+     * supplier is only consulted by an expression that refers to this, each time it does.
+     *
+     * @param thisSupplier Supplies the object that represents this object
+     * @return copy of the annotation value
+     * @since 5.3.4
+     */
+    public EvaluatedAnnotationValue<A> withThis(Supplier<?> thisSupplier) {
+        return new EvaluatedAnnotationValue<>(annotationValue, evaluationContext.withThis(thisSupplier));
     }
 }

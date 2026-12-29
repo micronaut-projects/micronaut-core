@@ -61,6 +61,23 @@ snippet::io.micronaut.docs.aop.scheduled.ScheduledExample[tags="configured", ind
 
 The above example allows the task execution frequency to be configured with the property `my.task.rate`, and the initial delay to be configured with the property `my.task.delay`.
 
+The members can also be <<evaluatedExpressions, evaluated expressions>>. An expression that refers to `this` reads the schedule from the bean itself, so that the beans that inherit a scheduled method can each run it on their own schedule:
+
+[source,java]
+----
+abstract class AbstractJob {
+
+    abstract String getCron();
+
+    @Scheduled(cron = "#{this.cron}")
+    void run() {
+        // ...
+    }
+}
+----
+
+NOTE: A bean with a scheduled method is normally created when the method first runs. If the schedule refers to `this`, the bean is created when the method is scheduled, which is during startup, and an error creating it fails the startup. For a `@Prototype` bean, the instance the schedule is read from is not one that runs the method. The `condition` member is evaluated on each run, so it can refer to `this` without creating the bean early.
+
 == Configuring the Scheduled Task Thread Pool
 
 Tasks executed by `@Scheduled` are run by default on a link:{jdkapi}/java.base/java/util/concurrent/ScheduledExecutorService.html[ScheduledExecutorService] configured to have twice the number of threads as available processors.

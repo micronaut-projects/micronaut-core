@@ -117,7 +117,8 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
 
         ParameterElement[] parameters = methodElement.getParameters();
         if (parameters.length > 0) {
-            ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
+            // the declaring type, not the owning one: every class inheriting the method shares the class of the expression
+            ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getDeclaringType();
             for (ParameterElement parameter : parameters) {
                 processEvaluatedExpressions(parameter.getAnnotationMetadata(), resolvedThis);
             }
