@@ -134,15 +134,15 @@ internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvir
      * The source files of the originating elements, each once. An element of the classpath has none.
      */
     private fun originatingFiles(originatingElements: Array<out Element>): Array<KSFile> {
-        if (originatingElements.isEmpty()) {
-            return emptyArray()
-        }
         val files = LinkedHashMap<String, KSFile>()
         for (originatingElement in originatingElements) {
-            val file = sourceFile(originatingElement)
-            if (file != null) {
+            val importingFiles = importingFiles(originatingElement)
+            for (file in importingFiles.ifEmpty { listOfNotNull(sourceFile(originatingElement)) }) {
                 files.putIfAbsent(file.filePath, file)
             }
+        }
+        context.visitingImportedClass?.let { importedClass ->
+            context.getImportingFiles(importedClass).forEach { files.putIfAbsent(it.filePath, it) }
         }
         return files.values.toTypedArray()
     }
@@ -166,6 +166,17 @@ internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvir
             (element as? AbstractKotlinElement<*>)?.nativeType?.element?.containingFile?.also { it.filePath }
         }
     }
+
+    /**
+     * The source files importing the class of the element, or the owning type of a member, if it is an imported class.
+     */
+    private fun importingFiles(element: Element): Collection<KSFile> = readOrNull {
+        when (element) {
+            is ClassElement -> context.getImportingFiles(element.name)
+            is MemberElement -> context.getImportingFiles(element.owningType.name)
+            else -> null
+        }
+    } ?: emptySet()
 
     private fun recordedSourceFile(type: () -> ClassElement): KSFile? =
         readOrNull { context.getSourceFile(type().name) }

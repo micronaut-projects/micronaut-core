@@ -29,8 +29,6 @@ import com.google.devtools.ksp.symbol.KSNode
 import com.google.devtools.ksp.visitor.KSTopDownVisitor
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.annotation.Requires.Sdk
-import io.micronaut.core.annotation.Generated
-import io.micronaut.core.annotation.Vetoed
 import io.micronaut.core.order.OrderUtil
 import io.micronaut.core.util.StringUtils
 import io.micronaut.core.version.VersionUtils
@@ -49,6 +47,7 @@ import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.inject.visitor.util.ProcessorOptionsSystemProperties
 import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder
 import io.micronaut.kotlin.processing.beans.BeanDefinitionProcessor
+import io.micronaut.kotlin.processing.isVisited
 
 internal open class TypeElementSymbolProcessor(private val environment: SymbolProcessorEnvironment) :
     SymbolProcessor {
@@ -101,8 +100,7 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
             val elements = classDeclarations
                 .asSequence()
                 .filter { declaration: KSClassDeclaration ->
-                    acceptClass(declaration)
-                            && declaration.classKind != ClassKind.ANNOTATION_CLASS
+                    declaration.isVisited()
                 }
                 .filter {
                     val className = it.qualifiedName?.asString()
@@ -115,6 +113,7 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                 .toList()
 
             if (elements.isNotEmpty()) {
+                val importedClasses = collectImportedClasses(elements)
                 val classElementsCache: MutableMap<KotlinClassNativeElement, ClassElement> = HashMap()
 
                 // The visitor X with a higher priority should process elements of A before
@@ -130,7 +129,7 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                         if (!loadedVisitor.matches(typeElement)) {
                             continue
                         }
-                        try {
+                        handlingVisitErrors(loadedVisitor, typeElement) {
                             typeElement.accept(
                                 ElementVisitor(
                                     loadedVisitor,
@@ -140,11 +139,16 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                                 ),
                                 "ignore"
                             )
-                        } catch (e: ProcessingException) {
-                            BeanDefinitionProcessor.handleProcessingException(environment, e)
-                        } catch (e: Exception) {
-                            environment.logger.error("Error processing type visitor [${loadedVisitor.visitor}]: ${e.message}", typeElement)
-                            environment.logger.exception(e)
+                        }
+                    }
+                    for (importedClass in importedClasses) {
+                        handlingVisitErrors(loadedVisitor, importedClass.declaration) {
+                            ElementVisitor(
+                                loadedVisitor,
+                                importedClass.declaration,
+                                classElementsCache,
+                                visitedClassNames
+                            ).visitImportedClass(importedClass)
                         }
                     }
                 }
@@ -165,6 +169,32 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         }
         return emptyList()
     }
+
+    private inline fun handlingVisitErrors(loadedVisitor: LoadedVisitor, declaration: KSClassDeclaration, visit: () -> Unit) {
+        try {
+            visit()
+        } catch (e: ProcessingException) {
+            BeanDefinitionProcessor.handleProcessingException(environment, e)
+        } catch (e: Exception) {
+            environment.logger.error("Error processing type visitor [${loadedVisitor.visitor}]: ${e.message}", declaration)
+            environment.logger.exception(e)
+        }
+    }
+
+    /**
+     * The compiled classes imported by the given classes that no round has visited yet.
+     */
+    private fun collectImportedClasses(elements: List<KSClassDeclaration>): List<KotlinClassElement> =
+        try {
+            visitorContext.collectImportedClasses(elements)
+                .filter { importedClass ->
+                    val className = importedClass.declaration.qualifiedName?.asString()
+                    className != null && processed.add(className)
+                }
+        } catch (e: ProcessingException) {
+            BeanDefinitionProcessor.handleProcessingException(environment, e)
+            emptyList()
+        }
 
     /**
      * Writes the beans the visitors added with [ClassElement.addAssociatedBean] or [VisitorContext.registerBean].
@@ -194,12 +224,6 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
             environment.logger.exception(e)
         }
     }
-
-    private fun acceptClass(declaration: KSClassDeclaration) =
-        declaration.annotations.none { ksAnnotation ->
-            val annotationName = ksAnnotation.annotationType.resolve().declaration.qualifiedName?.asString()
-            annotationName == Generated::class.java.name || annotationName == Vetoed::class.java.name
-        }
 
     private fun collectClassDeclarations(
         declaration: KSClassDeclaration,
@@ -357,13 +381,28 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
             return data
         }
 
+        /**
+         * Visits a class imported with [io.micronaut.context.annotation.ClassImport]. Its nested classes are visited
+         * only if they are imported too.
+         */
+        fun visitImportedClass(classElement: KotlinClassElement) {
+            if (loadedVisitor.matchesImported(classElement)) {
+                visitorContext.visitingImportedClass = classElement.name
+                try {
+                    visitClass(classElement, loadedVisitor.visitor.query())
+                } finally {
+                    visitorContext.visitingImportedClass = null
+                }
+            }
+        }
+
         private fun visitInnerClasses(classElement: ClassElement, processed: MutableSet<String> = HashSet()) {
             val innerClassQuery = ElementQuery.ALL_INNER_CLASSES.modifiers { it.contains(ElementModifier.PUBLIC) }
             classElement.getEnclosedElements(innerClassQuery).forEach {
                 val visitor = loadedVisitor.visitor
                 val kspClassElement: KotlinClassElement = it as KotlinClassElement
                 val declaration = kspClassElement.declaration
-                if (processed.add(it.name) && acceptClass(declaration)) {
+                if (processed.add(it.name) && declaration.isVisited()) {
                     if (loadedVisitor.matches(declaration)) {
                         visitClass(it, visitor.query())
                     }

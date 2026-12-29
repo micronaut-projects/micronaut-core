@@ -177,7 +177,7 @@ internal open class KotlinMethodElement(
     }
 
     override fun addAssociatedBean(type: ClassElement): BeanElementBuilder {
-        if (!declaration.isCompiledFromSource()) {
+        if (!declaration.isCompiledFromSource() && visitorContext.getImportingFiles(owningType.name).isEmpty()) {
             throw UnsupportedOperationException("Element of type [$javaClass] does not support adding associated beans at compilation time: [$name] is not compiled from source")
         }
         return visitorContext.addAssociatedBean(this, type)

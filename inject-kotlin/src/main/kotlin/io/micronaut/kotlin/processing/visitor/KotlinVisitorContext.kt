@@ -39,6 +39,8 @@ import com.google.devtools.ksp.symbol.KSTypeReference
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Origin
 import com.google.devtools.ksp.symbol.Variance
+import io.micronaut.context.annotation.ClassImport
+import io.micronaut.context.visitor.VisitorUtils
 import io.micronaut.core.convert.ArgumentConversionContext
 import io.micronaut.core.convert.value.MutableConvertibleValues
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap
@@ -59,6 +61,8 @@ import io.micronaut.kotlin.processing.KotlinNativeElementsHelper
 import io.micronaut.kotlin.processing.KotlinOutputVisitor
 import io.micronaut.kotlin.processing.annotation.KotlinAnnotationMetadataBuilder
 import io.micronaut.kotlin.processing.annotation.KotlinElementAnnotationMetadataFactory
+import io.micronaut.kotlin.processing.isCompiledFromSource
+import io.micronaut.kotlin.processing.isVisited
 import io.micronaut.kotlin.processing.withNestedClasses
 import org.objectweb.asm.Type
 import java.io.*
@@ -112,6 +116,20 @@ internal class KotlinVisitorContext(
      * the symbols of the round the class came from, and so its containing file can no longer be read from them.
      */
     private val sourceFiles: MutableMap<String, KSFile> = HashMap()
+
+    /**
+     * The source files of the classes importing a compiled class with [ClassImport], by the binary name of the
+     * imported class. Every one of them is an origin of what is generated for it, so that it is generated again from
+     * the others when one is removed. KSP reports the class file of a compiled class as its containing file, which is
+     * no source of the compilation.
+     */
+    private val importingFiles: MutableMap<String, MutableSet<KSFile>> = HashMap()
+
+    /**
+     * The binary name of the imported class being visited, if any: what a visitor writes meanwhile follows from it,
+     * whichever originating elements it names.
+     */
+    var visitingImportedClass: String? = null
 
     /*
      * Memos for the three call sites that between them drive 91% of all KSP type resolutions.
@@ -214,6 +232,12 @@ internal class KotlinVisitorContext(
      * @return the source file of the class, if a round processed it
      */
     fun getSourceFile(className: String): KSFile? = sourceFiles[className]
+
+    /**
+     * @param className the binary name of a class
+     * @return the source files importing the class, none if it is not an imported compiled class
+     */
+    fun getImportingFiles(className: String): Set<KSFile> = importingFiles[className] ?: emptySet()
 
     fun getBinaryName(declaration: KSDeclaration) =
         binaryNameCache.getOrPut(declaration) { computeBinaryName(declaration) }
@@ -531,6 +555,39 @@ internal class KotlinVisitorContext(
             .filter { classElement -> includeAll || stereotypes.any(classElement::hasStereotype) }
             .toList()
             .toTypedArray()
+    }
+
+    /**
+     * Collects the classes the given classes import with [ClassImport]. A class that is not visited neither imports
+     * others nor is imported.
+     *
+     * @param importers The classes of the round that can import others
+     * @return The imported classes, each once
+     */
+    fun collectImportedClasses(importers: Iterable<KSClassDeclaration>): List<KotlinClassElement> {
+        val importedClasses = LinkedHashMap<String, KotlinClassElement>()
+        for (importer in importers) {
+            if (!importer.isVisited()) {
+                continue
+            }
+            val importerElement = elementFactory.newClassElement(importer)
+            if (!importerElement.hasAnnotation(ClassImport::class.java) && !importerElement.hasAnnotation(ClassImport.Repeated::class.java)) {
+                continue
+            }
+            for (imported in VisitorUtils.collectImportedElements(importerElement, this)) {
+                if (imported !is KotlinClassElement || !imported.declaration.isVisited()) {
+                    continue
+                }
+                importedClasses.putIfAbsent(imported.name, imported)
+                val importingFile = importer.containingFile
+                if (importingFile != null && !imported.declaration.isCompiledFromSource()) {
+                    // read while the round's symbols are valid, see recordSourceFile
+                    importingFile.filePath
+                    importingFiles.getOrPut(imported.name) { LinkedHashSet() }.add(importingFile)
+                }
+            }
+        }
+        return importedClasses.values.toList()
     }
 
     fun getTypeForAnnotation(annotationMirror: KSAnnotation): KSClassDeclaration =

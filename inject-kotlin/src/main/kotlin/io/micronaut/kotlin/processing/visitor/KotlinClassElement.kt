@@ -724,7 +724,7 @@ internal open class KotlinClassElement(
     override fun isArray() = arrayDimensions > 0
 
     override fun addAssociatedBean(type: ClassElement): BeanElementBuilder {
-        if (isArray || typeVariable || !declaration.isCompiledFromSource()) {
+        if (isArray || typeVariable || (!declaration.isCompiledFromSource() && visitorContext.getImportingFiles(name).isEmpty())) {
             throw UnsupportedOperationException("Element of type [$javaClass] does not support adding associated beans at compilation time: [$name] is not compiled from source")
         }
         return visitorContext.addAssociatedBean(this, type)
