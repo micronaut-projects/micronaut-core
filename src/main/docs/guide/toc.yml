@@ -246,6 +246,7 @@ httpServer:
     listener: Advanced Listener Configuration
     proxyProtocol: PROXY Protocol Support
     loopbackHostCheck: Host Check on Loopback Listeners
+    concurrencyLimits: Limiting Concurrent Requests
     corsCrossOriginEmbedderPolicy: Cross-Origin-Embedder-Policy
     corsCrossOriginResourcePolicy: Cross-Origin-Resource-Policy
     cors:

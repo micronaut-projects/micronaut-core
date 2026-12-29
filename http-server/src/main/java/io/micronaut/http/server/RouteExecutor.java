@@ -54,6 +54,7 @@ import io.micronaut.http.server.binding.RequestArgumentSatisfier;
 import io.micronaut.http.server.binding.UnconsumedArgumentRelease;
 import io.micronaut.http.server.exceptions.response.ErrorContext;
 import io.micronaut.http.server.exceptions.response.ErrorResponseProcessor;
+import io.micronaut.http.server.limit.LimitedCall;
 import io.micronaut.http.server.multipart.FormFactory;
 import io.micronaut.http.server.multipart.FormRouteCompleter;
 import io.micronaut.http.server.stream.ResponseStreams;
@@ -427,8 +428,9 @@ public final class RouteExecutor {
 
     static boolean isIgnorable(Throwable cause) {
         if (cause instanceof ClosedChannelException || cause instanceof BaseSharedBuffer.IncorrectContentLengthException
-            || RouteLocator.isAbandonment(cause) || BodyRouteSelector.isAbandonment(cause)) {
-            // the client went away, e.g. before a route locator located its target or the body conditions were decided
+            || RouteLocator.isAbandonment(cause) || BodyRouteSelector.isAbandonment(cause) || LimitedCall.isAbandonment(cause)) {
+            // the client went away, e.g. before a route locator located its target, the body conditions were decided,
+            // a concurrency limit handed it a permit, or its route started
             return true;
         }
         String message = cause.getMessage();
@@ -714,6 +716,16 @@ public final class RouteExecutor {
 
     private ExecutionFlow<HttpResponse<?>> executeFulfilledRoute(PropagatedContext propagatedContext, RouteMatch<?> routeMatch,
                                                                  HttpRequest<?> httpRequest, RouteResult result) {
+        // a request holding a concurrency limit permit keeps it until its route returned, even
+        // if its response was abandoned meanwhile, e.g. by a filter that timed out
+        Runnable routeReturned;
+        try {
+            routeReturned = LimitedCall.enterRoute(httpRequest, routeMatch.getRouteInfo());
+        } catch (Throwable e) {
+            // the response was abandoned before the route started: the route does not run
+            BasicHttpAttributes.discardUnconsumedBodies(httpRequest);
+            throw e;
+        }
         Object body;
         try {
             body = routeMatch.execute();
@@ -728,6 +740,10 @@ public final class RouteExecutor {
             UnconsumedArgumentRelease.routeInvoked(httpRequest, routeMatch.getRouteInfo());
             BasicHttpAttributes.discardUnconsumedBodies(httpRequest);
             throw e;
+        } finally {
+            if (routeReturned != null) {
+                routeReturned.run();
+            }
         }
         // the route was invoked and owns its argument values
         UnconsumedArgumentRelease.routeInvoked(httpRequest, routeMatch.getRouteInfo());
