@@ -60,9 +60,12 @@ import static io.micronaut.inject.annotation.AnnotationMetadataGenUtils.createGe
  * @since 5.3.0
  */
 @Internal
-final class IntrospectionReflectionConfig {
+public final class IntrospectionReflectionConfig {
 
     private final Map<String, Members> byType = new LinkedHashMap<>();
+
+    private IntrospectionReflectionConfig() {
+    }
 
     /**
      * Collects the members of the dispatch targets that dispatch reflectively.
@@ -108,8 +111,11 @@ final class IntrospectionReflectionConfig {
     /**
      * The name {@link Class#forName(String)} loads a type by: an array is named by its descriptor,
      * {@code [Ljava.lang.String;} for {@code String[]} and {@code [[I} for {@code int[][]}.
+     *
+     * @param type The type
+     * @return The binary name
      */
-    static String binaryName(ClassElement type) {
+    public static String binaryName(ClassElement type) {
         if (!type.isArray()) {
             return type.getName();
         }
