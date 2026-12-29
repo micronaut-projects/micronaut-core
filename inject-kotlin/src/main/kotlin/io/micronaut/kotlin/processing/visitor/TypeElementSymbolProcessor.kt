@@ -181,7 +181,7 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
      */
     private class ImportVisit {
         val annotationNames: MutableSet<String> = HashSet()
-        val visitors: MutableSet<LoadedVisitor> = HashSet()
+        val doneVisitors: MutableSet<LoadedVisitor> = HashSet()
     }
 
     private inline fun handlingVisitErrors(loadedVisitor: LoadedVisitor, declaration: KSClassDeclaration, visit: () -> Unit) {
@@ -406,14 +406,19 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
          * only if they are imported too.
          */
         fun visitImportedClass(classElement: KotlinClassElement) {
-            // a visitor selected by an annotation is done with the class, one visiting every class can now see more
-            val visitors = importVisits.getOrPut(classElement.name) { ImportVisit() }.visitors
-            if (loadedVisitor.matchesImported(classElement) && (visitors.add(loadedVisitor) || loadedVisitor.visitsEveryClass())) {
+            val doneVisitors = importVisits.getOrPut(classElement.name) { ImportVisit() }.doneVisitors
+            if (!doneVisitors.contains(loadedVisitor) && loadedVisitor.matchesImported(classElement)) {
                 visitorContext.visitingImportedClass = classElement.name
+                val outputCount = visitorContext.outputCount
                 try {
                     visitClass(classElement, loadedVisitor.visitor.query())
                 } finally {
                     visitorContext.visitingImportedClass = null
+                    // A visitor of every class that produced nothing can still act on the annotations of a later
+                    // import. Any other is done: KSP fails on a file written twice.
+                    if (!loadedVisitor.visitsEveryClass() || visitorContext.outputCount != outputCount) {
+                        doneVisitors.add(loadedVisitor)
+                    }
                 }
             }
         }

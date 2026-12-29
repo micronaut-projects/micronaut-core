@@ -131,6 +131,11 @@ internal class KotlinVisitorContext(
      */
     var visitingImportedClass: String? = null
 
+    /**
+     * How many outputs were requested and beans added so far, to tell whether a visit produced anything.
+     */
+    var outputCount: Int = 0
+
     /*
      * Memos for the three call sites that between them drive 91% of all KSP type resolutions.
      *
@@ -680,6 +685,7 @@ internal class KotlinVisitorContext(
 
     internal fun addBeanDefinitionBuilder(builder: KotlinBeanDefinitionBuilder) {
         beanDefinitionBuilders.add(builder)
+        outputCount++
     }
 
     /**

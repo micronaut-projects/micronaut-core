@@ -72,6 +72,7 @@ internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvir
 
     override fun visitGeneratedFile(path: String): Optional<GeneratedFile> {
         val elements = normalizePath(path)
+        context.outputCount++
         return visitFile(elements, Dependencies(aggregating = true, sources = emptyArray()))
     }
 
@@ -111,6 +112,7 @@ internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvir
     private fun normalizePath(path: String) = path.replace("\\\\", "/").split("/").toMutableList()
 
     private fun getNativeElements(fileName: String, originatingElements: Array<out Element>): Dependencies {
+        context.outputCount++
         val sources = originatingFiles(originatingElements)
         if (context.aggregating) {
             // An incremental KSP compilation deletes an aggregating output after any change, of a source or of the

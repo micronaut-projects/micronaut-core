@@ -10,10 +10,14 @@ import io.micronaut.annotation.processing.test.KotlinCompiler
 import io.micronaut.context.annotation.Bean
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.BeanIntrospector
+import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.visitor.TypeElementVisitor
+import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.kotlin.processing.beans.imports.library.DeprecatedBean
 import io.micronaut.kotlin.processing.beans.imports.library.FieldBean
 import io.micronaut.kotlin.processing.beans.imports.library.PlainBean
 import io.micronaut.kotlin.processing.beans.imports.library.QualifiedBean
+import io.micronaut.kotlin.processing.visitor.TypeElementSymbolProcessor
 import junit.framework.TestResult
 import org.atinject.tck.Tck
 import org.atinject.tck.auto.Car
@@ -139,27 +143,8 @@ class Imports
     }
 
     void "test a class generated in a later round imports a class again to add #second.simpleName to #first.simpleName"() {
-        given:
-        def source = { String name, Class<?> annotation -> """
-package krounds
-
-@io.micronaut.context.annotation.ClassImport(classes = [${LIBRARY}.PlainBean::class], annotate = [${annotation.name}::class])
-class $name
-""" }
-        def generator = { SymbolProcessorEnvironment environment ->
-            boolean generated = false
-            return { Resolver resolver ->
-                if (!generated) {
-                    generated = true
-                    environment.codeGenerator.createNewFile(new Dependencies(false), 'krounds', 'Second', 'kt')
-                            .withCloseable { it << source('Second', second) }
-                }
-                return []
-            } as SymbolProcessor
-        } as SymbolProcessorProvider
-
         when:
-        def classLoader = KotlinCompiler.buildClassLoader('First', source('First', first), [generator])
+        def classLoader = KotlinCompiler.buildClassLoader('First', importer('First', first), [generating(importer('Second', second))])
 
         then:
         BeanIntrospector.forClassLoader(classLoader).findIntrospection(PlainBean).present
@@ -169,6 +154,25 @@ class $name
         first        | second
         Bean         | Introspected
         Introspected | Bean
+    }
+
+    void "test a visitor of every class writes one file for a class imported in two rounds"() {
+        when:
+        def classLoader = KotlinCompiler.buildClassLoader('First', importer('First', Bean), [
+                generating(importer('Second', Introspected)),
+                { SymbolProcessorEnvironment environment ->
+                    new TypeElementSymbolProcessor(environment) {
+                        @Override
+                        protected Collection<TypeElementVisitor<?, ?>> findTypeElementVisitors() {
+                            return [new WritingVisitor()]
+                        }
+                    }
+                } as SymbolProcessorProvider
+        ])
+
+        then:
+        classLoader.getResource('written/PlainBean.class') != null
+        BeanIntrospector.forClassLoader(classLoader).findIntrospection(PlainBean).present
     }
 
     void "test @ClassImport of an unknown class fails the compilation"() {
@@ -185,5 +189,49 @@ class Imports
         then:
         def e = thrown(RuntimeException)
         e.message.contains('Cannot access class [does.not.Exist]')
+    }
+
+    private static String importer(String name, Class<?> annotation) {
+        return """
+package krounds
+
+@io.micronaut.context.annotation.ClassImport(classes = [${LIBRARY}.PlainBean::class], annotate = [${annotation.name}::class])
+class $name
+"""
+    }
+
+    /**
+     * A processor that generates the source in the first round.
+     */
+    private static SymbolProcessorProvider generating(String source) {
+        return { SymbolProcessorEnvironment environment ->
+            boolean generated = false
+            return { Resolver resolver ->
+                if (!generated) {
+                    generated = true
+                    environment.codeGenerator.createNewFile(new Dependencies(false), 'krounds', 'Second', 'kt')
+                            .withCloseable { it << source }
+                }
+                return []
+            } as SymbolProcessor
+        } as SymbolProcessorProvider
+    }
+
+    /**
+     * Writes a file for each imported class it visits.
+     */
+    private static class WritingVisitor implements TypeElementVisitor<Object, Object> {
+
+        @Override
+        void visitClass(ClassElement element, VisitorContext context) {
+            if (element.name == PlainBean.name) {
+                context.visitClass('written.PlainBean', element).close()
+            }
+        }
+
+        @Override
+        TypeElementVisitor.VisitorKind getVisitorKind() {
+            return TypeElementVisitor.VisitorKind.ISOLATING
+        }
     }
 }
