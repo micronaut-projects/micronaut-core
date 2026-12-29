@@ -85,8 +85,18 @@ class StreamPressureSpec extends Specification {
             }
         })
         serverStream.offer(data)
-        then:
-        clientStream.readNBytes(data.length) == data
+        int first = clientStream.read()
+        // the one chunk asked for is there, and nothing asks for another
+        TimeUnit.MILLISECONDS.sleep(500)
+        then: "nothing more is delivered while the consumer is stalled"
+        first == (data[0] & 0xff)
+        clientStream.waitingChunks() == 0
+        clientError.get() == null
+
+        when: "the consumer goes on"
+        byte[] rest = clientStream.readNBytes(data.length - 1)
+        then: "it gets the rest"
+        rest == Arrays.copyOfRange(data, 1, data.length)
         clientError.get() == null
 
         when:
@@ -123,6 +133,10 @@ class StreamPressureSpec extends Specification {
 
         void offer(byte[] chunk) {
             chunks.add(chunk)
+        }
+
+        int waitingChunks() {
+            return chunks.size()
         }
 
         @Override

@@ -7,6 +7,8 @@ import spock.lang.Issue
 import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -17,9 +19,10 @@ import java.util.concurrent.atomic.AtomicInteger
 class MaxResponseSizeDiscardSpec extends Specification {
 
     @Issue('https://github.com/micronaut-projects/micronaut-core/issues/13243')
-    void "an oversized response with a known length is discarded and the connection reused"() {
+    void "an oversized response with a known length is discarded and the connection reused, when its body #how"() {
         given: "a server that answers two requests on one connection"
         int bigLength = 5000
+        CountDownLatch rejected = new CountDownLatch(atOnce ? 0 : 1)
         AtomicInteger connections = new AtomicInteger()
         ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         Thread server = Thread.startDaemon {
@@ -29,7 +32,7 @@ class MaxResponseSizeDiscardSpec extends Specification {
                     connections.incrementAndGet()
                     Thread.startDaemon {
                         try {
-                            serve(socket, bigLength)
+                            serve(socket, bigLength, rejected)
                         } catch (IOException ignored) {
                         } finally {
                             socket.close()
@@ -43,17 +46,20 @@ class MaxResponseSizeDiscardSpec extends Specification {
         ApplicationContext ctx = ApplicationContext.run([
                 'micronaut.http.client.max-content-length': '1kb',
                 'micronaut.http.client.read-timeout': '10s',
+                // the next request waits for the connection rather than open another one
+                'micronaut.http.client.pool.max-concurrent-http1-connections': 1,
         ])
         HttpClient client = ctx.createBean(HttpClient, new URI("http://${serverSocket.inetAddress.hostAddress}:${serverSocket.localPort}"))
 
         when: "the first response is over the limit"
         client.toBlocking().retrieve(HttpRequest.GET('/big'), String)
 
-        then: "it is rejected from its declared length"
+        then: "it is rejected, from its declared length if it was read at once"
         def e = thrown(ContentLengthExceededException)
-        e.message.contains("The received length [${bigLength}] exceeds the maximum allowed content length [1024]")
+        e.message.contains(atOnce ? "The received length [${bigLength}] exceeds the maximum allowed content length [1024]" : "exceeds the maximum allowed content length [1024]")
 
-        when: "the next request goes out"
+        when: "the server sends the rest, if it held it back, and the next request goes out"
+        rejected.countDown()
         String small = client.toBlocking().retrieve(HttpRequest.GET('/small'), String)
 
         then: "it is answered on the same connection, whose body was drained"
@@ -61,13 +67,22 @@ class MaxResponseSizeDiscardSpec extends Specification {
         connections.get() == 1
 
         cleanup:
+        rejected.countDown()
         client.close()
         ctx.close()
         serverSocket.close()
         server.join(5000)
+
+        where:
+        atOnce | how
+        true   | 'arrives at once'
+        false  | 'ends only after it was rejected'
     }
 
-    private static void serve(Socket socket, int bigLength) throws IOException {
+    /**
+     * @param rejected Until it is open, the last bytes of the big response are held back
+     */
+    private static void serve(Socket socket, int bigLength, CountDownLatch rejected) throws IOException {
         InputStream input = socket.inputStream
         OutputStream out = socket.outputStream
         while (true) {
@@ -96,8 +111,14 @@ class MaxResponseSizeDiscardSpec extends Specification {
             ByteArrayOutputStream response = new ByteArrayOutputStream()
             response.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\n\r\n".getBytes(StandardCharsets.US_ASCII))
             response.write(body)
-            out.write(response.toByteArray())
+            byte[] bytes = response.toByteArray()
+            int first = rejected.count == 0 ? bytes.length : bytes.length - 100
+            out.write(bytes, 0, first)
             out.flush()
+            if (first < bytes.length && rejected.await(30, TimeUnit.SECONDS)) {
+                out.write(bytes, first, bytes.length - first)
+                out.flush()
+            }
         }
     }
 
