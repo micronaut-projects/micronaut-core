@@ -1,6 +1,6 @@
 As an alternative to the ann:context.annotation.Import[] annotation the ann:context.annotation.ClassImport[] annotation allows processing already compiled classes as if they were ordinary non-compiled classes. Internally all the type visitors will be run, allowing to create necessary metadata.
 
-NOTE: Class import is currently only supported in the Java language as other languages have limitations on classpath scanning during source code processing.
+NOTE: Class import is supported in Java, Python and Kotlin, with both KSP and KAPT. It is not supported in Groovy.
 
 For example, to import the JSR-330 TCK into an application, add a dependency on the TCK:
 

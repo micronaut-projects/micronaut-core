@@ -21,6 +21,7 @@ import com.google.devtools.ksp.symbol.KSType
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.order.Ordered
 import io.micronaut.core.reflect.GenericTypeUtils
+import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.processing.ProcessingException
 import io.micronaut.inject.visitor.TypeElementVisitor
 import java.util.*
@@ -123,6 +124,13 @@ internal class LoadedVisitor(
             visitorContext.annotationMetadataBuilder.buildDeclared(classDeclaration)
         return annotationMetadata.hasStereotype(classAnnotation)
     }
+
+    /**
+     * Whether the visitor visits an imported class. Unlike a class of the round, it is matched with the annotations
+     * that its import added.
+     */
+    fun matchesImported(classElement: ClassElement): Boolean =
+        classAnnotation == "java.lang.Object" || classElement.hasStereotype(classAnnotation)
 
     fun matches(annotationMetadata: AnnotationMetadata): Boolean {
         if (elementAnnotation == "java.lang.Object") {

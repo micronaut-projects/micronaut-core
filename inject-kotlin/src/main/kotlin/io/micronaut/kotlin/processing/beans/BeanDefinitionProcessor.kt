@@ -34,6 +34,7 @@ import io.micronaut.inject.writer.ByteCodeWriterUtils
 import io.micronaut.kotlin.processing.visitor.KotlinClassElement
 import io.micronaut.kotlin.processing.visitor.KotlinNativeElement
 import io.micronaut.kotlin.processing.visitor.KotlinVisitorContext
+import io.micronaut.kotlin.processing.withNestedClasses
 
 internal class BeanDefinitionProcessor(private val environment: SymbolProcessorEnvironment) : SymbolProcessor {
     private val processed = HashSet<String>()
@@ -53,6 +54,11 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
 
         try {
             processClassDeclarations(elements, visitorContext)
+            for (importedClass in visitorContext.collectImportedClasses(elements.flatMap { it.withNestedClasses() })) {
+                if (importedClass.declaration.classKind != ClassKind.ANNOTATION_CLASS) {
+                    processClassElement(importedClass, visitorContext)
+                }
+            }
         } catch (e: ProcessingException) {
             handleProcessingException(environment, e)
         }
@@ -82,18 +88,22 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
                 if (innerClasses.isNotEmpty()) {
                     processClassDeclarations(innerClasses, visitorContext)
                 }
-                try {
-                    val beanDefinitionFactor = DefaultElementBeanDefinitionBuilderFactory(visitorContext)
-                    if (processed.add(classElement.name)) {
-                        val files = BeanDefinitionCreatorFactory.produce(classElement, beanDefinitionFactor, visitorContext)
-                        for (file in files) {
-                            write(file, visitorContext, environment)
-                        }
-                    }
-                } catch (e: ProcessingException) {
-                    handleProcessingException(environment, e)
+                processClassElement(classElement, visitorContext)
+            }
+        }
+    }
+
+    private fun processClassElement(classElement: KotlinClassElement, visitorContext: KotlinVisitorContext) {
+        try {
+            val beanDefinitionFactor = DefaultElementBeanDefinitionBuilderFactory(visitorContext)
+            if (processed.add(classElement.name)) {
+                val files = BeanDefinitionCreatorFactory.produce(classElement, beanDefinitionFactor, visitorContext)
+                for (file in files) {
+                    write(file, visitorContext, environment)
                 }
             }
+        } catch (e: ProcessingException) {
+            handleProcessingException(environment, e)
         }
     }
 
