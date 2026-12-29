@@ -71,7 +71,7 @@ final class TypeScriptJavaBaseStubs {
         List<JavaMethod> bridges = new ArrayList<>();
         boolean toldByJava = element.directJavaBase() != null && javaBase.isAssignable(BeanCreatedEventListener.class)
             && TypeScriptStubGenerator.declaredMethods(element).stream().noneMatch(method -> method.getName().equals(ON_CREATED));
-        for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+        for (MethodElement method : JavaObjectMethods.members(javaBase, ElementQuery.ALL_METHODS)) {
             if (method.isStatic() || method.isAbstract() || !(method.isPublic() || method.isProtected()) || SourceVersion.isKeyword(method.getName())
                 || method.getDeclaringType().getName().equals(Object.class.getName())
                 // a name with a $ is a placeholder to what writes the Java source, and is left to Java

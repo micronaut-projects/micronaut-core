@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor;
+import io.micronaut.annotation.processing.PostponeToNextRoundException;
 import io.micronaut.context.annotation.ClassImport;
 import io.micronaut.context.annotation.Mixin;
 import io.micronaut.context.visitor.VisitorUtils;
@@ -221,6 +222,17 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             classWriterOutputVisitor.finish();
             return false;
         }
+        try {
+            processSources();
+        } catch (PostponeToNextRoundException e) {
+            // no later round has the type: what the sources refer to is compiled already
+            processed = true;
+            javaVisitorContext.fail(e.getMessage() + ". Add the library that has it to the dependencies the sources are compiled with", null);
+        }
+        return false;
+    }
+
+    private void processSources() {
         TypeScriptProcessingEnvironment current = environment;
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library, extensions);
@@ -232,7 +244,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (!current.conflicts().isEmpty()) {
                 processed = true;
                 current.conflicts().forEach(message -> javaVisitorContext.fail(message, null));
-                return false;
+                return;
             }
             List<String> missing = current.missingJavaTypes();
             if (!missing.isEmpty()) {
@@ -242,7 +254,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 javaVisitorContext.fail("The sources import from sources that were compiled before, but the Java types written for those are not on the class path: "
                     + String.join(", ", missing.subList(0, Math.min(missing.size(), 5))) + (missing.size() > 5 ? " and " + (missing.size() - 5) + " more" : "")
                     + ". Compile those sources first, and compile these against their classes", null);
-                return false;
+                return;
             }
             TypeScriptIncrement some = increment;
             if (some != null && some.modulesOnly()) {
@@ -253,7 +265,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                     moduleEmitter.writeNativeImageMetadata(current, some, stubSources, functionTypes.keySet(), aggregates);
                 }
                 leaveFacts(some);
-                return false;
+                return;
             }
             // each says what is wrong with the names it checks, whatever the other finds
             boolean validTypes = TypeScriptModelValidator.checkTypeNames(current);
@@ -261,16 +273,16 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (!validTypes || !validProperties) {
                 // the Java types would not compile, which the Java compiler could only say of what nobody wrote
                 processed = true;
-                return false;
+                return;
             }
             TypeScriptModelValidator.checkJavaBases(current);
             TypeScriptModelValidator.checkOtherConstructors(current);
             writeStubs(current);
             moduleEmitter.writeModules(current, increment, everyModule(), aggregates);
-            return false;
+            return;
         }
         if (processed) {
-            return false;
+            return;
         }
         processed = true;
         moduleEmitter.writeNativeImageMetadata(current, increment, stubSources, functionTypes.keySet(), aggregates);
@@ -278,7 +290,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (!invalidDecorators.isEmpty()) {
             // the metadata of the declarations cannot be read
             invalidDecorators.forEach(message -> javaVisitorContext.fail(message, null));
-            return false;
+            return;
         }
         TypeScriptVisitorContext visitorContext = current.visitorContext();
         for (TypeScriptClassElement classElement : current.classElements()) {
@@ -321,7 +333,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         } catch (ProcessingException e) {
             // how a visitor says what is wrong with an element
             visitorContext.fail(String.valueOf(e.getMessage()), e.getElement());
-            return false;
+            return;
         } finally {
             current.hideAddedMembers(false);
             visitorContext.noteWritten(null);
@@ -379,7 +391,6 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (increment != null) {
             leaveFacts(increment);
         }
-        return false;
     }
 
     /**

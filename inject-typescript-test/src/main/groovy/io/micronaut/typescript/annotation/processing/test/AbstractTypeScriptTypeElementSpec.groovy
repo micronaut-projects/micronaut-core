@@ -264,6 +264,17 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         declaredFunctions = declaredFunctions + declared.functions()
     }
 
+    /**
+     * Takes a class of {@link #java} off the class path the TypeScript of the feature is compiled against, as a type is
+     * missing there that a library uses and does not hand to those that use the library. A context still has the class.
+     *
+     * @param className The qualified name of the class
+     */
+    protected void missingFromClassPath(String className) {
+        String file = className.replace('.', '/') + CLASS_FILE_SUFFIX
+        assert javaClasses.findAll { Files.deleteIfExists(it.resolve(file)) }: "No Java class of the feature: " + className
+    }
+
     // copies what a compilation of java(...) wrote to the directory of its classes, and adds the package of a class
     private static void copyJavaOutput(JavaFileObject file, Path classes, Set<String> packages) {
         String name = file.name.substring(CLASS_OUTPUT_PREFIX.length())

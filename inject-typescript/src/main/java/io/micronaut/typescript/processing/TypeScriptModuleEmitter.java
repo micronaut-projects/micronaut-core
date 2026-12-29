@@ -192,7 +192,7 @@ final class TypeScriptModuleEmitter {
                 } else {
                     // The types and the constants an annotation declares, as Mapper.Mapping. An annotation is a function
                     // at run time, which has them only if it is given them; a Java class has its own by itself.
-                    for (FieldElement declared : type.getEnclosedElements(ElementQuery.ALL_FIELDS)) {
+                    for (FieldElement declared : JavaObjectMethods.members(type, ElementQuery.ALL_FIELDS)) {
                         if (declared.isPublic() && declared.isStatic()) {
                             imports.add("constant " + imported.packageName() + " " + imported.name() + "." + declared.getName());
                         }

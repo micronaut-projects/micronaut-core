@@ -77,6 +77,13 @@ class TypeUseClassElement implements ArrayableClassElement {
         return delegate instanceof EnumElement && !delegate.isArray() ? new OfEnum(delegate, typeAnnotationMetadata) : new TypeUseClassElement(delegate, typeAnnotationMetadata);
     }
 
+    /**
+     * @return The type that is used
+     */
+    ClassElement delegate() {
+        return delegate;
+    }
+
     // The annotations of a use are no part of what makes two types equal, as they are none of a Java type: a use is
     // equal to the type itself, which GenericElementSpec asks of it. The element of Java is equal to no element of
     // another class, and the use is not one of those.

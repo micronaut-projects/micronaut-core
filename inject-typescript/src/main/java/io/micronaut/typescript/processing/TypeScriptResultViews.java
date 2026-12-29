@@ -383,7 +383,7 @@ final class TypeScriptResultViews {
     }
 
     private static boolean isFunctionalInterface(ClassElement type) {
-        return type.isInterface() && type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract()).size() == 1;
+        return type.isInterface() && JavaObjectMethods.abstractMethods(type).size() == 1;
     }
 
     private static String signature(ClassElement type, int depth) {
@@ -461,7 +461,7 @@ final class TypeScriptResultViews {
     private static List<MethodElement> others(MethodElement method, List<BlockingCall> calls) {
         Set<String> called = new HashSet<>();
         calls.stream().filter(call -> call.number() >= 0).forEach(call -> called.add(erasedSignature(call.method())));
-        return method.getOwningType().getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(method.getName())).stream()
+        return JavaObjectMethods.members(method.getOwningType(), ElementQuery.ALL_METHODS.onlyInstance().named(method.getName())).stream()
             .filter(other -> other.isPublic() && !called.contains(erasedSignature(other)))
             .filter(other -> Stream.of(other.getParameters()).allMatch(parameter -> parameter.getType().isPrimitive() || parameter.getType().isPublic())).toList();
     }
@@ -471,7 +471,7 @@ final class TypeScriptResultViews {
         if (!type.isInterface()) {
             return false;
         }
-        List<MethodElement> methods = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract());
+        List<MethodElement> methods = JavaObjectMethods.abstractMethods(type);
         return methods.size() == 1 && methods.get(0).getGenericReturnType().isAssignable(CompletionStage.class);
     }
 

@@ -15,8 +15,11 @@
  */
 package io.micronaut.typescript.processing;
 
+import io.micronaut.annotation.processing.PostponeToNextRoundException;
+import io.micronaut.annotation.processing.visitor.JavaClassElement;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
@@ -47,6 +50,37 @@ final class JavaObjectMethods {
     }
 
     /**
+     * Asks a type for its members as {@link ClassElement#getEnclosedElements} does, but leaves out those of a Java type
+     * whose signature mentions a type that is not on the class path. A library may keep a dependency to itself and
+     * name its types in private members. Java compiles against such a class, and nothing can call those members.
+     *
+     * @param type A type
+     * @param query What to ask for
+     * @param <T> The type of the members
+     * @return The members
+     */
+    static <T extends Element> List<T> members(ClassElement type, ElementQuery<T> query) {
+        ClassElement declared = type;
+        while (declared instanceof TypeUseClassElement use) {
+            declared = use.delegate();
+        }
+        return declared instanceof JavaClassElement java ? java.getResolvedEnclosedElements(query) : type.getEnclosedElements(query);
+    }
+
+    /**
+     * @param type An interface
+     * @return Its abstract methods, or none where one of them mentions a type that is not on the class path: without
+     *     that one an interface of two methods would look like a functional interface
+     */
+    static List<MethodElement> abstractMethods(ClassElement type) {
+        try {
+            return type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract());
+        } catch (PostponeToNextRoundException e) {
+            return List.of();
+        }
+    }
+
+    /**
      * @param type A Java type
      * @return Its methods that block: annotated so, or declared by a type that is, where the method does not say it
      *     does not block. A TypeScript class awaits them, and the run time calls them off the event loop.
@@ -57,7 +91,7 @@ final class JavaObjectMethods {
         }
         boolean blockingType = type.hasStereotype(BLOCKING);
         List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+        for (MethodElement method : members(type, ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && (blockingType || method.hasStereotype(BLOCKING) || method.getDeclaringType().hasStereotype(BLOCKING))
                 && !method.hasDeclaredStereotype(NON_BLOCKING) && !overridesPlainMethod(method)) {
                 methods.add(method);
@@ -79,7 +113,7 @@ final class JavaObjectMethods {
         Set<String> names = new HashSet<>();
         blocking.forEach(method -> names.add(method.getName()));
         List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+        for (MethodElement method : members(type, ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && names.contains(method.getName()) && !blocking.contains(method)) {
                 methods.add(method);
             }
@@ -97,7 +131,7 @@ final class JavaObjectMethods {
             return List.of();
         }
         List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+        for (MethodElement method : members(type, ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && Arrays.stream(method.getParameters()).anyMatch(parameter -> TypeScriptStubConversions.holdsDeclared(parameter.getGenericType(), 0))) {
                 methods.add(method);
             }
@@ -115,7 +149,7 @@ final class JavaObjectMethods {
             return List.of();
         }
         List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+        for (MethodElement method : members(type, ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && method.hasStereotype(SINGLE_RESULT) && method.booleanValue(SINGLE_RESULT).orElse(true)
                 && method.getReturnType().getName().equals(PUBLISHER)) {
                 methods.add(method);
@@ -195,7 +229,7 @@ final class JavaObjectMethods {
         }
         Set<String> names = new HashSet<>(called);
         List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+        for (MethodElement method : members(type, ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && !names.contains(method.getName()) && returnsObject(method, isContainer)) {
                 names.add(method.getName());
                 methods.add(method);

@@ -553,7 +553,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         List<T> all = new ArrayList<>(written);
         Map<String, MethodElement> inherited = new LinkedHashMap<>();
         for (ClassElement javaType : javaTypes) {
-            for (Element member : javaType.getEnclosedElements((ElementQuery<Element>) query)) {
+            for (Element member : JavaObjectMethods.members(javaType, (ElementQuery<Element>) query)) {
                 Set<String> byWritten = member instanceof MethodElement named ? overridden.get(named.getName()) : null;
                 if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate()
                     && (byWritten == null || !method.isAbstract() && !byWritten.contains(signature(method)))) {
@@ -580,7 +580,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     List<JavaMethod> javaMethods(String name) {
         Map<String, JavaMethod> named = new LinkedHashMap<>();
         for (ClassElement javaType : javaSupertypes()) {
-            for (MethodElement method : javaType.getEnclosedElements(ElementQuery.ALL_METHODS.named(name))) {
+            for (MethodElement method : JavaObjectMethods.members(javaType, ElementQuery.ALL_METHODS.named(name))) {
                 if (!method.isStatic() && !method.isPrivate()) {
                     named.merge(signature(method), new JavaMethod(environment, method, typeArguments(javaType, method)),
                         (first, second) -> moreSpecific(first.method(), second.method()) == first.method() ? first : second);

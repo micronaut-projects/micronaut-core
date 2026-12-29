@@ -221,7 +221,7 @@ final class TypeScriptStubGenerator {
             return List.of();
         }
         List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+        for (MethodElement method : JavaObjectMethods.members(type, ElementQuery.ALL_METHODS.onlyInstance())) {
             if (!method.isPublic()) {
                 continue;
             }

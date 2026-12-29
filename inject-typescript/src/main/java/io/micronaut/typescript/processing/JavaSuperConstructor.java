@@ -73,7 +73,7 @@ final class JavaSuperConstructor {
             Map<String, ClassElement> own = parameterTypes(element);
             List<MethodElement> accepting = new ArrayList<>();
             List<String> offered = new ArrayList<>();
-            for (ConstructorElement constructor : base.getEnclosedElements(ElementQuery.CONSTRUCTORS)) {
+            for (ConstructorElement constructor : JavaObjectMethods.members(base, ElementQuery.CONSTRUCTORS)) {
                 if (!constructor.isPublic() && !constructor.isProtected()) {
                     continue;
                 }

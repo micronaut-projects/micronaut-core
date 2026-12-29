@@ -194,8 +194,8 @@ final class TypeScriptExecutors {
         if (written instanceof StaticCall call) {
             ClassElement owner = environment.findJavaType(call.type()).orElse(null);
             // a method the generated type can call: a public one
-            if (owner != null && owner.getEnclosedElement(ElementQuery.ALL_METHODS.onlyStatic().named(call.method())
-                .filter(method -> method.isPublic() && method.getParameters().length == 0 && method.getReturnType().isAssignable(type))).isPresent()
+            if (owner != null && !JavaObjectMethods.members(owner, ElementQuery.ALL_METHODS.onlyStatic().named(call.method())
+                .filter(method -> method.isPublic() && method.getParameters().length == 0 && method.getReturnType().isAssignable(type))).isEmpty()
                 && JavaSignatures.sourceSignatureType(owner) instanceof ClassTypeDef declaring) {
                 return declaring.invokeStatic(call.method(), builder);
             }

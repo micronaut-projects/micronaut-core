@@ -59,6 +59,7 @@ import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.Types;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
@@ -121,8 +122,10 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     @Nullable
     private List<ClassElement> resolvedInterfaces;
     private boolean hasErrorousInterface;
-    private final JavaEnclosedElementsQuery enclosedElementsQuery = new JavaEnclosedElementsQuery(false);
-    private final JavaEnclosedElementsQuery sourceEnclosedElementsQuery = new JavaEnclosedElementsQuery(true);
+    private final JavaEnclosedElementsQuery enclosedElementsQuery = new JavaEnclosedElementsQuery(false, false);
+    private final JavaEnclosedElementsQuery sourceEnclosedElementsQuery = new JavaEnclosedElementsQuery(true, false);
+    @Nullable
+    private JavaEnclosedElementsQuery resolvedEnclosedElementsQuery;
     @Nullable
     private ElementAnnotationMetadata elementTypeAnnotationMetadata;
     // Innermost dimension first. These describe type uses, not the legacy injection metadata.
@@ -653,6 +656,24 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         return sourceEnclosedElementsQuery.getEnclosedElements(this, query);
     }
 
+    /**
+     * This method will produce the elements just like {@link #getEnclosedElements(ElementQuery)}
+     * but without the methods, the constructors and the fields whose signature mentions a type that cannot be resolved,
+     * for which that method postpones the processing to the next round. It is for a class that is compiled already: a
+     * type its members mention may not be on the class path, and no later round has it.
+     *
+     * @param query The query
+     * @param <T> The element type
+     * @return The list of elements
+     * @since 5.4.0
+     */
+    public final <T extends io.micronaut.inject.ast.Element> List<T> getResolvedEnclosedElements(ElementQuery<T> query) {
+        if (resolvedEnclosedElementsQuery == null) {
+            resolvedEnclosedElementsQuery = new JavaEnclosedElementsQuery(false, true);
+        }
+        return resolvedEnclosedElementsQuery.getEnclosedElements(this, query);
+    }
+
     @Override
     public boolean isArray() {
         return arrayDimensions > 0;
@@ -964,11 +985,13 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     private final class JavaEnclosedElementsQuery extends EnclosedElementsQuery<TypeElement, Element> {
 
         private final boolean isSource;
+        private final boolean onlyResolved;
         @Nullable
         private List<? extends Element> enclosedElements;
 
-        private JavaEnclosedElementsQuery(boolean isSource) {
+        private JavaEnclosedElementsQuery(boolean isSource, boolean onlyResolved) {
             this.isSource = isSource;
+            this.onlyResolved = onlyResolved;
         }
 
         @Override
@@ -1043,11 +1066,36 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
             var list = new ArrayList<Element>(ee.size());
             for (Element element : ee) {
                 Set<Modifier> modifiers = element.getModifiers();
-                if (elementKinds.contains(element.getKind()) && (includeAbstract || isNonAbstractMethod(modifiers))) {
+                if (elementKinds.contains(element.getKind()) && (includeAbstract || isNonAbstractMethod(modifiers))
+                    && (!onlyResolved || isResolved(element))) {
                     list.add(element);
                 }
             }
             return list;
+        }
+
+        private static boolean isResolved(Element member) {
+            if (member instanceof ExecutableElement executable) {
+                return isResolved(executable.getReturnType())
+                    && executable.getParameters().stream().allMatch(parameter -> isResolved(parameter.asType()))
+                    && executable.getThrownTypes().stream().allMatch(JavaEnclosedElementsQuery::isResolved)
+                    && executable.getTypeParameters().stream().flatMap(variable -> variable.getBounds().stream()).allMatch(JavaEnclosedElementsQuery::isResolved);
+            }
+            return !(member instanceof VariableElement) || isResolved(member.asType());
+        }
+
+        private static boolean isResolved(@Nullable TypeMirror type) {
+            if (type == null) {
+                return true;
+            }
+            // the kind is asked first: it is what has the compiler look for the class
+            return switch (type.getKind()) {
+                case ERROR -> false;
+                case ARRAY -> isResolved(((ArrayType) type).getComponentType());
+                case DECLARED -> ((DeclaredType) type).getTypeArguments().stream().allMatch(JavaEnclosedElementsQuery::isResolved);
+                case WILDCARD -> isResolved(((WildcardType) type).getExtendsBound()) && isResolved(((WildcardType) type).getSuperBound());
+                default -> true;
+            };
         }
 
         private boolean isNonAbstractMethod(Set<Modifier> modifiers) {
