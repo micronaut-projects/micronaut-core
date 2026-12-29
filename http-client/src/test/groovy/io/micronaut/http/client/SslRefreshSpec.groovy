@@ -67,10 +67,10 @@ class SslRefreshSpec extends Specification {
         }
 
         config.putAll([
-                'micronaut.server.ssl.trust-store.path': 'file://' + trustStorePath.toString(),
+                'micronaut.server.ssl.trust-store.path': 'file:' + trustStorePath.toAbsolutePath().toString(),
                 'micronaut.server.ssl.trust-store.type': 'JKS',
                 'micronaut.server.ssl.trust-store.password': '123456',
-                'micronaut.http.client.ssl.key-store.path': 'file://' + keyStorePath.toString(),
+                'micronaut.http.client.ssl.key-store.path': 'file:' + keyStorePath.toAbsolutePath().toString(),
                 'micronaut.http.client.ssl.key-store.type': 'PKCS12',
                 'micronaut.http.client.ssl.key-store.password': '',
         ])
