@@ -25,7 +25,7 @@ class ShoppingControllerSpec: StringSpec() {
             // tag::view[]
             var response = Flux.from(client.exchange(HttpRequest.GET<Cart>("/shopping/cart"), Cart::class.java)) // <1>
                                  .blockFirst()
-            var cart = response.body()
+            var cart = response!!.body()
 
             assertNotNull(response.header(HttpHeaders.AUTHORIZATION_INFO)) // <2>
             assertNotNull(cart)
@@ -38,7 +38,7 @@ class ShoppingControllerSpec: StringSpec() {
             response = Flux.from(client.exchange(HttpRequest.POST("/shopping/cart/Apple", "")
                              .header(HttpHeaders.AUTHORIZATION_INFO, sessionId), Cart::class.java)) // <2>
                              .blockFirst()
-            cart = response.body()
+            cart = response!!.body()
             // end::add[]
 
             assertNotNull(cart)
@@ -47,7 +47,7 @@ class ShoppingControllerSpec: StringSpec() {
             response = Flux.from(client.exchange(HttpRequest.GET<Any>("/shopping/cart")
                              .header(HttpHeaders.AUTHORIZATION_INFO, sessionId), Cart::class.java))
                              .blockFirst()
-            cart = response.body()
+            cart = response!!.body()
 
             response.header(HttpHeaders.AUTHORIZATION_INFO)
             assertNotNull(cart)
