@@ -585,7 +585,12 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         }
         // the same traversal that creates the beans
         Set<String> entryNames = new HashSet<>();
-        path.traverseResolvableSegments(getEnvironment(), entry -> entryNames.add(entry.simpleName()));
+        path.traverseResolvableSegments(getEnvironment(), entry -> {
+            String entryName = entry.simpleName();
+            if (entryName != null) {
+                entryNames.add(entryName);
+            }
+        });
         return entryNames.contains(normalizedName) && !entryNames.contains(name) ? normalizedName : null;
     }
 
