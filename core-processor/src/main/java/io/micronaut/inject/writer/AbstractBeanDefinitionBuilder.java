@@ -1302,8 +1302,11 @@ public abstract class AbstractBeanDefinitionBuilder implements BeanElementBuilde
 
         @Override
         public boolean isReflectionRequired() {
-            // The definition is written in the package of the originating type, not in the package of the bean
-            return isReflectionRequired(originatingType);
+            // The definition is not necessarily written in the package of the bean: it is in the package of the type
+            // owning the producer for a produced bean, and otherwise in the package of the originating type
+            return isReflectionRequired(
+                getProducingElement() instanceof MemberElement producer ? producer.getOwningType() : originatingType
+            );
         }
 
         @Override
