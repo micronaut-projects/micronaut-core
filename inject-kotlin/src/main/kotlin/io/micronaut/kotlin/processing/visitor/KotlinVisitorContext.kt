@@ -59,6 +59,7 @@ import io.micronaut.kotlin.processing.KotlinNativeElementsHelper
 import io.micronaut.kotlin.processing.KotlinOutputVisitor
 import io.micronaut.kotlin.processing.annotation.KotlinAnnotationMetadataBuilder
 import io.micronaut.kotlin.processing.annotation.KotlinElementAnnotationMetadataFactory
+import io.micronaut.kotlin.processing.withNestedClasses
 import org.objectweb.asm.Type
 import java.io.*
 import java.lang.annotation.Repeatable
@@ -522,16 +523,12 @@ internal class KotlinVisitorContext(
         aPackage: String,
         vararg stereotypes: String
     ): Array<ClassElement> {
+        val includeAll = stereotypes.isEmpty() || stereotypes.contentEquals(arrayOf("*"))
         return resolver.getDeclarationsFromPackage(aPackage)
             .filterIsInstance<KSClassDeclaration>()
-            .filter { declaration ->
-                stereotypes.isEmpty() || declaration.annotations.any { ann ->
-                    stereotypes.contains(getAnnotationTypeName(ann))
-                }
-            }
-            .map { declaration ->
-                elementFactory.newClassElement(declaration)
-            }
+            .flatMap { it.withNestedClasses() }
+            .map { declaration -> elementFactory.newClassElement(declaration) }
+            .filter { classElement -> includeAll || stereotypes.any(classElement::hasStereotype) }
             .toList()
             .toTypedArray()
     }

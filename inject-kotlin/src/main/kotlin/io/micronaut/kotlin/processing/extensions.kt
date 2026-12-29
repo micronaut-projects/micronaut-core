@@ -40,3 +40,12 @@ internal fun KSPropertySetter.getVisibility(): Visibility {
  */
 internal fun KSDeclaration.isCompiledFromSource(): Boolean =
     origin == Origin.KOTLIN || origin == Origin.JAVA
+
+/**
+ * The class followed by the classes nested in it, at any depth.
+ */
+internal fun KSClassDeclaration.withNestedClasses(): Sequence<KSClassDeclaration> =
+    sequenceOf(this) + declarations
+        .filterIsInstance<KSClassDeclaration>()
+        .filter { it.classKind != ClassKind.ENUM_ENTRY }
+        .flatMap { it.withNestedClasses() }
