@@ -171,11 +171,13 @@ public final class JacksonFeatures implements JsonFeatures {
             return false;
         }
         JacksonFeatures that = (JacksonFeatures) o;
-        return Objects.equals(serializationFeatures, that.serializationFeatures) && Objects.equals(deserializationFeatures, that.deserializationFeatures);
+        return Objects.equals(serializationFeatures, that.serializationFeatures)
+            && Objects.equals(deserializationFeatures, that.deserializationFeatures)
+            && Objects.equals(additionalModules, that.additionalModules);
     }
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(serializationFeatures, deserializationFeatures);
+        return ObjectUtils.hash(serializationFeatures, deserializationFeatures, additionalModules);
     }
 }
