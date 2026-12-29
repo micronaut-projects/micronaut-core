@@ -6,6 +6,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.event.BeanCreatedEvent
+import io.micronaut.context.event.BeanCreatedEventListener
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MutableHttpRequest
@@ -13,9 +15,12 @@ import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.server.HttpServerConfiguration
 import io.micronaut.http.server.cors.CorsFilter
+import io.micronaut.http.server.cors.CorsOriginConfiguration
 import io.micronaut.http.server.cors.CrossOrigin
 import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Singleton
 import org.slf4j.LoggerFactory
 import spock.lang.Issue
 import spock.lang.Specification
@@ -115,6 +120,16 @@ class CorsAllowedOriginsSpec extends Specification {
         warnings()[0].contains("'first'")
     }
 
+    void "a bean can add the first configuration"() {
+        given:
+        start(['register-cors': true])
+
+        expect:
+        allowedOrigin(get(APP)) == APP
+        allowedOrigin(get(OTHER)) == null
+        warnings().empty
+    }
+
     void "a route annotated with @CrossOrigin allows any origin without a configuration"() {
         given:
         start([:])
@@ -160,6 +175,19 @@ class CorsAllowedOriginsSpec extends Specification {
 
     private List<String> warnings() {
         appender.list.findAll { it.level == Level.WARN }*.formattedMessage
+    }
+
+    @Requires(property = 'spec.name', value = 'CorsAllowedOriginsSpec')
+    @Requires(property = 'register-cors')
+    @Singleton
+    static class CorsRegistrar implements BeanCreatedEventListener<HttpServerConfiguration.CorsConfiguration> {
+        @Override
+        HttpServerConfiguration.CorsConfiguration onCreated(BeanCreatedEvent<HttpServerConfiguration.CorsConfiguration> event) {
+            def web = new CorsOriginConfiguration()
+            web.allowedOrigins = [APP]
+            event.bean.configurations.put('web', web)
+            event.bean
+        }
     }
 
     @Requires(property = 'spec.name', value = 'CorsAllowedOriginsSpec')

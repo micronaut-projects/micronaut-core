@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1124,7 +1125,7 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         private @Nullable CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
         private @Nullable CrossOriginResourcePolicy crossOriginResourcePolicy;
 
-        private Map<String, CorsOriginConfiguration> configurations = Collections.emptyMap();
+        private Map<String, CorsOriginConfiguration> configurations = new LinkedHashMap<>();
 
         /**
          * @return Whether cors is enabled. Defaults to false.

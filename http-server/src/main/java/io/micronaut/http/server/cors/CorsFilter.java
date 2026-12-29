@@ -188,7 +188,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         Map<String, CorsOriginConfiguration> configurations = corsConfiguration.getConfigurations();
         if (configurations.isEmpty()) {
-            LOG.warn("CORS is enabled, but there are no micronaut.server.cors.configurations, so only routes with @CrossOrigin allow requests from other origins");
+            LOG.warn("CORS is enabled, but there are no micronaut.server.cors.configurations, so only the responses of routes with @CrossOrigin are shared with other origins");
         }
         configurations.forEach((name, configuration) -> {
             if (configuration.getAllowedOrigins().isEmpty() && configuration.getAllowedOriginsRegex().isEmpty()) {
