@@ -426,7 +426,8 @@ internal open class KotlinClassElement(
             accessKinds.contains(BeanProperties.AccessKind.FIELD) && !propertyElementQuery.accessKinds.contains(
                 BeanProperties.AccessKind.METHOD
             )
-        if (fieldAccess) {
+        val isJavaClass = declaration.origin == Origin.JAVA || declaration.origin == Origin.JAVA_LIB
+        if (fieldAccess && !isJavaClass) {
             // all kotlin fields are private
             return mutableListOf()
         }

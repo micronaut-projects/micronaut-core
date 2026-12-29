@@ -126,11 +126,16 @@ internal class LoadedVisitor(
     }
 
     /**
+     * Whether the visitor visits every class, and is not selected by an annotation.
+     */
+    fun visitsEveryClass(): Boolean = classAnnotation == "java.lang.Object"
+
+    /**
      * Whether the visitor visits an imported class. Unlike a class of the round, it is matched with the annotations
      * that its import added.
      */
     fun matchesImported(classElement: ClassElement): Boolean =
-        classAnnotation == "java.lang.Object" || classElement.hasStereotype(classAnnotation)
+        visitsEveryClass() || classElement.hasStereotype(classAnnotation)
 
     fun matches(annotationMetadata: AnnotationMetadata): Boolean {
         if (elementAnnotation == "java.lang.Object") {

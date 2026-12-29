@@ -47,6 +47,7 @@ import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.inject.visitor.util.ProcessorOptionsSystemProperties
 import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder
 import io.micronaut.kotlin.processing.beans.BeanDefinitionProcessor
+import io.micronaut.kotlin.processing.isCompiledFromSource
 import io.micronaut.kotlin.processing.isVisited
 
 internal open class TypeElementSymbolProcessor(private val environment: SymbolProcessorEnvironment) :
@@ -56,6 +57,11 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
     private var typeElementVisitors: Collection<TypeElementVisitor<*, *>>? = null
     private lateinit var visitorContext: KotlinVisitorContext
     private val processed: MutableSet<String> = mutableSetOf()
+
+    /**
+     * The imported classes visited so far, by name.
+     */
+    private val importVisits: MutableMap<String, ImportVisit> = HashMap()
     /**
      * The highest number of bean definitions written for each name in a round.
      */
@@ -170,6 +176,14 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         return emptyList()
     }
 
+    /**
+     * What the visits of an imported class have covered in the rounds so far.
+     */
+    private class ImportVisit {
+        val annotationNames: MutableSet<String> = HashSet()
+        val visitors: MutableSet<LoadedVisitor> = HashSet()
+    }
+
     private inline fun handlingVisitErrors(loadedVisitor: LoadedVisitor, declaration: KSClassDeclaration, visit: () -> Unit) {
         try {
             visit()
@@ -182,14 +196,20 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
     }
 
     /**
-     * The compiled classes imported by the given classes that no round has visited yet.
+     * The classes imported by the given classes that are left to visit: a source class no round has visited, or a
+     * compiled class no round has visited with the annotations its imports add now.
      */
     private fun collectImportedClasses(elements: List<KSClassDeclaration>): List<KotlinClassElement> =
         try {
             visitorContext.collectImportedClasses(elements)
                 .filter { importedClass ->
-                    val className = importedClass.declaration.qualifiedName?.asString()
-                    className != null && processed.add(className)
+                    if (importedClass.declaration.isCompiledFromSource()) {
+                        val className = importedClass.declaration.qualifiedName?.asString()
+                        className != null && processed.add(className)
+                    } else {
+                        importVisits.getOrPut(importedClass.name) { ImportVisit() }
+                            .annotationNames.addAll(importedClass.annotationNames)
+                    }
                 }
         } catch (e: ProcessingException) {
             BeanDefinitionProcessor.handleProcessingException(environment, e)
@@ -386,7 +406,9 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
          * only if they are imported too.
          */
         fun visitImportedClass(classElement: KotlinClassElement) {
-            if (loadedVisitor.matchesImported(classElement)) {
+            // a visitor selected by an annotation is done with the class, one visiting every class can now see more
+            val visitors = importVisits.getOrPut(classElement.name) { ImportVisit() }.visitors
+            if (loadedVisitor.matchesImported(classElement) && (visitors.add(loadedVisitor) || loadedVisitor.visitsEveryClass())) {
                 visitorContext.visitingImportedClass = classElement.name
                 try {
                     visitClass(classElement, loadedVisitor.visitor.query())

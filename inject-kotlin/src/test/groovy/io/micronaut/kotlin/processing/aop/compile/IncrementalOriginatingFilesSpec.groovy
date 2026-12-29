@@ -138,10 +138,12 @@ class $name
 
         when:
         new File(workingDir, 'sources/A.kt').delete()
-        compile(['B.kt': source('B')], create, incremental([], ['A.kt']))
+        def outputsWithoutA = compile(['B.kt': source('B')], create, incremental([], ['A.kt'])).findAll { it.key.contains(output) }
 
         then:
         generated() == names
+        outputsWithoutA.keySet() == outputs.keySet().findAll { it.contains(output) }
+        outputsWithoutA.every { it.value.originatingFiles == ['B.kt'] }
 
         where:
         processor                  | output

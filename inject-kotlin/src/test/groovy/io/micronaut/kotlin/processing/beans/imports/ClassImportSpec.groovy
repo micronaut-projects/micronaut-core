@@ -1,8 +1,17 @@
 package io.micronaut.kotlin.processing.beans.imports
 
+import com.google.devtools.ksp.processing.Dependencies
+import com.google.devtools.ksp.processing.Resolver
+import com.google.devtools.ksp.processing.SymbolProcessor
+import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
+import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import io.micronaut.annotation.processing.test.AbstractKotlinCompilerSpec
+import io.micronaut.annotation.processing.test.KotlinCompiler
+import io.micronaut.context.annotation.Bean
+import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.BeanIntrospector
 import io.micronaut.kotlin.processing.beans.imports.library.DeprecatedBean
+import io.micronaut.kotlin.processing.beans.imports.library.FieldBean
 import io.micronaut.kotlin.processing.beans.imports.library.PlainBean
 import io.micronaut.kotlin.processing.beans.imports.library.QualifiedBean
 import junit.framework.TestResult
@@ -111,6 +120,55 @@ class Outer {
 
         where:
         annotation << ['Generated', 'Vetoed']
+    }
+
+    void "test @ClassImport of a class introspected by field access finds its public fields"() {
+        given:
+        def classLoader = KotlinCompiler.buildClassLoader("Imports", """
+package kfields
+
+import io.micronaut.context.annotation.ClassImport
+
+@ClassImport(classes = [${LIBRARY}.FieldBean::class])
+class Imports
+""")
+        def introspection = BeanIntrospector.forClassLoader(classLoader).findIntrospection(FieldBean).get()
+
+        expect:
+        introspection.getRequiredProperty('value', String).get(new FieldBean()) == 'field'
+    }
+
+    void "test a class generated in a later round imports a class again to add #second.simpleName to #first.simpleName"() {
+        given:
+        def source = { String name, Class<?> annotation -> """
+package krounds
+
+@io.micronaut.context.annotation.ClassImport(classes = [${LIBRARY}.PlainBean::class], annotate = [${annotation.name}::class])
+class $name
+""" }
+        def generator = { SymbolProcessorEnvironment environment ->
+            boolean generated = false
+            return { Resolver resolver ->
+                if (!generated) {
+                    generated = true
+                    environment.codeGenerator.createNewFile(new Dependencies(false), 'krounds', 'Second', 'kt')
+                            .withCloseable { it << source('Second', second) }
+                }
+                return []
+            } as SymbolProcessor
+        } as SymbolProcessorProvider
+
+        when:
+        def classLoader = KotlinCompiler.buildClassLoader('First', source('First', first), [generator])
+
+        then:
+        BeanIntrospector.forClassLoader(classLoader).findIntrospection(PlainBean).present
+        classLoader.loadClass(PlainBean.package.name + '.$PlainBean$Definition')
+
+        where:
+        first        | second
+        Bean         | Introspected
+        Introspected | Bean
     }
 
     void "test @ClassImport of an unknown class fails the compilation"() {

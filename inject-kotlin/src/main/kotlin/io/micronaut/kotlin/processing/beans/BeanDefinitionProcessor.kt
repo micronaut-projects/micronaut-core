@@ -57,7 +57,7 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
         try {
             processClassDeclarations(elements, visitorContext)
             for (importedClass in visitorContext.collectImportedClasses(importers)) {
-                processClassElement(importedClass, visitorContext)
+                processImportedClass(importedClass, visitorContext)
             }
         } catch (e: ProcessingException) {
             handleProcessingException(environment, e)
@@ -94,16 +94,34 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
     }
 
     private fun processClassElement(classElement: KotlinClassElement, visitorContext: KotlinVisitorContext) {
+        if (processed.add(classElement.name)) {
+            writeBeanDefinitions(classElement, visitorContext)
+        }
+    }
+
+    /**
+     * An imported class that is no bean yet can become one in a later round, with the annotations another import adds.
+     */
+    private fun processImportedClass(classElement: KotlinClassElement, visitorContext: KotlinVisitorContext) {
+        if (!processed.contains(classElement.name) && writeBeanDefinitions(classElement, visitorContext)) {
+            processed.add(classElement.name)
+        }
+    }
+
+    /**
+     * @return Whether the class is done: its bean definitions are written, or failed to be
+     */
+    private fun writeBeanDefinitions(classElement: KotlinClassElement, visitorContext: KotlinVisitorContext): Boolean {
         try {
             val beanDefinitionFactor = DefaultElementBeanDefinitionBuilderFactory(visitorContext)
-            if (processed.add(classElement.name)) {
-                val files = BeanDefinitionCreatorFactory.produce(classElement, beanDefinitionFactor, visitorContext)
-                for (file in files) {
-                    write(file, visitorContext, environment)
-                }
+            val files = BeanDefinitionCreatorFactory.produce(classElement, beanDefinitionFactor, visitorContext)
+            for (file in files) {
+                write(file, visitorContext, environment)
             }
+            return files.isNotEmpty()
         } catch (e: ProcessingException) {
             handleProcessingException(environment, e)
+            return true
         }
     }
 
