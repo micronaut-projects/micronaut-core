@@ -18,6 +18,7 @@ package io.micronaut.annotation.processing.visitor;
 import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.javadoc.Javadoc;
 import com.github.javaparser.javadoc.JavadocBlockTag;
+import io.micronaut.annotation.processing.PostponeToNextRoundException;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Creator;
@@ -686,8 +687,13 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     public final <T extends io.micronaut.inject.ast.Element> List<T> getResolvedEnclosedElements(ElementQuery<T> query) {
         if (query.result().isOnlyAbstract()) {
             if (resolvedOrAbstractEnclosedElementsQuery == null) {
-                resolvedOrAbstractEnclosedElementsQuery = new JavaEnclosedElementsQuery(false,
-                    element -> element.getModifiers().contains(Modifier.ABSTRACT) || isResolved(element));
+                resolvedOrAbstractEnclosedElementsQuery = new JavaEnclosedElementsQuery(false, element -> {
+                    boolean resolved = isResolved(element);
+                    if (!resolved && element.getModifiers().contains(Modifier.ABSTRACT)) {
+                        throw new PostponeToNextRoundException(this, getName() + " " + element + ": " + element.asType());
+                    }
+                    return resolved;
+                });
             }
             return resolvedOrAbstractEnclosedElementsQuery.getEnclosedElements(this, query);
         }
@@ -719,7 +725,8 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
             case ERROR -> false;
             case ARRAY -> isResolved(((ArrayType) type).getComponentType(), variables);
             // the bounds of the variables of the type are read too, where it is named with a wildcard or without arguments
-            case DECLARED -> ((DeclaredType) type).getTypeArguments().stream().allMatch(argument -> isResolved(argument, variables))
+            case DECLARED -> isResolved(((DeclaredType) type).getEnclosingType(), variables)
+                && ((DeclaredType) type).getTypeArguments().stream().allMatch(argument -> isResolved(argument, variables))
                 && ((TypeElement) ((DeclaredType) type).asElement()).getTypeParameters().stream().allMatch(variable -> isResolved(variable.asType(), variables));
             case WILDCARD -> isResolved(((WildcardType) type).getExtendsBound(), variables) && isResolved(((WildcardType) type).getSuperBound(), variables);
             case INTERSECTION -> ((IntersectionType) type).getBounds().stream().allMatch(bound -> isResolved(bound, variables));

@@ -182,6 +182,10 @@ public interface Racks {
         public Label getLabel() {
             return null;
         }
+
+        public Outer<Label>.Inner inner() {
+            return null;
+        }
     }
 
     interface Named<T> {
@@ -192,6 +196,15 @@ public interface Racks {
 
         default Label label() {
             return null;
+        }
+    }
+
+    interface Pending {
+        CompletionStage<Label> label();
+    }
+
+    class Outer<T> {
+        public class Inner {
         }
     }
 
@@ -224,11 +237,13 @@ export class Library {
             JavaClassElement racks = element.primaryConstructor.get().parameters[0].type
             Map<String, JavaClassElement> types = racks.getResolvedEnclosedElements(ElementQuery.of(ClassElement)).collectEntries { [it.name.substring(it.name.lastIndexOf('$') + 1), it] }
             Closure<List<String>> names = { String type, ElementQuery query -> types[type].getResolvedEnclosedElements(query)*.name.sort() }
-            boolean postponed = false
-            try {
-                names("Both", ElementQuery.ALL_METHODS.onlyAbstract())
-            } catch (PostponeToNextRoundException ignored) {
-                postponed = true
+            Closure<Boolean> postponed = { String type ->
+                try {
+                    names(type, ElementQuery.ALL_METHODS.onlyAbstract())
+                    return false
+                } catch (PostponeToNextRoundException ignored) {
+                    return true
+                }
             }
             return [
                 racks: racks.getResolvedEnclosedElements(ElementQuery.ALL_METHODS)*.name,
@@ -238,7 +253,8 @@ export class Library {
                 tagBesideProperties: names("Tag", ElementQuery.ALL_METHODS.onlyInstance().excludePropertyElements()),
                 laterAbstract: names("Later", ElementQuery.ALL_METHODS.onlyAbstract()),
                 both: names("Both", ElementQuery.ALL_METHODS),
-                bothPostponed: postponed
+                bothPostponed: postponed("Both"),
+                pendingPostponed: postponed("Pending")
             ]
         }
 
@@ -258,6 +274,7 @@ export class Library {
         found.laterAbstract == ["name"]
         found.both == ["name"]
         found.bothPostponed
+        found.pendingPostponed
     }
 
     void "a build that needs the missing type names the member that mentions it"() {
