@@ -115,7 +115,6 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                 .toList()
 
             if (elements.isNotEmpty()) {
-                val importedClasses = collectImportedClasses(elements)
                 val classElementsCache: MutableMap<KotlinClassNativeElement, ClassElement> = HashMap()
 
                 // The visitor X with a higher priority should process elements of A before
@@ -131,7 +130,7 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                         if (!loadedVisitor.matches(typeElement)) {
                             continue
                         }
-                        handlingVisitErrors(loadedVisitor, typeElement) {
+                        try {
                             typeElement.accept(
                                 ElementVisitor(
                                     loadedVisitor,
@@ -141,16 +140,11 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                                 ),
                                 "ignore"
                             )
-                        }
-                    }
-                    for (importedClass in importedClasses) {
-                        handlingVisitErrors(loadedVisitor, importedClass.declaration) {
-                            ElementVisitor(
-                                loadedVisitor,
-                                importedClass.declaration,
-                                classElementsCache,
-                                visitedClassNames
-                            ).visitImportedClass(importedClass)
+                        } catch (e: ProcessingException) {
+                            BeanDefinitionProcessor.handleProcessingException(environment, e)
+                        } catch (e: Exception) {
+                            environment.logger.error("Error processing type visitor [${loadedVisitor.visitor}]: ${e.message}", typeElement)
+                            environment.logger.exception(e)
                         }
                     }
                 }
@@ -171,32 +165,6 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         }
         return emptyList()
     }
-
-    private inline fun handlingVisitErrors(loadedVisitor: LoadedVisitor, declaration: KSClassDeclaration, visit: () -> Unit) {
-        try {
-            visit()
-        } catch (e: ProcessingException) {
-            BeanDefinitionProcessor.handleProcessingException(environment, e)
-        } catch (e: Exception) {
-            environment.logger.error("Error processing type visitor [${loadedVisitor.visitor}]: ${e.message}", declaration)
-            environment.logger.exception(e)
-        }
-    }
-
-    /**
-     * The compiled classes imported by the given classes that no round has visited yet.
-     */
-    private fun collectImportedClasses(elements: List<KSClassDeclaration>): List<KotlinClassElement> =
-        try {
-            visitorContext.collectImportedClasses(elements)
-                .filter { importedClass ->
-                    val className = importedClass.declaration.qualifiedName?.asString()
-                    className != null && processed.add(className)
-                }
-        } catch (e: ProcessingException) {
-            BeanDefinitionProcessor.handleProcessingException(environment, e)
-            emptyList()
-        }
 
     /**
      * Writes the beans the visitors added with [ClassElement.addAssociatedBean] or [VisitorContext.registerBean].
@@ -387,16 +355,6 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
                 }
             }
             return data
-        }
-
-        /**
-         * Visits a class imported with [io.micronaut.context.annotation.ClassImport]. Its nested classes are visited
-         * only if they are imported too.
-         */
-        fun visitImportedClass(classElement: KotlinClassElement) {
-            if (loadedVisitor.matchesImported(classElement)) {
-                visitClass(classElement, loadedVisitor.visitor.query())
-            }
         }
 
         private fun visitInnerClasses(classElement: ClassElement, processed: MutableSet<String> = HashSet()) {

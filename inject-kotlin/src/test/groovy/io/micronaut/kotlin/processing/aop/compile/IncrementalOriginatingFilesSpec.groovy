@@ -86,28 +86,6 @@ class StartupListener {
         outputs.findAll { it.value.aggregating || !it.value.originatingFiles.contains('StartupListener.kt') } == [:]
     }
 
-    void "what is generated for a class imported with @ClassImport originates from the importing file"() {
-        given:
-        def sources = ['Imports.kt': '''
-package test
-
-import io.micronaut.context.annotation.Bean
-import io.micronaut.context.annotation.ClassImport
-import io.micronaut.core.annotation.Introspected
-import io.micronaut.kotlin.processing.beans.imports.library.PlainBean
-
-@ClassImport(classes = [PlainBean::class], annotate = [Bean::class, Introspected::class])
-class Imports
-''']
-        def definitions = compile(sources) { SymbolProcessorEnvironment environment -> new BeanDefinitionProcessor(environment) }
-        def introspections = compileVisitors(sources).findAll { it.key.contains('PlainBean') }
-
-        expect:
-        definitions.keySet().any { it.endsWith('$PlainBean$Definition.class') }
-        introspections.keySet().any { it.contains('PlainBean$Introspection') }
-        (definitions + introspections).findAll { it.value.aggregating || it.value.originatingFiles != ['Imports.kt'] } == [:]
-    }
-
     void "each file recording a type owns its record and the service entry of the record"() {
         given:
         def outputs = compileVisitors([

@@ -39,10 +39,6 @@ import com.google.devtools.ksp.symbol.KSTypeReference
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Origin
 import com.google.devtools.ksp.symbol.Variance
-import io.micronaut.context.annotation.ClassImport
-import io.micronaut.context.visitor.VisitorUtils
-import io.micronaut.core.annotation.Generated
-import io.micronaut.core.annotation.Vetoed
 import io.micronaut.core.convert.ArgumentConversionContext
 import io.micronaut.core.convert.value.MutableConvertibleValues
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap
@@ -63,7 +59,6 @@ import io.micronaut.kotlin.processing.KotlinNativeElementsHelper
 import io.micronaut.kotlin.processing.KotlinOutputVisitor
 import io.micronaut.kotlin.processing.annotation.KotlinAnnotationMetadataBuilder
 import io.micronaut.kotlin.processing.annotation.KotlinElementAnnotationMetadataFactory
-import io.micronaut.kotlin.processing.isCompiledFromSource
 import io.micronaut.kotlin.processing.withNestedClasses
 import org.objectweb.asm.Type
 import java.io.*
@@ -536,35 +531,6 @@ internal class KotlinVisitorContext(
             .filter { classElement -> includeAll || stereotypes.any(classElement::hasStereotype) }
             .toList()
             .toTypedArray()
-    }
-
-    /**
-     * Collects the compiled classes the given classes import with [ClassImport], leaving out the generated and vetoed
-     * ones. What is generated for an imported class originates from the source file of the class importing it: KSP
-     * reports the class file of a compiled class as its containing file, which is no source of the compilation.
-     *
-     * @param importers The classes of the round that can import others
-     * @return The imported classes, each once
-     */
-    fun collectImportedClasses(importers: Iterable<KSClassDeclaration>): List<KotlinClassElement> {
-        val importedClasses = LinkedHashMap<String, KotlinClassElement>()
-        for (importer in importers) {
-            val importerElement = elementFactory.newClassElement(importer)
-            if (!importerElement.hasAnnotation(ClassImport::class.java) && !importerElement.hasAnnotation(ClassImport.Repeated::class.java)) {
-                continue
-            }
-            for (imported in VisitorUtils.collectImportedElements(importerElement, this)) {
-                if (imported !is KotlinClassElement
-                    || imported.hasAnnotation(Generated::class.java)
-                    || imported.hasAnnotation(Vetoed::class.java)) {
-                    continue
-                }
-                if (importedClasses.putIfAbsent(imported.name, imported) == null && !imported.declaration.isCompiledFromSource()) {
-                    importer.containingFile?.let { recordSourceFile(imported.declaration, it) }
-                }
-            }
-        }
-        return importedClasses.values.toList()
     }
 
     fun getTypeForAnnotation(annotationMirror: KSAnnotation): KSClassDeclaration =
