@@ -83,7 +83,8 @@ public class MatchesConditionUtils {
             String property = requirement.stringValue(RequiresCondition.MEMBER_PROPERTY).orElse(null);
             if (StringUtils.isNotEmpty(property)) {
                 MatchesPropertyCondition.Condition condition = MatchesPropertyCondition.Condition.CONTAINS;
-                String value = requirement.stringValue().orElse(null);
+                // An empty value is the annotation default, it only requires the property to be present
+                String value = requirement.stringValue().filter(StringUtils::isNotEmpty).orElse(null);
                 if (value != null) {
                     condition = MatchesPropertyCondition.Condition.EQUALS;
                 }

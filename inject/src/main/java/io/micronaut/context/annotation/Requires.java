@@ -92,6 +92,7 @@ public @interface Requires {
 
     /**
      * Used in combination with {@link #property()} to express the required value of the property.
+     * An empty value, which is the default, only requires the property to be present.
      *
      * @return The required value
      */
