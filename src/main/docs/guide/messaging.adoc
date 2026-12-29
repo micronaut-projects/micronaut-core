@@ -22,7 +22,9 @@ Listen for the following <<contextEvents, events>> instead. They are emitted wit
 
 |===
 
-.Listening for the startup of any application
+NOTE: These events come from a running messaging application or embedded server. If you only start an api:context.ApplicationContext[], for example with `ApplicationContext.run()`, listen for api:context.event.StartupEvent[] instead.
+
+.Listening for the startup of a messaging application or server
 [source,java]
 ----
 import io.micronaut.runtime.event.ApplicationStartupEvent;
