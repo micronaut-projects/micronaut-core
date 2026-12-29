@@ -5,6 +5,8 @@ The Micronaut framework supports the following types of dependency injection:
 * Property injection
 * Method parameter injection
 
+A concrete class that declares a field or method annotated with `@Inject` is a bean, even without a scope annotation. This does not extend to subclasses: a class that only inherits such members, for example from an abstract base class, is not a bean, so nothing is injected into an instance created outside the bean context. Annotate the subclass with a <<scopes, scope>> such as `@Prototype` or `@Singleton` to make it a bean, and the inherited members are injected too.
+
 NOTE: Classes or particular fields, methods can be excluded by adding an annotation ann:core.annotation.Vetoed[]
 
 TIP: See the guide for https://guides.micronaut.io/latest/micronaut-dependency-injection-types.html[Micronaut Dependency Injection Types] to learn more.
