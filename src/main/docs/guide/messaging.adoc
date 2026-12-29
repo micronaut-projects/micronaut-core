@@ -3,3 +3,39 @@ In the past, with monolithic applications, message listeners that listened to me
 In Microservice architectures it is common to have individual Microservice applications that are driven by a message system such as RabbitMQ or Kafka.
 
 In fact a Message-driven Microservice may not even feature an HTTP endpoint or HTTP server (although this can be valuable from a health check and visibility perspective).
+
+=== Startup and Shutdown Events
+
+A Message-driven Microservice without an HTTP server has no port and no address to register with service discovery. It therefore does not emit the <<serverEvents, server events>>: neither api:runtime.server.event.ServerStartupEvent[], which exposes the server, nor api:discovery.event.ServiceReadyEvent[], which exposes the instance that service discovery registers.
+
+Listen for the following <<contextEvents, events>> instead. They are emitted with or without a server:
+
+.Application Events
+|===
+|Event|Description
+
+|api:runtime.event.ApplicationStartupEvent[]
+|Emitted when the application has started. api:runtime.server.event.ServerStartupEvent[] extends this event.
+
+|api:runtime.event.ApplicationShutdownEvent[]
+|Emitted when the application shuts down. api:runtime.server.event.ServerShutdownEvent[] extends this event.
+
+|===
+
+.Listening for the startup of any application
+[source,java]
+----
+import io.micronaut.runtime.event.ApplicationStartupEvent;
+import io.micronaut.runtime.event.annotation.EventListener;
+import jakarta.inject.Singleton;
+...
+@Singleton
+public class MyBean {
+
+    @EventListener
+    public void onStartup(ApplicationStartupEvent event) {
+        // logic here
+        ...
+    }
+}
+----
