@@ -64,6 +64,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -545,9 +546,7 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                 .append(" - ")
                 .append("Names of configuration entries are converted to kebab case. Use the name [")
                 .append(normalizedName)
-                .append("] to select the entry [")
-                .append(prefix)
-                .append("]");
+                .append("] instead");
             return;
         }
         messageBuilder
@@ -569,9 +568,9 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         if (!(qualifier instanceof Named named)) {
             return null;
         }
-        PropertyCatalog catalog = definition.enumValue(EachProperty.class, "catalog", PropertyCatalog.class).orElse(PropertyCatalog.NORMALIZED);
         String prefix = definition.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX).orElse("");
-        if (catalog == PropertyCatalog.RAW || !prefix.endsWith(".*")) {
+        if (prefix.indexOf('*') != prefix.length() - 1) {
+            // a list, or nested in the entries of another configuration
             return null;
         }
         String name = named.getName();
@@ -579,8 +578,15 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         if (normalizedName.equals(name)) {
             return null;
         }
-        String parentPrefix = prefix.substring(0, prefix.length() - 2);
-        return getEnvironment().getPropertyEntries(parentPrefix, catalog).contains(normalizedName) ? normalizedName : null;
+        ConfigurationPath path = ConfigurationPath.newPath();
+        path.pushEachPropertyRoot(definition);
+        if (path.propertyCatalog() == PropertyCatalog.RAW) {
+            return null;
+        }
+        // the same traversal that creates the beans
+        Set<String> entryNames = new HashSet<>();
+        path.traverseResolvableSegments(getEnvironment(), entry -> entryNames.add(entry.simpleName()));
+        return entryNames.contains(normalizedName) && !entryNames.contains(name) ? normalizedName : null;
     }
 
     private <T> String calculatePrefix(@Nullable BeanResolutionContext resolutionContext, @Nullable Qualifier<T> qualifier, BeanDefinition<?> definition) {

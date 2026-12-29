@@ -98,8 +98,8 @@ public @interface EachProperty {
 
     /**
      * The property catalog to read the entry names from. {@link PropertyCatalog#RAW} keeps the names as they are written
-     * in configuration, but then the properties of an entry have to be written in kebab case, and environment variables
-     * cannot configure an entry.
+     * in configuration, but then environment variables cannot create an entry. The properties of an entry whose name is
+     * not in kebab case also have to be written in kebab case, and environment variables cannot set them.
      *
      * @return The property catalog to use. By default, uses the {@link PropertyCatalog#NORMALIZED} catalog
      *

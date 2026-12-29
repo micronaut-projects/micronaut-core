@@ -25,7 +25,7 @@ snippet::io.micronaut.docs.config.env.EachPropertyTest[tags="beans", indent=0, t
 
 The name of a configuration entry is converted to kebab case, like the rest of the property name (see <<propertySource, Property Value Binding>>). The entries `test.datasource.my_db` and `test.datasource.myDb` both create a bean named `my-db`, and that is the name to use to look it up or inject it, for example with `@Named("my-db")`. The names `my_db` and `myDb` do not find the bean.
 
-To keep the names as they are written in configuration, set the `catalog` member of your own ann:context.annotation.EachProperty[] annotation to `PropertyCatalog.RAW`. The properties of each entry then have to be written in kebab case (`driver-class-name`, not `driverClassName`), and an entry cannot be configured with environment variables.
+To keep the names as they are written in configuration, set the `catalog` member of your own ann:context.annotation.EachProperty[] annotation to `PropertyCatalog.RAW`. An environment variable then cannot create an entry. If the name of an entry is not in kebab case, such as `my_db`, its properties also have to be written in kebab case (`driver-class-name`, not `driverClassName`), and environment variables cannot set them.
 
 === List-Based Binding
 
