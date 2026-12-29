@@ -43,11 +43,13 @@ import io.micronaut.core.convert.TypeConverterRegistrar;
 import io.micronaut.core.io.ResourceLoader;
 import io.micronaut.core.io.scan.ClassPathResourceLoader;
 import io.micronaut.core.io.service.ServiceIndex;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.naming.Named;
 import io.micronaut.core.optim.StaticOptimizations;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.value.PropertyCatalog;
 import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.inject.BeanConfiguration;
 import io.micronaut.inject.BeanDefinition;
@@ -536,12 +538,49 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         }
         messageBuilder.append("] is disabled because:")
             .append(lineSeparator);
+        String normalizedName = findNormalizedEntryName(qualifier, definition);
+        if (normalizedName != null) {
+            messageBuilder
+                .append(linePrefix)
+                .append(" - ")
+                .append("Names of configuration entries are converted to kebab case. Use the name [")
+                .append(normalizedName)
+                .append("] to select the entry [")
+                .append(prefix)
+                .append("]");
+            return;
+        }
         messageBuilder
             .append(linePrefix)
             .append(" - ")
             .append("Configuration requires entries under the prefix: [")
             .append(prefix)
             .append("]");
+    }
+
+    /**
+     * Finds the entry that a name such as {@code my_db} was most likely meant to select. The entry is configured, but
+     * it is called {@code my-db} because its name was normalized.
+     *
+     * @return The normalized name or {@code null} if normalization isn't why the entry wasn't found
+     */
+    @Nullable
+    private String findNormalizedEntryName(@Nullable Qualifier<?> qualifier, BeanDefinition<?> definition) {
+        if (!(qualifier instanceof Named named)) {
+            return null;
+        }
+        PropertyCatalog catalog = definition.enumValue(EachProperty.class, "catalog", PropertyCatalog.class).orElse(PropertyCatalog.NORMALIZED);
+        String prefix = definition.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX).orElse("");
+        if (catalog == PropertyCatalog.RAW || !prefix.endsWith(".*")) {
+            return null;
+        }
+        String name = named.getName();
+        String normalizedName = NameUtils.hyphenate(name);
+        if (normalizedName.equals(name)) {
+            return null;
+        }
+        String parentPrefix = prefix.substring(0, prefix.length() - 2);
+        return getEnvironment().getPropertyEntries(parentPrefix, catalog).contains(normalizedName) ? normalizedName : null;
     }
 
     private <T> String calculatePrefix(@Nullable BeanResolutionContext resolutionContext, @Nullable Qualifier<T> qualifier, BeanDefinition<?> definition) {
