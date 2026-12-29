@@ -30,6 +30,7 @@ import io.micronaut.http.annotation.Filter;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.HandlesMethods;
 import io.micronaut.http.annotation.RequestFilter;
+import io.micronaut.http.annotation.ResponseFilter;
 import io.micronaut.http.annotation.ServerFilter;
 import io.micronaut.http.filter.HttpServerFilter;
 import io.micronaut.http.filter.ServerFilterChain;
@@ -61,17 +62,28 @@ public class CorsHandledByFilterTest {
     private static final Map<String, Object> CONFIG = Map.of(
         "micronaut.server.cors.enabled", StringUtils.TRUE,
         "micronaut.server.cors.configurations.default.allowed-origins", ORIGIN,
-        "micronaut.server.cors.configurations.default.allowed-methods", "GET,POST,DELETE",
+        "micronaut.server.cors.configurations.default.allowed-methods", "GET,HEAD,POST,DELETE",
         // so that only the CORS configuration decides, and not the protection of a server on localhost
         "micronaut.server.cors.localhost-pass-through", StringUtils.TRUE);
 
     @ParameterizedTest
-    @ValueSource(strings = {"/legacy/x", "/method/x", "/on-method/x", "/pre-matching/x", "/mixed"})
+    @ValueSource(strings = {"/legacy/x", "/method/x", "/on-method/x", "/pre-matching/x", "/mixed", "/response/handled", "/both/handled"})
     void preflightOfADeclaredMethodIsAnswered(String path) throws IOException {
         asserts(SPEC_NAME, CONFIG, preflight(path, "POST", ORIGIN),
             (server, request) -> AssertionUtils.assertDoesNotThrow(server, request, HttpStatus.OK, null, Map.of(
                 HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN,
                 HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "POST")));
+    }
+
+    /**
+     * A filter for {@code GET} runs for a {@code HEAD} request without a route too.
+     */
+    @Test
+    void preflightOfADeclaredHeadIsAnsweredForAFilterOfGet() throws IOException {
+        asserts(SPEC_NAME, CONFIG, preflight("/restricted/x", "HEAD", ORIGIN),
+            (server, request) -> AssertionUtils.assertDoesNotThrow(server, request, HttpStatus.OK, null, Map.of(
+                HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN,
+                HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "HEAD")));
     }
 
     @ParameterizedTest
@@ -86,6 +98,9 @@ public class CorsHandledByFilterTest {
         "/restricted/x,DELETE",
         // the filter does not declare anything
         "/undeclared/x,POST",
+        // only a response filter of the class or method that declares it matches the path
+        "/response/x,POST",
+        "/both/x,POST",
         // no filter matches the path
         "/other,POST"
     })
@@ -188,9 +203,35 @@ public class CorsHandledByFilterTest {
 
     @Requires(property = "spec.name", value = SPEC_NAME)
     @ServerFilter(value = "/restricted/**", methods = HttpMethod.GET)
-    @HandlesMethods({HttpMethod.GET, HttpMethod.DELETE})
+    @HandlesMethods({HttpMethod.GET, HttpMethod.HEAD, HttpMethod.DELETE})
     static class RestrictedFilter {
         @RequestFilter
+        @Nullable HttpResponse<?> filter(HttpRequest<?> request) {
+            return answer(request);
+        }
+    }
+
+    @Requires(property = "spec.name", value = SPEC_NAME)
+    @ServerFilter
+    @HandlesMethods(HttpMethod.POST)
+    static class ResponseFilterOfAWiderPath {
+        @RequestFilter("/response/handled")
+        @Nullable HttpResponse<?> filter(HttpRequest<?> request) {
+            return answer(request);
+        }
+
+        @ResponseFilter("/response/**")
+        void response(MutableHttpResponse<?> response) {
+            response.header("X-Filtered", "true");
+        }
+    }
+
+    @Requires(property = "spec.name", value = SPEC_NAME)
+    @ServerFilter
+    static class RequestAndResponseFilterMethod {
+        @RequestFilter("/both/handled")
+        @ResponseFilter("/both/**")
+        @HandlesMethods(HttpMethod.POST)
         @Nullable HttpResponse<?> filter(HttpRequest<?> request) {
             return answer(request);
         }

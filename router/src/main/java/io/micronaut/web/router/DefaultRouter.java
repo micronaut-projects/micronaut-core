@@ -986,7 +986,9 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
     public boolean isHandledByFilter(HttpRequest<?> request, HttpMethod method) {
         String path = request.getPath();
         for (FilterRoute filterRoute : handlingFilterRoutes.get()) {
-            if (Arrays.asList(handledMethods(filterRoute)).contains(method) && filterRoute.match(method, path).isPresent()) {
+            if (Arrays.asList(handledMethods(filterRoute)).contains(method)
+                // the filter routes of response filters have the declaration of their class too
+                && matchFilter(filterRoute, method, path, null).filter(GenericHttpFilter::isFiltersRequest).isPresent()) {
                 return true;
             }
         }
