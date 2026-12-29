@@ -373,7 +373,10 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             for (String token : value.split(",")) {
                 String protocol = token.trim();
                 if (!protocol.isEmpty()) {
-                    protocols.add(protocol.toLowerCase(Locale.ROOT));
+                    // only the name ignores the case, not the version
+                    int slash = protocol.indexOf('/');
+                    int nameEnd = slash < 0 ? protocol.length() : slash;
+                    protocols.add(protocol.substring(0, nameEnd).toLowerCase(Locale.ROOT) + protocol.substring(nameEnd));
                 }
             }
         }

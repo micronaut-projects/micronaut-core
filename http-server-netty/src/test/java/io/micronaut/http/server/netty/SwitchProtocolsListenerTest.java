@@ -157,6 +157,20 @@ class SwitchProtocolsListenerTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"Example/A,101", "example/a,502", "example,502"})
+    void onlyTheNameOfAnOfferedProtocolIgnoresTheCase(String offered, int status) throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            server.getApplicationContext().getBean(Recorder.class).protocol = "example/A";
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nConnection: close\r\n" +
+                "Upgrade: " + offered + "\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 " + status + " "), text);
+        }
+    }
+
     @Test
     void requestHeadersEditedForAProxyDoNotPreventTheSwitch() throws Exception {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
@@ -297,6 +311,7 @@ class SwitchProtocolsListenerTest {
         final AtomicInteger abandoned = new AtomicInteger();
         volatile @Nullable CompletableFuture<CloseableByteBody> readLater;
         volatile boolean removeConnectionHeader;
+        volatile String protocol = "echo";
         volatile boolean failSend;
         volatile boolean failBody;
         volatile boolean failClose;
@@ -352,7 +367,7 @@ class SwitchProtocolsListenerTest {
 
         EchoUpgrade(Recorder recorder) {
             super(HttpResponse.status(HttpStatus.SWITCHING_PROTOCOLS)
-                .header(HttpHeaders.UPGRADE, "echo")
+                .header(HttpHeaders.UPGRADE, recorder.protocol)
                 .header(HttpHeaders.CONNECTION, "Upgrade"));
             this.recorder = recorder;
         }
@@ -376,7 +391,7 @@ class SwitchProtocolsListenerTest {
 
         @Override
         public @Nullable String getProtocol() {
-            return "echo";
+            return recorder.protocol;
         }
 
         @Override
