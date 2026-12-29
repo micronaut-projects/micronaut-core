@@ -117,7 +117,7 @@ internal class LoadedVisitor(
     }
 
     fun matches(classDeclaration: KSClassDeclaration): Boolean {
-        if (classAnnotation == "java.lang.Object") {
+        if (visitsEveryClass()) {
             return true
         }
         val annotationMetadata =
@@ -128,7 +128,7 @@ internal class LoadedVisitor(
     /**
      * Whether the visitor visits every class, and is not selected by an annotation.
      */
-    fun visitsEveryClass(): Boolean = classAnnotation == "java.lang.Object"
+    fun visitsEveryClass(): Boolean = classAnnotation == Object::class.java.name
 
     /**
      * Whether the visitor visits an imported class. Unlike a class of the round, it is matched with the annotations
@@ -138,7 +138,7 @@ internal class LoadedVisitor(
         visitsEveryClass() || classElement.hasStereotype(classAnnotation)
 
     fun matches(annotationMetadata: AnnotationMetadata): Boolean {
-        if (elementAnnotation == "java.lang.Object") {
+        if (elementAnnotation == Object::class.java.name) {
             return true
         }
         return annotationMetadata.hasStereotype(elementAnnotation)

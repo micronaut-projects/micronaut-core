@@ -572,27 +572,34 @@ internal class KotlinVisitorContext(
     fun collectImportedClasses(importers: Iterable<KSClassDeclaration>): List<KotlinClassElement> {
         val importedClasses = LinkedHashMap<String, KotlinClassElement>()
         for (importer in importers) {
-            if (!importer.isVisited()) {
-                continue
-            }
-            val importerElement = elementFactory.newClassElement(importer)
-            if (!importerElement.hasAnnotation(ClassImport::class.java) && !importerElement.hasAnnotation(ClassImport.Repeated::class.java)) {
-                continue
-            }
-            for (imported in VisitorUtils.collectImportedElements(importerElement, this)) {
-                if (imported !is KotlinClassElement || !imported.declaration.isVisited()) {
-                    continue
-                }
+            for (imported in findImportedClasses(importer)) {
                 importedClasses.putIfAbsent(imported.name, imported)
-                val importingFile = importer.containingFile
-                if (importingFile != null && !imported.declaration.isCompiledFromSource()) {
-                    // read while the round's symbols are valid, see recordSourceFile
-                    importingFile.filePath
-                    importingFiles.getOrPut(imported.name) { LinkedHashSet() }.add(importingFile)
-                }
+                recordImportingFile(imported, importer)
             }
         }
         return importedClasses.values.toList()
+    }
+
+    private fun findImportedClasses(importer: KSClassDeclaration): List<KotlinClassElement> {
+        if (!importer.isVisited()) {
+            return emptyList()
+        }
+        val importerElement = elementFactory.newClassElement(importer)
+        if (!importerElement.hasAnnotation(ClassImport::class.java) && !importerElement.hasAnnotation(ClassImport.Repeated::class.java)) {
+            return emptyList()
+        }
+        return VisitorUtils.collectImportedElements(importerElement, this)
+            .filterIsInstance<KotlinClassElement>()
+            .filter { it.declaration.isVisited() }
+    }
+
+    private fun recordImportingFile(imported: KotlinClassElement, importer: KSClassDeclaration) {
+        val importingFile = importer.containingFile
+        if (importingFile != null && !imported.declaration.isCompiledFromSource()) {
+            // read while the round's symbols are valid, see recordSourceFile
+            importingFile.filePath
+            importingFiles.getOrPut(imported.name) { LinkedHashSet() }.add(importingFile)
+        }
     }
 
     fun getTypeForAnnotation(annotationMirror: KSAnnotation): KSClassDeclaration =
