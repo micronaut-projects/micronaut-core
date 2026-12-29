@@ -1125,9 +1125,7 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         private @Nullable CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
         private @Nullable CrossOriginResourcePolicy crossOriginResourcePolicy;
 
-        private Map<String, CorsOriginConfiguration> configurations = Collections.emptyMap();
-
-        private final Map<String, CorsOriginConfiguration> defaultConfiguration = new LinkedHashMap<>(1);
+        private Map<String, CorsOriginConfiguration> configurations = new LinkedHashMap<>();
 
         /**
          * @return Whether cors is enabled. Defaults to false.
@@ -1171,15 +1169,11 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         }
 
         /**
+         * The CORS configurations by name. Without any, CORS allows no origin, even if it is enabled.
+         *
          * @return The cors configurations
          */
         public Map<String, CorsOriginConfiguration> getConfigurations() {
-            if (enabled && configurations.isEmpty()) {
-                if (defaultConfiguration.isEmpty()) {
-                    defaultConfiguration.put("default", new CorsOriginConfiguration());
-                }
-                return defaultConfiguration;
-            }
             return configurations;
         }
 

@@ -175,6 +175,27 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         this.router = router;
         this.staticResourceResolver = staticResourceResolver;
         this.hostResolution = hostResolution;
+        warnIfNoOriginIsAllowed(corsConfiguration);
+    }
+
+    /**
+     * Logs a warning for each CORS setting that has no effect because it names no origin, such as a configuration whose
+     * {@code allowed-origins} is missing or misspelled.
+     */
+    private static void warnIfNoOriginIsAllowed(HttpServerConfiguration.CorsConfiguration corsConfiguration) {
+        if (!corsConfiguration.isEnabled()) {
+            return;
+        }
+        Map<String, CorsOriginConfiguration> configurations = corsConfiguration.getConfigurations();
+        if (configurations.isEmpty()) {
+            LOG.warn("CORS is enabled, but there are no micronaut.server.cors.configurations, so only the responses of routes with @CrossOrigin are shared with other origins");
+        }
+        configurations.forEach((name, configuration) -> {
+            if (configuration.getAllowedOrigins().isEmpty() && configuration.getAllowedOriginsRegex().isEmpty()) {
+                LOG.warn("The CORS configuration '{}' allows no origin. Set micronaut.server.cors.configurations.{}.allowed-origins "
+                    + "to the origins to allow, or to '*' to allow any origin", name, name);
+            }
+        });
     }
 
     @Override

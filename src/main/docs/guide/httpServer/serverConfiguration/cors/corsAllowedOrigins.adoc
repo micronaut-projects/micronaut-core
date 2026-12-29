@@ -1,4 +1,4 @@
-Don't define `allowed-origins` or `allowed-origins-regex` to allow any origin for a given configuration.
+Set the `allowed-origins` key to the origin to allow for a given configuration, or to `'*'` to allow any origin. A configuration with neither `allowed-origins` nor `allowed-origins-regex` allows no origin.
 
 For multiple valid origins, set the `allowed-origins` key of the configuration to a list of strings.
 
@@ -20,4 +20,4 @@ micronaut:
 
 WARNING: Use the `allowed-origins-regex` configuration judiciously. You may accidentally make an insecure configuration which could be targeted by an attacker registering domains targeting the regular expression.
 
-NOTE: `allowed-origins-regex` and `allowed-origins` can be combined. However, if using the former and the latter is not set explicitly then `allowed-origins` defaults to _none_ rather than _any_ to avoid unexpected allowed origins.
+NOTE: `allowed-origins-regex` and `allowed-origins` can be combined. A request is then allowed if its origin matches either of them, but an `allowed-origins` of `'*'` is ignored.

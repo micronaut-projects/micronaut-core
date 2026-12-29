@@ -281,6 +281,7 @@ class CorsFilterSpec extends Specification {
     }
 
     @Property(name = "micronaut.server.cors.single-header", value = StringUtils.TRUE)
+    @Property(name = "micronaut.server.cors.configurations.foo.allowed-origins", value = "*")
     @Property(name = "micronaut.server.cors.configurations.foo.exposed-headers", value = "Foo-Header,Bar-Header")
     void "if single-headers is set in configuration the response headers' values are comma separated"() {
         given:

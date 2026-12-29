@@ -62,6 +62,12 @@ public class CorsSimpleRequestTest {
         ENDPOINTS_REFRESH_SENSITIVE, StringUtils.FALSE,
         ORIGIN_CHECK, "none",
         PROPERTY_MICRONAUT_SERVER_CORS_ENABLED, StringUtils.TRUE);
+    private static final Map<String, Object> ANY_ORIGIN_CONFIG = Map.of(
+        ENDPOINTS_REFRESH_ENABLED, StringUtils.TRUE,
+        ENDPOINTS_REFRESH_SENSITIVE, StringUtils.FALSE,
+        ORIGIN_CHECK, "none",
+        PROPERTY_MICRONAUT_SERVER_CORS_ENABLED, StringUtils.TRUE,
+        "micronaut.server.cors.configurations.any.allowed-origins", "*");
 
     /**
      * @see <a href="https://github.com/micronaut-projects/micronaut-core/security/advisories/GHSA-583g-g682-crxf">GHSA-583g-g682-crxf</a>
@@ -80,7 +86,7 @@ public class CorsSimpleRequestTest {
     @Tag("multipart")
     void corsSimpleRequestNotAllowedForLocalhostAndAny() throws IOException {
         asserts(SPECNAME,
-            BASE_CONFIG,
+            ANY_ORIGIN_CONFIG,
             createRequest("https://foo.com"),
             CorsSimpleRequestTest::isForbidden
         );
@@ -95,7 +101,7 @@ public class CorsSimpleRequestTest {
     @Test
     @Tag("multipart")
     void corsSimpleRequestAllowedForLocalhostAndAnyWhenSpecificallyTurnedOff() throws IOException {
-        Map<String, Object> config = new HashMap<>(BASE_CONFIG);
+        Map<String, Object> config = new HashMap<>(ANY_ORIGIN_CONFIG);
         config.put(PROPERTY_MICRONAUT_SERVER_CORS_LOCALHOST_PASS_THROUGH, StringUtils.TRUE);
         asserts(SPECNAME,
             config,
@@ -121,7 +127,7 @@ public class CorsSimpleRequestTest {
     @Tag("multipart")
     void corsSimpleRequestNotAllowedFor127AndAny() throws IOException {
         asserts(SPECNAME,
-            BASE_CONFIG,
+            ANY_ORIGIN_CONFIG,
             createRequestFor("127.0.0.1", "https://foo.com"),
             CorsSimpleRequestTest::isForbidden
         );
@@ -135,7 +141,7 @@ public class CorsSimpleRequestTest {
     @Tag("multipart")
     void corsSimpleRequestAllowedForLocalhostAndOriginLocalhost() throws IOException {
         asserts(SPECNAME,
-            BASE_CONFIG,
+            ANY_ORIGIN_CONFIG,
             createRequest("http://localhost:8000"),
             CorsSimpleRequestTest::isSuccessful
         );
@@ -150,7 +156,7 @@ public class CorsSimpleRequestTest {
     @Tag("multipart")
     void corsSimpleRequestAllowedForLocalhostAnd127Origin() throws IOException {
         asserts(SPECNAME,
-            BASE_CONFIG,
+            ANY_ORIGIN_CONFIG,
             createRequestFor("localhost", "http://127.0.0.1:8000"),
             CorsSimpleRequestTest::isSuccessful
         );
@@ -165,7 +171,7 @@ public class CorsSimpleRequestTest {
     @Tag("multipart")
     void corsSimpleRequestFailsForLocalhostAndSpoofed127Origin() throws IOException {
         asserts(SPECNAME,
-            BASE_CONFIG,
+            ANY_ORIGIN_CONFIG,
             createRequestFor("localhost", "http://127.0.0.1.hac0r.com:8000"),
             CorsSimpleRequestTest::isForbidden
         );
@@ -180,7 +186,7 @@ public class CorsSimpleRequestTest {
     @Tag("multipart")
     void corsSimpleRequestAllowedFor127RequestAndLocalhostOrigin() throws IOException {
         asserts(SPECNAME,
-            BASE_CONFIG,
+            ANY_ORIGIN_CONFIG,
             createRequestFor("127.0.0.1", "http://localhost:8000"),
             CorsSimpleRequestTest::isSuccessful
         );
