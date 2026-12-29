@@ -36,6 +36,7 @@ import io.micronaut.core.io.service.ServiceDefinition;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.inject.utils.CompilationState;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.lang.annotation.Annotation;
@@ -88,10 +89,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     private static final Map<String, List<AnnotationRemapper>> ANNOTATION_REMAPPERS = new HashMap<>(5);
     private static final List<AnnotationRemapper> ALL_ANNOTATION_REMAPPERS = new ArrayList<>(5);
     private static final Pattern EXPRESSION_COMPILED_PATTERN = Pattern.compile(EXPRESSION_PATTERN);
-    private static final Map<Object, CachedAnnotationMetadata> MUTATED_ANNOTATION_METADATA = new HashMap<>(100);
-    private static boolean hasRecordedMutations;
-    private static boolean hasAnyMutation;
-    private static final Map<String, Map<CharSequence, Object>> ANNOTATION_DEFAULTS = new HashMap<>(20);
+    private static final CompilationState<Mutations> MUTATIONS = new CompilationState<>(Mutations::new);
+    private static final CompilationState<Map<String, Map<CharSequence, Object>>> ANNOTATION_DEFAULTS = new CompilationState<>(() -> new HashMap<>(20));
     /**
      * The annotation types whose members' declared annotations are being read for an {@link InstantiatedMember}
      * (see {@link #buildMemberMetadata(String, Object)}). Reading them reads an occurrence of an annotation type
@@ -99,7 +98,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * each other would otherwise read each other without end. The members of a type that is already being read
      * are not read again: the occurrence they belong to is nested in a member's metadata, which nothing resolves by.
      */
-    private static final Set<String> READING_MEMBERS = new HashSet<>(4);
+    private static final CompilationState<Set<String>> READING_MEMBERS = new CompilationState<>(() -> new HashSet<>(4));
     private static final String ALIAS_FOR_MEMBER = "member";
 
     static {
@@ -417,8 +416,9 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
     @Nullable
     private CachedAnnotationMetadata findMutated(Object key) {
-        CachedAnnotationMetadata cachedAnnotationMetadata = MUTATED_ANNOTATION_METADATA.get(key);
-        if (cachedAnnotationMetadata != null || !hasRecordedMutations) {
+        Mutations mutations = MUTATIONS.get();
+        CachedAnnotationMetadata cachedAnnotationMetadata = mutations.metadata.get(key);
+        if (cachedAnnotationMetadata != null || !mutations.anyRecorded) {
             return cachedAnnotationMetadata;
         }
         return findRecordedMutation(key, getMutationKey(key));
@@ -429,9 +429,10 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         if (mutationKey == null) {
             return null;
         }
-        CachedAnnotationMetadata recorded = MUTATED_ANNOTATION_METADATA.get(mutationKey);
+        Map<Object, CachedAnnotationMetadata> mutated = MUTATIONS.get().metadata;
+        CachedAnnotationMetadata recorded = mutated.get(mutationKey);
         if (recorded != null) {
-            MUTATED_ANNOTATION_METADATA.put(key, recorded);
+            mutated.put(key, recorded);
         }
         return recorded;
     }
@@ -522,11 +523,12 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @since 4.0.0
      */
     public CachedAnnotationMetadata lookupOrBuild(Object key, T element) {
-        CachedAnnotationMetadata cachedAnnotationMetadata = MUTATED_ANNOTATION_METADATA.get(key);
+        Mutations mutations = MUTATIONS.get();
+        CachedAnnotationMetadata cachedAnnotationMetadata = mutations.metadata.get(key);
         if (cachedAnnotationMetadata != null) {
             return cachedAnnotationMetadata;
         }
-        if (hasRecordedMutations) {
+        if (mutations.anyRecorded) {
             CachedAnnotationMetadata recorded = findRecordedMutation(key, getMutationKey(key));
             if (recorded != null) {
                 return recorded;
@@ -534,11 +536,11 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         }
         DefaultCachedAnnotationMetadata building = new DefaultCachedAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA, key);
         // Don't use `computeIfAbsent` as it can lead to a concurrent exception because the cache is accessed during in `buildInternal`
-        MUTATED_ANNOTATION_METADATA.put(key, building);
+        mutations.metadata.put(key, building);
         try {
             building.built(buildInternal(element));
         } catch (RuntimeException e) {
-            MUTATED_ANNOTATION_METADATA.remove(key, building);
+            mutations.metadata.remove(key, building);
             throw e;
         }
         return building;
@@ -1335,7 +1337,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         Set<String> nonBindingMembers = null;
         if (hasDefaults) {
             for (T member : defaultMembers.keySet()) {
-                if (member != null && (hasAnnotations(member) || hasAnyMutation)
+                if (member != null && (hasAnnotations(member) || MUTATIONS.get().any)
                     && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
                     if (nonBindingMembers == null) {
                         nonBindingMembers = new LinkedHashSet<>(2);
@@ -1347,7 +1349,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         if (elementValues != null && !elementValues.isEmpty()) {
             for (T member : elementValues.keySet()) {
                 if (member != null && (!hasDefaults || !defaultMembers.containsKey(member))
-                    && (hasAnnotations(member) || hasAnyMutation)
+                    && (hasAnnotations(member) || MUTATIONS.get().any)
                     && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
                     if (nonBindingMembers == null) {
                         nonBindingMembers = new LinkedHashSet<>(2);
@@ -1402,7 +1404,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     private MutableAnnotationMetadata buildMemberMetadata(String annotationName, T member) {
         final MutableAnnotationMetadata memberMetadata = new MutableAnnotationMetadata();
-        if (!READING_MEMBERS.add(annotationName)) {
+        final Set<String> readingMembers = READING_MEMBERS.get();
+        if (!readingMembers.add(annotationName)) {
             return memberMetadata;
         }
         try {
@@ -1412,7 +1415,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             addAnnotations(memberMetadata, member, false, true, annotationsForMember);
             return memberMetadata;
         } finally {
-            READING_MEMBERS.remove(annotationName);
+            readingMembers.remove(annotationName);
         }
     }
 
@@ -1425,7 +1428,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     protected Map<CharSequence, Object> getCachedAnnotationDefaults(String annotationName, T annotationType) {
         Map<CharSequence, Object> defaultValues;
-        final Map<CharSequence, Object> defaults = ANNOTATION_DEFAULTS.get(annotationName);
+        final Map<CharSequence, Object> defaults = ANNOTATION_DEFAULTS.get().get(annotationName);
         if (defaults != null) {
             defaultValues = new LinkedHashMap<>(defaults);
         } else {
@@ -1434,7 +1437,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             if (defaultValues != null && !defaultValues.isEmpty()) {
                 // Don't cache empty values is it can be invalid annotation type provided by KSP or Groovy
                 // Add the default for any retention type annotation
-                ANNOTATION_DEFAULTS.put(annotationName, new LinkedHashMap<>(defaultValues));
+                ANNOTATION_DEFAULTS.get().put(annotationName, new LinkedHashMap<>(defaultValues));
             } else {
                 defaultValues = Collections.emptyMap();
             }
@@ -2666,12 +2669,13 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     }
 
     private static void recordAnyMutation() {
-        hasAnyMutation = true;
+        MUTATIONS.get().any = true;
     }
 
     private static void recordMutation(Object mutationKey, CachedAnnotationMetadata metadata) {
-        MUTATED_ANNOTATION_METADATA.putIfAbsent(mutationKey, metadata);
-        hasRecordedMutations = true;
+        Mutations mutations = MUTATIONS.get();
+        mutations.metadata.putIfAbsent(mutationKey, metadata);
+        mutations.anyRecorded = true;
     }
 
     /**
@@ -2679,9 +2683,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     @Internal
     public static void clearMutated() {
-        MUTATED_ANNOTATION_METADATA.clear();
-        hasRecordedMutations = false;
-        hasAnyMutation = false;
+        MUTATIONS.reset();
     }
 
     /**
@@ -2690,13 +2692,14 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     @Internal
     public static void clearMutated(Object key) {
-        MUTATED_ANNOTATION_METADATA.remove(key);
-        Set<Object> keys = new HashSet<>(MUTATED_ANNOTATION_METADATA.keySet());
+        Map<Object, CachedAnnotationMetadata> mutated = MUTATIONS.get().metadata;
+        mutated.remove(key);
+        Set<Object> keys = new HashSet<>(mutated.keySet());
         for (Object cachedKey : keys) {
             if (cachedKey instanceof Iterable<?> iterable) {
                 for (Object object : iterable) {
                     if (key.equals(object)) {
-                        MUTATED_ANNOTATION_METADATA.remove(cachedKey);
+                        mutated.remove(cachedKey);
                     }
                 }
             }
@@ -2724,7 +2727,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     @Internal
     public static void clearCaches() {
-        ANNOTATION_DEFAULTS.clear();
+        ANNOTATION_DEFAULTS.reset();
     }
 
     /**
@@ -2734,7 +2737,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     @Internal
     public static void copyToRuntime() {
-        ANNOTATION_DEFAULTS.forEach(DefaultAnnotationMetadata::registerAnnotationDefaults);
+        ANNOTATION_DEFAULTS.get().forEach(DefaultAnnotationMetadata::registerAnnotationDefaults);
     }
 
     /**
@@ -3096,8 +3099,9 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
         private CachedAnnotationMetadata current() {
             if (owned == null) {
-                owned = MUTATED_ANNOTATION_METADATA.get(ownerKey);
-                if (owned == null && hasRecordedMutations) {
+                Mutations mutations = MUTATIONS.get();
+                owned = mutations.metadata.get(ownerKey);
+                if (owned == null && mutations.anyRecorded) {
                     owned = findRecordedMutation(ownerKey, ownerMutationKey());
                 }
             }
@@ -3127,7 +3131,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         public void update(AnnotationMetadata annotationMetadata) {
             if (ownerMutation && current() == shared) {
                 DefaultCachedAnnotationMetadata entry = new DefaultCachedAnnotationMetadata(annotationMetadata, ownerKey);
-                MUTATED_ANNOTATION_METADATA.put(ownerKey, entry);
+                MUTATIONS.get().metadata.put(ownerKey, entry);
                 owned = entry;
             }
             current().update(annotationMetadata);
@@ -3217,6 +3221,15 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         public void markCleared() {
             this.cleared = true;
         }
+    }
+
+    /**
+     * The annotation metadata built and changed in a compilation.
+     */
+    private static final class Mutations {
+        private final Map<Object, CachedAnnotationMetadata> metadata = new HashMap<>(100);
+        private boolean anyRecorded;
+        private boolean any;
     }
 
 }

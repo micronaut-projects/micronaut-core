@@ -34,6 +34,7 @@ import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.utils.CompilationState;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
@@ -50,7 +51,7 @@ import java.util.Set;
  */
 @Internal
 public final class EvaluatedExpressionProcessor implements Buildable<List<OutputObjectDef>> {
-    private static final Set<String> WRITTEN_CLASSES = new HashSet<>();
+    private static final CompilationState<Set<String>> WRITTEN_CLASSES = new CompilationState<>(HashSet::new);
 
     private final Collection<ExpressionWithContext> evaluatedExpressions = new ArrayList<>(2);
     private final DefaultExpressionCompilationContextFactory expressionCompilationContextFactory;
@@ -77,7 +78,7 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
         DefaultExpressionCompilationContextFactory.reset();
         // the processor classloader outlives a single compilation in a Gradle daemon; without this
         // a later compilation needing the same expression class name would skip generating it
-        WRITTEN_CLASSES.clear();
+        WRITTEN_CLASSES.reset();
         EvaluatedExpressionClassNames.reset();
     }
 
@@ -140,7 +141,7 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
         List<OutputObjectDef> classes = new ArrayList<>(expressions.size());
         for (ExpressionWithContext expression : expressions) {
             String expressionClassName = expression.expressionClassName();
-            if (WRITTEN_CLASSES.add(expressionClassName) && !isOnClasspath(expressionClassName)) {
+            if (WRITTEN_CLASSES.get().add(expressionClassName) && !isOnClasspath(expressionClassName)) {
                 EvaluatedExpressionWriter writer = new EvaluatedExpressionWriter(
                     expression,
                     visitorContext,
