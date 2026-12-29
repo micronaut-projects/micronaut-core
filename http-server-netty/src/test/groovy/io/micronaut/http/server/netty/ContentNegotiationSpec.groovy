@@ -178,6 +178,14 @@ class ContentNegotiationSpec extends Specification {
         then:
         def e = thrown(HttpClientResponseException)
         e.status == HttpStatus.INTERNAL_SERVER_ERROR
+
+        when: 'the same request has no Accept header'
+        client.toBlocking().exchange(HttpRequest.POST('/negotiate-errors/explicit', '{}'), String)
+
+        then:
+        e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.UNPROCESSABLE_ENTITY
+        e.response.getBody(String).get() == '{"handler":"explicit"}'
     }
 
     @Unroll
@@ -329,11 +337,6 @@ class ContentNegotiationSpec extends Specification {
             HttpResponse.unprocessableEntity().body([handler: "local"])
         }
 
-        @Error(value = GlobalException, global = true)
-        HttpResponse<Map<String, String>> globalError() {
-            HttpResponse.unprocessableEntity().body([handler: "global"])
-        }
-
         @Error(status = HttpStatus.CONFLICT)
         HttpResponse<Map<String, String>> statusError() {
             HttpResponse.unprocessableEntity().body([handler: "status"])
@@ -343,6 +346,16 @@ class ContentNegotiationSpec extends Specification {
         @Produces(MediaType.APPLICATION_JSON)
         HttpResponse<Map<String, String>> explicitError() {
             HttpResponse.unprocessableEntity().body([handler: "explicit"])
+        }
+    }
+
+    @Controller("/negotiate-global-errors")
+    @Requires(property = "spec.name", value = "ContentNegotiationSpec")
+    static class NegotiatingGlobalErrorsController {
+
+        @Error(value = GlobalException, global = true)
+        HttpResponse<Map<String, String>> globalError() {
+            HttpResponse.unprocessableEntity().body([handler: "global"])
         }
     }
 
