@@ -2,9 +2,11 @@ package io.micronaut.context.env
 
 import io.micronaut.context.env.RefreshTestSupport.Gate
 import io.micronaut.context.env.RefreshTestSupport.NeedsLock
+import io.micronaut.core.order.Ordered
 import spock.lang.Specification
 import spock.lang.Timeout
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,7 +63,11 @@ class RefreshInterleavingSpec extends Specification {
         DefaultEnvironment env = new DefaultEnvironment(withoutDefaultPropertySources())
         Map<String, Object> data = ['app.value': 'a']
         RefreshesOnce refreshing = new RefreshesOnce(env, needsLock, data)
-        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(new MapPropertySource('data', data) {
+            // read before the property source that changes it
+            @Override
+            int getOrder() { Ordered.HIGHEST_PRECEDENCE }
+        })
         env.addPropertySource(needsLock)
         if (started) {
             env.start()
@@ -209,6 +215,60 @@ class RefreshInterleavingSpec extends Specification {
         cleanup:
         gate.release.countDown()
         env.stop()
+    }
+
+    void "the next refreshAndDiff reports the first value when two overlapping ones have published and fail, the #failsFirst one first"() {
+        given: "an override of refresh() that is parked once it has published, and then fails"
+        Map<String, Object> data = ['app.value': 'a']
+        Map<Thread, RefreshTestSupport.Parking> parked = new ConcurrentHashMap<>()
+        OverridingEnvironment env = new OverridingEnvironment({ e ->
+            e.superRefresh()
+            RefreshTestSupport.Parking parking = parked.get(Thread.currentThread())
+            if (parking != null) {
+                parking.pass()
+                throw new IllegalStateException('failed after super.refresh()')
+            }
+        })
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.start()
+        List<Throwable> failures = Collections.synchronizedList([])
+        Closure<?> failing = { RefreshTestSupport.Parking parking ->
+            parked.put(Thread.currentThread(), parking)
+            try {
+                env.refreshAndDiff()
+            } catch (IllegalStateException e) {
+                failures.add(e)
+            }
+        }
+        RefreshTestSupport.Parking first = new RefreshTestSupport.Parking()
+        RefreshTestSupport.Parking second = new RefreshTestSupport.Parking()
+
+        when: "one publishes a to b, the other b to c, and both then fail"
+        data.put('app.value', 'b')
+        Thread firstCaller = parkIn(first) { failing(first) }
+        data.put('app.value', 'c')
+        Thread secondCaller = parkIn(second) { failing(second) }
+        if (failsFirst == 'earlier') {
+            release(first, firstCaller)
+            release(second, secondCaller)
+        } else {
+            release(second, secondCaller)
+            release(first, firstCaller)
+        }
+
+        then:
+        failures.size() == 2
+        env.getProperty('app.value', String).get() == 'c'
+        env.refreshAndDiff() == ['app.value': 'a']
+        env.refreshAndDiff() == [:]
+
+        cleanup:
+        first.release.countDown()
+        second.release.countDown()
+        env.stop()
+
+        where:
+        failsFirst << ['earlier', 'later']
     }
 
     void "refreshAndDiff reports what an override of refresh changes itself: #how"() {

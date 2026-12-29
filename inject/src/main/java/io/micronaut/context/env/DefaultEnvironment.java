@@ -220,7 +220,12 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * waited for them or gave up waiting, with the value each property had first. The next
      * refreshAndDiff() reports it. Guarded by the registration lock.
      */
-    private Map<String, Object> unreported;
+    private Map<String, UnreportedChange> unreported;
+    /**
+     * How many changes of the published properties have been given their place in the order they were
+     * made, see {@link UnreportedChange}. Guarded by the catalog lock.
+     */
+    private long changesOrdered;
     /**
      * Where the refresh that a {@link #refreshAndDiff()} makes records the difference, and what an
      * override of refresh() changes itself.
@@ -826,6 +831,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         Difference difference = differences.get();
         if (difference != null && difference.before == null) {
             difference.before = copyCatalog(publishedCatalog());
+            difference.order = ++changesOrdered;
         }
         return difference;
     }
@@ -1230,14 +1236,16 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     private void refreshComparing(Runnable rebuild, @Nullable Difference difference) {
         if (difference == null) {
             Map<String, DefaultPropertyEntry>[] before = copyCatalog(publishedCatalog());
+            long order = ++changesOrdered;
             refresh(rebuild);
             if (!discardRead) {
-                keepIfUnreported(before);
+                keepIfUnreported(before, order);
             }
             return;
         }
         if (difference.before == null) {
             difference.before = copyCatalog(publishedCatalog());
+            difference.order = ++changesOrdered;
         }
         refresh(rebuild);
         if (!discardRead) {
@@ -1250,8 +1258,9 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * if one waits for that refresh or gave up waiting. Called with the catalog lock held.
      *
      * @param before The generated catalog before the refresh
+     * @param order  The place of the refresh in the order of changes
      */
-    private void keepIfUnreported(Map<String, DefaultPropertyEntry>[] before) {
+    private void keepIfUnreported(Map<String, DefaultPropertyEntry>[] before, long order) {
         synchronized (registrationLock) {
             if (waitingDifferences == 0 && !differenceGaveUp) {
                 return;
@@ -1265,47 +1274,52 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             log.error("Error comparing the properties that a refresh changed", e);
             return;
         }
-        addUnreported(changes);
+        keepUnreported(ordered(changes, order));
     }
 
-    private void addUnreported(Map<String, Object> changes) {
+    private void keepUnreported(Map<String, UnreportedChange> changes) {
         synchronized (registrationLock) {
-            unreported = merge(unreported, changes);
+            if (unreported == null) {
+                unreported = new LinkedHashMap<>();
+            }
+            addEarliest(unreported, changes);
         }
     }
 
     /**
-     * Keeps what a {@link #refreshAndDiff()} that reports nothing took over and has changed for the
-     * next one. Both came before anything kept since.
+     * What a {@link #refreshAndDiff()} took over from earlier ones, and has changed itself. It is
+     * reported, or, if the call reports nothing, kept for the next one.
      *
      * @param difference The difference of the call
+     * @return The changes
      */
-    private void giveBack(Difference difference) {
-        Map<String, Object> changes = difference.changes == null
-            ? difference.unreported
-            : merge(difference.unreported, difference.changes);
-        if (changes != null) {
-            synchronized (registrationLock) {
-                unreported = unreported == null ? changes : merge(changes, unreported);
-            }
+    private static Map<String, UnreportedChange> all(Difference difference) {
+        Map<String, UnreportedChange> all = new LinkedHashMap<>();
+        if (difference.changes != null) {
+            all.putAll(ordered(difference.changes, difference.order));
         }
+        if (difference.unreported != null) {
+            addEarliest(all, difference.unreported);
+        }
+        return all;
+    }
+
+    private static Map<String, UnreportedChange> ordered(Map<String, Object> changes, long order) {
+        Map<String, UnreportedChange> ordered = new LinkedHashMap<>();
+        changes.forEach((key, before) -> ordered.put(key, new UnreportedChange(before, order)));
+        return ordered;
     }
 
     /**
-     * Adds later changes to earlier ones. A property that both have changed keeps the value it had
-     * before the first, which can be {@code null}.
+     * Adds changes to others. A property that both have changed keeps the value it had before the
+     * change that was made first, whichever is added first: overlapping calls can fail in another
+     * order than they published in.
      *
-     * @param earlier The earlier changes, or {@code null}
-     * @param later   The later changes
-     * @return Both
+     * @param changes The changes that the others are added to
+     * @param others  The others
      */
-    private static Map<String, Object> merge(@Nullable Map<String, Object> earlier, Map<String, Object> later) {
-        if (earlier == null) {
-            return later;
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(later);
-        merged.putAll(earlier);
-        return merged;
+    private static void addEarliest(Map<String, UnreportedChange> changes, Map<String, UnreportedChange> others) {
+        others.forEach((key, other) -> changes.merge(key, other, (a, b) -> b.order() < a.order() ? b : a));
     }
 
     @Override
@@ -1335,7 +1349,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             if (!completed || difference.changes == null) {
                 // it failed, possibly after it published, or published nothing: the next one reports
                 // what this one took over, and what it changed itself
-                giveBack(difference);
+                keepUnreported(all(difference));
             }
         }
         if (difference.changes == null) {
@@ -1343,7 +1357,9 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             // refresh of another thread, which reports the change itself, or keeps it for the next call.
             return new LinkedHashMap<>();
         }
-        return merge(difference.unreported, difference.changes);
+        Map<String, Object> reported = new LinkedHashMap<>();
+        all(difference).forEach((key, change) -> reported.put(key, change.before()));
+        return reported;
     }
 
     @Override
@@ -2214,11 +2230,22 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     /**
      * What a {@link #refreshAndDiff()} reports: the generated catalog before the refresh read, what
      * the refresh changed, or {@code null} while it has published nothing, and what earlier ones
-     * could not report, or {@code null}.
+     * could not report, or {@code null}. The order is the place of its own changes in the order of
+     * changes, from the first on.
      */
     private static final class Difference {
         private Map<String, DefaultPropertyEntry>[] before;
+        private long order;
         private Map<String, Object> changes;
-        private Map<String, Object> unreported;
+        private Map<String, UnreportedChange> unreported;
+    }
+
+    /**
+     * A change of one property that is still to be reported.
+     *
+     * @param before The value the property had before, or {@code null}
+     * @param order  The place of the change in the order the changes were made
+     */
+    private record UnreportedChange(@Nullable Object before, long order) {
     }
 }
