@@ -82,6 +82,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
      */
     public static final int POSITION = -100;
     private static final String ANN_LOMBOK_BUILDER = "lombok.Builder";
+    private static final String DEFAULT_CREATOR_METHOD = "build";
     /**
      * Marks the Java class generated for a Python class. Its introspection is generated from the Python
      * class itself, before the generated class is compiled.
@@ -492,7 +493,9 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 buildMethodQuery = buildMethodQuery.named(creatorMethod);
             }
 
-            MethodElement creatorMethodElement = builderType.getEnclosedElement(buildMethodQuery).orElse(null);
+            MethodElement creatorMethodElement = builderType.getEnclosedElement(buildMethodQuery)
+                .or(() -> findSubtypeCreatorMethod(classToBuild, builderType, creatorMethod))
+                .orElse(null);
             if (creatorMethodElement != null) {
                 final BeanIntrospectionWriter builderWriter;
                 if (useLongBuilderName) {
@@ -548,6 +551,27 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 context.fail("No build method found in builder: " + builderType.getName(), classToBuild);
             }
         }
+    }
+
+    /**
+     * Finds the creator method of a builder that declares it to return a subtype of the type to build, such as the
+     * builder Immutables generates for an interface, which returns the generated implementation.
+     *
+     * @param classToBuild  The type to build
+     * @param builderType   The builder
+     * @param creatorMethod The name of the creator method, or {@code null} for the default one
+     * @return The creator method
+     */
+    private static Optional<MethodElement> findSubtypeCreatorMethod(ClassElement classToBuild, ClassElement builderType, @Nullable String creatorMethod) {
+        return builderType.getEnclosedElement(
+            ElementQuery.ALL_METHODS
+                .onlyAccessible(classToBuild)
+                .onlyInstance()
+                .named(creatorMethod != null ? creatorMethod : DEFAULT_CREATOR_METHOD)
+                .filter(m -> !m.hasParameters()
+                    && !m.getGenericReturnType().isArray()
+                    && m.getGenericReturnType().isAssignable(classToBuild.getName()))
+        );
     }
 
     private static void findBuilderMethodOrFail(ClassElement classToBuild, VisitorContext context, ClassElement builderType, ClassElement callingType, BeanIntrospectionWriter builderWriter) {

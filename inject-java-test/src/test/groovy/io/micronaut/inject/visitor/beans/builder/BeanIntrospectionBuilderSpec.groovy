@@ -46,6 +46,19 @@ class BeanIntrospectionBuilderSpec extends Specification {
         result == expected
     }
 
+    void 'test build interface with a builder that returns an implementation'() {
+        given:
+        def introspection = BeanIntrospection.getIntrospection(TestBuildInterface)
+
+        when:
+        def result = introspection.builder().with("name", "Fred").build()
+
+        then:
+        introspection.hasBuilder()
+        result instanceof TestBuildInterface.Implementation
+        result.name == "Fred"
+    }
+
     void 'test build type with builder class'() {
         given:
         def introspection = BeanIntrospection.getIntrospection(TestBuildMe)

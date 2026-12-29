@@ -1214,7 +1214,14 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     // find the creator method
                     BeanMethod<Object, Object> constructorMethod = beanMethods.stream()
                         .filter(m -> m.getReturnType().getType().equals(getBeanType()))
-                        .findFirst().orElse(null);
+                        .findFirst()
+                        // the builder may declare a subtype, such as a generated implementation of this type
+                        .or(() -> beanMethods.stream()
+                            .filter(m -> ArrayUtils.isEmpty(m.getArguments())
+                                && getBeanType().isAssignableFrom(m.getReturnType().getType())
+                                && !m.getReturnType().getType().isAssignableFrom(builderIntrospection.getBeanType()))
+                            .findFirst())
+                        .orElse(null);
                     if (constructorMethod == null) {
                         throw new IntrospectionException("No build method found in builder: " + builderClass.getName());
                     } else {
