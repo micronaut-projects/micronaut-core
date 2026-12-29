@@ -139,7 +139,7 @@ class StreamingRouteCancellationThreadTest {
 
     private static void assertOnFallback(Finished finished) {
         assertEquals(SignalType.CANCEL, finished.signal());
-        assertTrue(finished.thread().startsWith("boundedElastic"), finished.thread());
+        assertEquals("route-cancellation", finished.thread());
     }
 
     private void disconnectAfterFirstEvent(String path) throws IOException {
