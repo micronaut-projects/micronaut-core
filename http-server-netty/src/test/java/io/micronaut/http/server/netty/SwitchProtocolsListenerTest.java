@@ -145,6 +145,19 @@ class SwitchProtocolsListenerTest {
     }
 
     @Test
+    void oneOfSeveralOfferedProtocolsIsSelected() throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n" +
+                "Upgrade: example/1, other\r\nUpgrade: ECHO\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 101 "), text);
+            assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
+        }
+    }
+
+    @Test
     void requestHeadersEditedForAProxyDoNotPreventTheSwitch() throws Exception {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
              Socket socket = new Socket("localhost", server.getPort())) {
@@ -160,7 +173,9 @@ class SwitchProtocolsListenerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"HTTP/1.0\r\nConnection: Upgrade\r\nUpgrade: echo", "HTTP/1.1\r\nConnection: close\r\nUpgrade: echo"})
+    @ValueSource(strings = {"HTTP/1.0\r\nConnection: Upgrade\r\nUpgrade: echo", "HTTP/1.1\r\nConnection: close\r\nUpgrade: echo",
+        // no protocol is offered, or only others
+        "HTTP/1.1\r\nConnection: Upgrade\r\nConnection: close", "HTTP/1.1\r\nConnection: Upgrade\r\nConnection: close\r\nUpgrade: other, echo/2"})
     void requestThatCannotBeUpgradedIsAnsweredWithBadGateway(String head) throws Exception {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
              Socket socket = new Socket("localhost", server.getPort())) {
@@ -324,7 +339,7 @@ class SwitchProtocolsListenerTest {
             request.whenResponseCompleted(failure -> recorder.completed.complete(Optional.ofNullable(failure)));
             request.whenAbandoned(recorder.abandoned::incrementAndGet);
             if (recorder.removeConnectionHeader) {
-                request.mutate().getHeaders().remove(HttpHeaders.CONNECTION);
+                request.mutate().getHeaders().remove(HttpHeaders.CONNECTION).remove(HttpHeaders.UPGRADE);
             }
             return recorder.wrapper.apply(new EchoUpgrade(recorder));
         }

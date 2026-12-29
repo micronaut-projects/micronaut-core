@@ -532,12 +532,12 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 }
                 UpgradedHttpResponse<?> upgraded = encodedResponse.code() == HttpResponseStatus.SWITCHING_PROTOCOLS.code()
                     ? UpgradedHttpResponse.unwrap(encodedResponse) : null;
-                if (upgraded != null && !canSwitchProtocols(nettyHttpRequest)) {
+                if (upgraded != null && !canSwitchProtocols(nettyHttpRequest, encodedResponse)) {
                     // e.g. an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
                     // action takes the place of the response, so that the 502 can be written
                     if (LOG.isDebugEnabled()) {
                         // not a warning: a client may be able to trigger it with every request
-                        LOG.debug("Cannot switch protocols for {} {}: the request does not ask for an upgrade over HTTP/1.1, or the connection is closed", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
+                        LOG.debug("Cannot switch protocols for {} {}: the request does not offer the protocol over HTTP/1.1, or the connection is closed", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
                     }
                     closeUpgraded(encodedResponse, upgraded);
                     if (!serverConfiguration.isKeepAliveOnServerError()) {
@@ -616,13 +616,14 @@ public final class RoutingInBoundHandler implements RequestHandler {
 
     /**
      * Whether the connection can be taken out of HTTP: it is an HTTP/1.1 connection, and the
-     * client asked for an upgrade.
+     * client offered the protocol the response switches to.
      *
-     * @param request The request
+     * @param request  The request
+     * @param response The {@code 101} response
      * @return Whether {@link #switchProtocols} can run
      */
-    private static boolean canSwitchProtocols(NettyHttpRequest<?> request) {
-        if (!request.isUpgradeRequested()) {
+    private static boolean canSwitchProtocols(NettyHttpRequest<?> request, HttpResponse<?> response) {
+        if (!request.isUpgradeOffered(response.getHeaders().getAll(HttpHeaderNames.UPGRADE))) {
             return false;
         }
         ChannelPipeline pipeline = request.getChannelHandlerContext().pipeline();

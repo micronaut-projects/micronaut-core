@@ -449,6 +449,8 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             if (LOG.isErrorEnabled()) {
                 LOG.error("Error opening WebSocket: {}", e.getMessage(), e);
             }
+            // before the release, which reports the outcome
+            msg.responseFailed(e);
             if (webSocketHandler == null || pipeline.context(webSocketHandler) == null) {
                 // no session releases the request when it ends
                 releaseRequest.run();
