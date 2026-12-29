@@ -3,11 +3,14 @@ package io.micronaut.http.client.aop
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.MutableHttpRequest
 import io.micronaut.http.MutableHttpResponse
+import io.micronaut.http.annotation.ClientFilter
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Filter
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.RequestAttribute
+import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.filter.HttpServerFilter
 import io.micronaut.http.filter.ServerFilterChain
@@ -51,6 +54,17 @@ class RequestAttributeSpec extends Specification {
         uri.query == null
     }
 
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/9645')
+    def 'request attribute declared on an overridden interface method is inherited'() {
+        when:
+        def uri = server.applicationContext.getBean(InheritingClient).get('foo')
+
+        then:
+        server.applicationContext.getBean(AttributeCapturingFilter).attribute == 'foo'
+        uri.path == '/request_attribute_not_forwarded'
+        uri.query == null
+    }
+
     @Client('/request_attribute')
     @Requires(property = "spec.name", value = "RequestAttributeSpec")
     static interface StoryClient {
@@ -89,6 +103,29 @@ class RequestAttributeSpec extends Specification {
     static interface ReceiveClient {
         @Get
         URI get(@RequestAttribute("example") String value)
+    }
+
+    static interface AttributeApi {
+        @Get
+        URI get(@RequestAttribute("inherited-attribute") String value)
+    }
+
+    @Client('/request_attribute_not_forwarded')
+    @Requires(property = "spec.name", value = "RequestAttributeSpec")
+    static interface InheritingClient extends AttributeApi {
+        @Override
+        URI get(String value)
+    }
+
+    @ClientFilter('/request_attribute_not_forwarded')
+    @Requires(property = "spec.name", value = "RequestAttributeSpec")
+    static class AttributeCapturingFilter {
+        volatile Object attribute
+
+        @RequestFilter
+        void capture(MutableHttpRequest<?> request) {
+            attribute = request.getAttribute("inherited-attribute").orElse(null)
+        }
     }
 
     @Controller('/request_attribute_not_forwarded')
