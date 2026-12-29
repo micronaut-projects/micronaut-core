@@ -271,6 +271,58 @@ class RefreshInterleavingSpec extends Specification {
         failsFirst << ['earlier', 'later']
     }
 
+    void "the next refreshAndDiff reports a property as the first of two failed ones changed it, when the other began earlier and changed it later"() {
+        given: "an override of refresh() that is parked once it has refreshed, then can add a property source, and fails"
+        Map<String, Object> data = ['app.same': 'same']
+        Map<Thread, PropertySource> added = new ConcurrentHashMap<>()
+        RefreshTestSupport.Parking parking = new RefreshTestSupport.Parking()
+        boolean failing = true
+        OverridingEnvironment env = new OverridingEnvironment({ e ->
+            e.superRefresh()
+            PropertySource extra = added.get(Thread.currentThread())
+            if (extra != null) {
+                parking.pass()
+                e.addPropertySource(extra)
+            }
+            if (failing) {
+                throw new IllegalStateException('failed after super.refresh()')
+            }
+        })
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.start()
+
+        when: "one refreshes without a change, the other adds the property and fails, and the first then changes it and fails"
+        Throwable failure = null
+        Thread first = parkIn(parking) {
+            added.put(Thread.currentThread(), PropertySource.of('extra', ['app.value': 'c'], 100))
+            try {
+                env.refreshAndDiff()
+            } catch (IllegalStateException e) {
+                failure = e
+            }
+        }
+        data.put('app.value', 'b')
+        Throwable otherFailure = null
+        try {
+            env.refreshAndDiff()
+        } catch (IllegalStateException e) {
+            otherFailure = e
+        }
+        release(parking, first)
+        failing = false
+
+        then:
+        failure != null
+        otherFailure != null
+        env.getProperty('app.value', String).get() == 'c'
+        env.refreshAndDiff() == ['app.value': 'b']
+        env.refreshAndDiff() == [:]
+
+        cleanup:
+        parking.release.countDown()
+        env.stop()
+    }
+
     void "refreshAndDiff reports what an override of refresh changes itself: #how"() {
         given:
         Map<String, Object> data = ['app.value': 'a', 'app.same': 'same']

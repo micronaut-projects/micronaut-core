@@ -492,12 +492,12 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             countOutLockTaker();
             boolean outermost = !endsRefreshWithin;
             endsRefreshWithin = true;
-            Difference difference = beforeChange();
+            Change change = beforeChange();
             try {
                 processRegistered(properties, convention);
             } finally {
                 try {
-                    afterChange(difference);
+                    afterChange(change);
                 } finally {
                     if (outermost) {
                         endRefreshWithinCall();
@@ -701,12 +701,12 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                 if (outermost) {
                     endsRefreshWithin = true;
                 }
-                Difference difference = beforeChange();
+                Change change = beforeChange();
                 try {
                     startIfStopped();
                 } finally {
                     try {
-                        afterChange(difference);
+                        afterChange(change);
                     } finally {
                         if (outermost) {
                             endRefreshWithinCall();
@@ -755,7 +755,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         }
         try {
             synchronized (catalog) {
-                Difference difference = beforeChange();
+                Change change = beforeChange();
                 running.set(false);
                 reading.set(false);
                 this.propertySources.values().removeAll(refreshablePropertySources);
@@ -766,7 +766,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     publishedSnapshot = null;
                 }
                 resetCaches();
-                afterChange(difference);
+                afterChange(change);
             }
         } finally {
             endStartOrStop();
@@ -824,27 +824,38 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * and is part of what is reported. Within the refresh itself there is none, see
      * {@link #refreshProperties()}. Called with the catalog lock held.
      *
-     * @return Where the difference is recorded, or {@code null}
+     * @return The change, to be recorded once made, or {@code null}
      */
     @Nullable
-    private Difference beforeChange() {
+    private Change beforeChange() {
         Difference difference = differences.get();
-        if (difference != null && difference.before == null) {
-            difference.before = copyCatalog(publishedCatalog());
-            difference.order = ++changesOrdered;
+        return difference == null ? null : beginChange(difference);
+    }
+
+    private Change beginChange(Difference difference) {
+        Change change = new Change(difference, copyCatalog(publishedCatalog()), ++changesOrdered);
+        if (difference.before == null) {
+            difference.before = change.before();
         }
-        return difference;
+        return change;
     }
 
     /**
-     * Called after an add, a start or a stop has changed the published properties: records the
-     * difference from before the first change. Called with the catalog lock held.
+     * Called after an add, a start, a stop or a refresh has changed the published properties: records
+     * what that changed. Each change is compared by itself, as another thread can change a property
+     * between two of them. Called with the catalog lock held.
      *
-     * @param difference What {@link #beforeChange()} returned
+     * @param change What {@link #beforeChange()} returned
      */
-    private void afterChange(@Nullable Difference difference) {
-        if (difference != null) {
-            difference.changes = diffCatalog(difference.before, publishedCatalog());
+    private void afterChange(@Nullable Change change) {
+        if (change == null) {
+            return;
+        }
+        Difference difference = change.difference();
+        difference.changes.add(new OrderedChanges(diffCatalog(change.before(), publishedCatalog()), change.order()));
+        if (difference.changes.size() > 1) {
+            // a stop and a start change every property, and most of them back
+            difference.changedOverall = diffCatalog(difference.before, publishedCatalog()).keySet();
         }
     }
 
@@ -1243,13 +1254,10 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             }
             return;
         }
-        if (difference.before == null) {
-            difference.before = copyCatalog(publishedCatalog());
-            difference.order = ++changesOrdered;
-        }
+        Change change = beginChange(difference);
         refresh(rebuild);
         if (!discardRead) {
-            difference.changes = diffCatalog(difference.before, publishedCatalog());
+            afterChange(change);
         }
     }
 
@@ -1295,8 +1303,11 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      */
     private static Map<String, UnreportedChange> all(Difference difference) {
         Map<String, UnreportedChange> all = new LinkedHashMap<>();
-        if (difference.changes != null) {
-            all.putAll(ordered(difference.changes, difference.order));
+        for (OrderedChanges changes : difference.changes) {
+            addEarliest(all, ordered(changes.changes(), changes.order()));
+        }
+        if (difference.changedOverall != null) {
+            all.keySet().retainAll(difference.changedOverall);
         }
         if (difference.unreported != null) {
             addEarliest(all, difference.unreported);
@@ -1346,16 +1357,20 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             } else {
                 differences.set(outer);
             }
-            if (!completed || difference.changes == null) {
+            if (!completed || difference.changes.isEmpty()) {
                 // it failed, possibly after it published, or published nothing: the next one reports
                 // what this one took over, and what it changed itself
                 keepUnreported(all(difference));
             }
         }
-        if (difference.changes == null) {
+        if (difference.changes.isEmpty()) {
             // It published nothing: stop() was called meanwhile, or the refresh gave its read to the
             // refresh of another thread, which reports the change itself, or keeps it for the next call.
             return new LinkedHashMap<>();
+        }
+        if (difference.unreported == null && difference.changes.size() == 1) {
+            // the usual case: one refresh, and nothing left from earlier calls
+            return difference.changes.get(0).changes();
         }
         Map<String, Object> reported = new LinkedHashMap<>();
         all(difference).forEach((key, change) -> reported.put(key, change.before()));
@@ -1924,10 +1939,10 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
             boolean hasNew = newMap != null;
             boolean hasOld = map != null;
             if (!hasOld && hasNew) {
-                changes.putAll(newMap);
+                newMap.forEach((key, entry) -> changes.put(key, entry.value()));
             } else {
                 if (!hasNew && hasOld) {
-                    changes.putAll(map);
+                    map.forEach((key, entry) -> changes.put(key, entry.value()));
                 } else if (hasOld && hasNew) {
                     diffMap(map, newMap, changes);
                 }
@@ -2228,16 +2243,35 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     }
 
     /**
-     * What a {@link #refreshAndDiff()} reports: the generated catalog before the refresh read, what
-     * the refresh changed, or {@code null} while it has published nothing, and what earlier ones
-     * could not report, or {@code null}. The order is the place of its own changes in the order of
-     * changes, from the first on.
+     * What a {@link #refreshAndDiff()} reports: what each change it has published has changed, in
+     * their order, empty while it has published nothing, and what earlier ones could not report, or
+     * {@code null}. If it has published more than one change, also the generated catalog before the
+     * first, and the properties that differ from it after the last.
      */
     private static final class Difference {
+        private final List<OrderedChanges> changes = new ArrayList<>(1);
         private Map<String, DefaultPropertyEntry>[] before;
-        private long order;
-        private Map<String, Object> changes;
+        private Set<String> changedOverall;
         private Map<String, UnreportedChange> unreported;
+    }
+
+    /**
+     * A change of the published properties that a {@link #refreshAndDiff()} makes.
+     *
+     * @param difference Where what it changes is recorded
+     * @param before     The generated catalog before it
+     * @param order      Its place in the order the changes were made
+     */
+    private record Change(Difference difference, Map<String, DefaultPropertyEntry>[] before, long order) {
+    }
+
+    /**
+     * What a change of the published properties has changed.
+     *
+     * @param changes The changed properties, with the value each had before
+     * @param order   The place of the change in the order the changes were made
+     */
+    private record OrderedChanges(Map<String, Object> changes, long order) {
     }
 
     /**
