@@ -1,6 +1,12 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== A nullable exploded query object is `null` without query parameters (5.3.4)
+
+A POJO bound with the exploded operator, such as `{?pagination*}`, used to be created even if the request had no query parameters. If the argument is `@Nullable`, or a nullable Kotlin type, it is now `null`. If it is an `Optional`, it is now empty. Check for the missing value, or remove `@Nullable` to keep receiving an instance with the default values of its properties.
+
+Arguments that are not nullable, maps, and requests with at least one query parameter are not affected.
+
 === The JDK HTTP client applies `ssl.key.alias` (5.3.4)
 
 The JDK HTTP client used to ignore `ssl.key.alias` and let the JDK pick a key of the key store. It now authenticates with the key of the configured alias only, like the Netty client. If the key store has no private key with that alias, creating the client fails with an api:http.ssl.SslConfigurationException[]. Correct or remove an alias that does not match. The key of a PEM file has the alias `key`.

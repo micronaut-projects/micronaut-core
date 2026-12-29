@@ -80,6 +80,8 @@ public class PathVariableAnnotationBinder<T> extends AbstractArgumentBinder<T> i
                 if (value == null) {
                     value = Collections.emptyList();
                 }
+            } else if (QueryValueArgumentBinder.isExplodedObjectAbsent(argument, parameters)) {
+                return BindingResult.empty();
             } else {
                 value = parameters.asMap();
             }

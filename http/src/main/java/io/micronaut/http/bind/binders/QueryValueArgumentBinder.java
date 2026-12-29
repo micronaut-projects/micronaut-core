@@ -36,6 +36,7 @@ import io.micronaut.http.uri.UriMatchVariable;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -169,12 +170,33 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
                 if (value == null) {
                     value = Collections.emptyList();
                 }
+            } else if (isExplodedObjectAbsent(argument, parameters)) {
+                return BindingResult.empty();
             } else {
                 value = parameters.asMap();
             }
             return doConvert(value, context);
         }
         return doBind(context, parameters, BindingResult.unsatisfied());
+    }
+
+    /**
+     * Whether an exploded object, e.g. {@code ?pojo*}, is absent: the request has no query parameters and the argument
+     * accepts a missing value. Any parameter counts as input, since only the converter knows the names the object is
+     * bound from. A map is never absent, an empty one represents the parameters as they are.
+     *
+     * @param argument   The argument
+     * @param parameters The query parameters
+     * @return Whether to bind no value instead of an object without input
+     */
+    static boolean isExplodedObjectAbsent(Argument<?> argument, ConvertibleMultiValues<String> parameters) {
+        if (!parameters.isEmpty()) {
+            return false;
+        }
+        if (argument.isOptional()) {
+            return !Map.class.isAssignableFrom(argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT).getType());
+        }
+        return argument.isNullable() && !Map.class.isAssignableFrom(argument.getType());
     }
 
     private BindingResult<T> bindPojo(ArgumentConversionContext<T> context,
