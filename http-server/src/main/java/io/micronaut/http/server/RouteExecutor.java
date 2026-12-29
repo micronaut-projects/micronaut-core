@@ -118,7 +118,7 @@ public final class RouteExecutor {
 
     private static final Logger LOG = LoggerFactory.getLogger(RouteExecutor.class);
     private static final long CANCELLATION_FALLBACK_DELAY_MILLIS = 1000;
-    private static final Executor CANCELLATION_FALLBACK = command -> Thread.ofVirtual().name("route-cancellation").start(command);
+    private static final Executor VIRTUAL_THREADS = command -> Thread.ofVirtual().name("route-cancellation").start(command);
     /**
      * Also present in netty RoutingInBoundHandler.
      */
@@ -583,28 +583,32 @@ public final class RouteExecutor {
     /**
      * Run the cancellation of a publisher of a route once, on the executor of the route. If the executor rejects it,
      * or has no free thread for it in time, it runs on a virtual thread instead: the threads of a bounded executor may
-     * all be held by publishers that only return once they are cancelled. The fallback has no limit that could make it
-     * reject the cancellation.
+     * all be held by publishers that only return once they are cancelled. This never blocks the caller, which may be
+     * the event loop, even if the executor blocks when it is full.
      *
      * @param executor     The executor of the route
      * @param cancellation The cancellation
      */
     static void executeCancellation(Executor executor, Runnable cancellation) {
-        AtomicBoolean started = new AtomicBoolean();
-        Runnable once = () -> {
-            if (started.compareAndSet(false, true)) {
-                cancellation.run();
+        // whoever completes this decides where the cancellation runs. Completing it also drops the timeout
+        CompletableFuture<Boolean> onExecutor = new CompletableFuture<>();
+        onExecutor.thenAccept(runsOnExecutor -> {
+            if (!runsOnExecutor) {
+                VIRTUAL_THREADS.execute(cancellation);
             }
-        };
-        try {
-            executor.execute(once);
-        } catch (RejectedExecutionException e) {
-            CANCELLATION_FALLBACK.execute(once);
-            return;
-        }
-        if (!started.get()) {
-            CompletableFuture.delayedExecutor(CANCELLATION_FALLBACK_DELAY_MILLIS, TimeUnit.MILLISECONDS, CANCELLATION_FALLBACK).execute(once);
-        }
+        });
+        onExecutor.completeOnTimeout(false, CANCELLATION_FALLBACK_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+        VIRTUAL_THREADS.execute(() -> {
+            try {
+                executor.execute(() -> {
+                    if (onExecutor.complete(true)) {
+                        cancellation.run();
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                onExecutor.complete(false);
+            }
+        });
     }
 
     ExecutionFlow<HttpResponse<?>> callRoute(PropagatedContext propagatedContext, RouteMatch<?> routeMatch, HttpRequest<?> request) {
