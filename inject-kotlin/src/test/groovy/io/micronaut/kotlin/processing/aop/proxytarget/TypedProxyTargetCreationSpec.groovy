@@ -57,6 +57,7 @@ class GreeterFactory {
 }
 """)
         def greeterClass = context.classLoader.loadClass('typedproxy.Greeter')
+        def counterClass = context.classLoader.loadClass('typedproxy.Counter')
         def targetClass = context.classLoader.loadClass('typedproxy.DefaultGreeter')
 
         when:
@@ -67,15 +68,17 @@ class GreeterFactory {
         greeter.greet('world') == 'HELLO WORLD'
         greeter.is(context.getBean(greeterClass))
         context.containsBean(targetClass) == exposesTarget
+        context.containsBean(counterClass) == exposesCounter
+        !exposesCounter || context.getBean(counterClass).is(greeter) && greeter.count() == 'ONE'
 
         cleanup:
         context?.close()
 
         where:
-        member     | types                                     | exposesTarget | source
-        'method'   | 'Greeter::class'                          | false         | 'fun greeter(): DefaultGreeter = DefaultGreeter()'
-        'method'   | 'Greeter::class, Counter::class'          | false         | 'fun greeter(): DefaultGreeter = DefaultGreeter()'
-        'method'   | 'Greeter::class, DefaultGreeter::class'   | true          | 'fun greeter(): DefaultGreeter = DefaultGreeter()'
-        'property' | 'Greeter::class'                          | false         | 'val greeter: DefaultGreeter = DefaultGreeter()'
+        member     | types                                   | exposesTarget | exposesCounter | source
+        'method'   | 'Greeter::class'                        | false         | false          | 'fun greeter(): DefaultGreeter = DefaultGreeter()'
+        'method'   | 'Greeter::class, Counter::class'        | false         | true           | 'fun greeter(): DefaultGreeter = DefaultGreeter()'
+        'method'   | 'Greeter::class, DefaultGreeter::class' | true          | false          | 'fun greeter(): DefaultGreeter = DefaultGreeter()'
+        'property' | 'Greeter::class'                        | false         | false          | 'val greeter: DefaultGreeter = DefaultGreeter()'
     }
 }
