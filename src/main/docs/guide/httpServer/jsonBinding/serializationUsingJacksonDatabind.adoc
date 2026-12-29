@@ -4,6 +4,21 @@ dependency:micronaut-jackson-databind[]
 
 === Kotlin Data Classes Jackson Databind Serialization
 
+To read JSON into Kotlin classes, add the Jackson Kotlin module, which Micronaut registers automatically when it is on the classpath:
+
+dependency:tools.jackson.module:jackson-module-kotlin[scope="runtimeOnly"]
+
+With the module, a property that is missing from the JSON takes the default value that its constructor parameter declares:
+
+[source, kotlin]
+----
+include::test-suite-kotlin-ksp-all-open/src/test/kotlin/io/micronaut/docs/server/json/ServerSettings.kt[tags=class,indent=0]
+----
+
+For this class, `{"port":9090}` changes the port and keeps the other defaults. An explicit `null` is not a missing property: `contextPath` becomes `null`, and `null` for `host`, `port` or `secure` is an error.
+
+NOTE: Without the module, Jackson does not know about Kotlin constructors or their default values. If every constructor parameter has a default, it creates the object with the defaults and silently ignores the JSON values of `val` properties.
+
 WARNING: If you use Kotlin https://kotlinlang.org/docs/data-classes.html[Data Classes] and Jackson Databind. Your data classes will be accessed via reflection for serialization. When you use https://www.graalvm.org/latest/reference-manual/native-image/[native image], you need to annotate those data classes with ann:core.annotation.ReflectiveAccess[]. Learn more about <<graal, Micronaut GraalVM>> integration.
 
 [source, kotlin]

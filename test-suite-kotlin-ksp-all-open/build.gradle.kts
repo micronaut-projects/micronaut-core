@@ -40,6 +40,7 @@ dependencies {
     // Adding these for now since micronaut-test isnt resolving correctly ... probably need to upgrade gradle there too
     testImplementation(libs.junit.jupiter.api)
     testImplementation(projects.micronautJacksonDatabind)
+    testRuntimeOnly(libs.managed.jackson.module.kotlin)
 
     kspTest(projects.micronautInjectKotlin)
 }

@@ -466,6 +466,8 @@ public class Person {
 
 In Micronaut 5, you will need to add `@JsonProperty` annotations to the constructor parameters. This is standard Jackson databind deserialization behavior.
 
+Kotlin classes do not need these annotations if `tools.jackson.module:jackson-module-kotlin` is on the classpath. See <<serializationUsingJacksonDatabind, Micronaut Jackson Databind>>.
+
 [source, java]
 ----
 package example;
