@@ -57,6 +57,11 @@ class RequestAttributeBindingSpec extends AbstractMicronautSpec {
         ex.status == HttpStatus.BAD_REQUEST
     }
 
+    void "test request attribute declared on an interface method parameter"() {
+        expect:
+        httpClient.toBlocking().retrieve("/attribute/inherited") == "Sally"
+    }
+
     static class Foo {
         String name
     }
@@ -83,6 +88,22 @@ class RequestAttributeBindingSpec extends AbstractMicronautSpec {
         @Get("/filter/annotation/nonnull")
         String annotationNotNull(@RequestAttribute Foo foo) {
             return foo?.name
+        }
+    }
+
+    static interface AttributeApi {
+
+        @Get("/attribute/inherited")
+        String inherited(@RequestAttribute("foo") Foo user)
+    }
+
+    @Requires(property = "spec.name", value = "RequestAttributeBindingSpec")
+    @Controller
+    static class InheritingController implements AttributeApi {
+
+        @Override
+        String inherited(Foo user) {
+            return user.name
         }
     }
 
