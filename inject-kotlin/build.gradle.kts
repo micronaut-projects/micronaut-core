@@ -79,7 +79,8 @@ tasks {
 //    }
         maxHeapSize = "3G"
         forkEvery = 40
-        maxParallelForks = 4
+        // each can use 3 GB: 4 of them do not fit a CI runner with 16 GB
+        maxParallelForks = 2
     }
 }
 java {
