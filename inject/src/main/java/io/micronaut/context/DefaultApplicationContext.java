@@ -488,10 +488,13 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
 
     @Nullable
     private <T> BeanDefinition<T> findConfigurationDefinition(@Nullable BeanResolutionContext resolutionContext, Argument<T> beanType) {
-        Collection<BeanDefinition<T>> existing = super.findBeanCandidates(resolutionContext, beanType, false,
-            definition -> !definition.isAbstract() && definition.isConfigurationProperties() && !isProducedByFactory(definition));
+        // filtered afterwards, as a bean made by a factory can replace the configuration
+        List<BeanDefinition<T>> existing = super.findBeanCandidates(resolutionContext, beanType, false, definition -> !definition.isAbstract())
+            .stream()
+            .filter(definition -> definition.isConfigurationProperties() && !isProducedByFactory(definition))
+            .toList();
         if (existing.size() == 1) {
-            return existing.iterator().next();
+            return existing.get(0);
         }
         for (BeanDefinition<T> definition : existing) {
             // the other candidates are subtypes

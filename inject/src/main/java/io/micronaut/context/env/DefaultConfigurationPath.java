@@ -17,6 +17,7 @@ package io.micronaut.context.env;
 
 import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.EachProperty;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.value.PropertyCatalog;
 import io.micronaut.core.value.PropertyResolver;
@@ -215,8 +216,14 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                         }
                         entries = filteredEntries;
                     } else if (isWithinRawEntry(thisPath)) {
-                        // the other catalogs don't have the name of the enclosing entry
-                        entries = propertyResolver.getPropertyEntries(thisPath.prefix(), PropertyCatalog.RAW);
+                        // the other catalogs don't have the name of the enclosing entry, so the keys are the
+                        // raw ones, while the names are normalized as this configuration declares
+                        for (String key : propertyResolver.getPropertyEntries(thisPath.prefix(), PropertyCatalog.RAW)) {
+                            DefaultConfigurationPath newPath = (DefaultConfigurationPath) thisPath.copy();
+                            newPath.pushName(key, NameUtils.hyphenate(key));
+                            callback.accept(newPath);
+                        }
+                        return;
                     }
                 }
                 for (String key : entries) {
@@ -383,6 +390,16 @@ final class DefaultConfigurationPath implements ConfigurationPath {
 
     @Override
     public void pushConfigurationSegment(String name) {
+        pushName(name, name);
+    }
+
+    /**
+     * Adds a named segment.
+     *
+     * @param key  The key of the entry in the properties
+     * @param name The name of the entry
+     */
+    private void pushName(String key, String name) {
         String primary = primary();
         ConfigurationSegment.ConfigurationKind kind = kind();
         String p = switch (kind) {
@@ -395,7 +412,7 @@ final class DefaultConfigurationPath implements ConfigurationPath {
         String qualifiedName = computeName(name);
         list.add(new DefaultConfigurationSegment(
             configurationType(),
-            name,
+            key,
             p,
             ConfigurationSegment.ConfigurationKind.NAME,
             qualifiedName,

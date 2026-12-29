@@ -6,6 +6,7 @@ import io.micronaut.context.annotation.EachBean
 import io.micronaut.context.annotation.EachProperty
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Parameter
+import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.exceptions.NoSuchBeanException
 import io.micronaut.core.value.PropertyCatalog
@@ -41,6 +42,8 @@ class NestedEachPropertyLookupSpec extends Specification {
             'plain.outers.a.inners.x.value': 'plain-ax',
             'raw.outers.NorthWest.inners.x.value': 'raw-x',
             'raw.outers.NorthWest.inners.x.subs.Deep.value': 'raw-deep',
+            'raw.outers.SouthEast.inners.InnerEast.value': 'raw-inner-east',
+            'replaced.outers.a.inners.x.value': 'replaced',
             'made.outers.a.inners.x.value': 'made-ax',
             'off.outers.a.inners.b.value': 'disabled'
     )
@@ -102,14 +105,22 @@ class NestedEachPropertyLookupSpec extends Specification {
     void "nested @EachProperty within a parent that uses the raw catalog"() {
         expect:
         context.getBean(RawOuter.RawInner, Qualifiers.byName('NorthWest-x')).value == 'raw-x'
-        context.getBeansOfType(RawOuter.RawInner)*.value == ['raw-x']
+        context.getBean(RawOuter.RawInner, Qualifiers.byName('SouthEast-inner-east')).value == 'raw-inner-east'
+        context.getBeansOfType(RawOuter.RawInner)*.value as Set == ['raw-x', 'raw-inner-east'] as Set
         context.getBean(RawOuter.RawInner.RawSub, Qualifiers.byName('NorthWest-x-Deep')).value == 'raw-deep'
         context.getBean(RawOuter, Qualifiers.byName('NorthWest')).inners*.value == ['raw-x']
+        context.getBean(RawOuter, Qualifiers.byName('SouthEast')).inners*.value == ['raw-inner-east']
     }
 
     void "nested @EachProperty whose parent type is also made by a factory"() {
         expect:
         context.getBean(MadeOuter.MadeInner, Qualifiers.byName('a-x')).value == 'made-ax'
+    }
+
+    void "no beans when a factory replaces the parent"() {
+        expect:
+        context.getBeansOfType(ReplacedOuter)*.name == ['replacement']
+        context.getBeansOfType(ReplacedOuter.ReplacedInner).empty
     }
 
     void "nested @EachProperty interfaces"() {
@@ -265,6 +276,32 @@ class NestedEachPropertyLookupSpec extends Specification {
         @Named('made-2')
         MadeOuter second() {
             new MadeOuter('factory')
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC)
+    @EachProperty('replaced.outers')
+    static class ReplacedOuter {
+        final String name
+
+        ReplacedOuter(@Parameter String name) {
+            this.name = name
+        }
+
+        @EachProperty('inners')
+        static class ReplacedInner {
+            String value
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC)
+    @Factory
+    static class ReplacedOuterFactory {
+
+        @Singleton
+        @Replaces(ReplacedOuter)
+        ReplacedOuter replacement() {
+            new ReplacedOuter('replacement')
         }
     }
 
