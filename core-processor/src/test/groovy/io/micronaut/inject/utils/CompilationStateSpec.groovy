@@ -15,6 +15,8 @@
  */
 package io.micronaut.inject.utils
 
+import io.micronaut.inject.annotation.EvaluatedExpressionReferenceCounter
+import io.micronaut.inject.writer.EvaluatedExpressionProcessor
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
@@ -49,6 +51,26 @@ class CompilationStateSpec extends Specification {
 
         then:
         state.get() == []
+    }
+
+    void "every compilation numbers the expression classes from the start"() {
+        given:
+        EvaluatedExpressionProcessor.reset()
+
+        expect:
+        (1..3).collect { EvaluatedExpressionReferenceCounter.nextIndex('test.Foo') } == [0, 1, 2]
+
+        and: "a compilation on another thread"
+        onAnotherThread { EvaluatedExpressionReferenceCounter.nextIndex('test.Foo') } == 0
+
+        when: "the compilation is over"
+        EvaluatedExpressionProcessor.reset()
+
+        then:
+        EvaluatedExpressionReferenceCounter.nextIndex('test.Foo') == 0
+
+        cleanup:
+        EvaluatedExpressionProcessor.reset()
     }
 
     private static <T> T onAnotherThread(Closure<T> action) {

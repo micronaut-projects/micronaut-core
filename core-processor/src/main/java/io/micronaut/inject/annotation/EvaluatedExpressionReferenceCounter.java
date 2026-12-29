@@ -16,9 +16,10 @@
 package io.micronaut.inject.annotation;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.utils.CompilationState;
 
+import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A reference class writer counter.
@@ -30,7 +31,7 @@ public class EvaluatedExpressionReferenceCounter {
 
     public static final String EXPR_SUFFIX = "$Expr";
 
-    private static final Map<String, Integer> CLASS_NAME_INDEXES = new ConcurrentHashMap<>();
+    private static final CompilationState<Map<String, Integer>> CLASS_NAME_INDEXES = new CompilationState<>(HashMap::new);
 
     /**
      * Provides next expression index for passed class name. In general indexes are needed only
@@ -42,12 +43,14 @@ public class EvaluatedExpressionReferenceCounter {
      * @return next index
      */
     public static Integer nextIndex(String className) {
-        if (CLASS_NAME_INDEXES.containsKey(className)) {
-            return CLASS_NAME_INDEXES.merge(className, 1, Integer::sum);
-        }
+        return CLASS_NAME_INDEXES.get().merge(className, 0, (index, first) -> index + 1);
+    }
 
-        CLASS_NAME_INDEXES.put(className, 0);
-        return 0;
+    /**
+     * Starts the indexes over, when a compilation finishes, so that the next one gives the same names.
+     */
+    public static void reset() {
+        CLASS_NAME_INDEXES.reset();
     }
 
 }

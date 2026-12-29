@@ -32,6 +32,9 @@ import java.util.function.Supplier;
  * the compilation that finishes first would clear the state of the others. The processing of a compilation runs on a
  * single thread, so the state is kept for each thread.</p>
  *
+ * <p>A compilation started from a round of another one, on the same thread, shares the state of the outer one, and
+ * resets it when it finishes.</p>
+ *
  * <p>A thread of a build daemon outlives the class loader of the processors, so the thread only refers to the state
  * weakly. The state is held here, and is collected with the class loader even if a compilation never reset it.</p>
  *
