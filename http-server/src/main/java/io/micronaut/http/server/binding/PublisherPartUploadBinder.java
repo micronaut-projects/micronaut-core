@@ -87,15 +87,18 @@ public final class PublisherPartUploadBinder implements TypedRequestArgumentBind
             // Publisher<Publisher<…>>
             Argument<?> nestedType = contentArgument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
             publisher = Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC, argument)))
-                .mapNotNull(f -> Flux.from(formFactory.get().limitFileSize(request, f).byteBody().toReadBufferPublisher()).map(rb -> {
+                .map(f -> formFactory.get().limitFileSize(request, f))
+                .mapNotNull(f -> Flux.from(f.byteBody().toReadBufferPublisher()).map(rb -> {
                     if (nestedType.isAssignableFrom(ReadBuffer.class)) {
                         return rb;
+                    } else if (nestedType.getType() == PartData.class) {
+                        return new PartData(f.metadata(), rb.move());
                     } else {
                         try (rb) {
                             return conversionService.convertRequired(rb, nestedType);
                         }
                     }
-                }));
+                }).doOnDiscard(PartData.class, PartData::close));
         } else if (contentTypeClass == PartData.class) {
             publisher = Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC, argument)))
                 .map(raw -> formFactory.get().limitFileSize(request, raw))
