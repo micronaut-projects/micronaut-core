@@ -244,9 +244,6 @@ public class CorsFilter implements Ordered, ConditionalFilter {
      * Whether no route serves the method a preflight request asks for, but a filter declares that it does.
      */
     private boolean isHandledByFilter(HttpRequest<?> request, List<UriRouteMatch<Object, Object>> routeMatches) {
-        if (router == null) {
-            return false;
-        }
         HttpMethod method = methodToMatch(request);
         return routeMatches.stream().noneMatch(routeMatch -> method.equals(routeMatch.getHttpMethod()))
             && router.isHandledByFilter(request, method);
