@@ -86,6 +86,71 @@ class StartupListener {
         outputs.findAll { it.value.aggregating || !it.value.originatingFiles.contains('StartupListener.kt') } == [:]
     }
 
+    void "what is generated for a class imported with @ClassImport originates from the importing file"() {
+        given:
+        def sources = ['Imports.kt': '''
+package test
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.ClassImport
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.kotlin.processing.beans.imports.library.PlainBean
+
+@ClassImport(classes = [PlainBean::class], annotate = [Bean::class, Introspected::class])
+class Imports
+''']
+        def definitions = compile(sources) { SymbolProcessorEnvironment environment -> new BeanDefinitionProcessor(environment) }
+        def introspections = compileVisitors(sources).findAll { it.key.contains('PlainBean') }
+
+        expect:
+        definitions.keySet().any { it.endsWith('$PlainBean$Definition.class') }
+        introspections.keySet().any { it.contains('PlainBean$Introspection') }
+        (definitions + introspections).findAll { it.value.aggregating || it.value.originatingFiles != ['Imports.kt'] } == [:]
+    }
+
+    void "what is generated for a class imported by two files is written again from the second when the first is removed by #processor.simpleName"() {
+        given:
+        def source = { String name -> """
+package test
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.ClassImport
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.kotlin.processing.beans.imports.library.PlainBean
+
+@ClassImport(classes = [PlainBean::class], annotate = [Bean::class, Introspected::class])
+class $name
+""".toString() }
+        def create = { SymbolProcessorEnvironment environment -> processor.newInstance(environment) }
+        def generated = {
+            def names = []
+            new File(workingDir, 'ksp').eachFileRecurse { if (it.file && it.name.contains(output)) { names << it.name } }
+            names.toSet()
+        }
+
+        when:
+        def outputs = compile(['A.kt': source('A'), 'B.kt': source('B')], create, incremental([]))
+        def names = generated()
+
+        then:
+        names.any { it.endsWith('.class') }
+        outputs.findAll { it.key.contains(output) }.every { it.value.originatingFiles as Set == ['A.kt', 'B.kt'] as Set }
+
+        when:
+        new File(workingDir, 'sources/A.kt').delete()
+        def outputsWithoutA = compile(['B.kt': source('B')], create, incremental([], ['A.kt'])).findAll { it.key.contains(output) }
+
+        then:
+        generated() == names
+        outputsWithoutA.keySet() == outputs.keySet().findAll { it.contains(output) }
+        outputsWithoutA.every { it.value.originatingFiles == ['B.kt'] }
+
+        where:
+        processor                  | output
+        BeanDefinitionProcessor    | 'PlainBean$Definition'
+        TypeElementSymbolProcessor | 'PlainBean$Introspection'
+    }
+
     void "each file recording a type owns its record and the service entry of the record"() {
         given:
         def outputs = compileVisitors([
@@ -196,13 +261,18 @@ class Shared : java.util.function.Supplier<String> {
     private Map<String, Output> compileIncrementally(Map<String, String> sources, List<String> modifiedSources,
                                                      TypeElementVisitor<?, ?> visitor = new NamesVisitor(['names.txt']),
                                                      List<String> changedClasses = []) {
-        return compileVisitor(sources, visitor) { KotlinCompilation compilation ->
+        return compileVisitor(sources, visitor, incremental(modifiedSources, [], changedClasses))
+    }
+
+    private Closure<?> incremental(List<String> modifiedSources, List<String> removedSources = [], List<String> changedClasses = []) {
+        return { KotlinCompilation compilation ->
             compilation.workingDir = workingDir
             KspKt.setKspIncremental(compilation, true)
             // the compilation clears the caches of KSP before every run
             (compilation.precursorTools['ksp2'] as Ksp2PrecursorTool).onBuilder = { builder ->
                 builder.cachesDir = new File(workingDir, 'caches')
                 builder.modifiedSources = modifiedSources.collect { new File(workingDir, "sources/$it") }
+                builder.removedSources = removedSources.collect { new File(workingDir, "sources/$it") }
                 builder.changedClasses = changedClasses
             }
         }

@@ -16,6 +16,8 @@
 package io.micronaut.kotlin.processing
 
 import com.google.devtools.ksp.symbol.*
+import io.micronaut.core.annotation.Generated
+import io.micronaut.core.annotation.Vetoed
 
 internal fun KSPropertySetter.getVisibility(): Visibility {
     val modifierSet = try {
@@ -40,3 +42,21 @@ internal fun KSPropertySetter.getVisibility(): Visibility {
  */
 internal fun KSDeclaration.isCompiledFromSource(): Boolean =
     origin == Origin.KOTLIN || origin == Origin.JAVA
+
+/**
+ * Whether the class is processed in its own right: not an annotation, generated or vetoed.
+ */
+internal fun KSClassDeclaration.isVisited(): Boolean =
+    classKind != ClassKind.ANNOTATION_CLASS && annotations.none { annotation ->
+        val annotationName = annotation.annotationType.resolve().declaration.qualifiedName?.asString()
+        annotationName == Generated::class.java.name || annotationName == Vetoed::class.java.name
+    }
+
+/**
+ * The class followed by the classes nested in it, at any depth.
+ */
+internal fun KSClassDeclaration.withNestedClasses(): Sequence<KSClassDeclaration> =
+    sequenceOf(this) + declarations
+        .filterIsInstance<KSClassDeclaration>()
+        .filter { it.classKind != ClassKind.ENUM_ENTRY }
+        .flatMap { it.withNestedClasses() }

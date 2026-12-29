@@ -42,6 +42,7 @@ dependencies {
     testImplementation(libs.managed.jackson.annotations)
     testImplementation(libs.managed.reactor)
     testImplementation(libs.hibernate)
+    testImplementation(libs.jakarta.inject.tck)
     testImplementation(platform(libs.test.boms.micronaut.validation))
     testImplementation(libs.micronaut.validation) {
         exclude(group = "io.micronaut")
