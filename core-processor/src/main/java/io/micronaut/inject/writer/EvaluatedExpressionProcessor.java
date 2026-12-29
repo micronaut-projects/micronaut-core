@@ -27,7 +27,6 @@ import io.micronaut.expressions.context.ExpressionEvaluationContext;
 import io.micronaut.expressions.context.ExpressionWithContext;
 import io.micronaut.expressions.util.EvaluatedExpressionsUtils;
 import io.micronaut.inject.annotation.EvaluatedExpressionClassNames;
-import io.micronaut.inject.annotation.EvaluatedExpressionReferenceCounter;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
@@ -81,7 +80,6 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
         // a later compilation needing the same expression class name would skip generating it
         WRITTEN_CLASSES.reset();
         EvaluatedExpressionClassNames.reset();
-        EvaluatedExpressionReferenceCounter.reset();
     }
 
     /**

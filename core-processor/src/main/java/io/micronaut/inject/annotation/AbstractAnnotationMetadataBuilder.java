@@ -990,7 +990,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             String simpleClassName = NameUtils.getSimpleName(originatingClassName);
             String exprClassName = "%s.$%s%s".formatted(packageName, simpleClassName, EvaluatedExpressionReferenceCounter.EXPR_SUFFIX);
 
-            Integer expressionIndex = EvaluatedExpressionReferenceCounter.nextIndex(exprClassName);
+            Integer expressionIndex = EvaluatedExpressionReferenceCounter.nextIndex(getCompilation(), exprClassName);
 
             return new EvaluatedExpressionReference(initialAnnotationValue, annotationName, memberName, exprClassName + expressionIndex);
         } else {
@@ -1018,6 +1018,18 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     @Nullable
     protected String getExpressionElementName(T originatingElement) {
         return null;
+    }
+
+    /**
+     * Identifies the compilation by an object of the compiler that every builder of the compilation shares, for the
+     * numbers of the expression classes.
+     *
+     * @return The compilation, or an object all compilations share when the language has none
+     * @since 5.3.4
+     */
+    @Internal
+    protected Object getCompilation() {
+        return AbstractAnnotationMetadataBuilder.class;
     }
 
     /**
