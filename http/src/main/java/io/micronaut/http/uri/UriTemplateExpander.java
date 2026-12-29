@@ -113,12 +113,12 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
     private void appendMapValues(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, List<Map.Entry<String, List<String>>> entries) {
         if (variable.explode()) {
             for (Map.Entry<String, List<String>> entry : entries) {
-                appendKeyValues(type, variable, entry.getKey(), entry.getValue());
+                appendKeyValues(type, variable, entry.getKey(), true, entry.getValue());
             }
             return;
         }
         if (type.isQueryPart()) {
-            appendKeyValues(type, variable, variable.name(), aggregate(entries));
+            appendKeyValues(type, variable, variable.name(), false, aggregate(entries));
         } else {
             appendOperator(type);
             appendValues(type, variable, aggregate(entries));
@@ -140,16 +140,28 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
             return;
         }
         if (type.isQueryPart()) {
-            appendKeyValues(type, variable, variable.name(), values);
+            appendKeyValues(type, variable, variable.name(), false, values);
         } else {
             appendOperator(type);
             appendValues(type, variable, values);
         }
     }
 
-    private void appendKeyValues(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String key, List<String> values) {
+    /**
+     * Appends {@code key=value}, where the key is either the name of the variable, which is part of
+     * the template, or, with {@code encodeKey}, the key of an entry of an exploded associative
+     * array, which is a value: rfc6570 3.2.1 encodes it by the rules of the expression type, as it
+     * encodes the values that follow it.
+     *
+     * @param type      The expression type
+     * @param variable  The variable
+     * @param key       The key
+     * @param encodeKey Whether the key is encoded, i.e. whether it comes from the parameters
+     * @param values    The values of the key
+     */
+    private void appendKeyValues(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String key, boolean encodeKey, List<String> values) {
         appendOperator(type);
-        builder.append(key)
+        builder.append(encodeKey ? encodeComponent(type, key) : key)
                 .append('=');
         appendValues(type, variable, values);
     }
@@ -158,11 +170,21 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
         for (Iterator<String> iterator = values.iterator(); iterator.hasNext(); ) {
             String value = iterator.next();
             value = applyModifier(value, variable.modifier());
-            builder.append(type.isEncode() ? encode(value, type.isQueryPart()) : escape(value));
+            builder.append(encodeComponent(type, value));
             if (iterator.hasNext()) {
                 builder.append(',');
             }
         }
+    }
+
+    /**
+     * @param type  The expression type
+     * @param value A key or a value of the parameters
+     * @return The text to append for it: reserved and fragment expansion keep the reserved
+     * characters, the other expression types percent-encode them
+     */
+    private String encodeComponent(UriTemplateParser.ExpressionType type, String value) {
+        return type.isEncode() ? encode(value, type.isQueryPart()) : escape(value);
     }
 
     private void appendValue(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String value) {
