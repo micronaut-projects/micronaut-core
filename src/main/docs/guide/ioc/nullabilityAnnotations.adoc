@@ -78,9 +78,9 @@ interface OptionalDependency {}
 
 === Nullability of Overridden Methods
 
-Nullability annotations are not inherited by default. If an interface defines the routes and a Java class implements them, the implementation inherits the route and binding annotations, such as `@Get` and `@QueryValue`, but not `@Nullable`. A request that omits the value is then answered with `400 Bad Request`. This also applies to a parameter declared with a nullable type, such as `String?`, in a Kotlin interface that a Java class implements.
+Nullability annotations are not inherited by default. If an interface defines the routes and a Java class compiled with `javac` or KAPT implements them, the implementation inherits the route and binding annotations, such as `@Get` and `@QueryValue`, but not `@Nullable`. A request that omits the value is then answered with `400 Bad Request`. This also applies to a parameter declared with a nullable type, such as `String?`, in a Kotlin interface that such a class implements. KSP differs: when it processes a Java class that implements a Kotlin interface, a parameter that the interface declares as `String?` is already optional.
 
-To declare the parameter optional for every implementation, set the `inherited` member of ann:core.annotation.Nullable[] to `true` on the interface:
+To declare the parameter optional for every implementation, whichever processor compiles it, set the `inherited` member of ann:core.annotation.Nullable[] to `true` on the interface:
 
 .Inheriting nullability from an interface
 [source,java]
@@ -114,7 +114,7 @@ In a Kotlin interface, add the annotation next to the nullable type: `@QueryValu
 
 Alternatively, repeat `@Nullable` on the parameter of the implementation. This is the only option with annotations that have no `inherited` member, such as `org.jspecify.annotations.Nullable`, unless you define your own nullable annotation that is <<annotationMetadata, meta-annotated with `@Inherited`>>. ann:core.annotation.NonNull[] has the same `inherited` member.
 
-NOTE: A Kotlin class has to state the nullability of the parameters it overrides, so a parameter declared as `String?` in a Kotlin controller is always optional.
+NOTE: A Kotlin class has to state the nullability of the parameters it overrides, so a query value declared as `String?` in a Kotlin controller is optional without `inherited`.
 
 **Why does the Micronaut framework add its own set of nullability annotations instead of using one of the existing nullability annotations libraries?**
 
