@@ -46,5 +46,6 @@ public class ReplaceableBeanWithExternalClass {
     }
 
     protected void configure(VertxOptions options) {
+        // only the signature matters, the missing parameter type prevents a call
     }
 }

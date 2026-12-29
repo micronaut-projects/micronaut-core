@@ -25,5 +25,6 @@ public class BeanInjectedWithExternalClass {
 
     @Inject
     public final void inject(VertxOptions options) {
+        // only the signature matters, the missing parameter type prevents a call
     }
 }
