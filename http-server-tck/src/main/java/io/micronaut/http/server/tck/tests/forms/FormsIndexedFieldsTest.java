@@ -26,7 +26,6 @@ import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Produces;
-import io.micronaut.http.client.multipart.MultipartBody;
 import io.micronaut.http.tck.AssertionUtils;
 import io.micronaut.http.tck.HttpResponseAssertion;
 import io.micronaut.http.tck.TestScenario;
@@ -94,9 +93,13 @@ public class FormsIndexedFieldsTest {
             .collect(Collectors.joining("&"));
         assertRequest(HttpRequest.POST("/forms/indexed", urlEncoded).contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE), expected);
 
-        MultipartBody.Builder multipart = MultipartBody.builder();
-        fields.forEach(multipart::addPart);
-        assertRequest(HttpRequest.POST("/forms/indexed", multipart.build()).contentType(MediaType.MULTIPART_FORM_DATA_TYPE), expected);
+        // written by hand, as not every client can write a MultipartBody
+        String boundary = "indexed-fields";
+        String multipart = fields.entrySet().stream()
+            .map(e -> "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + e.getKey() + "\"\r\n\r\n" + e.getValue() + "\r\n")
+            .collect(Collectors.joining("", "", "--" + boundary + "--\r\n"));
+        assertRequest(HttpRequest.POST("/forms/indexed", multipart)
+            .contentType(MediaType.of(MediaType.MULTIPART_FORM_DATA + "; boundary=" + boundary)), expected);
     }
 
     private static void assertRequest(HttpRequest<?> request, String expected) throws IOException {
