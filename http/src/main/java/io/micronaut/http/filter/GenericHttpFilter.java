@@ -145,4 +145,16 @@ public sealed interface GenericHttpFilter permits InternalHttpFilter {
         return !(filter instanceof AroundLegacyFilter aroundLegacyFilter) || aroundLegacyFilter.isEnabled();
     }
 
+
+    /**
+     * Whether the filter receives the request, and so can answer it. A filter of responses only does not.
+     *
+     * @param filter The filter
+     * @return true if the filter receives the request
+     * @since 5.4.0
+     */
+    @Internal
+    static boolean isFiltersRequest(GenericHttpFilter filter) {
+        return ((InternalHttpFilter) filter).isFiltersRequest();
+    }
 }

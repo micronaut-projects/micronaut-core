@@ -478,6 +478,19 @@ public interface Router {
     }
 
     /**
+     * Whether a filter that matches the path of the request declares, with
+     * {@link io.micronaut.http.annotation.HandlesMethods}, that it answers the given method without a route.
+     *
+     * @param request The request, whose own method is not considered
+     * @param method  The method
+     * @return Whether a filter handles the method
+     * @since 5.4.0
+     */
+    default boolean isHandledByFilter(HttpRequest<?> request, HttpMethod method) {
+        return false;
+    }
+
+    /**
      * Find the first {@link RouteMatch} route for an {@link HttpMethod#GET} method and the given URI.
      *
      * @param uri The URI
