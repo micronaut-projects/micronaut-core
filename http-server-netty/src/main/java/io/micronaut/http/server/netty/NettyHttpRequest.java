@@ -94,6 +94,7 @@ import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.netty.handler.codec.http2.DefaultHttp2Headers;
 import io.netty.handler.codec.http2.DefaultHttp2PushPromiseFrame;
@@ -264,6 +265,7 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     private volatile @Nullable ResponseCallbacks responseCallbacks;
     private volatile boolean responseCleanedUp;
     private volatile boolean responseUpgraded;
+    private final boolean upgradeRequested;
     /**
      * The first failure of the response, guarded by this request.
      */
@@ -304,6 +306,8 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         this.serverConfiguration = serverConfiguration;
         this.channelHandlerContext = ctx;
         this.headers = new NettyHttpHeaders(nettyRequest.headers(), conversionService);
+        this.upgradeRequested = !io.netty.handler.codec.http.HttpVersion.HTTP_1_0.equals(nettyRequest.protocolVersion())
+            && nettyRequest.headers().containsValue(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE, true);
         this.body = body;
         ProxyProtocolHandler.ProxiedAddresses proxied = ProxyProtocolHandler.find(ctx.channel());
         if (proxied != null) {
@@ -338,6 +342,16 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             }
         }
         return null;
+    }
+
+    /**
+     * Whether the client asked for an upgrade of the connection. HTTP/1.0 has no upgrades. Decided
+     * when the request arrives: a filter may change its headers, e.g. to proxy it.
+     *
+     * @return Whether the response may switch protocols
+     */
+    boolean isUpgradeRequested() {
+        return upgradeRequested;
     }
 
     @Override

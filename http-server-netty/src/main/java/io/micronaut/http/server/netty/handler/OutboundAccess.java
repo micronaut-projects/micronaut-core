@@ -113,10 +113,13 @@ public interface OutboundAccess extends NettyWriteContext {
      * earlier requests on this HTTP/1.1 connection are written, e.g. to switch the connection to
      * another protocol. No later response is written after the action: the connection belongs to
      * it. If the connection goes away before it is the turn of this request, or the server is
-     * shutting down by then, the discard callback runs instead. HTTP/2 runs the action right away.
+     * shutting down by then, the discard callback runs instead. If the action throws, the
+     * connection is closed and the discard callback runs too, so it must not repeat what the action
+     * already cleaned up. HTTP/2 runs the action right away, never the callback, and an exception
+     * of the action goes to the caller.
      *
      * @param action  The action, run on the event loop
-     * @param discard Runs instead of the action when the action cannot run
+     * @param discard Runs instead of the action when the action cannot run, or after an action that threw
      * @since 5.3.0
      */
     default void runInResponseOrder(Runnable action, Runnable discard) {

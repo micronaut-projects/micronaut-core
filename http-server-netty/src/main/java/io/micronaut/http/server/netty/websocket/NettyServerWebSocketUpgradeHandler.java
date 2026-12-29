@@ -333,7 +333,15 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
         // that writes the responses of the requests pipelined before this one: both wait until
         // those responses are written
         outboundAccess.runInResponseOrder(
-            () -> upgrade(ctx, msg, propagatedContext, actualResponse, routeMatch, routeEndpoint, webSocketBean, releaseRequest, outboundAccess),
+            () -> {
+                try {
+                    upgrade(ctx, msg, propagatedContext, actualResponse, routeMatch, routeEndpoint, webSocketBean, releaseRequest, outboundAccess);
+                } catch (Throwable e) {
+                    // the connection does not know the request of an upgrade, so record it here
+                    msg.responseFailed(e);
+                    throw e;
+                }
+            },
             releaseRequest
         );
     }

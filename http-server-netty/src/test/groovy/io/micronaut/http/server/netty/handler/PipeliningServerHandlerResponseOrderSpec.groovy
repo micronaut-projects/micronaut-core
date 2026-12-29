@@ -145,7 +145,7 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
         events == ['discard', 'late discard']
     }
 
-    def 'an action that fails closes the connection and cleans the request up: #scenario'(String scenario, boolean removeHandler, boolean failDiscard) {
+    def 'an action that fails closes the connection and cleans the request up: #scenario'(String scenario, boolean removeHandler, boolean failDiscard, boolean failReport) {
         given:
         List<OutboundAccess> accesses = []
         List<String> events = []
@@ -172,6 +172,9 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
             @Override
             void responseFailed(Object attachment, Throwable cause) {
                 failed << attachment
+                if (failReport) {
+                    throw new IllegalStateException("expected in responseFailed")
+                }
             }
         }))
         ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/first"))
@@ -203,11 +206,13 @@ class PipeliningServerHandlerResponseOrderSpec extends Specification {
         ch.finishAndReleaseAll()
 
         where:
-        scenario                         | removeHandler | failDiscard
-        'before removing the handler'    | false         | false
-        'after removing the handler'     | true          | false
-        'and the discard callback fails' | false         | true
-        'after removal, discard fails'   | true          | true
+        scenario                         | removeHandler | failDiscard | failReport
+        'before removing the handler'    | false         | false       | false
+        'after removing the handler'     | true          | false       | false
+        'and the discard callback fails' | false         | true        | false
+        'after removal, discard fails'   | true          | true        | false
+        'and the failure report fails'   | false         | false       | true
+        'after removal, report fails'    | true          | false       | true
     }
 
     def 'an action after a response for the same request is refused'() {

@@ -532,14 +532,17 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 }
                 UpgradedHttpResponse<?> upgraded = encodedResponse.code() == HttpResponseStatus.SWITCHING_PROTOCOLS.code()
                     ? UpgradedHttpResponse.unwrap(encodedResponse) : null;
-                if (upgraded != null && !canSwitchProtocols(nettyHttpRequest.getChannelHandlerContext().pipeline())) {
-                    // an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
+                if (upgraded != null && !canSwitchProtocols(nettyHttpRequest)) {
+                    // e.g. an HTTP/2 or HTTP/3 stream: the switch cannot be relayed. Decided before the
                     // action takes the place of the response, so that the 502 can be written
                     if (LOG.isDebugEnabled()) {
                         // not a warning: a client may be able to trigger it with every request
-                        LOG.debug("Cannot switch protocols for {} {}: the connection is not HTTP/1.1", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
+                        LOG.debug("Cannot switch protocols for {} {}: the request does not ask for an upgrade over HTTP/1.1, or the connection is closed", nettyHttpRequest.getMethodName(), routeTemplate(nettyHttpRequest));
                     }
                     closeUpgraded(encodedResponse, upgraded);
+                    if (!serverConfiguration.isKeepAliveOnServerError()) {
+                        outboundAccess.closeAfterWrite();
+                    }
                     outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY), NettyByteBodyFactory.empty());
                     return;
                 }
@@ -612,12 +615,17 @@ public final class RoutingInBoundHandler implements RequestHandler {
     }
 
     /**
-     * Whether the connection can be taken out of HTTP: it is an HTTP/1.1 connection.
+     * Whether the connection can be taken out of HTTP: it is an HTTP/1.1 connection, and the
+     * client asked for an upgrade.
      *
-     * @param pipeline The pipeline of the request
+     * @param request The request
      * @return Whether {@link #switchProtocols} can run
      */
-    private static boolean canSwitchProtocols(ChannelPipeline pipeline) {
+    private static boolean canSwitchProtocols(NettyHttpRequest<?> request) {
+        if (!request.isUpgradeRequested()) {
+            return false;
+        }
+        ChannelPipeline pipeline = request.getChannelHandlerContext().pipeline();
         return findHttp1Codec(pipeline) != null && pipeline.context(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND) != null;
     }
 
@@ -654,6 +662,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
         response.headers().remove(HttpHeaderNames.CONTENT_LENGTH).remove(HttpHeaderNames.TRANSFER_ENCODING);
         channel.writeAndFlush(response).addListener(future -> {
             if (!future.isSuccess()) {
+                request.responseFailed(future.cause());
                 closeUpgraded(encodedResponse, upgraded);
                 // the inbound bytes never reach the upgraded response: release their buffer
                 duplex.inbound().close();
@@ -667,6 +676,9 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 cleanupRequest(request);
                 return;
             }
+            // the connection is no longer this request's: its close ends the new protocol
+            request.responseUpgraded();
+            boolean sent = false;
             try {
                 for (String name : List.of(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND, ChannelPipelineCustomizer.HANDLER_ACCESS_LOGGER,
                     ChannelPipelineCustomizer.HANDLER_HTTP_AGGREGATOR, NettyServerWebSocketUpgradeHandler.COMPRESSION_HANDLER)) {
@@ -677,14 +689,19 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 pipeline.remove(codec.handler());
                 // the bytes of the client go to the upgraded connection, and its bytes to the client
                 upgraded.send(duplex.inbound());
-                // the response may have taken the bytes over from the upgraded one, e.g. when a filter
-                // made it mutable
+                sent = true;
+                // the response may have taken the bytes over from the upgraded one, e.g. when the
+                // route made it mutable
                 duplex.send(encodedResponse.byteBody().move());
             } catch (Throwable e) {
                 // the client has the 101 already: only closing both sides is left
                 LOG.warn("Failed to relay the switched protocol for {} {}, closing the connection", request.getMethodName(), routeTemplate(request), e);
+                request.responseFailed(e);
                 closeUpgraded(encodedResponse, upgraded);
-                duplex.inbound().close();
+                if (!sent) {
+                    // else it belongs to the upgraded response, which may use it on another thread
+                    duplex.inbound().close();
+                }
                 channel.close();
             } finally {
                 if (supportLoggingHandler) {

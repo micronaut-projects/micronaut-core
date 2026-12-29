@@ -11,6 +11,7 @@ import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.UpgradedHttpResponse;
 import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Controller;
@@ -23,23 +24,32 @@ import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.context.event.HttpRequestTerminatedEvent;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import jakarta.inject.Singleton;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -86,7 +96,8 @@ class SwitchProtocolsListenerTest {
             socket.getOutputStream().write("FROM-CLIENT".getBytes(StandardCharsets.US_ASCII));
             socket.shutdownOutput();
             assertEquals("FROM-CLIENT", recorder.sent.get(5, TimeUnit.SECONDS));
-            recorder.assertTerminated();
+            recorder.assertTerminated(server, socket);
+            recorder.assertCompleted(null);
         }
     }
 
@@ -107,8 +118,101 @@ class SwitchProtocolsListenerTest {
             String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
             assertTrue(text.startsWith("HTTP/1.1 101 "), text);
             assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
-            recorder.assertTerminated();
+            recorder.assertTerminated(server, socket);
+            recorder.assertCompleted(null);
         }
+    }
+
+    @Test
+    void aCompleteRelayOverTlsIsNotAbandoned() throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of(
+                "spec.name", SPEC_NAME,
+                "micronaut.server.ssl.enabled", "true",
+                "micronaut.server.ssl.build-self-signed", "true",
+                "micronaut.server.ssl.port", "-1"));
+             Socket socket = trustAll().createSocket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
+                "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            // a TLS connection has no half-close: the end of the relayed bytes closes it
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
+            recorder.assertCompleted(null);
+            recorder.assertTerminated(server, socket);
+        }
+    }
+
+    @Test
+    void requestHeadersEditedForAProxyDoNotPreventTheSwitch() throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            recorder.removeConnectionHeader = true;
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
+                "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 101 "), text);
+            assertTrue(text.endsWith("\r\n\r\nUPGRADED"), text);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP/1.0\r\nConnection: Upgrade\r\nUpgrade: echo", "HTTP/1.1\r\nConnection: close\r\nUpgrade: echo"})
+    void requestThatCannotBeUpgradedIsAnsweredWithBadGateway(String head) throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch " + head + "\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.matches("(?s)HTTP/1\\.[01] 502 .*"), text);
+            assertTrue(recorder.closed.await(5, TimeUnit.SECONDS), "the upgraded response was not closed");
+            recorder.assertTerminated(server, socket);
+        }
+    }
+
+    @Test
+    void badGatewayClosesTheConnectionIfServerErrorsDo() throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of(
+                "spec.name", SPEC_NAME,
+                "micronaut.server.netty.keep-alive-on-server-error", "false"));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            // the request allows keep-alive: only the configuration ends the connection
+            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(text.startsWith("HTTP/1.1 502 "), text);
+        }
+    }
+
+    @Test
+    void bytesHandedOverBeforeAFailureAreLeftToTheUpgradedResponse() throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+             Socket socket = new Socket("localhost", server.getPort())) {
+            Recorder recorder = server.getApplicationContext().getBean(Recorder.class);
+            recorder.failBody = true;
+            recorder.readLater = new CompletableFuture<>();
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST /listener/switch HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n" +
+                "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getInputStream().readAllBytes();
+            recorder.assertCompleted("expected in byteBody");
+            // the upgraded response reads them on another thread, after the failure: they only end
+            CloseableByteBody outbound = recorder.readLater.get(5, TimeUnit.SECONDS);
+            assertEquals("", Flux.from(outbound.toByteArrayPublisher())
+                .map(bytes -> new String(bytes, StandardCharsets.US_ASCII))
+                .collect(Collectors.joining()).block(Duration.ofSeconds(5)));
+            recorder.assertTerminated(server, socket);
+        }
+    }
+
+    private static SSLSocketFactory trustAll() throws GeneralSecurityException {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, InsecureTrustManagerFactory.INSTANCE.getTrustManagers(), null);
+        return context.getSocketFactory();
     }
 
     @ParameterizedTest
@@ -128,7 +232,9 @@ class SwitchProtocolsListenerTest {
             String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
             assertTrue(text.startsWith("HTTP/1.1 101 "), text);
             assertTrue(recorder.closed.await(5, TimeUnit.SECONDS), "the upgraded response was not closed");
-            recorder.assertTerminated();
+            // the client did not go away: the callbacks get the failure
+            recorder.assertCompleted(recorder.failSend ? "expected in send" : "expected in byteBody");
+            recorder.assertTerminated(server, socket);
         }
     }
 
@@ -160,7 +266,7 @@ class SwitchProtocolsListenerTest {
                 .exchange(HttpRequest.POST("/listener/switch", body).contentType(MediaType.TEXT_PLAIN_TYPE)));
             assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
             assertTrue(recorder.closed.await(5, TimeUnit.SECONDS), "the upgraded response was not closed");
-            recorder.assertTerminated();
+            recorder.assertTerminated(server, client);
         }
     }
 
@@ -172,6 +278,10 @@ class SwitchProtocolsListenerTest {
         final CompletableFuture<String> sent = new CompletableFuture<>();
         final CountDownLatch closed = new CountDownLatch(1);
         volatile UnaryOperator<HttpResponse<?>> wrapper = UnaryOperator.identity();
+        final CompletableFuture<Optional<Throwable>> completed = new CompletableFuture<>();
+        final AtomicInteger abandoned = new AtomicInteger();
+        volatile @Nullable CompletableFuture<CloseableByteBody> readLater;
+        volatile boolean removeConnectionHeader;
         volatile boolean failSend;
         volatile boolean failBody;
         volatile boolean failClose;
@@ -182,9 +292,19 @@ class SwitchProtocolsListenerTest {
             terminatedLatch.countDown();
         }
 
-        void assertTerminated() throws InterruptedException {
+        /**
+         * The request is terminated once, also after its connection closed.
+         */
+        void assertTerminated(EmbeddedServer server, Closeable client) throws Exception {
             assertTrue(terminatedLatch.await(5, TimeUnit.SECONDS), "the request was not terminated");
+            client.close();
+            server.stop();
             assertEquals(List.of("/listener/switch"), terminated);
+        }
+
+        void assertCompleted(@Nullable String failure) throws Exception {
+            assertEquals(failure, completed.get(5, TimeUnit.SECONDS).map(Throwable::getMessage).orElse(null));
+            assertEquals(0, abandoned.get());
         }
     }
 
@@ -200,7 +320,12 @@ class SwitchProtocolsListenerTest {
         @Post("/switch")
         @Consumes(MediaType.ALL)
         @Produces(MediaType.ALL)
-        HttpResponse<?> switchProtocols() {
+        HttpResponse<?> switchProtocols(ServerHttpRequest<?> request) {
+            request.whenResponseCompleted(failure -> recorder.completed.complete(Optional.ofNullable(failure)));
+            request.whenAbandoned(recorder.abandoned::incrementAndGet);
+            if (recorder.removeConnectionHeader) {
+                request.mutate().getHeaders().remove(HttpHeaders.CONNECTION);
+            }
             return recorder.wrapper.apply(new EchoUpgrade(recorder));
         }
     }
@@ -221,6 +346,11 @@ class SwitchProtocolsListenerTest {
         public void send(CloseableByteBody outbound) {
             if (recorder.failSend) {
                 throw new IllegalStateException("expected in send");
+            }
+            CompletableFuture<CloseableByteBody> readLater = recorder.readLater;
+            if (readLater != null) {
+                readLater.complete(outbound);
+                return;
             }
             // read until the client ends its side: closing the body would close the connection
             Flux.from(outbound.toByteArrayPublisher())

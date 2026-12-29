@@ -2684,7 +2684,12 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 // the discard callback and cleans the request up
                 LOG.warn("Failed to run the action that takes the place of a response, closing the connection", e);
                 failed = true;
-                requestHandler.responseFailed(outboundAccess.attachment, e);
+                try {
+                    requestHandler.responseFailed(outboundAccess.attachment, e);
+                } catch (Throwable t) {
+                    // the connection is closed in any case
+                    LOG.warn("Failed to report a failed response", t);
+                }
                 if (removed) {
                     // the action removed this handler already, so the close does not reach it
                     discardOnRemoval(this);
@@ -3208,7 +3213,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
          * An action that runs in place of a response, see {@link OutboundAccess#runInResponseOrder}.
          *
          * @param action  The action
-         * @param discard Run instead of the action if it never runs
+         * @param discard Run instead of the action if it never runs, or after it if it throws
          */
         record Action(Runnable action, Runnable discard) implements ResponseCommand {
         }
