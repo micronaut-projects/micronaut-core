@@ -80,10 +80,11 @@ public abstract class HttpClientConfiguration {
     public static final long DEFAULT_READ_IDLE_TIMEOUT_MINUTES = 5;
 
     /**
-     * The default pool idle timeout in seconds.
+     * The default pool idle timeout in seconds. A pooled connection that has had no request for
+     * this time is closed.
      */
     @SuppressWarnings("WeakerAccess")
-    public static final long DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS = 0;
+    public static final long DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS = 60;
 
     /**
      * The default shutdown timeout in millis.
@@ -212,7 +213,7 @@ public abstract class HttpClientConfiguration {
     private Duration readIdleTimeout = Duration.of(DEFAULT_READ_IDLE_TIMEOUT_MINUTES, ChronoUnit.MINUTES);
 
     @Nullable
-    private Duration connectionPoolIdleTimeout = DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS == 0 ? null : Duration.ofSeconds(DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS);
+    private Duration connectionPoolIdleTimeout = Duration.ofSeconds(DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS);
 
     @Nullable
     private Duration shutdownQuietPeriod = Duration.ofMillis(DEFAULT_SHUTDOWN_QUIET_PERIOD_MILLISECONDS);
@@ -244,6 +245,8 @@ public abstract class HttpClientConfiguration {
 
     @Nullable
     private SslConfiguration proxySslConfiguration;
+
+    private HttpProxyMode proxyMode = HttpProxyMode.TUNNEL;
 
     private Charset defaultCharset = StandardCharsets.UTF_8;
 
@@ -357,6 +360,7 @@ public abstract class HttpClientConfiguration {
             this.proxyType = copy.proxyType;
             this.proxyUsername = copy.proxyUsername;
             this.proxySslConfiguration = copy.proxySslConfiguration;
+            this.proxyMode = copy.proxyMode;
             this.requestTimeout = copy.requestTimeout;
             this.readIdleTimeout = copy.readIdleTimeout;
             this.connectionPoolIdleTimeout = copy.connectionPoolIdleTimeout;
@@ -799,7 +803,10 @@ public abstract class HttpClientConfiguration {
     /**
      * [available in the Netty HTTP client].
      *
-     * @return The idle timeout for connection in the client connection pool. Defaults to 0.
+     * @return The idle timeout for connections in the client connection pool. A connection is
+     * closed once it has had no running request for this time, counted from the end of the last
+     * request. Defaults to 60 seconds. {@code null}, zero or a negative value disables the
+     * timeout.
      */
     public Optional<Duration> getConnectionPoolIdleTimeout() {
         return Optional.ofNullable(connectionPoolIdleTimeout);
@@ -921,7 +928,9 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Sets the idle timeout for connection in the client connection pool. Defaults to 0.
+     * Sets the idle timeout for connections in the client connection pool. A connection is closed
+     * once it has had no running request for this time, counted from the end of the last request.
+     * Defaults to 60 seconds. {@code null}, zero or a negative value disables the timeout.
      *
      * @param connectionPoolIdleTimeout The connection pool idle timeout
      */
@@ -1162,6 +1171,27 @@ public abstract class HttpClientConfiguration {
      */
     public void setProxySslConfiguration(@Nullable SslConfiguration proxySslConfiguration) {
         this.proxySslConfiguration = proxySslConfiguration;
+    }
+
+    /**
+     * How the client sends requests through an HTTP proxy, see {@link HttpProxyMode}. Default:
+     * {@link HttpProxyMode#TUNNEL}. [available in the Netty HTTP client].
+     *
+     * @return The proxy mode
+     * @since 5.3.4
+     */
+    public HttpProxyMode getProxyMode() {
+        return proxyMode;
+    }
+
+    /**
+     * Sets how the client sends requests through an HTTP proxy. See {@link #getProxyMode()}.
+     *
+     * @param proxyMode The proxy mode
+     * @since 5.3.4
+     */
+    public void setProxyMode(HttpProxyMode proxyMode) {
+        this.proxyMode = Objects.requireNonNull(proxyMode, "proxyMode");
     }
 
     /**
