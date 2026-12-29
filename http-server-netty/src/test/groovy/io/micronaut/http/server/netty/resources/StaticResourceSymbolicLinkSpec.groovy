@@ -6,6 +6,7 @@ import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.runtime.server.EmbeddedServer
+import org.junit.jupiter.api.Assumptions
 import spock.lang.Issue
 import spock.lang.Specification
 import spock.lang.TempDir
@@ -30,9 +31,13 @@ class StaticResourceSymbolicLinkSpec extends Specification {
         Files.writeString(data.resolve("inside/hello.txt"), "inside")
         Files.writeString(external.resolve("hello.txt"), "external")
         Files.writeString(tempDir.resolve("secret.txt"), "secret")
-        Files.createSymbolicLink(external.resolve("secret.txt"), tempDir.resolve("secret.txt"))
-        Files.createSymbolicLink(data.resolve("linked"), external)
-        Files.createSymbolicLink(data.resolve("alias"), data.resolve("inside"))
+        try {
+            Files.createSymbolicLink(external.resolve("secret.txt"), tempDir.resolve("secret.txt"))
+            Files.createSymbolicLink(data.resolve("linked"), external)
+            Files.createSymbolicLink(data.resolve("alias"), data.resolve("inside"))
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("Symbolic links cannot be created here: " + e)
+        }
     }
 
     void "a link that stays inside the directory is followed and one that leads outside is refused"() {
