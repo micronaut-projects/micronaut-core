@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
  * @param raw      The raw property key that originated the property
  * @param origin   The origin of the property source
  * @param order    The position among the writes to the raw catalog, or zero if the entry was not written there as such
+ * @param written  The value as written to the raw catalog, which later indexed keys do not change
  */
 @Experimental
 record DefaultPropertyEntry(
@@ -33,10 +34,11 @@ record DefaultPropertyEntry(
     @Nullable Object value,
     String raw,
     PropertySource.Origin origin,
-    long order
+    long order,
+    @Nullable Object written
 ) implements PropertyEntry {
 
     DefaultPropertyEntry(String property, @Nullable Object value, String raw, PropertySource.Origin origin) {
-        this(property, value, raw, origin, 0);
+        this(property, value, raw, origin, 0, null);
     }
 }

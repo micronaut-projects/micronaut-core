@@ -1416,7 +1416,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 value,
                 property,
                 origin,
-                ++rawWrites
+                ++rawWrites,
+                // the GENERATED catalog expands indexed keys into the containers of the value itself
+                deepCopyForRawExpansion(value)
             ));
         }
 
@@ -1434,17 +1436,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // to target this base since then. This must happen before the GENERATED expansion for the
         // same key, which mutates its own aggregate in place and may share that very instance:
         // copied afterwards, RAW would inherit GENERATED's hyphenated spelling.
-        if (target.rawOwnedBases.add(baseName)) {
-            DefaultPropertyEntry existing = baseEntries.get(baseName);
-            if (existing != null) {
-                baseEntries.put(baseName, new DefaultPropertyEntry(
-                    baseName,
-                    deepCopyForRawExpansion(existing.value()),
-                    existing.raw(),
-                    existing.origin(),
-                    existing.order()
-                ));
-            }
+        DefaultPropertyEntry existing = baseEntries.get(baseName);
+        if (target.rawOwnedBases.add(baseName) && existing != null) {
+            baseEntries.put(baseName, new DefaultPropertyEntry(
+                baseName,
+                deepCopyForRawExpansion(existing.value()),
+                existing.raw(),
+                existing.origin(),
+                existing.order(),
+                existing.written()
+            ));
         }
 
         // expandProperty stores this value into the aggregate by reference, so a container that
@@ -1458,6 +1459,19 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             property,
             origin
         );
+
+        DefaultPropertyEntry expanded = baseEntries.get(baseName);
+        if (existing != null && existing.order() > 0 && expanded.order() == 0) {
+            // the expansion has replaced the value of the bare key, which was still written before it
+            baseEntries.put(baseName, new DefaultPropertyEntry(
+                baseName,
+                expanded.value(),
+                expanded.raw(),
+                expanded.origin(),
+                existing.order(),
+                existing.written()
+            ));
+        }
     }
 
     /**
@@ -1724,11 +1738,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             String key = write.key();
             DefaultPropertyEntry entry = write.entry();
             // copied, as the expansion below writes into the containers
-            result.put(key, new DefaultPropertyEntry(key, deepCopyForRawExpansion(entry.value()), entry.raw(), entry.origin()));
+            result.put(key, new DefaultPropertyEntry(key, deepCopyForRawExpansion(entry.written()), entry.raw(), entry.origin()));
             int bracket = key.indexOf('[');
             if (bracket > prefix.length()) {
                 expandIndexedProperty(result, key.substring(0, bracket), key.substring(bracket),
-                    deepCopyForRawExpansion(entry.value()), entry.raw(), entry.origin());
+                    deepCopyForRawExpansion(entry.written()), entry.raw(), entry.origin());
             }
         }
         return result;

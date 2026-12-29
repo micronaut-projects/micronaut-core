@@ -1323,6 +1323,19 @@ class PropertySourcePropertyResolverSpec extends Specification {
         [['foo.barBlah.items': ['a', 'b']], ['foo.bar-blah.items[1]': 'c']]                                           || ['a', 'c']
         [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': ['a']]]                                                || ['a']
         [['foo.barBlah.items': ['a', 'b']], ['foo.barBlah.items[0]': 'c'], ['foo.bar-blah.items[1]': 'd']]            || ['c', 'd']
+        [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': [:]], ['foo.bar-blah.items[0]': 'a']]                  || ['a']
+        [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': ''], ['foo.bar-blah.items[0]': 'a']]                   || ['a']
+    }
+
+    void "test a structured RAW value is not given the normalized keys of an indexed key whose parent is written differently"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("low", ['foo.barBlah.items': [[A: 1]]]),
+                PropertySource.of("high", ['foo.bar-blah.items[1].B': 2])
+        )
+
+        expect:
+        resolver.getProperties('foo.bar-blah', StringConvention.RAW).items == [[A: 1], [B: 2]]
     }
 
     private static ArgumentConversionContext<?> rawContext(Class<?> type, String transformation) {
