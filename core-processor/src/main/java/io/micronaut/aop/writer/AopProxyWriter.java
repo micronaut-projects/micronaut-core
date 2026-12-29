@@ -635,6 +635,10 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
         }
 
         ClassDef.ClassDefBuilder proxyBuilder = ClassDef.builder(proxyType.getName()).synthetic();
+        if (targetType.isPublic()) {
+            // reflective callers that require a public type see the class of the proxy, not that of its target
+            proxyBuilder.addModifiers(Modifier.PUBLIC);
+        }
         if (interceptorsPerTarget || hotswap) {
             proxyBuilder.addField(FIELD_CANDIDATE_RESOLVER);
         }

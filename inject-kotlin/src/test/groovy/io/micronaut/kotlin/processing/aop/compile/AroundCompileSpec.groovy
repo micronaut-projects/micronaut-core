@@ -14,9 +14,43 @@ import spock.lang.Issue
 import spock.lang.PendingFeature
 import spock.lang.Specification
 
+import java.lang.reflect.Modifier
+
 import static io.micronaut.annotation.processing.test.KotlinCompiler.*
 
 class AroundCompileSpec extends Specification {
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/10872')
+    void 'test the proxy of a public class is public'() {
+        given:
+        def context = buildContext('''
+package proxyvisibility
+
+import io.micronaut.kotlin.processing.aop.simple.Mutating
+import jakarta.inject.Singleton
+import kotlin.reflect.KVisibility
+
+@Singleton
+open class MyBean {
+    @Mutating("name")
+    open fun test(name: String): String = name
+
+    fun hasPublicVisibility() = this::class.visibility == KVisibility.PUBLIC
+}
+''', true)
+
+        when:
+        def bean = getBean(context, 'proxyvisibility.MyBean')
+
+        then:
+        bean instanceof Intercepted
+        bean.test('test') == 'changed'
+        Modifier.isPublic(bean.getClass().modifiers)
+        bean.hasPublicVisibility()
+
+        cleanup:
+        context.close()
+    }
 
     void 'test AOP advice applied on factory with properties'() {
         when:

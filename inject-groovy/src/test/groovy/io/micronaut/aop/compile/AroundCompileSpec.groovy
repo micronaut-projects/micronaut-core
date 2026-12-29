@@ -17,8 +17,36 @@ import io.micronaut.inject.writer.BeanDefinitionWriter
 import spock.lang.Issue
 
 import java.lang.annotation.Annotation
+import java.lang.reflect.Modifier
 
 class AroundCompileSpec extends AbstractBeanDefinitionSpec {
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/10872')
+    void 'test the proxy of a public class is public'() {
+        given:
+        ApplicationContext context = buildContext('''
+package proxyvisibility
+
+import io.micronaut.aop.interceptors.Mutating
+import jakarta.inject.Singleton
+
+@Singleton
+class MyBean {
+    @Mutating("name")
+    String test(String name) { name }
+}
+''')
+
+        when:
+        def bean = getBean(context, 'proxyvisibility.MyBean')
+
+        then:
+        bean instanceof Intercepted
+        Modifier.isPublic(bean.getClass().modifiers)
+
+        cleanup:
+        context.close()
+    }
 
     void 'test apply interceptor using interface'() {
         given:
