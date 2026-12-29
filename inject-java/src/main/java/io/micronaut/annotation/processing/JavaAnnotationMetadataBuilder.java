@@ -478,7 +478,7 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
     }
 
     @Override
-    protected boolean isReadFromClassFile(Element originatingElement) {
+    public boolean isReadFromClassFile(Element originatingElement) {
         TypeElement typeElement = getOriginatingTypeElement(originatingElement);
         if (typeElement == null) {
             return false;
