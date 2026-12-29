@@ -150,4 +150,57 @@ class ClassMethodRefExpressionsSpec extends AbstractEvaluatedExpressionsSpec {
             ctx.stop()
     }
 
+    void "test an expression of an inherited method can use members only the class inheriting it has"() {
+        given:
+            def ctx = buildContext('''
+
+            package tst;
+
+            import io.micronaut.aop.Around;
+            import io.micronaut.aop.InterceptorBean;
+            import io.micronaut.aop.MethodInterceptor;
+            import io.micronaut.aop.MethodInvocationContext;
+            import jakarta.inject.Singleton;
+            import java.lang.annotation.Retention;
+
+            import static java.lang.annotation.RetentionPolicy.RUNTIME;
+
+            @Around
+            @Retention(RUNTIME)
+            @interface Described {
+                String value();
+            }
+
+            @Singleton
+            @InterceptorBean(Described.class)
+            class DescribedInterceptor implements MethodInterceptor<Object, Object> {
+                @Override
+                public Object intercept(MethodInvocationContext<Object, Object> context) {
+                    return context.proceed() + " " + context.stringValue(Described.class).orElseThrow();
+                }
+            }
+
+            abstract class Base {
+
+                @Described("#{ this.name } #{ text }")
+                public String callMe(String text) {
+                    return "Abc";
+                }
+            }
+
+            @Singleton
+            class Only extends Base {
+                public String getName() {
+                    return "only";
+                }
+            }
+        ''')
+
+        expect:
+            ctx.getBean(ctx.classLoader.loadClass("tst.Only")).callMe("x") == "Abc only x"
+
+        cleanup:
+            ctx.stop()
+    }
+
 }

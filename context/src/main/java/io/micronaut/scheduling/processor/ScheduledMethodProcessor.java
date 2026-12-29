@@ -519,9 +519,16 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         Supplier<?> scheduledBean = beanOf(entry);
         for (AnnotationValue<Scheduled> declaredAnnotation : scheduledAnnotations) {
             AnnotationValue<Scheduled> scheduledAnnotation = readable(declaredAnnotation, scheduledBean);
-            String fixedRate = scheduledAnnotation.stringValue(MEMBER_FIXED_RATE).orElse(null);
+            SchedulerBean schedulerBean = findScheduler(scheduledAnnotation).orElseThrow(() -> new SchedulerConfigurationException(method,
+                "No scheduler of type TaskScheduler configured for name: " + scheduledAnnotation.stringValue(MEMBER_SCHEDULER).orElse(TaskExecutors.SCHEDULED)));
+            TaskScheduler taskScheduler = schedulerBean.scheduler();
+            // what the timers below are created from, which a reload or a configuration change compares against: read
+            // once, since an expression may give another value each time it is evaluated
+            Schedule schedule = Schedule.of(scheduledAnnotation, schedulerBean.identity());
+            schedules.add(schedule);
+            String fixedRate = schedule.fixedRate();
 
-            String initialDelayStr = scheduledAnnotation.stringValue(MEMBER_INITIAL_DELAY).orElse(null);
+            String initialDelayStr = schedule.initialDelay();
             final Duration initialDelay;
             if (StringUtils.hasText(initialDelayStr)) {
                 initialDelay = conversionService.convert(initialDelayStr, Duration.class).orElseThrow(() ->
@@ -531,11 +538,6 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
                 initialDelay = null;
             }
 
-            SchedulerBean schedulerBean = findScheduler(scheduledAnnotation).orElseThrow(() -> new SchedulerConfigurationException(method,
-                "No scheduler of type TaskScheduler configured for name: " + scheduledAnnotation.stringValue(MEMBER_SCHEDULER).orElse(TaskExecutors.SCHEDULED)));
-            TaskScheduler taskScheduler = schedulerBean.scheduler();
-            // what the timers below were created from, which a reload or a configuration change compares against
-            schedules.add(Schedule.of(scheduledAnnotation, schedulerBean.identity()));
             watchConfigurationFor(scheduledAnnotation);
             Runnable task = () -> {
                 // the method and the definition of the moment: a timer kept across a generation invokes the replacement
@@ -578,9 +580,9 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
                 }
             };
 
-            String cronExpr = scheduledAnnotation.stringValue(MEMBER_CRON).orElse(null);
-            String zoneIdStr = scheduledAnnotation.stringValue(MEMBER_ZONE_ID).orElse(null);
-            String fixedDelay = scheduledAnnotation.stringValue(MEMBER_FIXED_DELAY).orElse(null);
+            String cronExpr = schedule.cron();
+            String zoneIdStr = schedule.zoneId();
+            String fixedDelay = schedule.fixedDelay();
 
             if (StringUtils.isNotEmpty(cronExpr)) {
                 if (LOG.isDebugEnabled()) {

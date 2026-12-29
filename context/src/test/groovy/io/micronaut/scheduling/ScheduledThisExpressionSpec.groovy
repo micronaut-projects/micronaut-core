@@ -21,11 +21,18 @@ import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.exceptions.ExpressionEvaluationException
 import io.micronaut.scheduling.annotation.Scheduled
+import jakarta.inject.Named
 import jakarta.inject.Singleton
 import spock.lang.Issue
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Delayed
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @Issue('https://github.com/micronaut-projects/micronaut-core/issues/10529')
@@ -35,14 +42,23 @@ class ScheduledThisExpressionSpec extends Specification {
         given:
         ApplicationContext context = ApplicationContext.run(
             'spec.name': 'ScheduledThisExpressionSpec.inherited',
-            'jobs.often': '* * * * * *',
-            'jobs.never': '0 0 0 1 1 *')
+            'jobs.first': '0 0 1 * * *',
+            'jobs.second': '0 0 2 * * *')
+        Map<String, Runnable> crons = context.getBean(CronScheduler).crons
 
         expect:
-        new PollingConditions(timeout: 10).eventually {
-            context.getBean(OftenJob).runs.get() > 0
-        }
-        context.getBean(NeverJob).runs.get() == 0
+        crons.keySet() == ['0 0 1 * * *', '0 0 2 * * *'] as Set
+
+        when: 'the timer of the second one fires'
+        crons['0 0 2 * * *'].run()
+
+        then:
+        context.getBean(FirstJob).runs.get() == 0
+        context.getBean(SecondJob).runs.get() == 1
+
+        and: 'the schedule was read once, so that the timer and what a reload compares against cannot differ'
+        context.getBean(FirstJob).reads.get() == 1
+        context.getBean(SecondJob).reads.get() == 1
 
         cleanup:
         context.close()
@@ -93,10 +109,11 @@ class ScheduledThisExpressionSpec extends Specification {
 
     static abstract class AbstractJob {
         final AtomicInteger runs = new AtomicInteger()
+        final AtomicInteger reads = new AtomicInteger()
 
         abstract String getCron()
 
-        @Scheduled(cron = '#{this.cron}')
+        @Scheduled(cron = '#{this.cron}', scheduler = 'cron-recording')
         void run() {
             runs.incrementAndGet()
         }
@@ -104,21 +121,65 @@ class ScheduledThisExpressionSpec extends Specification {
 
     @Singleton
     @Requires(property = 'spec.name', value = 'ScheduledThisExpressionSpec.inherited')
-    static class OftenJob extends AbstractJob {
-        final String cron
+    static class FirstJob extends AbstractJob {
+        private final String configured
 
-        OftenJob(@Property(name = 'jobs.often') String cron) {
-            this.cron = cron
+        FirstJob(@Property(name = 'jobs.first') String configured) {
+            this.configured = configured
+        }
+
+        @Override
+        String getCron() {
+            reads.incrementAndGet()
+            configured
         }
     }
 
     @Singleton
     @Requires(property = 'spec.name', value = 'ScheduledThisExpressionSpec.inherited')
-    static class NeverJob extends AbstractJob {
-        final String cron
+    static class SecondJob extends AbstractJob {
+        private final String configured
 
-        NeverJob(@Property(name = 'jobs.never') String cron) {
-            this.cron = cron
+        SecondJob(@Property(name = 'jobs.second') String configured) {
+            this.configured = configured
+        }
+
+        @Override
+        String getCron() {
+            reads.incrementAndGet()
+            configured
+        }
+    }
+
+    /**
+     * Records the cron tasks, which never fire by themselves.
+     */
+    @Singleton
+    @Named('cron-recording')
+    @Requires(property = 'spec.name', value = 'ScheduledThisExpressionSpec.inherited')
+    static class CronScheduler extends ScheduledExecutorTaskScheduler {
+        final Map<String, Runnable> crons = new ConcurrentHashMap<>()
+
+        CronScheduler(@Named(TaskExecutors.SCHEDULED) ExecutorService executor) {
+            super(executor)
+        }
+
+        @Override
+        ScheduledFuture<?> schedule(String cron, String timezone, Runnable command) {
+            crons.put(cron, command)
+            new CompletedScheduledFuture()
+        }
+    }
+
+    static class CompletedScheduledFuture extends CompletableFuture<Object> implements ScheduledFuture<Object> {
+        @Override
+        long getDelay(TimeUnit unit) {
+            0
+        }
+
+        @Override
+        int compareTo(Delayed other) {
+            0
         }
     }
 
