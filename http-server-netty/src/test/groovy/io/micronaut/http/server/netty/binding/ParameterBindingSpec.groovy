@@ -25,6 +25,7 @@ import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.QueryValue
+import io.micronaut.http.annotation.RequestBean
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.server.netty.AbstractMicronautSpec
 import reactor.core.publisher.Flux
@@ -92,7 +93,12 @@ class ParameterBindingSpec extends AbstractMicronautSpec {
         HttpMethod.GET  | '/parameter/exploded-path-nullable?lat=1.5&lon=2.5' | "1.5 2.5"               | HttpStatus.OK
         HttpMethod.GET  | '/parameter/exploded-optional'                  | "absent"                    | HttpStatus.OK
         HttpMethod.GET  | '/parameter/exploded-optional?lat=1.5&lon=2.5'  | "1.5 2.5"                   | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-format-nullable'           | "null"                      | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-format-nullable?type=CARD' | "Filter(id=null, type=CARD)" | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-default'                   | "0.0 0.0"                   | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-segment/here'              | "0.0 0.0"                   | HttpStatus.OK
         HttpMethod.GET  | '/parameter/exploded-map-nullable'              | "[:]"                       | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-list-nullable'             | "[]"                        | HttpStatus.OK
         HttpMethod.GET  | '/parameter/exploded-required'                  | "0.0 0.0"                   | HttpStatus.OK
         HttpMethod.GET  | '/parameter/queryName/Fr%20ed'                  | "Parameter Value: Fr ed"    | HttpStatus.OK
         HttpMethod.POST | '/parameter/query?name=Fr%20ed'                 | "Parameter Value: Fr ed"    | HttpStatus.OK
@@ -350,8 +356,29 @@ class ParameterBindingSpec extends AbstractMicronautSpec {
             coordinates.map(String::valueOf).orElse("absent")
         }
 
+        @Get("/exploded-format-nullable{?filter*}")
+        String explodedFormatNullable(@QueryValue @Format("multi") @Nullable Filter filter) {
+            String.valueOf(filter)
+        }
+
+        @Get("/exploded-default{?coordinates*}")
+        String explodedDefault(@QueryValue(defaultValue = "lat,1.5") @Nullable Coordinates coordinates) {
+            String.valueOf(coordinates)
+        }
+
+        // The query string says nothing about a variable of the path
+        @Get("/exploded-segment{/coordinates*}")
+        String explodedSegment(@RequestBean SegmentBean bean) {
+            String.valueOf(bean.coordinates)
+        }
+
         @Get("/exploded-map-nullable{?values*}")
         String explodedMapNullable(@QueryValue @Nullable Map<String, String> values) {
+            values.inspect()
+        }
+
+        @Get("/exploded-list-nullable{?values*}")
+        String explodedListNullable(@QueryValue @Nullable List<String> values) {
             values.inspect()
         }
 
@@ -425,6 +452,18 @@ class ParameterBindingSpec extends AbstractMicronautSpec {
             @Override
             String toString() {
                 return "Filter(id=" + id + ", type=" + type + ")"
+            }
+        }
+
+        @Introspected
+        static class SegmentBean {
+
+            @PathVariable
+            @Nullable
+            final Coordinates coordinates
+
+            SegmentBean(@PathVariable @Nullable Coordinates coordinates) {
+                this.coordinates = coordinates
             }
         }
 

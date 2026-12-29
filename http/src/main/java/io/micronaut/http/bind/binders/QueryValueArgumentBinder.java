@@ -141,6 +141,18 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
                                         AnnotationMetadata annotationMetadata,
                                         ConvertibleMultiValues<String> parameters,
                                         Argument<T> argument) {
+        // If we need to bind all request params to command object
+        // checks if the variable is defined with modifier char *, e.g. ?pojo*
+        String parameterName = resolvedParameterName(argument);
+        UriMatchInfo uriMatchInfo = BasicHttpAttributes.getRouteMatchInfo(source).orElse(null);
+        UriMatchVariable uriMatchVariable = uriMatchInfo != null ? uriMatchInfo.getVariableMap().get(parameterName) : null;
+        boolean bindAll = uriMatchVariable != null && uriMatchVariable.isExploded();
+
+        // Before the conversion by format, which creates an object without input as well
+        if (uriMatchVariable != null && bindAll && isExplodedObjectAbsent(uriMatchVariable, argument, parameters)) {
+            return BindingResult.empty();
+        }
+
         // First try converting from the ConvertibleMultiValues type and if conversion is successful, return it.
         // Otherwise, use the given uri template to deduce what to do with the variable
         Optional<T> multiValueConversion;
@@ -154,14 +166,6 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             return () -> multiValueConversion;
         }
 
-
-        // If we need to bind all request params to command object
-        // checks if the variable is defined with modifier char *, e.g. ?pojo*
-        String parameterName = resolvedParameterName(argument);
-        UriMatchInfo uriMatchInfo = BasicHttpAttributes.getRouteMatchInfo(source).orElse(null);
-        UriMatchVariable uriMatchVariable = uriMatchInfo != null ? uriMatchInfo.getVariableMap().get(parameterName) : null;
-        boolean bindAll = uriMatchVariable != null && uriMatchVariable.isExploded();
-
         if (bindAll) {
             Object value;
             // Only maps and POJOs will "bindAll", lists work like normal
@@ -170,8 +174,6 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
                 if (value == null) {
                     value = Collections.emptyList();
                 }
-            } else if (isExplodedObjectAbsent(argument, parameters)) {
-                return BindingResult.empty();
             } else {
                 value = parameters.asMap();
             }
@@ -181,22 +183,28 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
     }
 
     /**
-     * Whether an exploded object, e.g. {@code ?pojo*}, is absent: the request has no query parameters and the argument
-     * accepts a missing value. Any parameter counts as input, since only the converter knows the names the object is
-     * bound from. A map is never absent, an empty one represents the parameters as they are.
+     * Whether an exploded query object, e.g. {@code ?pojo*}, is absent: the request has no query parameters and the
+     * argument accepts a missing value and declares no default. Any parameter counts as input, since only the converter
+     * knows the names the object is bound from. Maps and iterables are never absent, they are empty instead.
      *
+     * @param variable   The exploded variable
      * @param argument   The argument
      * @param parameters The query parameters
      * @return Whether to bind no value instead of an object without input
      */
-    static boolean isExplodedObjectAbsent(Argument<?> argument, ConvertibleMultiValues<String> parameters) {
-        if (!parameters.isEmpty()) {
+    static boolean isExplodedObjectAbsent(UriMatchVariable variable, Argument<?> argument, ConvertibleMultiValues<String> parameters) {
+        if (!variable.isQuery() || !parameters.isEmpty() || argument.getAnnotationMetadata().isPresent(Bindable.class, "defaultValue")) {
             return false;
         }
+        Class<?> type;
         if (argument.isOptional()) {
-            return !Map.class.isAssignableFrom(argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT).getType());
+            type = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT).getType();
+        } else if (argument.isNullable()) {
+            type = argument.getType();
+        } else {
+            return false;
         }
-        return argument.isNullable() && !Map.class.isAssignableFrom(argument.getType());
+        return !Map.class.isAssignableFrom(type) && !Iterable.class.isAssignableFrom(type);
     }
 
     private BindingResult<T> bindPojo(ArgumentConversionContext<T> context,
