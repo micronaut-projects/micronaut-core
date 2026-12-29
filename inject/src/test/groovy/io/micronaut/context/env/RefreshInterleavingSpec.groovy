@@ -59,7 +59,9 @@ class RefreshInterleavingSpec extends Specification {
         ReentrantLock appLock = new ReentrantLock()
         NeedsLock needsLock = new NeedsLock(appLock)
         DefaultEnvironment env = new DefaultEnvironment(withoutDefaultPropertySources())
-        RefreshesOnce refreshing = new RefreshesOnce(env, needsLock)
+        Map<String, Object> data = ['app.value': 'a']
+        RefreshesOnce refreshing = new RefreshesOnce(env, needsLock, data)
+        env.addPropertySource(new MapPropertySource('data', data))
         env.addPropertySource(needsLock)
         if (started) {
             env.start()
@@ -98,9 +100,13 @@ class RefreshInterleavingSpec extends Specification {
         needsLock.gotLock.get()
         waitedWhenStopReturned
 
-        and: "the stop is carried out, and the environment is of use after it"
+        and: "the stop is carried out, and what the refresh read before it is not published"
         !env.running
+        env.getProperty('app.value', String).orElse(null) == 'a'
+
+        and: "the environment is of use after it"
         env.start().running
+        env.getProperty('app.value', String).get() == 'b'
         env.addPropertySource(PropertySource.of('after', ['after.key': 'after'])).getProperty('after.key', String).get() == 'after'
 
         cleanup:
@@ -131,6 +137,74 @@ class RefreshInterleavingSpec extends Specification {
         returnedWhileParked
         env.getProperty('app.value', String).get() == 'a'
         env.getProperty('late.key', String).orElse(null) == 'late'
+
+        cleanup:
+        gate.release.countDown()
+        env.stop()
+    }
+
+    void "a property source added while a refresh reads is applied when the refresh ends before the add looks for it"() {
+        given:
+        Gate gate = new Gate()
+        LooksLateEnvironment env = new LooksLateEnvironment()
+        env.addPropertySource(gate)
+        env.start()
+
+        when: "the add has seen that the property sources are read, and looks for the refresh once it has ended"
+        Thread refresher = parkIn(gate) { env.refresh() }
+        Thread adder = parkIn(env.looking) { env.addPropertySource(PropertySource.of('late', ['late.key': 'late'])) }
+        release(gate, refresher)
+        release(env.looking, adder)
+
+        then:
+        env.getProperty('late.key', String).orElse(null) == 'late'
+
+        cleanup:
+        gate.release.countDown()
+        env.looking.release.countDown()
+        env.stop()
+    }
+
+    void "what a refreshAndDiff took over and changed is reported by the next one, once, when an override of refresh fails after super.refresh()"() {
+        given:
+        Map<String, Object> data = ['first.value': 'a', 'second.value': 'x']
+        Gate gate = new Gate()
+        boolean failing = false
+        OverridingEnvironment env = new OverridingEnvironment({ e ->
+            e.superRefresh()
+            if (failing) {
+                throw new IllegalStateException('failed after super.refresh()')
+            }
+        })
+        env.addPropertySource(new MapPropertySource('data', data))
+        env.addPropertySource(gate)
+        env.start()
+
+        and: "a refreshAndDiff gave up waiting for a plain refresh, so its change is kept"
+        Thread refresher = parkIn(gate) { env.refresh() }
+        data.put('first.value', 'b')
+        Map<String, Object> deferred = null
+        Thread caller = daemon('caller') { deferred = env.refreshAndDiff() }
+        caller.join(WAIT_SECONDS * 1000L)
+        assert !caller.alive
+        release(gate, refresher)
+        assert deferred == [:]
+
+        when:
+        data.put('second.value', 'y')
+        failing = true
+        env.refreshAndDiff()
+
+        then:
+        thrown(IllegalStateException)
+
+        when:
+        failing = false
+        Map<String, Object> next = env.refreshAndDiff()
+
+        then:
+        next == ['first.value': 'a', 'second.value': 'x']
+        env.refreshAndDiff() == [:]
 
         cleanup:
         gate.release.countDown()
@@ -206,16 +280,18 @@ class RefreshInterleavingSpec extends Specification {
     }
 
     /**
-     * A property source that refreshes the environment the first time it is read.
+     * A property source that changes a value and refreshes the environment the first time it is read.
      */
     static class RefreshesOnce implements PropertySource {
         private final DefaultEnvironment env
         private final NeedsLock needsLock
+        private final Map<String, Object> data
         private final AtomicBoolean refreshed = new AtomicBoolean()
 
-        RefreshesOnce(DefaultEnvironment env, NeedsLock needsLock) {
+        RefreshesOnce(DefaultEnvironment env, NeedsLock needsLock, Map<String, Object> data) {
             this.env = env
             this.needsLock = needsLock
+            this.data = data
         }
 
         @Override
@@ -228,9 +304,27 @@ class RefreshInterleavingSpec extends Specification {
         Iterator<String> iterator() {
             if (refreshed.compareAndSet(false, true)) {
                 needsLock.arm()
+                data.put('app.value', 'b')
                 env.refresh()
             }
             return Collections.emptyIterator()
+        }
+    }
+
+    /**
+     * An environment that, once armed, parks a thread that looks for the refresh of another one.
+     */
+    static class LooksLateEnvironment extends DefaultEnvironment {
+        final RefreshTestSupport.Parking looking = new RefreshTestSupport.Parking()
+
+        LooksLateEnvironment() {
+            super(RefreshTestSupport.withoutDefaultPropertySources())
+        }
+
+        @Override
+        boolean isRefreshedByAnotherThread() {
+            looking.pass()
+            return super.isRefreshedByAnotherThread()
         }
     }
 

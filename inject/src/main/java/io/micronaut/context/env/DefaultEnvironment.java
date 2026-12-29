@@ -393,11 +393,17 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
      * {@link #processPropertySource(PropertySource, PropertySource.PropertyConvention)}, so that an
      * override of it decides, as for any add.
      *
+     * <p>Whether the property sources are read is asked twice: a refresh that still read at first can
+     * have ended by the time it is looked for. It has then left the property source to this add, if it
+     * took the registered ones before; {@link #alreadyProcessed(PropertySource)} tells. A read that is
+     * still in progress when asked again is either the start that read at first, or began after the
+     * property source was registered, and reads it.</p>
+     *
      * @param propertySource          The property source
      * @param snapshotsWhenRegistered How many snapshots had been taken when it was registered
      */
     private void processIfRunning(PropertySource propertySource, long snapshotsWhenRegistered) {
-        if (isRunning() && (!reading.get() || isRefreshedByAnotherThread())) {
+        if (isRunning() && (!reading.get() || isRefreshedByAnotherThread() || !reading.get())) {
             Long outer = addedAfterSnapshot.get();
             addedAfterSnapshot.set(snapshotsWhenRegistered);
             try {
@@ -413,7 +419,13 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         }
     }
 
-    private boolean isRefreshedByAnotherThread() {
+    /**
+     * Whether the refresh of another thread is active. Not private so that a test can hold a thread
+     * here.
+     *
+     * @return Whether it is
+     */
+    boolean isRefreshedByAnotherThread() {
         if (Thread.holdsLock(catalog)) {
             return false;
         }
@@ -935,7 +947,11 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                     }
                 }
             }
-            refreshComparing(this::restart, difference);
+            if (isActiveRefresh()) {
+                refreshWithinCall(difference);
+            } else {
+                refreshComparing(this::restart, difference);
+            }
             return;
         }
         if (!becomeActiveRefresh(difference)) {
@@ -958,6 +974,27 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
                 // logged once the lock is let go, also when the read failed
                 logRefreshNotCarriedOut();
             }
+        }
+    }
+
+    /**
+     * Runs a refresh that code of a property source makes while this thread's refresh is active, or has
+     * just become active within an add or a start. Like the active refresh, it publishes nothing if a
+     * stop() is carried out next. The add or the start around it then goes on with what it had, and
+     * with the snapshot that belongs to that. Called with the catalog lock held.
+     *
+     * @param difference Where a refreshAndDiff() records the difference, or {@code null}
+     */
+    private void refreshWithinCall(@Nullable Difference difference) {
+        RegistrySnapshot outerSnapshot = pendingSnapshot;
+        try {
+            refreshComparing(this::restartAsActiveRefresh, difference);
+            if (discardRead) {
+                pendingSnapshot = outerSnapshot;
+            }
+        } finally {
+            // a refresh around this one decides for itself once it has read
+            discardRead = false;
         }
     }
 
@@ -1054,7 +1091,7 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
 
     /**
      * Reads the property sources once more, for a refresh of another thread that gave up waiting for
-     * this one, see {@link #becomeActiveRefresh()}. If this read fails, the failure is only logged,
+     * this one, see {@link #becomeActiveRefresh(Difference)}. If this read fails, the failure is only logged,
      * and what was published before stays: the refresh that asked for it has returned already.
      * Called with the catalog lock held, while the refresh is still active.
      *
@@ -1238,6 +1275,23 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
     }
 
     /**
+     * Keeps what a {@link #refreshAndDiff()} that reports nothing took over and has changed for the
+     * next one. Both came before anything kept since.
+     *
+     * @param difference The difference of the call
+     */
+    private void giveBack(Difference difference) {
+        Map<String, Object> changes = difference.changes == null
+            ? difference.unreported
+            : merge(difference.unreported, difference.changes);
+        if (changes != null) {
+            synchronized (registrationLock) {
+                unreported = unreported == null ? changes : merge(changes, unreported);
+            }
+        }
+    }
+
+    /**
      * Adds later changes to earlier ones. A property that both have changed keeps the value it had
      * before the first, which can be {@code null}.
      *
@@ -1268,17 +1322,20 @@ public class DefaultEnvironment extends PropertySourcePropertyResolver implement
         Difference outer = differences.get();
         Difference difference = new Difference();
         differences.set(difference);
+        boolean completed = false;
         try {
             refresh();
+            completed = true;
         } finally {
             if (outer == null) {
                 differences.remove();
             } else {
                 differences.set(outer);
             }
-            if (difference.changes == null && difference.unreported != null) {
-                // it failed or published nothing: the next one reports what this one took over
-                addUnreported(difference.unreported);
+            if (!completed || difference.changes == null) {
+                // it failed, possibly after it published, or published nothing: the next one reports
+                // what this one took over, and what it changed itself
+                giveBack(difference);
             }
         }
         if (difference.changes == null) {
