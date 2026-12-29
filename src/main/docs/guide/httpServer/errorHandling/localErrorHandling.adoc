@@ -16,3 +16,9 @@ Similar to other controller methods, error handlers can use <<binding, request b
 to access header values. However, binding the request body comes with additional restrictions depending on the HTTP
 server implementation used. If the body has already been bound to a parameter of the original controller method, it may
 not be possible to bind the body to a different type, as the original bytes may already have been discarded.
+
+An error handler without a ann:http.annotation.Produces[] annotation also handles the error when the `Accept` header of
+the request does not include JSON, and answers with JSON by default. An error handler with `@Produces` is only used when
+the request accepts one of the declared types, or has no `Accept` header. This allows declaring several handlers for the
+same error, for example one that answers with HTML and one that answers with JSON. Global error handlers and status
+handlers are selected in the same way.
