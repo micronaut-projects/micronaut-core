@@ -47,11 +47,12 @@ final class AdaptedMethod {
      * @param beanContext The bean context
      * @param beanResolver Resolves the bean in its scope, see {@link #resolve}
      * @param method The adapted method
+     * @param unappliedAdvice Whether to apply the advice of the method, see {@link #isUnappliedAdvice}
      */
-    AdaptedMethod(BeanContext beanContext, Supplier<BeanRegistration<Object>> beanResolver, ExecutableMethod<Object, Object> method) {
+    AdaptedMethod(BeanContext beanContext, Supplier<BeanRegistration<Object>> beanResolver, ExecutableMethod<Object, Object> method, boolean unappliedAdvice) {
         this.beanResolver = beanResolver;
         this.method = method;
-        this.interceptors = InterceptedMethodUtil.hasAroundStereotype(method.getAnnotationMetadata())
+        this.interceptors = unappliedAdvice
             ? new InterceptorCandidateResolver(beanContext.getBean(InterceptorRegistry.ARGUMENT))
                 .targetInterceptors(beanContext, new ExecutableMethod[] {method}, false, null)
             : null;

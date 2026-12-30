@@ -112,7 +112,7 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         this.executionHandle = handle;
         this.advisedMethod = AdaptedMethod.isUnappliedAdvice(definition, adaptedMethod)
             ? new AdaptedMethod(beanContext, () ->
-                AdaptedMethod.resolve(beanContext, beanContext.getBeanDefinition(adaptedType, qualifier), Argument.of(adaptedType), qualifier), adaptedMethod)
+                AdaptedMethod.resolve(beanContext, beanContext.getBeanDefinition(adaptedType, qualifier), Argument.of(adaptedType), qualifier), adaptedMethod, true)
             : null;
     }
 
@@ -161,7 +161,8 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
                 methods.add(new AdaptedMethod(
                     beanContext,
                     () -> AdaptedMethod.resolve(beanContext, definition, definition.asArgument(), qualifier),
-                    (ExecutableMethod<Object, Object>) executableMethod
+                    (ExecutableMethod<Object, Object>) executableMethod,
+                    AdaptedMethod.isUnappliedAdvice(definition, executableMethod)
                 ));
             }
         }
