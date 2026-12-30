@@ -26,6 +26,7 @@ import io.micronaut.core.bind.ExecutableBinder;
 import io.micronaut.core.bind.exceptions.UnsatisfiedArgumentException;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
+import io.micronaut.core.execution.CompletionStages;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ReadBuffer;
@@ -104,6 +105,12 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
 
     private static final int MAX_PENDING_FRAMES = 64;
 
+    /**
+     * The longest delay between two submissions of a message completion that the event loop
+     * rejected.
+     */
+    private static final long MAX_COMPLETION_RETRY_DELAY_MILLIS = 100;
+
     protected final Logger LOG = LoggerFactory.getLogger(getClass());
 
     protected final ArgumentBinderRegistry<WebSocketState> webSocketBinder;
@@ -136,11 +143,6 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
     @Nullable
     private CompositeByteBuf frameBuffer;
     private final int maxPayloadLength;
-    /**
-     * The longest delay between two submissions of a message completion that the event loop
-     * rejected.
-     */
-    private static final long MAX_COMPLETION_RETRY_DELAY_MILLIS = 100;
     /**
      * Data frames read while a message is being handled. They are handled in order once the
      * handler of the message completes, and reading is paused once they add up to a message.
@@ -353,7 +355,14 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
         } catch (Exception e) {
             return ExecutionFlow.error(e);
         }
-        if (result instanceof CompletionStage<?> stage && awaitsCompletionStages()) {
+        if (awaitsCompletionStages() && (result instanceof CompletionStage<?>
+            || result != null && messageHandler.getExecutableMethod().getReturnType().isAsync())) {
+            CompletionStage<?> stage;
+            try {
+                stage = CompletionStages.from(conversionService, result);
+            } catch (IllegalStateException e) {
+                return ExecutionFlow.error(e);
+            }
             if (webSocketBean.closeMethod().orElse(null) == messageHandler || webSocketBean.errorMethod().orElse(null) == messageHandler) {
                 // the close does not wait for the stage of a close or error handler
                 stage.whenComplete((ignored, error) -> {

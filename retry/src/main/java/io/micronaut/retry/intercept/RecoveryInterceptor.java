@@ -20,6 +20,7 @@ import io.micronaut.aop.InterceptedMethod;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.context.BeanContext;
+import io.micronaut.core.execution.CompletionStages;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.MethodExecutionHandle;
@@ -177,11 +178,12 @@ public class RecoveryInterceptor implements MethodInterceptor<Object, Object> {
                     }
 
                     try {
-                        CompletableFuture<Object> resultingFuture = (CompletableFuture<Object>) fallbackHandle.invoke(context.getParameterValues());
-                        if (resultingFuture == null) {
+                        // of the type the method declares, which can be another one than a stage
+                        Object fallbackResult = fallbackHandle.invoke(context.getParameterValues());
+                        if (fallbackResult == null) {
                             newFuture.completeExceptionally(new FallbackException("Fallback handler [" + fallbackHandle + "] returned null value"));
                         } else {
-                            resultingFuture.whenComplete((o1, throwable1) -> {
+                            CompletionStages.from(beanContext.getConversionService(), fallbackResult).whenComplete((o1, throwable1) -> {
                                 if (throwable1 == null) {
                                     newFuture.complete(o1);
                                 } else {

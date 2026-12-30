@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.utils.DeclaredAsyncTypes;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -60,7 +61,8 @@ public final class AsyncTypeElementVisitor implements TypeElementVisitor<Object,
             boolean isValid = returnType != null &&
                 (returnType.isAssignable(CompletionStage.class) || returnType.isAssignable(void.class) ||
                     returnType.isAssignable(Publisher.class) ||
-                    Publishers.getKnownReactiveTypes().stream().anyMatch(returnType::isAssignable));
+                    Publishers.getKnownReactiveTypes().stream().anyMatch(returnType::isAssignable) ||
+                    DeclaredAsyncTypes.contains(returnType));
 
             if (!isValid) {
                 context.fail("Method must return void, a Reactive Streams type or a subtype of CompletionStage", element);

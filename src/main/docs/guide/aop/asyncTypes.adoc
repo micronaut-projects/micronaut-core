@@ -1,0 +1,50 @@
+Advice such as ann:scheduling.annotation.Async[] and ann:retry.annotation.Retryable[], and the routes and filters of the HTTP server, wait for the value of a `CompletionStage`. A library or language can have an asynchronous type of its own that does not implement `CompletionStage`. A module can declare that type, so that methods can return it wherever they can return a `CompletionStage`.
+
+First, declare the type and its subtypes with a api:core.type.TypeInformationProvider[]:
+
+snippet::io.micronaut.docs.aop.asynctypes.LibraryFutureTypeProvider[tags="clazz", indent=0]
+
+Then convert it to a `CompletionStage` and back with a api:core.convert.TypeConverterRegistrar[]. Both converters are needed: the framework waits for the stage, and returns a value of your type to the caller of a method with advice.
+
+snippet::io.micronaut.docs.aop.asynctypes.LibraryFutureConverters[tags="clazz", indent=0]
+
+Both are loaded with the service loader. List them in the module that contains them:
+
+.META-INF/services/io.micronaut.core.type.TypeInformationProvider
+[source,text]
+----
+io.micronaut.docs.aop.asynctypes.LibraryFutureTypeProvider
+----
+
+.META-INF/services/io.micronaut.core.convert.TypeConverterRegistrar
+[source,text]
+----
+io.micronaut.docs.aop.asynctypes.LibraryFutureConverters
+----
+
+An application that uses the type needs the module on its classpath and on its annotation processor path, for example with `com.example:library-future`:
+
+dependency:library-future[groupId="com.example"]
+
+dependency:library-future[groupId="com.example",scope="annotationProcessor"]
+
+The checks of `@Async` and filter methods at compile time ask the providers on the annotation processor path. Without the module there, such a method does not compile, nor does it if the type and its provider are in the same module as the method.
+
+A method can then return the type:
+
+[source,java]
+----
+@Singleton
+class ReportService {
+
+    @Async
+    LibraryFuture<String> create() {
+        String report = "Report by " + Thread.currentThread().getName();
+        return LibraryFuture.fromStage(CompletableFuture.completedFuture(report));
+    }
+}
+----
+
+A method can also return a subtype of the declared type, which can be in the same module as the method. If the method has advice, a converter from `CompletionStage` to the subtype is needed too.
+
+A type that is declared as both asynchronous and reactive is used as an asynchronous one.

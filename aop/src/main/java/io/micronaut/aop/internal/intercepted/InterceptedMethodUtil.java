@@ -31,7 +31,6 @@ import io.micronaut.core.type.ReturnType;
 
 import java.lang.annotation.Annotation;
 import java.util.List;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Future;
 
 /**
@@ -66,7 +65,7 @@ public final class InterceptedMethodUtil {
             if (returnTypeClass == void.class || returnTypeClass == String.class) {
                 // Micro Optimization
                 return new SynchronousInterceptedMethod(context);
-            } else if (CompletionStage.class.isAssignableFrom(returnTypeClass) || Future.class.isAssignableFrom(returnTypeClass)) {
+            } else if (returnType.isAsync() || Future.class.isAssignableFrom(returnTypeClass)) {
                 return new CompletionStageInterceptedMethod(context, conversionService);
             } else if (PublisherInterceptedMethod.isConvertibleToPublisher(returnTypeClass)) {
                 if (ReactorInterceptedMethod.REACTOR_AVAILABLE) {

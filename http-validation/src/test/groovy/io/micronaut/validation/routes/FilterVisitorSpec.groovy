@@ -1,6 +1,7 @@
 package io.micronaut.validation.routes
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.core.type.TypeInformationProvider
 
 class FilterVisitorSpec extends AbstractTypeElementSpec {
     def 'unknown parameter type'() {
@@ -655,5 +656,94 @@ class Foo {
         then:
         def ex = thrown(RuntimeException)
         ex.message.contains("A filter method with a FilterContinuation<CompletionStage<HttpResponse<?>>> must return the response")
+    }
+
+    def 'asynchronous type that a module declares'() {
+        expect: 'the type that it completes with is checked'
+        buildTypeElement("""
+
+package test;
+
+import io.micronaut.http.*;
+import io.micronaut.http.annotation.*;
+import io.micronaut.validation.routes.FilterVisitorSpec.Deferred;
+
+@ServerFilter
+class Foo {
+    @RequestFilter
+    Deferred<Void> before(HttpRequest<?> request) {
+        return null;
+    }
+
+    @ResponseFilter
+    Deferred<MutableHttpResponse<?>> after(MutableHttpResponse<?> response) {
+        return null;
+    }
+}
+
+""")
+
+        when:
+        buildTypeElement("""
+
+package test;
+
+import io.micronaut.http.*;
+import io.micronaut.http.annotation.*;
+import io.micronaut.validation.routes.FilterVisitorSpec.Deferred;
+
+@ServerFilter
+class Foo {
+    @RequestFilter
+    Deferred<String> before(HttpRequest<?> request) {
+        return null;
+    }
+}
+
+""")
+
+        then:
+        def ex = thrown(RuntimeException)
+        ex.message.contains("Unsupported filter return type: java.lang.String")
+    }
+
+    def 'asynchronous type that a module declares as a parameter'() {
+        when:
+        buildTypeElement("""
+
+package test;
+
+import io.micronaut.http.*;
+import io.micronaut.http.annotation.*;
+import io.micronaut.http.filter.FilterContinuation;
+import io.micronaut.validation.routes.FilterVisitorSpec.Deferred;
+
+@ServerFilter
+class Foo {
+    @RequestFilter
+    Deferred<HttpResponse<?>> around($parameter) {
+        return null;
+    }
+}
+
+""")
+
+        then: 'it is refused, as it is when the filter is created'
+        def ex = thrown(RuntimeException)
+        ex.message.contains(message)
+
+        where:
+        parameter                                                    | message
+        'FilterContinuation<Deferred<HttpResponse<?>>> continuation' | 'Unsupported continuation type'
+        'Deferred<HttpRequest<?>> request'                           | 'Unsupported filter method parameter type'
+    }
+
+    static class Deferred<T> {
+        static class Provider implements TypeInformationProvider {
+            @Override
+            boolean isAsync(Class<?> type) {
+                type == Deferred
+            }
+        }
     }
 }
