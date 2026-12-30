@@ -29,7 +29,6 @@ import java.lang.reflect.Type;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
 
 /**
@@ -113,12 +112,15 @@ public interface TypeInformation<T> extends TypeVariableResolver, AnnotationMeta
     }
 
     /**
+     * Whether the type is a {@link java.util.concurrent.CompletionStage}, or one that a
+     * {@link TypeInformationProvider} declares to be asynchronous. The values of the latter
+     * convert to a {@code CompletionStage}, but are not instances of it.
+     *
      * @return Is the return type asynchronous.
      * @since 2.0.0
      */
     default boolean isAsync() {
-        Class<T> type = getType();
-        return CompletionStage.class.isAssignableFrom(type);
+        return RuntimeTypeInformation.isAsync(getType());
     }
 
     /**

@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Abstracts how types are interpreted by the core API.
@@ -91,6 +92,26 @@ final class RuntimeTypeInformation {
         }
         for (TypeInformationProvider provider : LazyTypeInfo.TYPE_INFORMATION_PROVIDERS) {
             if (provider.isReactive(type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Does the type represent the result of an asynchronous operation.
+     * @param type The type
+     * @return True if it is asynchronous
+     */
+    static boolean isAsync(Class<?> type) {
+        if (isJavaBasicTypeAndNotReactiveAndNotWrapper(type)) {
+            return false;
+        }
+        if (CompletionStage.class.isAssignableFrom(type)) {
+            return true;
+        }
+        for (TypeInformationProvider provider : LazyTypeInfo.TYPE_INFORMATION_PROVIDERS) {
+            if (provider.isAsync(type)) {
                 return true;
             }
         }

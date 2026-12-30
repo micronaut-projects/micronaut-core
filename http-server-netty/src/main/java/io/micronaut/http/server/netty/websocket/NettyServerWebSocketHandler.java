@@ -24,6 +24,7 @@ import io.micronaut.core.bind.DefaultExecutableBinder;
 import io.micronaut.core.bind.ExecutableBinder;
 import io.micronaut.core.convert.value.ConvertibleValues;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
+import io.micronaut.core.execution.CompletionStages;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.execution.ImmediateExecutor;
@@ -968,6 +969,14 @@ public class NettyServerWebSocketHandler extends AbstractNettyWebSocketHandler {
         ReturnType<?> returnType = messageHandler.getExecutableMethod().getReturnType();
         return ExecutionFlow.<Object>async(executor, () -> {
             Object result = invokeWithContext(boundExecutable, messageHandler).get();
+            if (returnType.isAsync()) {
+                // a stage that is not a CompletableFuture may not support toCompletableFuture
+                @SuppressWarnings("unchecked")
+                CompletionStage<Object> future = result instanceof CompletableFuture<?> completableFuture
+                    ? (CompletionStage<Object>) completableFuture
+                    : CompletionStages.from(conversionService, result).thenApply(v -> v);
+                return CompletableFutureExecutionFlow.just(future);
+            }
             if (returnType.isReactive() || Publishers.isConvertibleToPublisher(result)) {
                 Publisher<Object> converted = Publishers.convertToPublisher(conversionService, result);
                 // scalar results (Mono.just, Mono.empty, Mono.error) need no reactor context
@@ -977,14 +986,6 @@ public class NettyServerWebSocketHandler extends AbstractNettyWebSocketHandler {
                 // subscribe eagerly so that synchronous results complete inline
                 return propagatedContext.propagate(
                     (Supplier<ExecutionFlow<Object>>) () -> ReactiveExecutionFlow.fromPublisherEager(publisher, PropagatedContext.getOrEmpty()));
-            }
-            if (returnType.isAsync()) {
-                // a stage that is not a CompletableFuture may not support toCompletableFuture
-                @SuppressWarnings("unchecked")
-                CompletionStage<Object> future = result instanceof CompletableFuture<?> completableFuture
-                    ? (CompletionStage<Object>) completableFuture
-                    : ((CompletionStage<?>) result).thenApply(v -> v);
-                return CompletableFutureExecutionFlow.just(future);
             }
             return ExecutionFlow.just(result);
         });

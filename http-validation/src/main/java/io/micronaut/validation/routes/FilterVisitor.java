@@ -49,6 +49,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.utils.DeclaredAsyncTypes;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -237,11 +238,16 @@ public final class FilterVisitor implements TypeElementVisitor<Object, Object> {
                 }
             }
             ClassElement genericReturnType = element.getGenericReturnType();
-            ClassElement returnType = resolveType(genericReturnType);
+            // a method can return a type that a module declares to be asynchronous, but neither a
+            // continuation nor another parameter can have one
+            boolean returnsAsync = isAsyncWrapper(genericReturnType) || DeclaredAsyncTypes.contains(genericReturnType);
+            ClassElement returnType = returnsAsync
+                ? genericReturnType.getFirstTypeArgument().orElse(genericReturnType)
+                : resolveType(genericReturnType);
             // a publisher, completion stage or execution flow of Void delays the filter until it
             // completes, and is otherwise treated as a void method
             boolean returnsVoid = returnType.isVoid()
-                || (isAsyncWrapper(genericReturnType) && returnType.getName().equals(Void.class.getName()));
+                || (returnsAsync && returnType.getName().equals(Void.class.getName()));
             if (continuationCreator != null && returnsVoid) {
                 ClassElement continuationType = continuationCreator.getGenericType().getFirstTypeArgument().orElse(null);
                 if (continuationType != null && isResultWrapper(continuationType)) {

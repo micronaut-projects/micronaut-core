@@ -77,7 +77,8 @@ public class HttpFunctionExecutor<I, O> implements FunctionInvoker<I, O>, Closea
         if (outputType.isAsync()) {
             // a CompletionStage or a CompletableFuture of the result, from invokeAsync, which
             // invokes this method for a publisher unless the bean overrides it
-            return (O) invokeAsync(definition, input, outputType.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT)).toCompletableFuture();
+            CompletableFuture<?> result = invokeAsync(definition, input, outputType.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT)).toCompletableFuture();
+            return outputJavaType.isInstance(result) ? (O) result : conversionService.convertRequired(result, outputType);
         }
         MutableHttpRequest<?> request = toRequest(definition, input, outputJavaType);
         if (Publishers.isConvertibleToPublisher(outputJavaType)) {

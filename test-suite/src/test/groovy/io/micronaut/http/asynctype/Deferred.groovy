@@ -1,0 +1,119 @@
+package io.micronaut.http.asynctype
+
+import io.micronaut.core.convert.MutableConversionService
+import io.micronaut.core.convert.TypeConverter
+import io.micronaut.core.convert.TypeConverterRegistrar
+import io.micronaut.core.type.TypeInformationProvider
+import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
+
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.TimeUnit
+
+/**
+ * An asynchronous type that is no CompletionStage, as the future of another language is.
+ */
+abstract class Deferred<T> {
+    private final CompletableFuture<T> result
+
+    protected Deferred(CompletableFuture<T> result) {
+        this.result = result
+    }
+
+    static <T> Deferred<T> of(CompletableFuture<T> result) {
+        new Implementation<T>(result)
+    }
+
+    /** A class that the provider does not know, as the values of an interface have. */
+    private static final class Implementation<T> extends Deferred<T> {
+        Implementation(CompletableFuture<T> result) {
+            super(result)
+        }
+    }
+
+    /** Completes after the method that returns it has returned. */
+    static <T> Deferred<T> later(Closure<T> value) {
+        of(CompletableFuture.supplyAsync({ value.call() }, CompletableFuture.delayedExecutor(20, TimeUnit.MILLISECONDS)))
+    }
+
+    T join() {
+        result.join()
+    }
+
+    CompletionStage<T> stage() {
+        result.minimalCompletionStage()
+    }
+
+    /**
+     * One that is reactive too, and has to be used as an asynchronous type nevertheless.
+     */
+    static final class AndReactive<T> extends Deferred<T> implements Publisher<T> {
+        AndReactive(Deferred<T> deferred) {
+            super(deferred.stage().toCompletableFuture())
+        }
+
+        @Override
+        void subscribe(Subscriber<? super T> subscriber) {
+            throw new UnsupportedOperationException('used as a publisher')
+        }
+    }
+
+    /**
+     * One whose class is a stage too, which the declared type does not tell.
+     */
+    static final class AndStage<T> extends Deferred<T> {
+        @Delegate
+        private final CompletionStage<T> delegate
+
+        AndStage(Deferred<T> deferred) {
+            super(deferred.stage().toCompletableFuture())
+            this.delegate = deferred.stage()
+        }
+    }
+
+    /**
+     * One whose stage is reactive too, and has to be used as a stage nevertheless.
+     */
+    static final class OfReactiveStage<T> extends Deferred<T> {
+        OfReactiveStage(Deferred<T> deferred) {
+            super(deferred.stage().toCompletableFuture())
+        }
+
+        @Override
+        CompletionStage<T> stage() {
+            def future = new ReactiveFuture<T>()
+            super.stage().whenComplete { value, error -> error == null ? future.complete(value) : future.completeExceptionally(error) }
+            future
+        }
+    }
+
+    private static final class ReactiveFuture<T> extends CompletableFuture<T> implements Publisher<T> {
+        @Override
+        void subscribe(Subscriber<? super T> subscriber) {
+            throw new UnsupportedOperationException('used as a publisher')
+        }
+    }
+
+    static final class Provider implements TypeInformationProvider {
+        @Override
+        boolean isAsync(Class<?> type) {
+            type == Deferred || type == AndReactive
+        }
+    }
+
+    static final class Converters implements TypeConverterRegistrar {
+        @Override
+        void register(MutableConversionService conversionService) {
+            conversionService.addConverter(Deferred, CompletionStage, { Deferred deferred, Class target, context ->
+                target == CompletionStage ? Optional.of(deferred.stage()) : Optional.empty()
+            } as TypeConverter)
+            conversionService.addConverter(CompletionStage, Deferred, { CompletionStage stage, Class target, context ->
+                Optional.of(Deferred.of(stage.toCompletableFuture()))
+            } as TypeConverter)
+            conversionService.addConverter(CompletionStage, AndReactive, { CompletionStage stage, Class target, context ->
+                Optional.of(new AndReactive(Deferred.of(stage.toCompletableFuture())))
+            } as TypeConverter)
+        }
+    }
+}

@@ -27,6 +27,7 @@ import reactor.core.publisher.Mono;
 import java.util.function.Supplier;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
+import io.micronaut.core.execution.CompletionStages;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -103,7 +104,7 @@ abstract sealed class RouteResult {
         }
 
         if (publisherBody(routeInfo, outgoingResponse)) {
-            return processPublisherBody(propagatedContext, request, outgoingResponse, routeInfo);
+            return processPublisherBody(propagatedContext, request, outgoingResponse, responseBodyDeclaredAsync(routeInfo), routeInfo);
         }
         return ExecutionFlow.just(outgoingResponse);
     }
@@ -185,8 +186,11 @@ abstract sealed class RouteResult {
                 if (rawBody == null) {
                     return ExecutionFlow.just(notFoundErrorResponse(request));
                 }
-                if (!(rawBody instanceof CompletionStage<?> inner)) {
-                    return ExecutionFlow.error(new ClassCastException("Expected CompletionStage body, got " + rawBody.getClass().getName()));
+                CompletionStage<?> inner;
+                try {
+                    inner = CompletionStages.from(owner.conversionService, rawBody);
+                } catch (IllegalStateException e) {
+                    return ExecutionFlow.error(e);
                 }
                 if (inner instanceof CompletableFuture<?> innerCf
                     && innerCf.getClass() == CompletableFuture.class
@@ -244,10 +248,10 @@ abstract sealed class RouteResult {
                 mutableResponse = httpResponse.toMutableResponse();
                 // CompletionStage<HttpResponse<CompletionStage<T>>>
                 if (nestedResponseBodyAsync(routeInfo)) {
-                    CompletionStage<@Nullable Object> inner = (CompletionStage<Object>) mutableResponse.body();
-                    if (inner == null) {
-                        inner = CompletableFuture.completedFuture(null);
-                    }
+                    Object nestedBody = mutableResponse.body();
+                    CompletionStage<@Nullable Object> inner = nestedBody == null
+                        ? CompletableFuture.completedFuture(null)
+                        : CompletionStages.from(owner.conversionService, nestedBody);
                     return inner.thenApply(innerBody -> {
                         if (innerBody == null) {
                             return notFoundErrorResponse(request);
@@ -327,7 +331,7 @@ abstract sealed class RouteResult {
                 if (obj instanceof HttpResponse<?> httpResponse) {
                     response = httpResponse.toMutableResponse();
                     if (publisherBody(routeInfo, response)) {
-                        return processPublisherBody(propagatedContext, request, response, routeInfo);
+                        return processPublisherBody(propagatedContext, request, response, responseBodyDeclaredAsync(routeInfo), routeInfo);
                     }
                 } else {
                     response = owner.forStatus(routeInfo, null);
@@ -380,7 +384,7 @@ abstract sealed class RouteResult {
                 .map(HttpResponse::toMutableResponse);
             if (nestedResponseBodyAsyncOrReactive(routeInfo) || untypedNestedResponseBodyOnExecutor(routeInfo)) {
                 response = response.flatMap(resp -> nestedPublisherBody(routeInfo, resp)
-                    ? ReactiveExecutionFlow.toPublisher(processPublisherBody(propagatedContext, request, resp, routeInfo))
+                    ? ReactiveExecutionFlow.toPublisher(processPublisherBody(propagatedContext, request, resp, nestedResponseBodyDeclaredAsync(routeInfo), routeInfo))
                     : Mono.just(resp));
             }
             // the outer publisher sees the request and the propagated context, whether or not the
@@ -408,7 +412,7 @@ abstract sealed class RouteResult {
             singleResponse = httpResponse.toMutableResponse();
             // Mono<HttpResponse<Mono<T>>>
             if (nestedPublisherBody(routeInfo, singleResponse)) {
-                return processPublisherBody(propagatedContext, request, singleResponse, routeInfo);
+                return processPublisherBody(propagatedContext, request, singleResponse, nestedResponseBodyDeclaredAsync(routeInfo), routeInfo);
             }
         } else if (o instanceof HttpStatus status) {
             singleResponse = owner.forStatus(routeInfo, status);
@@ -453,19 +457,42 @@ abstract sealed class RouteResult {
         return flow.map(o -> o == null ? EMPTY : o);
     }
 
+    /**
+     * Adapt the body of a response that is a stage or a publisher.
+     *
+     * @param propagatedContext The propagated context
+     * @param request           The request
+     * @param response          The response with the body
+     * @param declaredAsync     Whether the body is of a type that a module declares to be
+     *                          asynchronous. The class of the body does not tell: a provider may
+     *                          only know the declared type
+     * @param routeInfo         The route
+     * @return The response
+     */
     ExecutionFlow<MutableHttpResponse<?>> processPublisherBody(PropagatedContext propagatedContext,
                                                                HttpRequest<?> request,
                                                                MutableHttpResponse<?> response,
+                                                               boolean declaredAsync,
                                                                RouteInfo<?> routeInfo) {
         Object body = response.body();
         if (body == null) {
             return ExecutionFlow.just(response);
         }
+        boolean isSinglePublisher = Publishers.isSingle(body.getClass());
+        if (declaredAsync) {
+            // converts to a stage of one value, also if the body or its future can be used as a
+            // publisher
+            isSinglePublisher = true;
+            try {
+                body = Publishers.fromCompletableFuture(CompletionStages.from(owner.conversionService, body).toCompletableFuture());
+            } catch (IllegalStateException e) {
+                return ExecutionFlow.error(e);
+            }
+        }
         @SuppressWarnings("unchecked")
         Publisher<Object> bodyPublisher = body instanceof Publisher<?> p
             ? (Publisher<Object>) p
             : Publishers.convertToPublisher(owner.conversionService, body);
-        boolean isSinglePublisher = Publishers.isSingle(body.getClass());
         if (!isSinglePublisher) {
             // a streamed response keeps the bodies of the route until its stream ends
             bodyPublisher = RouteExecutor.releaseWhenStreamEnds(request, bodyPublisher);
@@ -622,6 +649,32 @@ abstract sealed class RouteResult {
 
     /**
      * @param routeInfo The route
+     * @return Whether the body of a response the route returns is of a type that a module declares
+     * to be asynchronous
+     */
+    boolean responseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
+        return isDeclaredAsync(typeVariable(routeInfo.getReturnType()));
+    }
+
+    /**
+     * @param routeInfo The route
+     * @return Whether the body of a response the route returns in a stage or publisher is of a
+     * type that a module declares to be asynchronous
+     */
+    boolean nestedResponseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
+        return isDeclaredAsync(typeVariable(typeVariable(routeInfo.getReturnType())));
+    }
+
+    /**
+     * @param type A type
+     * @return Whether it is asynchronous without being a {@link CompletionStage}
+     */
+    static boolean isDeclaredAsync(Argument<?> type) {
+        return type.isAsync() && !CompletionStage.class.isAssignableFrom(type.getType());
+    }
+
+    /**
+     * @param routeInfo The route
      * @return Whether the route does not declare the type of the body of the response it
      * returns, e.g. {@code HttpResponse<?>} or the response of a handler route, and a streamed
      * body of the route has an executor, see {@link #streamExecutor}
@@ -726,7 +779,7 @@ abstract sealed class RouteResult {
                 return fromImperativeExecute(propagatedContext, request, routeInfo, body);
             }
             if (routeInfo.isAsync()) {
-                return fromCompletionStageFlow(request, (CompletionStage<Object>) body, routeInfo);
+                return fromCompletionStageFlow(request, CompletionStages.from(owner.conversionService, body), routeInfo);
             }
             // special case HttpResponse because FullNettyClientHttpResponse implements Completable...
             boolean isReactive = routeInfo.isReactive() || (Publishers.isConvertibleToPublisher(body) && !(body instanceof HttpResponse<?>));
@@ -752,8 +805,10 @@ abstract sealed class RouteResult {
         private static final Object NO_EXECUTOR = new Object();
 
         final boolean preparedResponseBodyAsyncOrReactive;
+        final boolean preparedResponseBodyDeclaredAsync;
         final boolean preparedNestedResponseBodyAsyncOrReactive;
         final boolean preparedNestedResponseBodyAsync;
+        final boolean preparedNestedResponseBodyDeclaredAsync;
         final boolean preparedDeclaredSingle;
         final boolean preparedStreamOfResponses;
         final boolean preparedKotlinUnit;
@@ -775,8 +830,10 @@ abstract sealed class RouteResult {
             Argument<?> first = typeVariable(returnType);
             Argument<?> nested = typeVariable(first);
             preparedResponseBodyAsyncOrReactive = first.isAsyncOrReactive();
+            preparedResponseBodyDeclaredAsync = isDeclaredAsync(first);
             preparedNestedResponseBodyAsyncOrReactive = nested.isAsyncOrReactive();
             preparedNestedResponseBodyAsync = nested.isAsync();
+            preparedNestedResponseBodyDeclaredAsync = isDeclaredAsync(nested);
             preparedDeclaredSingle = routeInfo.isSpecifiedSingle() || routeInfo.isReactive() && routeInfo.isSingleResult();
             preparedStreamOfResponses = HttpResponse.class.isAssignableFrom(first.getType());
             preparedKotlinUnit = routeInfo.isSuspended() && routeInfo instanceof MethodBasedRouteInfo<?, ?> mbri
@@ -789,6 +846,16 @@ abstract sealed class RouteResult {
         @Override
         final boolean responseBodyAsyncOrReactive(RouteInfo<?> routeInfo) {
             return preparedResponseBodyAsyncOrReactive;
+        }
+
+        @Override
+        final boolean responseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
+            return preparedResponseBodyDeclaredAsync;
+        }
+
+        @Override
+        final boolean nestedResponseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
+            return preparedNestedResponseBodyDeclaredAsync;
         }
 
         @Override
@@ -870,7 +937,7 @@ abstract sealed class RouteResult {
 
         @Override
         ExecutionFlow<MutableHttpResponse<?>> adapt(PropagatedContext propagatedContext, HttpRequest<?> request, Object body, RouteInfo<?> routeInfo) {
-            return fromCompletionStageFlow(request, (CompletionStage<Object>) body, routeInfo);
+            return fromCompletionStageFlow(request, CompletionStages.from(owner.conversionService, body), routeInfo);
         }
     }
 

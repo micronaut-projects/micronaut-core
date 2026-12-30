@@ -26,6 +26,7 @@ import io.micronaut.core.convert.ConversionError;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
+import io.micronaut.core.execution.CompletionStages;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.execution.ImperativeExecutionFlow;
@@ -241,7 +242,7 @@ record MethodFilter<T>(FilterOrder order,
                     resultContinuationType = continuationReturnType.getType() == CompletableFuture.class ? "CompletableFuture" : "CompletionStage";
                     fulfilled[i] = ctx -> ctx.continuation;
                 } else if (isReactive(continuationReturnType) && continuationReturnType.getWrappedType().isAssignableFrom(MutableHttpResponse.class)) {
-                    if (isReactive(returnType)) {
+                    if (isReactive(returnType) && !returnType.isAsync()) {
                         continuationCreator = ResultAwareReactiveContinuationImpl::new;
                     } else {
                         continuationCreator = ReactiveContinuationImpl::new;
@@ -324,7 +325,7 @@ record MethodFilter<T>(FilterOrder order,
             order,
             bean,
             method,
-            method instanceof UnsafeExecutable unsafeExecutable ? unsafeExecutable : null,
+            method instanceof UnsafeExecutable<T, ?> unsafeExecutable ? unsafeExecutable : null,
             isResponseFilter,
             fulfilled,
             asyncArgBinders,
@@ -776,6 +777,29 @@ record MethodFilter<T>(FilterOrder order,
                 return withEmptyResult(flow)
                     .flatMap(v -> v == EMPTY_RESULT ? ExecutionFlow.just(context) : next.handle(context, v, continuation));
             };
+        } else if (type.isAsync()) {
+            var deferredNext = prepareDeferredReturnHandler(conversionService, type, isResponseFilter, hasContinuation);
+            // the value of a type that a module declares, or that is reactive too, completes the
+            // context the continuation has by then, with the request it proceeded with
+            boolean completesContinuation = hasContinuation
+                && (isReactive(type) || !CompletionStage.class.isAssignableFrom(type.getType()));
+            FilterReturnHandler next = completesContinuation
+                ? (context, value, continuation) -> deferredNext.handle(continuation == null ? context : continuation.afterMethodContext(), value, continuation)
+                : deferredNext;
+            return new DelayedFilterReturnHandler(next, nullable) {
+                @Override
+                public ExecutionFlow<FilterContext> handle(FilterContext context, @Nullable Object returnValue, @Nullable InternalFilterContinuation<?> continuation) {
+                    if (returnValue != null && continuation instanceof ResultAwareCompletionStageContinuationImpl resultAware) {
+                        return resultAware.processResult(CompletionStages.from(conversionService, returnValue));
+                    }
+                    return super.handle(context, returnValue, continuation);
+                }
+
+                @Override
+                protected ExecutionFlow<?> toFlow(FilterContext context, Object returnValue, @Nullable InternalFilterContinuation<?> continuation) {
+                    return CompletableFutureExecutionFlow.just(CompletionStages.from(conversionService, returnValue).toCompletableFuture());
+                }
+            };
         } else if (isReactive(type)) {
             var next = prepareDeferredReturnHandler(conversionService, type, isResponseFilter, hasContinuation);
             return (context, returnValue, continuation) -> {
@@ -802,24 +826,6 @@ record MethodFilter<T>(FilterOrder order,
                 // a lazy publisher is reactive, where map skips an empty value too
                 return withEmptyResult(flow)
                     .flatMap(v -> v == EMPTY_RESULT ? ExecutionFlow.just(context) : next.handle(context, v, continuation));
-            };
-        } else if (type.isAsync()) {
-            var next = prepareDeferredReturnHandler(conversionService, type, isResponseFilter, hasContinuation);
-            return new DelayedFilterReturnHandler(next, nullable) {
-                @Override
-                @SuppressWarnings("unchecked")
-                public ExecutionFlow<FilterContext> handle(FilterContext context, @Nullable Object returnValue, @Nullable InternalFilterContinuation<?> continuation) {
-                    if (returnValue != null && continuation instanceof ResultAwareCompletionStageContinuationImpl resultAware) {
-                        return resultAware.processResult((CompletionStage<HttpResponse<?>>) returnValue);
-                    }
-                    return super.handle(context, returnValue, continuation);
-                }
-
-                @Override
-                protected ExecutionFlow<?> toFlow(FilterContext context, Object returnValue, @Nullable InternalFilterContinuation<?> continuation) {
-                    //noinspection unchecked
-                    return CompletableFutureExecutionFlow.just(((CompletionStage<Object>) returnValue).toCompletableFuture());
-                }
             };
         } else {
             throw new IllegalArgumentException("Unsupported filter return type " + type.getType().getName());

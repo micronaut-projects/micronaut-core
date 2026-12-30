@@ -19,6 +19,7 @@ import io.micronaut.http.uri.UriMatchTemplate;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.utils.DeclaredAsyncTypes;
 import io.micronaut.validation.routes.RouteValidationResult;
 
 import java.util.List;
@@ -39,7 +40,8 @@ public final class SuspendedReactiveReturnTypeRule implements RouteValidationRul
             return new RouteValidationResult(new String[0]);
         }
         ClassElement returnType = method.getReturnType();
-        if (returnType.isAssignable(Publisher.class) || returnType.isAssignable(CompletionStage.class) || returnType.getName().equals("kotlinx.coroutines.flow.Flow")) {
+        if (returnType.isAssignable(Publisher.class) || returnType.isAssignable(CompletionStage.class)
+            || returnType.getName().equals("kotlinx.coroutines.flow.Flow") || DeclaredAsyncTypes.contains(returnType)) {
             return new RouteValidationResult(new String[]{MESSAGE.formatted(returnType.getName())});
         }
         return new RouteValidationResult(new String[0]);

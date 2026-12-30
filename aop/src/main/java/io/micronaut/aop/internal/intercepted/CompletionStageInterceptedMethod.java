@@ -21,6 +21,7 @@ import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.execution.CompletionStages;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import org.jspecify.annotations.Nullable;
@@ -70,12 +71,12 @@ final class CompletionStageInterceptedMethod implements InterceptedMethod {
 
     @Override
     public CompletionStage<Object> interceptResultAsCompletionStage() {
-        return convertToCompletionStage(context.proceed());
+        return CompletionStages.from(conversionService, context.proceed());
     }
 
     @Override
     public CompletionStage<Object> interceptResultAsCompletionStage(Interceptor<?, ?> from) {
-        return convertToCompletionStage(context.proceed(from));
+        return CompletionStages.from(conversionService, context.proceed(from));
     }
 
     @Override
@@ -91,13 +92,6 @@ final class CompletionStageInterceptedMethod implements InterceptedMethod {
         CompletableFuture<Object> newFuture = new CompletableFuture<>();
         newFuture.completeExceptionally(exception);
         return convertCompletionStageResult(context.getReturnType(), newFuture);
-    }
-
-    private CompletionStage<Object> convertToCompletionStage(@Nullable Object result) {
-        if (result instanceof CompletionStage stage) {
-            return stage;
-        }
-        throw new IllegalStateException("Cannot convert " + result + "  to 'java.util.concurrent.CompletionStage'");
     }
 
     private Object convertCompletionStageResult(ReturnType<?> returnType, Object result) {
