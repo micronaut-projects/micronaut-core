@@ -22,7 +22,7 @@ import io.micronaut.runtime.EmbeddedApplication;
  * server, such as a messaging application.
  *
  * <p>The instance has no network address: {@link #getURI()} only identifies the application, {@link #getHost()}
- * returns {@code null} and {@link #getPort()} returns {@code -1}. It is therefore never registered with service
+ * returns an empty string and {@link #getPort()} returns {@code -1}. It is therefore never registered with service
  * discovery by {@link io.micronaut.discovery.registration.AutoRegistration}.</p>
  *
  * @since 5.4.0
@@ -34,4 +34,20 @@ public interface EmbeddedApplicationInstance extends ServiceInstance {
      * @return A reference to the application
      */
     EmbeddedApplication<?> getEmbeddedApplication();
+
+    /**
+     * @return An empty string, since the application has no network address
+     */
+    @Override
+    default String getHost() {
+        return "";
+    }
+
+    /**
+     * @return {@code -1}, since the application has no network address
+     */
+    @Override
+    default int getPort() {
+        return -1;
+    }
 }

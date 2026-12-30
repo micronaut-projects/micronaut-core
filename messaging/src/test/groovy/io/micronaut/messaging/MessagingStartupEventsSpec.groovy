@@ -75,7 +75,7 @@ class MessagingStartupEventsSpec extends Specification {
         instance.id == 'demo'
         instance.instanceId.get() == 'one'
         instance.metadata.get('foo', String).get() == 'bar'
-        instance.host == null
+        instance.host == ''
         instance.port == -1
         !instance.secure
 
@@ -90,6 +90,62 @@ class MessagingStartupEventsSpec extends Specification {
 
         then:
         registration.calls == ['register demo']
+
+        cleanup:
+        context.close()
+    }
+
+    void "the name #name is never read as an address"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': name])
+
+        when:
+        context.getBean(EmbeddedApplication).start()
+        ServiceInstance instance = context.getBean(EventRecorder).events.find { it instanceof ServiceReadyEvent }.source
+
+        then:
+        instance.URI.opaque
+        instance.URI.host == null
+        instance.host == ''
+        instance.port == -1
+
+        cleanup:
+        context.close()
+
+        where:
+        name << ['demo', '//worker:9000', 'a b#c?d%']
+    }
+
+    void "starting a running application again does not repeat the service events"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': 'demo'])
+        EmbeddedApplication<?> application = context.getBean(EmbeddedApplication)
+        EventRecorder recorder = context.getBean(EventRecorder)
+
+        when:
+        application.start()
+        application.start()
+        application.stop()
+        def serviceEvents = recorder.events.findAll { it instanceof AbstractServiceInstanceEvent }
+
+        then:
+        serviceEvents*.class == [ServiceReadyEvent, ServiceStoppedEvent]
+        serviceEvents[0].source.is(serviceEvents[1].source)
+
+        cleanup:
+        context.close()
+    }
+
+    void "a named messaging application is not ready while its startup listeners run"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': 'demo'])
+
+        when:
+        context.getBean(EmbeddedApplication).start()
+
+        then:
+        context.getBean(EventRecorder).statusDuringStartup == HealthStatus.DOWN
+        Mono.from(context.getBean(ServiceReadyHealthIndicator).result).block().status == HealthStatus.UP
 
         cleanup:
         context.close()
@@ -121,10 +177,19 @@ class MessagingStartupEventsSpec extends Specification {
     @Requires(property = 'spec.name', value = 'MessagingStartupEventsSpec')
     static class EventRecorder implements ApplicationEventListener<Object> {
         final List<Object> events = []
+        final ServiceReadyHealthIndicator indicator
+        HealthStatus statusDuringStartup
+
+        EventRecorder(ServiceReadyHealthIndicator indicator) {
+            this.indicator = indicator
+        }
 
         @Override
         void onApplicationEvent(Object event) {
             events.add(event)
+            if (event instanceof ApplicationStartupEvent) {
+                statusDuringStartup = Mono.from(indicator.result).block().status
+            }
         }
 
         @Override

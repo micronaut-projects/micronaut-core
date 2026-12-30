@@ -13,12 +13,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.messaging.discovery;
+package io.micronaut.discovery;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.value.ConvertibleValues;
-import io.micronaut.discovery.EmbeddedApplicationInstance;
-import io.micronaut.messaging.MessagingApplication;
 import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.runtime.EmbeddedApplication;
 
@@ -27,26 +25,28 @@ import java.net.URISyntaxException;
 import java.util.Optional;
 
 /**
- * Implements the {@link EmbeddedApplicationInstance} interface for {@link MessagingApplication}.
+ * Implements the {@link EmbeddedApplicationInstance} interface for any {@link EmbeddedApplication} that is not a server.
  *
  * @since 5.4.0
  */
 @Internal
-final class MessagingApplicationInstance implements EmbeddedApplicationInstance {
+final class DefaultEmbeddedApplicationInstance implements EmbeddedApplicationInstance {
 
-    private static final String SCHEME = "messaging";
+    private static final String SCHEME = "micronaut";
+    // keeps the URI opaque, so that no application name can be read as a host and port
+    private static final String NAME_PREFIX = "application:";
 
     private final String id;
-    private final MessagingApplication application;
+    private final EmbeddedApplication<?> application;
     private final ApplicationConfiguration.InstanceConfiguration configuration;
     private final URI uri;
 
-    MessagingApplicationInstance(String id, MessagingApplication application) {
+    DefaultEmbeddedApplicationInstance(String id, EmbeddedApplication<?> application) {
         this.id = id;
         this.application = application;
         this.configuration = application.getApplicationConfiguration().getInstance();
         try {
-            this.uri = new URI(SCHEME, id, null);
+            this.uri = new URI(SCHEME, NAME_PREFIX + id, null);
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException("Invalid application name: " + id, e);
         }

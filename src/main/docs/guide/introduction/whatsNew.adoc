@@ -2,7 +2,7 @@ This page is a curated overview of the most important additions in Micronaut Fra
 
 === Service Events in Messaging Applications in Micronaut Framework 5.4
 
-A messaging application without an HTTP server now emits api:discovery.event.ServiceReadyEvent[] and api:discovery.event.ServiceStoppedEvent[] when `micronaut.application.name` is configured, as a server does. The events expose an api:discovery.EmbeddedApplicationInstance[] that has no network address and is not registered with service discovery. See <<messaging, Message-Driven Microservices>>.
+An application that runs without a server, such as a messaging application, now emits api:discovery.event.ServiceReadyEvent[] and api:discovery.event.ServiceStoppedEvent[] when `micronaut.application.name` is configured, as a server does. The events expose an api:discovery.EmbeddedApplicationInstance[] that has no network address and is not registered with service discovery. See <<messaging, Message-Driven Microservices>>.
 
 === Development Mode in Micronaut Framework 5.3
 
