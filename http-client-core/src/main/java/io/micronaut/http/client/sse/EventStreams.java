@@ -36,6 +36,7 @@ import io.micronaut.http.body.stream.PulledBodyElements;
 import io.micronaut.http.client.internal.ElementsResponse;
 import io.micronaut.http.client.exceptions.ContentLengthExceededException;
 import io.micronaut.http.client.exceptions.HttpClientException;
+import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.sse.Event;
 import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
@@ -294,6 +295,10 @@ public final class EventStreams {
      * @return The failure of the events
      */
     static Throwable wrap(Throwable error, UnaryOperator<HttpClientException> decorate) {
+        if (error instanceof ReadTimeoutException timeout) {
+            // it may be a shared instance, which cannot take the service id of the client
+            return decorate.apply(new ReadTimeoutException(timeout.isHeadersReceived()));
+        }
         return decorate.apply(error instanceof HttpClientException hce ? hce : new HttpClientException("Error consuming Server Sent Events: " + error.getMessage(), error));
     }
 
