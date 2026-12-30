@@ -17,6 +17,7 @@ package io.micronaut.context.env;
 
 import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.EachProperty;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.value.PropertyCatalog;
 import io.micronaut.core.value.PropertyResolver;
@@ -162,45 +163,40 @@ final class DefaultConfigurationPath implements ConfigurationPath {
     public void traverseResolvableSegments(PropertyResolver propertyResolver, Consumer<ConfigurationPath> callback) {
         if (hasDynamicSegments) {
             // match a path pattern like foo.*.bar.*
-            Collection<List<String>> variableValues = propertyResolver.getPropertyPathMatches(path());
-            for (List<String> variables : variableValues) {
-                ConfigurationPath newPath = replaceVariables(variables);
-                traversePath(newPath, propertyResolver, callback);
-            }
-
+            DefaultConfigurationPath newPath = new DefaultConfigurationPath();
+            newPath.hasDynamicSegments = true;
+            expandSegments(newPath, List.copyOf(list), 0, propertyResolver, callback);
         } else {
             // simple case just traverse entries
             traversePath(this, propertyResolver, callback);
         }
     }
 
-    @SuppressWarnings("java:S1301")
-    private ConfigurationPath replaceVariables(List<String> variables) {
-        int varIndex = 0;
-        DefaultConfigurationPath newPath = new DefaultConfigurationPath();
-        newPath.hasDynamicSegments = true;
-        for (ConfigurationSegment configurationSegment : list) {
-            switch (configurationSegment.kind()) {
+    /**
+     * Adds the remaining segments to the path, once for every configured entry of each iterable one: an existing name
+     * or index stands for all the entries. Each level is read from the property catalog that its configuration declares.
+     */
+    private static void expandSegments(ConfigurationPath path,
+                                       List<ConfigurationSegment> segments,
+                                       int from,
+                                       PropertyResolver propertyResolver,
+                                       Consumer<ConfigurationPath> callback) {
+        for (int i = from; i < segments.size(); i++) {
+            ConfigurationSegment segment = segments.get(i);
+            switch (segment.kind()) {
                 case NAME, INDEX -> {
-                    if (varIndex < variables.size()) {
-                        ConfigurationSegment.ConfigurationKind kind = newPath.kind();
-                        switch (kind) {
-                            case LIST ->
-                                newPath.pushConfigurationSegment(Integer.parseInt(variables.get(varIndex++)));
-                            case MAP ->
-                                newPath.pushConfigurationSegment(variables.get(varIndex++));
-                            default ->
-                                newPath.pushConfigurationSegment(configurationSegment);
-                        }
-                    } else {
-                        newPath.pushConfigurationSegment(configurationSegment);
-                    }
+                    int next = i + 1;
+                    traversePath(path, propertyResolver, entryPath ->
+                        expandSegments(entryPath, segments, next, propertyResolver, callback));
+                    return;
                 }
-                default -> newPath.pushConfigurationSegment(configurationSegment);
+                default -> path.pushConfigurationSegment(segment);
             }
         }
-
-        return newPath;
+        switch (path.kind()) {
+            case NAME, INDEX -> callback.accept(path);
+            default -> traversePath(path, propertyResolver, callback);
+        }
     }
 
     private static void traversePath(ConfigurationPath thisPath, PropertyResolver propertyResolver, Consumer<ConfigurationPath> callback) {
@@ -219,6 +215,15 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                             }
                         }
                         entries = filteredEntries;
+                    } else if (isWithinRawEntry(thisPath)) {
+                        // the other catalogs don't have the name of the enclosing entry, so the keys are the
+                        // raw ones, while the names are normalized as this configuration declares
+                        for (String key : propertyResolver.getPropertyEntries(thisPath.prefix(), PropertyCatalog.RAW)) {
+                            DefaultConfigurationPath newPath = (DefaultConfigurationPath) thisPath.copy();
+                            newPath.pushName(key, NameUtils.hyphenate(key));
+                            callback.accept(newPath);
+                        }
+                        return;
                     }
                 }
                 for (String key : entries) {
@@ -250,6 +255,15 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                 }
             }
         }
+    }
+
+    private static boolean isWithinRawEntry(ConfigurationPath path) {
+        for (ConfigurationSegment segment : path) {
+            if (segment instanceof DefaultConfigurationSegment s && s.catalog() == PropertyCatalog.RAW) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -306,7 +320,8 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                     null,
                     null,
                     primaryName,
-                    -1
+                    -1,
+                    propertyCatalog
                 ));
                 recomputeState();
             }
@@ -327,7 +342,7 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                 if (!prefix.startsWith(currentPath)) {
                     throw new IllegalStateException("Invalid configuration properties nesting for path [" + prefix + "]. Expected: " + currentPath);
                 }
-                String p = prefix.substring(currentPath.length() + 1);
+                String p = currentPath.isEmpty() ? prefix : prefix.substring(currentPath.length() + 1);
                 list.add(new DefaultConfigurationSegment(
                     beanDefinition.getBeanType(),
                     p,
@@ -336,7 +351,8 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                     name(),
                     simpleName(),
                     primary(),
-                    -1
+                    -1,
+                    PropertyCatalog.NORMALIZED
                 ));
                 recomputeState();
             }
@@ -360,10 +376,13 @@ final class DefaultConfigurationPath implements ConfigurationPath {
                     name(), // inherit name
                     simpleName(),
                     primary(),  // inherit name
-                    index() // inherit the index
+                    index(), // inherit the index
+                    PropertyCatalog.NORMALIZED
                 ));
-            default ->
+            default -> {
                 list.add(configurationSegment);
+                propertyCatalog = ((DefaultConfigurationSegment) configurationSegment).catalog();
+            }
         }
 
         recomputeState();
@@ -371,6 +390,16 @@ final class DefaultConfigurationPath implements ConfigurationPath {
 
     @Override
     public void pushConfigurationSegment(String name) {
+        pushName(name, name);
+    }
+
+    /**
+     * Adds a named segment.
+     *
+     * @param key  The key of the entry in the properties
+     * @param name The name of the entry
+     */
+    private void pushName(String key, String name) {
         String primary = primary();
         ConfigurationSegment.ConfigurationKind kind = kind();
         String p = switch (kind) {
@@ -383,13 +412,14 @@ final class DefaultConfigurationPath implements ConfigurationPath {
         String qualifiedName = computeName(name);
         list.add(new DefaultConfigurationSegment(
             configurationType(),
-            name,
+            key,
             p,
             ConfigurationSegment.ConfigurationKind.NAME,
             qualifiedName,
             name,
             primary,
-            -1
+            -1,
+            PropertyCatalog.NORMALIZED
         ));
         recomputeState();
     }
@@ -415,7 +445,8 @@ final class DefaultConfigurationPath implements ConfigurationPath {
             qualifiedName,
             strIndex,
             primary,
-            index
+            index,
+            PropertyCatalog.NORMALIZED
         ));
         recomputeState();
     }
@@ -487,7 +518,8 @@ final class DefaultConfigurationPath implements ConfigurationPath {
         String simpleName,
         @Nullable
         String primary,
-        int index) implements ConfigurationSegment {
+        int index,
+        PropertyCatalog catalog) implements ConfigurationSegment {
 
         @Override
         public int length() {
