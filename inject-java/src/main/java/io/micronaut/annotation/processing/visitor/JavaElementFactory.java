@@ -30,7 +30,7 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
-import java.util.List;
+import javax.tools.JavaFileObject;
 import java.util.Map;
 import java.util.Objects;
 
@@ -204,14 +204,33 @@ public class JavaElementFactory implements ElementFactory<Element, TypeElement, 
     }
 
     private void failIfPostponeIsNeeded(TypedElement member, ExecutableElement executableElement) {
-        List<? extends VariableElement> parameters = executableElement.getParameters();
-        for (VariableElement parameter : parameters) {
-            failIfPostponeIsNeeded(member, parameter);
-        }
-        TypeMirror returnType = executableElement.getReturnType();
-        TypeKind returnKind = returnType.getKind();
-        if (returnKind == TypeKind.ERROR) {
+        if (hasUnresolvedType(executableElement) && !isClassFile(executableElement)) {
             throw new PostponeToNextRoundException(member, member.getName() + " " + executableElement);
+        }
+    }
+
+    private static boolean hasUnresolvedType(ExecutableElement executableElement) {
+        if (executableElement.getReturnType().getKind() == TypeKind.ERROR) {
+            return true;
+        }
+        for (VariableElement parameter : executableElement.getParameters()) {
+            if (parameter.asType().getKind() == TypeKind.ERROR) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the element is read from a class file. A type that is missing there, such as an optional dependency of a
+     * library, is not going to be generated in a later round. Resolving the type still fails.
+     */
+    private boolean isClassFile(ExecutableElement executableElement) {
+        try {
+            JavaFileObject file = visitorContext.getElements().getFileObjectOf(executableElement);
+            return file != null && file.getKind() == JavaFileObject.Kind.CLASS;
+        } catch (UnsupportedOperationException e) {
+            return false;
         }
     }
 

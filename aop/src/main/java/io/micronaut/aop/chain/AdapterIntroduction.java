@@ -19,22 +19,31 @@ import io.micronaut.aop.Adapter;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.Qualifier;
+import io.micronaut.context.exceptions.DisabledBeanException;
+import io.micronaut.context.exceptions.NoSuchBeanException;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.ExecutionHandle;
 import io.micronaut.inject.MethodExecutionHandle;
 import io.micronaut.inject.qualifiers.Qualifiers;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_ARGUMENT_TYPES;
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_BEAN;
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_METHOD;
+import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_PRODUCER;
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_QUALIFIER;
 
 /**
@@ -46,11 +55,15 @@ import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_QUALIFIER;
 @Internal
 final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
 
-    private final ExecutionHandle<?, ?> executionHandle;
+    /**
+     * The method to delegate to, or {@code null} if the adapted beans are produced by a factory.
+     */
+    private final @Nullable ExecutionHandle<?, ?> executionHandle;
     /**
      * Used instead of the handle if calling the method does not apply its advice.
      */
     private final @Nullable AdaptedMethod advisedMethod;
+    private final @Nullable Supplier<List<AdaptedMethod>> producedMethods;
 
     /**
      * Default constructor.
@@ -78,6 +91,14 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         Class<?>[] argumentTypes = adapterAnnotationValue.classValues(ADAPTED_ARGUMENT_TYPES);
         Class<?>[] methodArgumentTypes = method.getArgumentTypes();
         Class<?>[] arguments = argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
+        String producer = adapterAnnotationValue.stringValue(ADAPTED_PRODUCER).orElse(null);
+        if (producer != null) {
+            this.executionHandle = null;
+            this.advisedMethod = null;
+            this.producedMethods = SupplierUtil.memoized(() -> findProduced(beanContext, beanType, producer, beanMethod, arguments));
+            return;
+        }
+        this.producedMethods = null;
         Class<Object> adaptedType = (Class<Object>) beanType;
         Qualifier<Object> qualifier = StringUtils.isNotEmpty(beanQualifier) ? Qualifiers.byName(beanQualifier) : null;
         Optional<MethodExecutionHandle<Object, Object>> foundHandle = qualifier != null
@@ -99,6 +120,40 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         if (advisedMethod != null) {
             return advisedMethod.invoke(context.getParameterValues());
         }
-        return executionHandle.invoke(context.getParameterValues());
+        if (executionHandle != null) {
+            return executionHandle.invoke(context.getParameterValues());
+        }
+        Object result = null;
+        for (AdaptedMethod producedMethod : Objects.requireNonNull(producedMethods).get()) {
+            BeanRegistration<Object> registration;
+            try {
+                registration = producedMethod.resolveBean();
+            } catch (NoSuchBeanException | DisabledBeanException e) {
+                // The factory produced no bean
+                continue;
+            }
+            result = producedMethod.invoke(registration, context.getParameterValues());
+        }
+        return result;
+    }
+
+    /**
+     * Finds the method on the available beans of one factory method or field. There can be none, for example because the
+     * bean is replaced or a requirement is not met, or several, for example with
+     * {@link io.micronaut.context.annotation.EachBean}.
+     */
+    private static List<AdaptedMethod> findProduced(BeanContext beanContext,
+                                                    Class<?> beanType,
+                                                    String producer,
+                                                    String beanMethod,
+                                                    Class<?>[] arguments) {
+        List<AdaptedMethod> methods = new ArrayList<>();
+        for (BeanDefinition<?> beanDefinition : beanContext.getBeanDefinitions(beanType)) {
+            ExecutableMethod<?, ?> executableMethod = beanDefinition.findMethod(beanMethod, arguments).orElse(null);
+            if (executableMethod != null && producer.equals(executableMethod.stringValue(Adapter.class, ADAPTED_PRODUCER).orElse(null))) {
+                methods.add(new AdaptedMethod(beanContext, beanDefinition, executableMethod));
+            }
+        }
+        return methods;
     }
 }

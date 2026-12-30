@@ -79,5 +79,12 @@ public @interface Adapter {
         public static final String ADAPTED_METHOD = "adaptedMethod";
         public static final String ADAPTED_ARGUMENT_TYPES = "adaptedArgumentTypes";
         public static final String ADAPTED_QUALIFIER = "adaptedQualifier";
+        /**
+         * Identifies the factory method or field that produces the adapted bean. Both the adapter and the executable
+         * method of the produced bean carry it.
+         *
+         * @since 5.4.0
+         */
+        public static final String ADAPTED_PRODUCER = "adaptedProducer";
     }
 }

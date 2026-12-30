@@ -59,11 +59,24 @@ final class AdaptedMethod {
     }
 
     /**
+     * Resolves the bean in its scope.
+     */
+    BeanRegistration<Object> resolveBean() {
+        return beanContext.getBeanRegistration(definition);
+    }
+
+    /**
      * Resolves the bean in its scope and invokes the method on it.
      */
-    @SuppressWarnings("unchecked")
     @Nullable Object invoke(@Nullable Object... arguments) {
-        BeanRegistration<Object> registration = beanContext.getBeanRegistration(definition);
+        return invoke(resolveBean(), arguments);
+    }
+
+    /**
+     * Invokes the method on the given bean.
+     */
+    @SuppressWarnings("unchecked")
+    @Nullable Object invoke(BeanRegistration<Object> registration, @Nullable Object... arguments) {
         Object bean = registration.getBean();
         if (interceptors == null || bean instanceof Intercepted) {
             return method.invoke(bean, arguments);

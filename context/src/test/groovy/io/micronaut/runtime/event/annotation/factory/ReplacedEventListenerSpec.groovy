@@ -49,6 +49,7 @@ class Listener implements Contract {
     final AtomicInteger packagePrivateReceived = new AtomicInteger();
     String origin = "class";
     volatile String thread;
+    $constructor
 
     $methodAnnotations
     public void onCreated(Created event) {
@@ -109,16 +110,17 @@ class ListenerFactory {
         context.close()
 
         where:
-        scenario                 | classAnnotations      | interfaceAnnotations | methodAnnotations       | producer                                          | field
-        'method'                 | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false
-        'field'                  | '@Singleton'          | ''                   | '@EventListener'        | '@Bean @Singleton @Replaces(Listener.class)'       | true
-        'listener on interface'  | '@Singleton'          | '@EventListener'     | ''                      | '@Singleton @Replaces(Listener.class)'             | false
-        'async listener'         | '@Singleton'          | ''                   | '@EventListener @Async' | '@Singleton @Replaces(Listener.class)'             | false
-        'primary, not replacing' | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Primary'                              | false
-        'executable product'     | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Executable @Replaces(Listener.class)' | false
-        'named class'            | '@Named("events")'    | ''                   | '@EventListener'        | '@Singleton @Named("events") @Replaces(Listener.class)' | false
-        'advised async listener' | '@Singleton @Advised' | ''                   | '@EventListener @Async' | '@Singleton @Replaces(Listener.class)'             | false
-        'advised class'          | '@Singleton @Advised' | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false
+        scenario                 | classAnnotations      | interfaceAnnotations | methodAnnotations       | producer                                          | field | constructor
+        'method'                 | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false | ''
+        'field'                  | '@Singleton'          | ''                   | '@EventListener'        | '@Bean @Singleton @Replaces(Listener.class)'       | true | ''
+        'listener on interface'  | '@Singleton'          | '@EventListener'     | ''                      | '@Singleton @Replaces(Listener.class)'             | false | ''
+        'async listener'         | '@Singleton'          | ''                   | '@EventListener @Async' | '@Singleton @Replaces(Listener.class)'             | false | ''
+        'primary, not replacing' | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Primary'                              | false | ''
+        'executable product'     | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Executable @Replaces(Listener.class)' | false | ''
+        'named class'            | '@Named("events")'    | ''                   | '@EventListener'        | '@Singleton @Named("events") @Replaces(Listener.class)' | false | ''
+        'advised async listener' | '@Singleton @Advised' | ''                   | '@EventListener @Async' | '@Singleton @Replaces(Listener.class)'             | false | ''
+        'advised class'          | '@Singleton @Advised' | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false | ''
+        'injected constructor'   | ''                    | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false | '@jakarta.inject.Inject Listener() { }'
     }
 
     void "the advice of a listener method follows the scope of the produced bean: #scope"() {
