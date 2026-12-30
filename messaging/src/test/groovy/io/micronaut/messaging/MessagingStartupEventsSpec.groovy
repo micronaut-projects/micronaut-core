@@ -136,6 +136,60 @@ class MessagingStartupEventsSpec extends Specification {
         context.close()
     }
 
+    void "each application in a context has its own service events"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': 'demo'])
+        EventRecorder recorder = context.getBean(EventRecorder)
+        def first = context.getBean(MessagingApplication)
+        def second = new MessagingApplication(context, first.applicationConfiguration)
+
+        when:
+        first.start()
+        second.start()
+        // the event alone, since stop() also stops the context that the applications share
+        context.publishEvent(new ApplicationShutdownEvent(second))
+        def serviceEvents = recorder.events.findAll { it instanceof AbstractServiceInstanceEvent }
+
+        then:
+        serviceEvents*.class == [ServiceReadyEvent, ServiceReadyEvent, ServiceStoppedEvent]
+        serviceEvents[0].source.embeddedApplication.is(first)
+        serviceEvents[1].source.embeddedApplication.is(second)
+        serviceEvents[2].source.is(serviceEvents[1].source)
+
+        when:
+        context.publishEvent(new ApplicationShutdownEvent(first))
+
+        then:
+        recorder.events.findAll { it instanceof ServiceStoppedEvent }.last().source.is(serviceEvents[0].source)
+
+        cleanup:
+        context.close()
+    }
+
+    void "a start that fails in a ready listener can be repeated"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': 'demo'])
+        EmbeddedApplication<?> application = context.getBean(EmbeddedApplication)
+        EventRecorder recorder = context.getBean(EventRecorder)
+        recorder.failOnReady = true
+
+        when:
+        application.start()
+
+        then:
+        thrown(IllegalStateException)
+
+        when:
+        recorder.failOnReady = false
+        application.start()
+
+        then:
+        recorder.events.count { it instanceof ServiceReadyEvent } == 1
+
+        cleanup:
+        context.close()
+    }
+
     void "a named messaging application is not ready while its startup listeners run"() {
         given:
         ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': 'demo'])
@@ -179,6 +233,7 @@ class MessagingStartupEventsSpec extends Specification {
         final List<Object> events = []
         final ServiceReadyHealthIndicator indicator
         HealthStatus statusDuringStartup
+        boolean failOnReady
 
         EventRecorder(ServiceReadyHealthIndicator indicator) {
             this.indicator = indicator
@@ -186,6 +241,9 @@ class MessagingStartupEventsSpec extends Specification {
 
         @Override
         void onApplicationEvent(Object event) {
+            if (failOnReady && event instanceof ServiceReadyEvent) {
+                throw new IllegalStateException('not ready')
+            }
             events.add(event)
             if (event instanceof ApplicationStartupEvent) {
                 statusDuringStartup = Mono.from(indicator.result).block().status

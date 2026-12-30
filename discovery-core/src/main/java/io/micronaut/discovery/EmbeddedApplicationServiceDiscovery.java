@@ -27,9 +27,10 @@ import io.micronaut.runtime.event.ApplicationStartupEvent;
 import io.micronaut.runtime.event.annotation.EventListener;
 import io.micronaut.runtime.server.EmbeddedServer;
 import jakarta.inject.Singleton;
-import org.jspecify.annotations.Nullable;
 
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
 
 /**
  * Publishes {@link ServiceReadyEvent} and {@link ServiceStoppedEvent} for a named {@link EmbeddedApplication} that is not
@@ -44,7 +45,8 @@ final class EmbeddedApplicationServiceDiscovery {
 
     private final ApplicationEventPublisher<ServiceReadyEvent> readyEventPublisher;
     private final ApplicationEventPublisher<ServiceStoppedEvent> stoppedEventPublisher;
-    private final AtomicReference<@Nullable DefaultEmbeddedApplicationInstance> readyInstance = new AtomicReference<>();
+    private final Map<EmbeddedApplication<?>, EmbeddedApplicationInstance> readyInstances =
+        Collections.synchronizedMap(new IdentityHashMap<>());
 
     EmbeddedApplicationServiceDiscovery(ApplicationEventPublisher<ServiceReadyEvent> readyEventPublisher,
                                         ApplicationEventPublisher<ServiceStoppedEvent> stoppedEventPublisher) {
@@ -59,8 +61,14 @@ final class EmbeddedApplicationServiceDiscovery {
             application.getApplicationConfiguration().getName().ifPresent(name -> {
                 var instance = new DefaultEmbeddedApplicationInstance(name, application);
                 // the startup event is published again if a running application is started again
-                if (readyInstance.compareAndSet(null, instance)) {
-                    readyEventPublisher.publishEvent(new ServiceReadyEvent(instance));
+                if (readyInstances.putIfAbsent(application, instance) == null) {
+                    try {
+                        readyEventPublisher.publishEvent(new ServiceReadyEvent(instance));
+                    } catch (Throwable e) {
+                        // let the next start notify the listeners that did not get the event
+                        readyInstances.remove(application);
+                        throw e;
+                    }
                 }
             });
         }
@@ -70,7 +78,7 @@ final class EmbeddedApplicationServiceDiscovery {
     void onStop(ApplicationShutdownEvent event) {
         if (!(event.getSource() instanceof EmbeddedServer)) {
             // the shutdown event can be published more than once while the context stops
-            DefaultEmbeddedApplicationInstance instance = readyInstance.getAndSet(null);
+            EmbeddedApplicationInstance instance = readyInstances.remove(event.getSource());
             if (instance != null) {
                 stoppedEventPublisher.publishEvent(new ServiceStoppedEvent(instance));
             }
