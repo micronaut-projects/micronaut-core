@@ -21,6 +21,9 @@ import io.micronaut.aop.InterceptorRegistry;
 import io.micronaut.aop.internal.intercepted.InterceptedMethodUtil;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanRegistration;
+import io.micronaut.context.DefaultBeanContext;
+import io.micronaut.context.Qualifier;
+import io.micronaut.core.type.Argument;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
@@ -36,28 +39,32 @@ import java.util.function.Supplier;
  */
 final class AdaptedMethod {
 
-    private final BeanContext beanContext;
     private final Supplier<BeanRegistration<Object>> beanResolver;
     private final ExecutableMethod<Object, Object> method;
-    private final @Nullable InterceptorCandidateResolver candidateResolver;
     private final @Nullable TargetInterceptors interceptors;
 
     /**
      * @param beanContext The bean context
-     * @param beanResolver Resolves the bean in its scope
+     * @param beanResolver Resolves the bean in its scope, see {@link #resolve}
      * @param method The adapted method
      */
     AdaptedMethod(BeanContext beanContext, Supplier<BeanRegistration<Object>> beanResolver, ExecutableMethod<Object, Object> method) {
-        this.beanContext = beanContext;
         this.beanResolver = beanResolver;
         this.method = method;
-        if (InterceptedMethodUtil.hasAroundStereotype(method.getAnnotationMetadata())) {
-            this.candidateResolver = new InterceptorCandidateResolver(beanContext.getBean(InterceptorRegistry.ARGUMENT));
-            this.interceptors = candidateResolver.targetInterceptors(beanContext, new ExecutableMethod[] {method}, false, null);
-        } else {
-            this.candidateResolver = null;
-            this.interceptors = null;
-        }
+        this.interceptors = InterceptedMethodUtil.hasAroundStereotype(method.getAnnotationMetadata())
+            ? new InterceptorCandidateResolver(beanContext.getBean(InterceptorRegistry.ARGUMENT))
+                .targetInterceptors(beanContext, new ExecutableMethod[] {method}, false, null)
+            : null;
+    }
+
+    /**
+     * Resolves the registration that the bean is destroyed with, as a proxy resolves the one of its target: that of the
+     * singleton scope or the one a custom scope stores for this definition, even if another bean is the same instance.
+     */
+    static <T> BeanRegistration<T> resolve(BeanContext beanContext, BeanDefinition<T> definition, Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        return beanContext instanceof DefaultBeanContext defaultBeanContext
+            ? defaultBeanContext.getProxyTargetBeanRegistration(null, definition, beanType, qualifier)
+            : beanContext.getBeanRegistration(definition);
     }
 
     /**
@@ -88,13 +95,11 @@ final class AdaptedMethod {
     @SuppressWarnings("unchecked")
     @Nullable Object invoke(BeanRegistration<Object> registration, @Nullable Object... arguments) {
         Object bean = registration.getBean();
-        if (candidateResolver == null || interceptors == null || bean instanceof Intercepted) {
+        if (interceptors == null || bean instanceof Intercepted) {
             return method.invoke(bean, arguments);
         }
-        // The interceptors are dependents of the bean, as those of a proxy are of its target. A custom scope holds a
-        // registration of its own, which is the one it destroys. Only a bean that nothing holds has no other.
-        BeanRegistration<?> held = candidateResolver.findProxyTargetRegistration(beanContext, bean);
-        Interceptor<Object, Object>[] selected = (Interceptor<Object, Object>[]) interceptors.resolve(held != null ? held : registration, bean)[0];
+        // The interceptors are dependents of the bean, as those of a proxy are of its target
+        Interceptor<Object, Object>[] selected = (Interceptor<Object, Object>[]) interceptors.resolve(registration, bean)[0];
         return new MethodInterceptorChain<>(selected, bean, method, arguments).proceed();
     }
 }
