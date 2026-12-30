@@ -4,9 +4,11 @@ dependency:micronaut-jackson-databind[]
 
 === Jackson Databind and GraalVM Native Image
 
-Jackson Databind reads and creates your objects through reflection. In a https://www.graalvm.org/latest/reference-manual/native-image/[native image], a class without reflection metadata does not cause an error when it is serialized: its properties are missing, and the JSON is an empty object (`{}`).
+Jackson Databind reads and creates your objects through reflection. In a https://www.graalvm.org/latest/reference-manual/native-image/[native image], it can only use members that have reflection metadata. Without it, serialization typically leaves the properties out without an error, so the JSON is an empty object (`{}`). If the image is built with `--exact-reachability-metadata`, the same problem can instead raise a `MissingReflectionRegistrationError`.
 
-WARNING: ann:core.annotation.Introspected[] does not add reflection metadata, so it is not enough on its own. Annotate every class that Jackson Databind serializes or deserializes with ann:core.annotation.ReflectiveAccess[]. This includes Java classes and records, Kotlin https://kotlinlang.org/docs/data-classes.html[data classes], and configuration classes that you return from a controller.
+WARNING: ann:core.annotation.Introspected[] does not add reflection metadata, so it is not enough on its own. Every type that Jackson Databind accesses through reflection needs that metadata. This includes Java classes and records, Kotlin https://kotlinlang.org/docs/data-classes.html[data classes], and configuration classes that you return from a controller.
+
+For your own types, the simplest way to add the metadata is to annotate them with ann:core.annotation.ReflectiveAccess[]. For types whose source you cannot change, register their members with ann:core.annotation.ReflectionConfig[] on one of your own classes.
 
 The following Kotlin data class can be serialized in a native image:
 
@@ -15,6 +17,6 @@ The following Kotlin data class can be serialized in a native image:
 include::test-suite-kotlin-graalvm/src/test/kotlin/example/micronaut/jacksondatabind/Greeting.kt[tags=clazz,indent=0]
 ----
 
-ann:core.annotation.ReflectiveAccess[] is processed at compilation time and requires the `micronaut-graal` annotation processor. Learn more about <<graal, Micronaut GraalVM>> integration.
+These annotations are processed at compilation time and require the `micronaut-graal` annotation processor. Learn more about <<graal, Micronaut GraalVM>> integration.
 
 As an alternative that does not use reflection, see https://micronaut-projects.github.io/micronaut-serialization/latest/guide[Micronaut Serialization].
