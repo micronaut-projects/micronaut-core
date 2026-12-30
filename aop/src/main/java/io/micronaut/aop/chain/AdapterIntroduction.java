@@ -157,9 +157,12 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
             ExecutableMethod<?, ?> executableMethod = beanDefinition.findMethod(beanMethod, arguments).orElse(null);
             if (executableMethod != null && producer.equals(executableMethod.stringValue(Adapter.class, ADAPTED_PRODUCER).orElse(null))) {
                 BeanDefinition<Object> definition = (BeanDefinition<Object>) beanDefinition;
+                Qualifier<Object> declaredQualifier = definition.getDeclaredQualifier();
+                // A bean for any qualifier is the one a lookup without a qualifier returns
+                Qualifier<Object> qualifier = Qualifiers.any().equals(declaredQualifier) ? null : declaredQualifier;
                 methods.add(new AdaptedMethod(
                     beanContext,
-                    () -> AdaptedMethod.resolve(beanContext, definition, definition.asArgument(), definition.getDeclaredQualifier()),
+                    () -> AdaptedMethod.resolve(beanContext, definition, definition.asArgument(), qualifier),
                     (ExecutableMethod<Object, Object>) executableMethod
                 ));
             }

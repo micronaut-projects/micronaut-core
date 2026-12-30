@@ -100,6 +100,34 @@ ${factory ? "@Factory class ServiceFactory { @Bean @Singleton $returned service(
         'preDestroy and typed' | ['a']      | '@Factory class F { @Singleton @Bean(preDestroy = "stop", typed = Listener.class) Listener a() { return new Listener("a"); } }'
     }
 
+    void "the bean for any qualifier that listens is the one a lookup without a qualifier returns: async=#async"() {
+        given:
+        ApplicationContext context = context("""
+class Listener extends Base {
+    public int events;
+    @EventListener ${async ? '@Async' : ''} void onCreated(Created event) { events++; received(); }
+}
+@Factory class F { @Singleton @Any Listener listener() { return new Listener(); } }
+""")
+        def listener = getBean(context, 'listener.Listener')
+        def events = listener.getClass().getDeclaredField('events')
+        events.accessible = true
+
+        when:
+        publish(context)
+
+        then:
+        new PollingConditions(timeout: 5).eventually {
+            assert events.get(listener) == 1
+        }
+
+        cleanup:
+        context.close()
+
+        where:
+        async << [false, true]
+    }
+
     void "adapters of produced beans are ordered by #scenario"() {
         given:
         ApplicationContext context = context("""
