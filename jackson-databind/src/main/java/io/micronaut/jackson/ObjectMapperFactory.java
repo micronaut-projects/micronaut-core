@@ -238,6 +238,13 @@ public class ObjectMapperFactory {
                 ));
         }
 
+        for (ValueDeserializerModifier beanDeserializerModifier : beanDeserializerModifiers) {
+            builder.deserializerFactory(
+                builder.deserializerFactory().withDeserializerModifier(
+                    beanDeserializerModifier
+                ));
+        }
+
         builder.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
             .configure(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY, true)
             .configure(DeserializationFeature.UNWRAP_SINGLE_VALUE_ARRAYS, true);

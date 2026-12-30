@@ -6,5 +6,5 @@ If you use <<jsonBinding, `micronaut-jackson-databind`>>, in addition to configu
 * link:{jackson-databind}com/fasterxml/jackson/databind/JsonDeserializer.html[JsonDeserializer]
 * link:{jackson-databind}com/fasterxml/jackson/databind/JsonSerializer.html[JsonSerializer]
 * link:{jackson-databind}com/fasterxml/jackson/databind/KeyDeserializer.html[KeyDeserializer]
-* link:{jackson-databind}com/fasterxml/jackson/databind/deser/BeanDeserializerModifier.html[BeanDeserializerModifier]
+* link:https://javadoc.io/doc/tools.jackson.core/jackson-databind/3.3.1/tools.jackson.databind/tools/jackson/databind/deser/ValueDeserializerModifier.html[ValueDeserializerModifier]
 * link:{jackson-databind}com/fasterxml/jackson/databind/ser/BeanSerializerModifier.html[BeanSerializerModifier]
