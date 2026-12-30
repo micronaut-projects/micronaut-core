@@ -760,7 +760,7 @@ record MethodFilter<T>(FilterOrder order,
                     if (!nullable) {
                         return ExecutionFlow.error(new NullPointerException("Returned flow must not be null, or mark the method as @Nullable"));
                     }
-                    return ExecutionFlow.just(context);
+                    return ExecutionFlow.just(afterMethodContext(context, continuation));
                 }
                 ExecutionFlow<?> flow = (ExecutionFlow<?>) returnValue;
                 if (flow instanceof ReactiveExecutionFlow<?> reactiveFlow) {
@@ -774,7 +774,7 @@ record MethodFilter<T>(FilterOrder order,
                 }
                 // flatMap skips an empty value, an empty flow proceeds with the current context
                 return withEmptyResult(flow)
-                    .flatMap(v -> v == EMPTY_RESULT ? ExecutionFlow.just(context) : next.handle(context, v, continuation));
+                    .flatMap(v -> v == EMPTY_RESULT ? ExecutionFlow.just(afterMethodContext(context, continuation)) : next.handle(context, v, continuation));
             };
         } else if (isReactive(type)) {
             var next = prepareDeferredReturnHandler(conversionService, type, isResponseFilter, hasContinuation);
@@ -801,7 +801,7 @@ record MethodFilter<T>(FilterOrder order,
                 // flatMap skips an empty value, an empty publisher proceeds with the current context. The flow of
                 // a lazy publisher is reactive, where map skips an empty value too
                 return withEmptyResult(flow)
-                    .flatMap(v -> v == EMPTY_RESULT ? ExecutionFlow.just(context) : next.handle(context, v, continuation));
+                    .flatMap(v -> v == EMPTY_RESULT ? ExecutionFlow.just(afterMethodContext(context, continuation)) : next.handle(context, v, continuation));
             };
         } else if (type.isAsync()) {
             var next = prepareDeferredReturnHandler(conversionService, type, isResponseFilter, hasContinuation);
@@ -845,6 +845,19 @@ record MethodFilter<T>(FilterOrder order,
             return voidReturnHandler(hasContinuation);
         }
         return prepareReturnHandler(conversionService, type.getWrappedType(), isResponseFilter, hasContinuation, false);
+    }
+
+    /**
+     * The context a filter method completes, whatever it returns and its continuation yields: with
+     * a continuation, the one the continuation has by then. That has the request the filter
+     * proceeded with, and the response and the propagated context of the downstream.
+     *
+     * @param context      The context the filter ran with
+     * @param continuation The continuation of the filter method, if it has one
+     * @return The context after the filter method
+     */
+    private static FilterContext afterMethodContext(FilterContext context, @Nullable InternalFilterContinuation<?> continuation) {
+        return continuation == null ? context : continuation.afterMethodContext();
     }
 
     private static FilterReturnHandler voidReturnHandler(boolean hasContinuation) {
@@ -951,7 +964,7 @@ record MethodFilter<T>(FilterOrder order,
         FilterReturnHandler FROM_REQUEST_RESPONSE = (filterContext, returnValue, continuation) -> {
             // cancel request pipeline, move immediately to response handling
             return ExecutionFlow.just(
-                filterContext
+                afterMethodContext(filterContext, continuation)
                     .withResponse(
                         (HttpResponse<?>) Objects.requireNonNull(returnValue, "Returned response must not be null, or mark the method as @Nullable")
                     )
@@ -962,11 +975,11 @@ record MethodFilter<T>(FilterOrder order,
          */
         FilterReturnHandler FROM_REQUEST_RESPONSE_NULLABLE = (filterContext, returnValue, continuation) -> {
             if (returnValue == null) {
-                return ExecutionFlow.just(filterContext);
+                return ExecutionFlow.just(afterMethodContext(filterContext, continuation));
             }
             // cancel request pipeline, move immediately to response handling
             return ExecutionFlow.just(
-                filterContext.withResponse((HttpResponse<?>) returnValue)
+                afterMethodContext(filterContext, continuation).withResponse((HttpResponse<?>) returnValue)
             );
         };
         /**
@@ -1057,6 +1070,10 @@ record MethodFilter<T>(FilterOrder order,
      */
     private sealed interface InternalFilterContinuation<R> extends FilterContinuation<R> {
 
+        /**
+         * @return The context after the last call of the filter method: with the request it
+         * proceeded with and, once the downstream completed, its response and propagated context
+         */
         FilterContext afterMethodContext();
     }
 
@@ -1468,13 +1485,26 @@ record MethodFilter<T>(FilterOrder order,
         private final Function<FilterContext, ExecutionFlow<FilterContext>> downstream;
         private FilterContext filterContext;
         private final MutablePropagatedContext mutablePropagatedContext;
+        /**
+         * The context after the last call, shared with the continuations {@link #request} returns:
+         * the filter method proceeds with one of those, and its result is processed with this one.
+         */
+        private final AtomicReference<FilterContext> lastContext;
 
         private BlockingContinuationImpl(Function<FilterContext, ExecutionFlow<FilterContext>> downstream,
                                          FilterContext filterContext,
                                          MutablePropagatedContext mutablePropagatedContext) {
+            this(downstream, filterContext, mutablePropagatedContext, new AtomicReference<>(filterContext));
+        }
+
+        private BlockingContinuationImpl(Function<FilterContext, ExecutionFlow<FilterContext>> downstream,
+                                         FilterContext filterContext,
+                                         MutablePropagatedContext mutablePropagatedContext,
+                                         AtomicReference<FilterContext> lastContext) {
             this.downstream = downstream;
             this.filterContext = filterContext;
             this.mutablePropagatedContext = mutablePropagatedContext;
+            this.lastContext = lastContext;
         }
 
         @Override
@@ -1487,7 +1517,8 @@ record MethodFilter<T>(FilterOrder order,
             } else {
                 filterContext = filterContext.withPropagatedContext(PropagatedContext.find().orElse(filterContext.propagatedContext()));
             }
-            return new BlockingContinuationImpl(downstream, filterContext, mutablePropagatedContext);
+            lastContext.set(filterContext);
+            return new BlockingContinuationImpl(downstream, filterContext, mutablePropagatedContext, lastContext);
         }
 
         @Override
@@ -1500,6 +1531,7 @@ record MethodFilter<T>(FilterOrder order,
             while (true) {
                 try {
                     filterContext = downstream.apply(filterContext).toCompletableFuture().get();
+                    lastContext.set(filterContext);
                     if (interrupted) {
                         Thread.currentThread().interrupt();
                     }
@@ -1520,7 +1552,7 @@ record MethodFilter<T>(FilterOrder order,
 
         @Override
         public FilterContext afterMethodContext() {
-            return filterContext;
+            return Objects.requireNonNull(lastContext.get());
         }
     }
 
