@@ -25,6 +25,8 @@ import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 
+import java.util.function.Supplier;
+
 /**
  * The method of a bean produced by a factory that an {@link io.micronaut.aop.Adapter} delegates to.
  *
@@ -35,19 +37,22 @@ import org.jspecify.annotations.Nullable;
 final class AdaptedMethod {
 
     private final BeanContext beanContext;
-    private final BeanDefinition<Object> definition;
+    private final Supplier<BeanRegistration<Object>> beanResolver;
     private final ExecutableMethod<Object, Object> method;
-    private final @Nullable TargetInterceptors interceptors;
+    private final InterceptorCandidateResolver candidateResolver;
+    private final TargetInterceptors interceptors;
 
-    @SuppressWarnings("unchecked")
-    AdaptedMethod(BeanContext beanContext, BeanDefinition<?> definition, ExecutableMethod<?, ?> method) {
+    /**
+     * @param beanContext The bean context
+     * @param beanResolver Resolves the bean in its scope
+     * @param method The adapted method, which has advice
+     */
+    AdaptedMethod(BeanContext beanContext, Supplier<BeanRegistration<Object>> beanResolver, ExecutableMethod<Object, Object> method) {
         this.beanContext = beanContext;
-        this.definition = (BeanDefinition<Object>) definition;
-        this.method = (ExecutableMethod<Object, Object>) method;
-        this.interceptors = isUnappliedAdvice(definition, method)
-            ? new InterceptorCandidateResolver(beanContext.getBean(InterceptorRegistry.ARGUMENT))
-                .targetInterceptors(beanContext, new ExecutableMethod[] {method}, false, null)
-            : null;
+        this.beanResolver = beanResolver;
+        this.method = method;
+        this.candidateResolver = new InterceptorCandidateResolver(beanContext.getBean(InterceptorRegistry.ARGUMENT));
+        this.interceptors = candidateResolver.targetInterceptors(beanContext, new ExecutableMethod[] {method}, false, null);
     }
 
     /**
@@ -63,13 +68,15 @@ final class AdaptedMethod {
      */
     @SuppressWarnings("unchecked")
     @Nullable Object invoke(@Nullable Object... arguments) {
-        BeanRegistration<Object> registration = beanContext.getBeanRegistration(definition);
+        BeanRegistration<Object> registration = beanResolver.get();
         Object bean = registration.getBean();
-        if (interceptors == null || bean instanceof Intercepted) {
+        if (bean instanceof Intercepted) {
             return method.invoke(bean, arguments);
         }
-        // The interceptors are dependents of the bean, as those of a proxy are of its target
-        Interceptor<Object, Object>[] selected = (Interceptor<Object, Object>[]) interceptors.resolve(registration, bean)[0];
+        // The interceptors are dependents of the bean, as those of a proxy are of its target. A custom scope holds a
+        // registration of its own, which is the one it destroys. Only a bean that nothing holds has no other.
+        BeanRegistration<?> held = candidateResolver.findProxyTargetRegistration(beanContext, bean);
+        Interceptor<Object, Object>[] selected = (Interceptor<Object, Object>[]) interceptors.resolve(held != null ? held : registration, bean)[0];
         return new MethodInterceptorChain<>(selected, bean, method, arguments).proceed();
     }
 }

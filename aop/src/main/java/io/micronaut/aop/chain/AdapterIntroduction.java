@@ -89,7 +89,7 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         ExecutableMethod<Object, Object> adaptedMethod = handle.getExecutableMethod();
         this.executionHandle = handle;
         this.advisedMethod = AdaptedMethod.isUnappliedAdvice(definition, adaptedMethod)
-            ? new AdaptedMethod(beanContext, definition, adaptedMethod)
+            ? new AdaptedMethod(beanContext, () -> beanContext.getBeanRegistration(adaptedType, qualifier), adaptedMethod)
             : null;
     }
 
