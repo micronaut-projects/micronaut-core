@@ -1,6 +1,7 @@
 package io.micronaut.json.bind
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.core.type.Argument
 import spock.lang.Specification
 
 class JsonBeanPropertyBinderSpec extends Specification {
@@ -10,7 +11,7 @@ class JsonBeanPropertyBinderSpec extends Specification {
             ApplicationContext applicationContext = ApplicationContext.run()
             JsonBeanPropertyBinder binder = applicationContext.getBean(JsonBeanPropertyBinder)
         when:
-            def jsonNode = binder.buildSourceObjectNode(Map.of("foo", "bar", "abc", ["x", "y", "z"]).entrySet())
+            def jsonNode = binder.buildSourceObjectNode(Map.of("foo", "bar", "abc", ["x", "y", "z"]).entrySet(), Argument.of(Map))
         then:
             jsonNode.size() == 2
             jsonNode.isObject()

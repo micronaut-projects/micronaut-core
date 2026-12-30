@@ -39,12 +39,14 @@ import io.micronaut.json.JsonStreamConfig;
 import io.micronaut.json.JsonStreamWriter;
 import io.micronaut.json.JsonSyntaxException;
 import io.micronaut.json.JsonValueBatchReader;
+import io.micronaut.json.bind.PropertyTypeResolver;
 import io.micronaut.json.tree.JsonNode;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Processor;
 import org.reactivestreams.Subscriber;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -58,10 +60,16 @@ import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationConfig;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JacksonModule;
+import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.PropertyName;
 import tools.jackson.databind.cfg.MapperBuilder;
+import tools.jackson.databind.deser.SettableBeanProperty;
+import tools.jackson.databind.deser.bean.BeanDeserializerBase;
+import tools.jackson.databind.introspect.AnnotatedMember;
+import tools.jackson.databind.introspect.AnnotatedMethod;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -79,7 +87,7 @@ import java.util.function.Consumer;
 @Internal
 @Singleton
 @BootstrapContextCompatible
-public final class JacksonDatabindMapper implements JsonMapper {
+public final class JacksonDatabindMapper implements JsonMapper, PropertyTypeResolver {
 
     /**
      * Property used to specify whether JSON view is enabled.
@@ -219,6 +227,43 @@ public final class JacksonDatabindMapper implements JsonMapper {
     @Internal
     public ObjectMapper getObjectMapper() {
         return objectMapper;
+    }
+
+    @Override
+    public @Nullable Argument<?> resolvePropertyType(Argument<?> type, String property) {
+        try {
+            // cached by the mapper, and only looked up: nothing is instantiated
+            JavaType javaType = JacksonConfiguration.constructType(type, objectMapper.getTypeFactory());
+            DeserializationContext context = objectMapper._deserializationContext();
+            if (context.findNonContextualValueDeserializer(javaType) instanceof BeanDeserializerBase deserializer) {
+                SettableBeanProperty beanProperty = deserializer.findProperty(PropertyName.construct(property));
+                JavaType propertyType = beanProperty != null ? beanProperty.getType() : null;
+                if (propertyType == null && deserializer.hasAnySetter()) {
+                    propertyType = anySetterValueType(context, javaType);
+                }
+                return propertyType == null ? null : toArgument(propertyType, property);
+            }
+        } catch (JacksonException e) {
+            // reported when the value is read
+        }
+        return null;
+    }
+
+    private static @Nullable JavaType anySetterValueType(DeserializationContext context, JavaType type) {
+        AnnotatedMember anySetter = context.introspectBeanDescription(type, context.introspectClassAnnotations(type)).findAnySetterAccessor();
+        if (anySetter instanceof AnnotatedMethod method) {
+            return method.getParameterType(1);
+        }
+        // a field or a constructor parameter that is a map of the values
+        return anySetter == null ? null : anySetter.getType().getContentType();
+    }
+
+    private static Argument<?> toArgument(JavaType type, String name) {
+        var typeParameters = new Argument<?>[type.containedTypeCount()];
+        for (int i = 0; i < typeParameters.length; i++) {
+            typeParameters[i] = toArgument(type.containedType(i), type.getBindings().getBoundName(i));
+        }
+        return Argument.of(type.getRawClass(), name, typeParameters);
     }
 
     @Override
