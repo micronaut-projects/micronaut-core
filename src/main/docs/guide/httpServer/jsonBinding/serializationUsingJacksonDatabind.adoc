@@ -2,11 +2,19 @@ To serialize using https://github.com/FasterXML/jackson[Jackson] Databind includ
 
 dependency:micronaut-jackson-databind[]
 
-=== Kotlin Data Classes Jackson Databind Serialization
+=== Jackson Databind and GraalVM Native Image
 
-WARNING: If you use Kotlin https://kotlinlang.org/docs/data-classes.html[Data Classes] and Jackson Databind. Your data classes will be accessed via reflection for serialization. When you use https://www.graalvm.org/latest/reference-manual/native-image/[native image], you need to annotate those data classes with ann:core.annotation.ReflectiveAccess[]. Learn more about <<graal, Micronaut GraalVM>> integration.
+Jackson Databind reads and creates your objects through reflection. In a https://www.graalvm.org/latest/reference-manual/native-image/[native image], a class without reflection metadata does not cause an error when it is serialized: its properties are missing, and the JSON is an empty object (`{}`).
+
+WARNING: ann:core.annotation.Introspected[] does not add reflection metadata, so it is not enough on its own. Annotate every class that Jackson Databind serializes or deserializes with ann:core.annotation.ReflectiveAccess[]. This includes Java classes and records, Kotlin https://kotlinlang.org/docs/data-classes.html[data classes], and configuration classes that you return from a controller.
+
+The following Kotlin data class can be serialized in a native image:
 
 [source, kotlin]
 ----
 include::test-suite-kotlin-graalvm/src/test/kotlin/example/micronaut/jacksondatabind/Greeting.kt[tags=clazz,indent=0]
 ----
+
+ann:core.annotation.ReflectiveAccess[] is processed at compilation time and requires the `micronaut-graal` annotation processor. Learn more about <<graal, Micronaut GraalVM>> integration.
+
+As an alternative that does not use reflection, see https://micronaut-projects.github.io/micronaut-serialization/latest/guide[Micronaut Serialization].

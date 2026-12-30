@@ -496,7 +496,7 @@ public class Person {
 
 To generate a GraalVM Native Image, where you need to de/serialize such as class, you can add the following dependency:
 
-dependency:micronaut-graal[scope="annotationProcessor",groupId="io.micronaut.graal"]
+dependency:micronaut-graal[scope="annotationProcessor"]
 
 and annotate it with api:core.annotation.ReflectiveAccess[]. Read <<graal, Graal>> section of the Micronaut core documentation.
 
