@@ -148,7 +148,7 @@ public abstract class BaseFilterProcessor<A extends Annotation> implements BeanD
      * @param request The request
      * @return The server request, or {@code null} if the request is not a server request
      */
-    private static @Nullable ServerHttpRequest<?> serverRequest(HttpRequest<?> request) {
+    static @Nullable ServerHttpRequest<?> serverRequest(HttpRequest<?> request) {
         for (HttpRequest<?> current : HttpRequestWrapper.unwrap(request)) {
             if (current instanceof ServerHttpRequest<?> server) {
                 return server;

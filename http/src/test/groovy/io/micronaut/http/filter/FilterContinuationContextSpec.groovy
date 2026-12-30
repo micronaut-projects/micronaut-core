@@ -53,13 +53,24 @@ class FilterContinuationContextSpec extends Specification {
     ]
 
     /**
-     * What a method declares that only waits for the downstream.
+     * What a method declares that only waits for the downstream, and how it does. With a
+     * continuation that yields a flow or a stage it has to return the response, or a flow.
      */
     private static final Map<ReturnType<?>, Closure<?>> VOIDS = [
         (ReturnType.of(void))                               : { CompletableFuture it -> it.get(5, TimeUnit.SECONDS); null },
         (ReturnType.of(CompletionStage, Argument.of(Void))) : { CompletableFuture it -> it.thenApply { null } },
         (ReturnType.of(Publisher, Argument.of(Void)))       : { CompletableFuture it -> Mono.fromFuture(it).then() },
         (ReturnType.of(ExecutionFlow, Argument.of(Void)))   : { CompletableFuture it -> CompletableFutureExecutionFlow.just(it.thenApply { null }) },
+    ]
+
+    /**
+     * The continuations a method that only waits for the downstream can have.
+     */
+    private static final Map<Class<?>, List<Class<?>>> VOID_CONTINUATIONS = [
+        (void)           : [HttpResponse, Publisher],
+        (CompletionStage): [HttpResponse, Publisher],
+        (Publisher)      : [HttpResponse, Publisher],
+        (ExecutionFlow)  : [HttpResponse, Publisher, ExecutionFlow, CompletionStage],
     ]
 
     private final HttpRequest<?> original = HttpRequest.GET("/original")
@@ -71,6 +82,8 @@ class FilterContinuationContextSpec extends Specification {
     private int calls
     private HttpRequest<?> seenRequest
     private Element seenElement
+    private List<Added> seenAdded
+    private List<Added> routeAdded
 
     void "a method that returns #returns with a continuation of #continuationType.simpleName completes its context, later: #later"() {
         given:
@@ -111,7 +124,55 @@ class FilterContinuationContextSpec extends Specification {
         completedByDownstream()
 
         where:
-        [returned, continuationType, later] << [VOIDS.entrySet(), CONTINUATIONS.keySet(), [false, true]].combinations().findAll { isAccepted(it[0].key, it[1]) }
+        [returned, continuationType, later] << [VOIDS.entrySet(), CONTINUATIONS.keySet(), [false, true]].combinations().findAll { it[1] in VOID_CONTINUATIONS[it[0].key.type] }
+        returnType = returned.key
+        returns = returnType.asArgument().getTypeString(true)
+        convert = returned.value
+    }
+
+    void "a method that returns #returns cannot have a continuation of #continuationType.simpleName"() {
+        when:
+        filter(false, returnType, [Argument.of(FilterContinuation, continuationType)]) { FilterContinuation<?> it -> null }
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('must return the response')
+
+        where:
+        [returnType, continuationType] << [VOIDS.keySet(), CONTINUATIONS.keySet()].combinations().findAll { !(it[1] in VOID_CONTINUATIONS[it[0].type]) }
+        returns = returnType.asArgument().getTypeString(true)
+    }
+
+    void "a method that returns #returns with a continuation of #continuationType.simpleName keeps what it and the downstream added to the context, later: #later, replaces the request: #replace"() {
+        given:
+        def before = new Added('before')
+        def after = new Added('after')
+        def proceedWith = { FilterContinuation<?> continuation ->
+            CONTINUATIONS[continuationType].call((replace ? continuation.request(replaced) : continuation).proceed())
+        }
+
+        when: 'the method changes the context before it proceeds'
+        def response = run(returnType, continuationType, later) { FilterContinuation<?> continuation, MutablePropagatedContext context ->
+            context.add(before)
+            convert(proceedWith(continuation))
+        }
+        then:
+        response.is(downstream)
+        routeAdded == [before]
+        seenAdded == [before]
+        seenElement.is(changed)
+
+        when: 'it changes the context once the downstream completed'
+        response = run(returnType, continuationType, later) { FilterContinuation<?> continuation, MutablePropagatedContext context ->
+            convert(proceedWith(continuation).thenApply { context.add(after); it })
+        }
+        then:
+        response.is(downstream)
+        routeAdded == []
+        seenAdded == [after]
+
+        where:
+        [returned, continuationType, later, replace] << [RESPONSES.entrySet(), CONTINUATIONS.keySet(), [false, true], [false, true]].combinations()
         returnType = returned.key
         returns = returnType.asArgument().getTypeString(true)
         convert = returned.value
@@ -136,23 +197,61 @@ class FilterContinuationContextSpec extends Specification {
         continuationType << CONTINUATIONS.keySet()
     }
 
-    void "a response filter sees the last request a blocking continuation proceeded with"() {
+    void "a filter that proceeds again with a blocking continuation keeps what it added to the context and the last request"() {
         given:
         def retried = HttpRequest.GET("/retried")
+        def first = new Added('first')
+        def second = new Added('second')
         List<HttpRequest<?>> requests = []
-
-        when:
-        def response = run(ReturnType.of(HttpResponse), HttpResponse, { HttpRequest<?> request ->
+        List<List<Added>> added = []
+        Closure<ExecutionFlow<HttpResponse<?>>> route = { HttpRequest<?> request ->
             requests.add(request)
+            added.add(routeAdded)
             ExecutionFlow.just(requests.size() == 1 ? HttpResponse.unauthorized() : downstream)
-        }) { FilterContinuation<HttpResponse<?>> continuation ->
+        }
+
+        when: 'it only changes the context before it proceeds first'
+        def response = run(ReturnType.of(HttpResponse), HttpResponse, route) { FilterContinuation<HttpResponse<?>> continuation, MutablePropagatedContext context ->
+            context.add(first)
             continuation.request(replaced).proceed()
             continuation.request(retried).proceed()
         }
         then:
         response.is(downstream)
         requests == [replaced, retried]
+        added == [[first], [first]]
         seenRequest.is(retried)
+        seenAdded == [first]
+
+        when: 'it changes the context before it proceeds again too'
+        requests.clear()
+        added.clear()
+        response = run(ReturnType.of(HttpResponse), HttpResponse, route) { FilterContinuation<HttpResponse<?>> continuation, MutablePropagatedContext context ->
+            context.add(first)
+            continuation.request(replaced).proceed()
+            context.add(second)
+            continuation.request(retried).proceed()
+        }
+        then:
+        response.is(downstream)
+        // the last one is first
+        added == [[first], [second, first]]
+        seenAdded == [second, first]
+
+        when: 'it proceeds again with the first continuation'
+        requests.clear()
+        added.clear()
+        response = run(ReturnType.of(HttpResponse), HttpResponse, route) { FilterContinuation<HttpResponse<?>> continuation, MutablePropagatedContext context ->
+            def next = continuation.request(replaced)
+            context.add(first)
+            next.proceed()
+            continuation.proceed()
+        }
+        then:
+        response.is(downstream)
+        requests == [replaced, replaced]
+        added == [[first], [first]]
+        seenAdded == [first]
     }
 
     private boolean completedByDownstream() {
@@ -178,13 +277,16 @@ class FilterContinuationContextSpec extends Specification {
         calls = 0
         seenRequest = null
         seenElement = null
+        seenAdded = null
+        routeAdded = null
         List<GenericHttpFilter> filters = [
             filter(true, ReturnType.of(void), [Argument.of(HttpRequest)]) { HttpRequest<?> request ->
                 seenRequest = request
                 seenElement = PropagatedContext.getOrEmpty().find(Element).orElse(null)
+                seenAdded = added()
                 null
             },
-            filter(false, returnType, [Argument.of(FilterContinuation, continuationType)], method),
+            filter(false, returnType, [Argument.of(FilterContinuation, continuationType), Argument.of(MutablePropagatedContext)].take(method.maximumNumberOfParameters), method),
             filter(false, ReturnType.of(void), [Argument.of(MutablePropagatedContext)]) { MutablePropagatedContext context ->
                 context.replace(initial, changed)
                 null
@@ -192,18 +294,13 @@ class FilterContinuationContextSpec extends Specification {
         ]
         new FilterRunner(filters, (request, context) -> {
             calls++
+            routeAdded = context.findAll(Added).toList()
             route.call(request)
         }).run(original, PropagatedContext.empty().plus(initial)).toCompletableFuture().get(5, TimeUnit.SECONDS)
     }
 
-    private static boolean isAccepted(ReturnType<?> returnType, Class<?> continuationType) {
-        try {
-            filter(false, returnType, [Argument.of(FilterContinuation, continuationType)]) { FilterContinuation<?> it -> null }
-            true
-        } catch (IllegalArgumentException ignored) {
-            // the filter would complete before the downstream produced the response
-            false
-        }
+    private static List<Added> added() {
+        PropagatedContext.getOrEmpty().findAll(Added).toList()
     }
 
     private static Argument<?> nullable(Class<?> type) {
@@ -217,5 +314,18 @@ class FilterContinuationContextSpec extends Specification {
     }
 
     static class Element implements PropagatedContextElement {
+    }
+
+    static class Added implements PropagatedContextElement {
+        final String name
+
+        Added(String name) {
+            this.name = name
+        }
+
+        @Override
+        String toString() {
+            name
+        }
     }
 }

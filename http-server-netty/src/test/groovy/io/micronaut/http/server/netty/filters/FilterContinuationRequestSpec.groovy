@@ -7,6 +7,7 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpRequestWrapper
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MutableHttpResponse
+import io.micronaut.http.ServerHttpRequest
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.RequestFilter
@@ -42,9 +43,20 @@ class FilterContinuationRequestSpec extends Specification {
         then:
         response.body() == 'route'
         response.header('X-Request') == 'ReplacedRequest'
+        response.header('X-Server-Request') == "/continuation-request/$kind"
 
         where:
         kind << ['blocking', 'future']
+    }
+
+    void "a response filter is given the server request after a filter replaced it with one that is not"() {
+        when:
+        def response = client.toBlocking().exchange('/continuation-request/own', String)
+
+        then:
+        response.body() == 'own'
+        response.header('X-Path') == '/replacement'
+        response.header('X-Server-Request') == '/continuation-request/own'
     }
 
     @Requires(property = 'spec.name', value = 'FilterContinuationRequestSpec')
@@ -73,6 +85,17 @@ class FilterContinuationRequestSpec extends Specification {
     }
 
     @Requires(property = 'spec.name', value = 'FilterContinuationRequestSpec')
+    @ServerFilter('/continuation-request/own')
+    static class OwnResponseFilter {
+        @RequestFilter
+        @ExecuteOn(TaskExecutors.BLOCKING)
+        HttpResponse<?> filter(FilterContinuation<HttpResponse<?>> continuation) {
+            continuation.request(HttpRequest.GET('/replacement'))
+            HttpResponse.ok('own')
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'FilterContinuationRequestSpec')
     @ServerFilter('/continuation-request/future')
     static class FutureFilter {
         @RequestFilter
@@ -88,6 +111,12 @@ class FilterContinuationRequestSpec extends Specification {
         @ResponseFilter
         void observe(HttpRequest<?> request, MutableHttpResponse<?> response) {
             response.header('X-Request', request.class.simpleName)
+            response.header('X-Path', request.path)
+        }
+
+        @ResponseFilter
+        void observeServer(ServerHttpRequest<?> request, MutableHttpResponse<?> response) {
+            response.header('X-Server-Request', request.path)
         }
     }
 }
