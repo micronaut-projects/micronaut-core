@@ -24,7 +24,6 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
-import io.micronaut.inject.ExecutionHandle;
 import io.micronaut.inject.qualifiers.Qualifiers;
 
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_ARGUMENT_TYPES;
@@ -41,7 +40,7 @@ import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_QUALIFIER;
 @Internal
 final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
 
-    private final ExecutionHandle<?, ?> executionHandle;
+    private final AdaptedMethod adaptedMethod;
 
     /**
      * Default constructor.
@@ -69,25 +68,25 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         Class<?>[] methodArgumentTypes = method.getArgumentTypes();
         Class<?>[] arguments = argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
         if (StringUtils.isNotEmpty(beanQualifier)) {
-            this.executionHandle = beanContext.findExecutionHandle(
+            this.adaptedMethod = new AdaptedMethod(beanContext, beanContext.findExecutionHandle(
                 beanType,
                 Qualifiers.byName(beanQualifier),
                 beanMethod,
                 arguments
-            ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType));
+            ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType)));
 
         } else {
-            this.executionHandle = beanContext.findExecutionHandle(
+            this.adaptedMethod = new AdaptedMethod(beanContext, beanContext.findExecutionHandle(
                 beanType,
                 beanMethod,
                 arguments
-            ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType));
+            ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType)));
         }
     }
 
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
-        return executionHandle.invoke(context.getParameterValues());
+        return adaptedMethod.invoke(context.getParameterValues());
     }
 }
