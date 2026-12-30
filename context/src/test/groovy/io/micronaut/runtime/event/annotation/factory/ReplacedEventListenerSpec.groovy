@@ -121,6 +121,94 @@ class ListenerFactory {
         'advised class'          | '@Singleton @Advised' | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false
     }
 
+    void "the advice of a listener method follows the scope of the produced bean: #scope"() {
+        given:
+        ApplicationContext context = buildContext('listener.Listener', """
+package listener;
+
+import io.micronaut.aop.*;
+import io.micronaut.context.InterceptionTarget;
+import io.micronaut.context.annotation.*;
+import io.micronaut.runtime.event.annotation.EventListener;
+import jakarta.inject.Singleton;
+import java.lang.annotation.*;
+import java.util.*;
+
+class Created {
+}
+
+class Log {
+    public static final List<Object> LISTENERS = new ArrayList<>();
+    public static final List<Object> INTERCEPTORS = new ArrayList<>();
+    public static final List<Class<?>> TARGETS = new ArrayList<>();
+}
+
+@Around
+@Retention(RetentionPolicy.RUNTIME)
+@interface Advised {
+}
+
+@Prototype
+@InterceptorBean(Advised.class)
+class AdvisedInterceptor implements MethodInterceptor<Object, Object> {
+    private final InterceptionTarget target;
+
+    AdvisedInterceptor(InterceptionTarget target) {
+        this.target = target;
+    }
+
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        Log.INTERCEPTORS.add(this);
+        Log.TARGETS.add(target.definition().getBeanType());
+        return context.proceed();
+    }
+}
+
+@$scope
+class Listener {
+    @Advised
+    @EventListener
+    void onCreated(Created event) {
+        Log.LISTENERS.add(this);
+    }
+}
+
+@Factory
+class ListenerFactory {
+    @$scope
+    @Replaces(Listener.class)
+    Listener listener() {
+        return new Listener();
+    }
+}
+""", true)
+        def eventConstructor = context.classLoader.loadClass('listener.Created').getDeclaredConstructor()
+        eventConstructor.accessible = true
+        def log = { String name ->
+            def field = context.classLoader.loadClass('listener.Log').getDeclaredField(name)
+            field.accessible = true
+            field.get(null) as List
+        }
+
+        when:
+        2.times { context.publishEvent(eventConstructor.newInstance()) }
+
+        then:
+        log('LISTENERS').size() == 2
+        log('LISTENERS').toUnique { System.identityHashCode(it) }.size() == instances
+        log('INTERCEPTORS').size() == 2
+        log('INTERCEPTORS').toUnique { System.identityHashCode(it) }.size() == instances
+        log('TARGETS')*.name == ['listener.Listener'] * 2
+
+        cleanup:
+        context.close()
+
+        where:
+        scope       | instances
+        'Singleton' | 1
+        'Prototype' | 2
+    }
+
     void "an advised bean that a factory of another package produces listens with a protected method"() {
         given:
         ApplicationContext context = buildContext(new JavaFiles()
