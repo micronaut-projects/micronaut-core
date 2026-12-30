@@ -68,11 +68,15 @@ final class AdaptedMethod {
     }
 
     /**
-     * Whether the method has advice that calling it on the bean does not apply, since the bean is not a proxy.
+     * Whether the method has advice that calling it on the bean does not apply, since a factory produces the bean and it
+     * is not a proxy. A bean class with an advised method always applies the advice itself, also if its proxy is created
+     * at runtime and does not implement {@link Intercepted}.
      */
     static boolean isUnappliedAdvice(BeanDefinition<?> definition, ExecutableMethod<?, ?> method) {
         return InterceptedMethodUtil.hasAroundStereotype(method.getAnnotationMetadata())
-            && !Intercepted.class.isAssignableFrom(definition.getBeanType());
+            && !definition.isProxy()
+            && !Intercepted.class.isAssignableFrom(definition.getBeanType())
+            && definition.getDeclaringType().filter(declaringType -> declaringType != definition.getBeanType()).isPresent();
     }
 
     /**
