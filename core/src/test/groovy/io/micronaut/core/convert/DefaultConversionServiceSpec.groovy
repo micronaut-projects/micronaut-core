@@ -202,4 +202,20 @@ class DefaultConversionServiceSpec extends Specification {
         !untyped.containsKey("absent")
         properties == [present: "1"] as Properties
     }
+
+    void "test text of several characters is rejected as a character"() {
+        given:
+        ConversionService conversionService = new DefaultMutableConversionService()
+        ArgumentConversionContext<Character> context = ConversionContext.of(Character)
+
+        expect:
+        conversionService.convert(text, context).orElse(null) == result
+        context.hasErrors() == rejected
+
+        where:
+        text | result           | rejected
+        "a"  | 'a' as Character | false
+        ""   | null             | false
+        "ab" | null             | true
+    }
 }

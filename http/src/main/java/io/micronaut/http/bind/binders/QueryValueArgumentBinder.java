@@ -34,8 +34,11 @@ import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.uri.UriMatchInfo;
 import io.micronaut.http.uri.UriMatchVariable;
 
+import java.nio.charset.Charset;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -174,6 +177,9 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             }
             return doConvert(value, context);
         }
+        if (argument.isOptional()) {
+            return doBind(new OptionalConversionContext<>(context), parameters, BindingResult.unsatisfied());
+        }
         return doBind(context, parameters, BindingResult.unsatisfied());
     }
 
@@ -212,7 +218,20 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             }
 
             ArgumentConversionContext<?> conversionContext = context.with(builderArg);
-            Optional<?> converted = hasNoValue ? conversionService.convert(defaultValue, conversionContext) : conversionService.convert(values, conversionContext);
+            Optional<?> converted;
+            if (hasNoValue) {
+                converted = conversionService.convert(defaultValue, conversionContext);
+            } else if (builderArg.isOptional()) {
+                ConversionError previousError = context.getLastError().orElse(null);
+                converted = conversionService.convert(values, new OptionalConversionContext<>(conversionContext));
+                ConversionError error = context.getLastError().orElse(null);
+                if (error != null && error != previousError) {
+                    context.reject(builderArg, error.getCause());
+                    return propagateConversionError(context.getLastError());
+                }
+            } else {
+                converted = conversionService.convert(values, conversionContext);
+            }
             if (converted.isPresent()) {
                 try {
                     @SuppressWarnings({"unchecked"})
@@ -295,6 +314,78 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             introspection = resolved;
         }
         return resolved == NO_INTROSPECTION ? Optional.empty() : Optional.of((BeanIntrospection<T>) resolved);
+    }
+
+    /**
+     * The context of a conversion to an {@link Optional}. The conversion of the value that the {@link Optional} holds
+     * uses a context derived from this one, which would lose its errors when the argument has annotations: the contexts
+     * derived from this one report them to the context of the argument.
+     *
+     * @param <T> The argument type
+     */
+    private static final class OptionalConversionContext<T> implements ArgumentConversionContext<T> {
+
+        private final ArgumentConversionContext<T> context;
+        private final AnnotationMetadata annotationMetadata;
+
+        OptionalConversionContext(ArgumentConversionContext<T> context) {
+            this(context, context.getAnnotationMetadata());
+        }
+
+        private OptionalConversionContext(ArgumentConversionContext<T> context, AnnotationMetadata annotationMetadata) {
+            this.context = context;
+            this.annotationMetadata = annotationMetadata;
+        }
+
+        @Override
+        public <E> ArgumentConversionContext<E> with(Argument<E> argument) {
+            return new OptionalConversionContext<>(context.with(argument));
+        }
+
+        @Override
+        public ArgumentConversionContext<T> with(AnnotationMetadata annotationMetadata) {
+            return new OptionalConversionContext<>(context, annotationMetadata);
+        }
+
+        @Override
+        public Argument<T> getArgument() {
+            return context.getArgument();
+        }
+
+        @Override
+        public AnnotationMetadata getAnnotationMetadata() {
+            return annotationMetadata;
+        }
+
+        @Override
+        public Locale getLocale() {
+            return context.getLocale();
+        }
+
+        @Override
+        public Charset getCharset() {
+            return context.getCharset();
+        }
+
+        @Override
+        public void reject(Exception exception) {
+            context.reject(exception);
+        }
+
+        @Override
+        public void reject(Object value, Exception exception) {
+            context.reject(value, exception);
+        }
+
+        @Override
+        public Iterator<ConversionError> iterator() {
+            return context.iterator();
+        }
+
+        @Override
+        public Optional<ConversionError> getLastError() {
+            return context.getLastError();
+        }
     }
 
 }
