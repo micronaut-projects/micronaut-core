@@ -3118,9 +3118,41 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         if (definitions.isEmpty()) {
             return;
         }
+        removeReplacedBeans(definitions, findReplacements());
+    }
+
+    private void removeReplacedBeans(Collection<BeanDefinition<Object>> definitions, List<BeanDefinition<Object>> replacements) {
+        if (!replacements.isEmpty()) {
+            definitions.removeIf(definition -> checkIfReplacementExists(replacements, definition));
+        }
+    }
+
+    /**
+     * Removes the replaced definitions that produce a single bean. Those that are expanded are matched once they are, as
+     * a replacement may apply to some of the beans they produce only.
+     *
+     * @param definitions  The definitions of the beans to create at startup
+     * @param replacements The definitions that replace another
+     */
+    private void removeReplacedEagerBeans(Collection<BeanDefinition<Object>> definitions, List<BeanDefinition<Object>> replacements) {
+        if (!replacements.isEmpty()) {
+            definitions.removeIf(definition -> !isExpanded(definition) && checkIfReplacementExists(replacements, definition));
+        }
+    }
+
+    private static boolean isExpanded(BeanDefinition<?> definition) {
+        return definition.isIterable() || definition.hasStereotype(ConfigurationReader.class.getName());
+    }
+
+    /**
+     * Finds every enabled definition that replaces another, whatever its type and scope.
+     *
+     * @return The definitions that declare a replacement
+     */
+    private List<BeanDefinition<Object>> findReplacements() {
         Iterator<BeanDefinition<Object>> replacing = beanDefinitionProvider.getReplacingBeans(this).iterator();
         if (!replacing.hasNext()) {
-            return;
+            return List.of();
         }
         Set<BeanDefinition<Object>> replacingBeans = new LinkedHashSet<>();
         while (replacing.hasNext()) {
@@ -3138,9 +3170,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 replacements.add(definition);
             }
         }
-        if (!replacements.isEmpty()) {
-            definitions.removeIf(definition -> checkIfReplacementExists(replacements, definition));
-        }
+        return replacements;
     }
 
     /**
@@ -3731,11 +3761,13 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                     throw new BeanInstantiationException(MSG_BEAN_DEFINITION + (contextScopeBean.getName()) + MSG_COULD_NOT_BE_LOADED + e.getMessage(), e);
                 }
             } while (iterator.hasNext());
-            filterReplacedBeans(eagerInit);
+            // the replacement is not necessarily an eager bean itself
+            List<BeanDefinition<Object>> replacements = eagerInit.isEmpty() ? List.of() : findReplacements();
+            removeReplacedEagerBeans(eagerInit, replacements);
             OrderUtil.sortOrdered(eagerInit);
             for (BeanDefinition<Object> eagerInitDefinition : eagerInit) {
                 try {
-                    initializeEagerBean(eagerInitDefinition);
+                    initializeEagerBean(eagerInitDefinition, replacements, null);
                 } catch (DisabledBeanException e) {
                     if (AbstractBeanContextConditional.ConditionLog.LOG.isDebugEnabled()) {
                         AbstractBeanContextConditional.ConditionLog.LOG.debug("Bean of type [{}] disabled for reason: {}", eagerInitDefinition.getBeanType().getSimpleName(), e.getMessage());
@@ -4180,13 +4212,15 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             }
         }
 
-        filterReplacedBeans(parallelDefinitions);
+        // the replacement is not necessarily a parallel bean itself
+        List<BeanDefinition<Object>> replacements = parallelDefinitions.isEmpty() ? List.of() : findReplacements();
+        removeReplacedEagerBeans(parallelDefinitions, replacements);
 
         for (BeanDefinition<Object> beanDefinition : parallelDefinitions) {
             if (isParallelStartupAborted()) {
                 return;
             }
-            submitParallelInitialization(beanDefinition);
+            submitParallelInitialization(beanDefinition, replacements);
         }
         parallelDefinitions.clear();
     }
@@ -4195,9 +4229,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
      * Submits a parallel bean initialization, tracking it so that {@link #stop()} can wait for it.
      *
      * @param beanDefinition The definition to initialize
+     * @param replacements   The definitions that replace another
      */
     @SuppressWarnings("java:S1181") // an Error from a bean constructor must still honour shutdownOnError; it is logged, not swallowed
-    private void submitParallelInitialization(BeanDefinition<Object> beanDefinition) {
+    private void submitParallelInitialization(BeanDefinition<Object> beanDefinition, List<BeanDefinition<Object>> replacements) {
         ParallelInitialization task = new ParallelInitialization();
         // register before submitting so that a task can never run unobserved by stop()
         parallelInitializationTasks.add(task);
@@ -4209,7 +4244,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             ForkJoinPool.commonPool().execute(() -> {
                 currentParallelInitialization.set(task);
                 try {
-                    initializeParallelBean(beanDefinition);
+                    initializeParallelBean(beanDefinition, replacements);
                 } catch (Throwable e) {
                     LOG.error("Parallel Bean definition [{}{}{}]", beanDefinition.getName(), MSG_COULD_NOT_BE_LOADED, e.getMessage(), e);
                     if (isShutdownOnError(beanDefinition)) {
@@ -4234,13 +4269,13 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         parallelInitializationTasks.remove(task);
     }
 
-    private void initializeParallelBean(BeanDefinition<Object> beanDefinition) {
+    private void initializeParallelBean(BeanDefinition<Object> beanDefinition, List<BeanDefinition<Object>> replacements) {
         if (isParallelStartupAborted()) {
             // shutdown began before this bean was created: never register it in the first place
             return;
         }
         List<BeanRegistration<Object>> registrations = new ArrayList<>(1);
-        initializeEagerBean(beanDefinition, registrations::add);
+        initializeEagerBean(beanDefinition, replacements, registrations::add);
         if (isShuttingDown()) {
             // shutdown began while this bean was being constructed. stop() waits for in-flight
             // initializations, so normally it will have seen these registrations; if it timed out
@@ -4562,13 +4597,11 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         }
     }
 
-    private void initializeEagerBean(BeanDefinition<Object> beanDefinition) {
-        initializeEagerBean(beanDefinition, null);
-    }
-
     @SuppressWarnings("unchecked")
-    private void initializeEagerBean(BeanDefinition<Object> beanDefinition, @Nullable Consumer<BeanRegistration<Object>> registrationConsumer) {
-        if (beanDefinition.isIterable() || beanDefinition.hasStereotype(ConfigurationReader.class.getName())) {
+    private void initializeEagerBean(BeanDefinition<Object> beanDefinition,
+                                     List<BeanDefinition<Object>> replacements,
+                                     @Nullable Consumer<BeanRegistration<Object>> registrationConsumer) {
+        if (isExpanded(beanDefinition)) {
             Set<BeanDefinition<Object>> beanCandidates = new HashSet<>(5);
 
             collectIterableBeans(
@@ -4577,6 +4610,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 beanCandidates,
                 Argument.OBJECT_ARGUMENT
             );
+            removeReplacedBeans(beanCandidates, replacements);
             for (BeanDefinition beanCandidate : beanCandidates) {
                 BeanRegistration<Object> registration = intializeEagerBean(
                     null,
