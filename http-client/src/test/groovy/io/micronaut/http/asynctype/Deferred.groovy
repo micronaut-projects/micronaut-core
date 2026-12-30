@@ -119,10 +119,16 @@ abstract class Deferred<T> {
         }
     }
 
+    /**
+     * One whose module forgot the converter.
+     */
+    static final class Unconvertible<T> {
+    }
+
     static final class Provider implements TypeInformationProvider {
         @Override
         boolean isAsync(Class<?> type) {
-            Deferred.isAssignableFrom(type) || Awaitable.isAssignableFrom(type)
+            Deferred.isAssignableFrom(type) || Awaitable.isAssignableFrom(type) || type == Unconvertible
         }
     }
 

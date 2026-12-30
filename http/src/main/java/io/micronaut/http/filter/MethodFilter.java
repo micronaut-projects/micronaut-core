@@ -784,7 +784,7 @@ record MethodFilter<T>(FilterOrder order,
             boolean completesContinuation = hasContinuation
                 && (isReactive(type) || !CompletionStage.class.isAssignableFrom(type.getType()));
             FilterReturnHandler next = completesContinuation
-                ? (context, value, continuation) -> deferredNext.handle(continuation == null ? context : continuation.afterMethodContext(), value, continuation)
+                ? (context, value, continuation) -> deferredNext.handle(afterMethodContext(context, continuation), value, continuation)
                 : deferredNext;
             return new DelayedFilterReturnHandler(next, nullable) {
                 @Override
@@ -851,6 +851,10 @@ record MethodFilter<T>(FilterOrder order,
             return voidReturnHandler(hasContinuation);
         }
         return prepareReturnHandler(conversionService, type.getWrappedType(), isResponseFilter, hasContinuation, false);
+    }
+
+    private static FilterContext afterMethodContext(FilterContext context, @Nullable InternalFilterContinuation<?> continuation) {
+        return continuation == null ? context : continuation.afterMethodContext();
     }
 
     private static FilterReturnHandler voidReturnHandler(boolean hasContinuation) {

@@ -1,2 +1,1 @@
-io.micronaut.http.asynctype.Deferred$Converters
 io.micronaut.docs.aop.asynctypes.LibraryFutureConverters

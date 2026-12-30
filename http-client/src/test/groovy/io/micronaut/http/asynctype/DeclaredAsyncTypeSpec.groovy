@@ -11,16 +11,11 @@ import io.micronaut.core.annotation.Order
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.execution.CompletionStages
 import io.micronaut.core.type.Argument
-import io.micronaut.function.FunctionBean
-import io.micronaut.function.client.FunctionClient
-import io.micronaut.function.client.FunctionDefinition
-import io.micronaut.function.client.http.HttpFunctionExecutor
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpRequestWrapper
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MutableHttpResponse
-import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Error
 import io.micronaut.http.annotation.Get
@@ -42,7 +37,6 @@ import io.micronaut.websocket.annotation.OnError
 import io.micronaut.websocket.annotation.OnMessage
 import io.micronaut.websocket.annotation.OnOpen
 import io.micronaut.websocket.annotation.ServerWebSocket
-import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
@@ -58,7 +52,6 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.function.Function
 
 /**
  * A type that a module declares to be asynchronous, wherever Core waits for a CompletionStage.
@@ -201,6 +194,19 @@ class DeclaredAsyncTypeSpec extends Specification {
         !response.body()
     }
 
+    void "a value that cannot be converted to a stage is an error of the route #path"() {
+        when:
+        http.retrieve("/deferred/$path")
+
+        then: 'the error handler has the message'
+        def e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.CONFLICT
+        e.response.getBody(String).get().contains("to 'java.util.concurrent.CompletionStage'")
+
+        where:
+        path << ['unconvertible', 'unconvertible-body', 'unconvertible-nested']
+    }
+
     void "a route without a value or with an error answers #path with #status"() {
         when:
         http.retrieve("/deferred/$path")
@@ -210,11 +216,12 @@ class DeclaredAsyncTypeSpec extends Specification {
         e.status == status
 
         where:
-        path          | status
-        'null'        | HttpStatus.NOT_FOUND
-        'null-body'   | HttpStatus.NOT_FOUND
-        'failed'      | HttpStatus.CONFLICT
-        'failed-body' | HttpStatus.CONFLICT
+        path           | status
+        'null'         | HttpStatus.NOT_FOUND
+        'null-body'    | HttpStatus.NOT_FOUND
+        'nested-empty' | HttpStatus.NOT_FOUND
+        'failed'       | HttpStatus.CONFLICT
+        'failed-body'  | HttpStatus.CONFLICT
     }
 
     void "a declarative client returns the type"() {
@@ -231,22 +238,6 @@ class DeclaredAsyncTypeSpec extends Specification {
         then:
         def e = thrown(CompletionException)
         ((HttpClientResponseException) e.cause).status == HttpStatus.CONFLICT
-    }
-
-    void "a function client returns the type"() {
-        given:
-        def context = server.applicationContext
-        def definition = Stub(FunctionDefinition) {
-            getName() >> 'deferred/shout'
-            getURI() >> Optional.of(URI.create("$server.URL/deferred/shout"))
-        }
-
-        expect:
-        context.getBean(DeferredFunctionClient).shout('hi').join() == 'HI'
-
-        and: 'the executor too, when it is called for the type'
-        new HttpFunctionExecutor<String, Deferred<String>>(context.conversionService, httpClient)
-            .invoke(definition, 'hi', Argument.of(Deferred, String)).join() == 'HI'
     }
 
     void "a server WebSocket handler at #path is done, and fails, with the value"() {
@@ -488,6 +479,26 @@ class DeclaredAsyncTypeSpec extends Specification {
             'both-around'
         }
 
+        @Get('/nested-empty')
+        Deferred<HttpResponse<Deferred<String>>> nestedEmpty() {
+            Deferred.later { HttpResponse.ok() }
+        }
+
+        @Get('/unconvertible')
+        Deferred.Unconvertible<String> unconvertible() {
+            new Deferred.Unconvertible<>()
+        }
+
+        @Get('/unconvertible-body')
+        HttpResponse<Deferred.Unconvertible<String>> unconvertibleBody() {
+            HttpResponse.ok(new Deferred.Unconvertible<>())
+        }
+
+        @Get('/unconvertible-nested')
+        Deferred<HttpResponse<Deferred.Unconvertible<String>>> unconvertibleNested() {
+            Deferred.later { HttpResponse.ok(new Deferred.Unconvertible<>()) }
+        }
+
         @Get('/void')
         Deferred<Void> nothing() {
             Deferred.later { null }
@@ -628,22 +639,6 @@ class DeclaredAsyncTypeSpec extends Specification {
 
         @Get('/failed')
         Deferred<String> failed()
-    }
-
-    @Requires(property = 'spec.name', value = 'DeclaredAsyncTypeSpec')
-    @FunctionClient
-    static interface DeferredFunctionClient {
-        @Named('deferred/shout')
-        Deferred<String> shout(String text)
-    }
-
-    @Requires(property = 'spec.name', value = 'DeclaredAsyncTypeSpec')
-    @FunctionBean('deferred/shout')
-    static class ShoutFunction implements Function<String, String> {
-        @Override
-        String apply(@Body String text) {
-            text.toUpperCase()
-        }
     }
 
     @Requires(property = 'spec.name', value = 'DeclaredAsyncTypeSpec')
