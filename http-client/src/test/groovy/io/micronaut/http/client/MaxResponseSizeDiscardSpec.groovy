@@ -54,9 +54,9 @@ class MaxResponseSizeDiscardSpec extends Specification {
         when: "the first response is over the limit"
         client.toBlocking().retrieve(HttpRequest.GET('/big'), String)
 
-        then: "it is rejected, from its declared length if it was read at once"
+        then: "it is rejected, whatever length was received when the limit was passed"
         def e = thrown(ContentLengthExceededException)
-        e.message.contains(atOnce ? "The received length [${bigLength}] exceeds the maximum allowed content length [1024]" : "exceeds the maximum allowed content length [1024]")
+        e.message.contains("exceeds the maximum allowed content length [1024]")
 
         when: "the server sends the rest, if it held it back, and the next request goes out"
         rejected.countDown()
@@ -104,10 +104,8 @@ class MaxResponseSizeDiscardSpec extends Specification {
             } else {
                 body = 'ok'.getBytes(StandardCharsets.US_ASCII)
             }
-            // head and body in one write, so that the client reads the whole response at once. If
-            // the head arrived on its own, the client would go on to stream the body and reject
-            // it at the first read that overflows the buffer, reporting that read's length
-            // instead of the declared one.
+            // head and body in one write, so that the client most likely reads the whole response
+            // at once. TCP can still split it.
             ByteArrayOutputStream response = new ByteArrayOutputStream()
             response.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\n\r\n".getBytes(StandardCharsets.US_ASCII))
             response.write(body)

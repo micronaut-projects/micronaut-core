@@ -50,9 +50,7 @@ class PersonController {
     @Get("/{name}")
     @SingleResult
     operator fun get(name: String): Publisher<Person> {
-        return if (inMemoryDatastore.containsKey(name)) {
-            Mono.justOrEmpty(inMemoryDatastore[name])
-        } else Mono.empty()
+        return Mono.justOrEmpty(inMemoryDatastore[name])
     }
 
     // tag::single[]
