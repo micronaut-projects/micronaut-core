@@ -130,8 +130,15 @@ package listener;
 
 import io.micronaut.aop.*;
 import io.micronaut.context.InterceptionTarget;
+import io.micronaut.context.Qualifier;
 import io.micronaut.context.annotation.*;
+import io.micronaut.context.scope.*;
+import io.micronaut.core.annotation.Nullable;
+import io.micronaut.inject.BeanIdentifier;
 import io.micronaut.runtime.event.annotation.EventListener;
+import jakarta.annotation.PreDestroy;
+import jakarta.inject.Named;
+import jakarta.inject.Scope;
 import jakarta.inject.Singleton;
 import java.lang.annotation.*;
 import java.util.*;
@@ -143,6 +150,34 @@ class Log {
     public static final List<Object> LISTENERS = new ArrayList<>();
     public static final List<Object> INTERCEPTORS = new ArrayList<>();
     public static final List<Class<?>> TARGETS = new ArrayList<>();
+    public static final List<Object> DESTROYED = new ArrayList<>();
+    public static final List<Object> QUALIFIERS = new ArrayList<>();
+}
+
+@Scope
+@Retention(RetentionPolicy.RUNTIME)
+@interface Held {
+}
+
+@Singleton
+class HeldScope extends AbstractConcurrentCustomScope<Held> {
+    private final Map<BeanIdentifier, CreatedBean<?>> beans = new HashMap<>();
+
+    HeldScope() {
+        super(Held.class);
+    }
+
+    protected Map<BeanIdentifier, CreatedBean<?>> getScopeMap(boolean forCreation) {
+        return beans;
+    }
+
+    public boolean isRunning() {
+        return true;
+    }
+
+    public void close() {
+        destroyScope(beans);
+    }
 }
 
 @Around
@@ -164,9 +199,15 @@ class AdvisedInterceptor implements MethodInterceptor<Object, Object> {
         Log.TARGETS.add(target.definition().getBeanType());
         return context.proceed();
     }
+
+    @PreDestroy
+    void destroyed() {
+        Log.DESTROYED.add(this);
+    }
 }
 
 @$scope
+$qualifier
 class Listener {
     @Advised
     @EventListener
@@ -178,8 +219,10 @@ class Listener {
 @Factory
 class ListenerFactory {
     @$scope
+    $producedQualifier
     @Replaces(Listener.class)
-    Listener listener() {
+    Listener listener(@Nullable Qualifier<Listener> qualifier) {
+        Log.QUALIFIERS.add(String.valueOf(qualifier));
         return new Listener();
     }
 }
@@ -201,14 +244,25 @@ class ListenerFactory {
         log('INTERCEPTORS').size() == 2
         log('INTERCEPTORS').toUnique { System.identityHashCode(it) }.size() == instances
         log('TARGETS')*.name == ['listener.Listener'] * 2
+        log('QUALIFIERS') == [producedFor] * instances
+
+        when:
+        if (scope == 'Held') {
+            getBean(context, 'listener.HeldScope').close()
+        }
+
+        then:
+        log('DESTROYED') == (scope == 'Held' ? log('INTERCEPTORS').take(1) : [])
 
         cleanup:
         context.close()
 
         where:
-        scope       | instances
-        'Singleton' | 1
-        'Prototype' | 2
+        scope       | qualifier          | producedQualifier | instances | producedFor
+        'Singleton' | ''                 | ''                | 1         | 'null'
+        'Prototype' | ''                 | ''                | 2         | 'null'
+        'Held'      | ''                 | ''                | 1         | 'null'
+        'Singleton' | '@Named("events")' | '@Any'            | 1         | "@Named('events')"
     }
 
     void "an advised bean that a factory of another package produces listens with a protected method"() {

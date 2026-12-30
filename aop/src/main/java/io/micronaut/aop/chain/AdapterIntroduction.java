@@ -110,7 +110,7 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         ExecutableMethod<Object, Object> adaptedMethod = handle.getExecutableMethod();
         this.executionHandle = handle;
         this.advisedMethod = AdaptedMethod.isUnappliedAdvice(definition, adaptedMethod)
-            ? new AdaptedMethod(beanContext, definition, adaptedMethod)
+            ? new AdaptedMethod(beanContext, () -> beanContext.getBeanRegistration(adaptedType, qualifier), adaptedMethod)
             : null;
     }
 
@@ -142,6 +142,7 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
      * bean is replaced or a requirement is not met, or several, for example with
      * {@link io.micronaut.context.annotation.EachBean}.
      */
+    @SuppressWarnings("unchecked")
     private static List<AdaptedMethod> findProduced(BeanContext beanContext,
                                                     Class<?> beanType,
                                                     String producer,
@@ -151,7 +152,11 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         for (BeanDefinition<?> beanDefinition : beanContext.getBeanDefinitions(beanType)) {
             ExecutableMethod<?, ?> executableMethod = beanDefinition.findMethod(beanMethod, arguments).orElse(null);
             if (executableMethod != null && producer.equals(executableMethod.stringValue(Adapter.class, ADAPTED_PRODUCER).orElse(null))) {
-                methods.add(new AdaptedMethod(beanContext, beanDefinition, executableMethod));
+                methods.add(new AdaptedMethod(
+                    beanContext,
+                    () -> (BeanRegistration<Object>) beanContext.getBeanRegistration(beanDefinition),
+                    (ExecutableMethod<Object, Object>) executableMethod
+                ));
             }
         }
         return methods;
