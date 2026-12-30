@@ -21,6 +21,7 @@ import spock.lang.Specification
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
 
 /**
  * What runs after a filter method with a continuation sees the request it proceeded with, and the
@@ -178,6 +179,49 @@ class FilterContinuationContextSpec extends Specification {
         convert = returned.value
     }
 
+    void "a method that returns #returns and proceeds with a continuation of #continuationType.simpleName in a scope gives its context to the downstream, later: #later, replaces the request: #replace"() {
+        given:
+        def scoped = new Added('scoped')
+
+        when:
+        def response = run(returnType, continuationType, later) { FilterContinuation<?> continuation ->
+            convert(inScope(scoped) {
+                CONTINUATIONS[continuationType].call((replace ? continuation.request(replaced) : continuation).proceed())
+            })
+        }
+        then:
+        response.is(downstream)
+        routeAdded == [scoped]
+        seenAdded == [scoped]
+        seenElement.is(changed)
+
+        where:
+        [returned, continuationType, later, replace] << [RESPONSES.entrySet(), CONTINUATIONS.keySet(), [false, true], [false, true]].combinations()
+        returnType = returned.key
+        returns = returnType.asArgument().getTypeString(true)
+        convert = returned.value
+    }
+
+    void "a blocking continuation takes the context of the scope that #called was called in"() {
+        given:
+        def scoped = new Added('scoped')
+
+        when:
+        def response = run(ReturnType.of(HttpResponse), HttpResponse, false) { FilterContinuation<HttpResponse<?>> continuation ->
+            called == 'request()'
+                ? inScope(scoped) { continuation.request(replaced) }.proceed()
+                : continuation.request(replaced).with { next -> inScope(scoped) { next.proceed() } }
+        }
+        then:
+        response.is(downstream)
+        routeAdded == [scoped]
+        seenAdded == [scoped]
+        seenElement.is(changed)
+
+        where:
+        called << ['request()', 'proceed()']
+    }
+
     void "a response returned without proceeding keeps the request given to a continuation of #continuationType.simpleName"() {
         given:
         def own = HttpResponse.ok("own")
@@ -297,6 +341,10 @@ class FilterContinuationContextSpec extends Specification {
             routeAdded = context.findAll(Added).toList()
             route.call(request)
         }).run(original, PropagatedContext.empty().plus(initial)).toCompletableFuture().get(5, TimeUnit.SECONDS)
+    }
+
+    private static <T> T inScope(PropagatedContextElement element, Closure<T> call) {
+        PropagatedContext.getOrEmpty().plus(element).propagate({ call.call() } as Supplier<T>)
     }
 
     private static List<Added> added() {
