@@ -89,7 +89,7 @@ The client does not read ahead without a limit. If your code takes longer than t
 
 NOTE: The `read-idle-timeout` setting applies to WebSocket connections only. It has no effect on streaming responses.
 
-NOTE: The HTTP client based on the JDK client does not limit the time between two reads of a streaming response. Its `read-timeout` limits the wait for the response headers.
+NOTE: Declarative streaming clients that use the HTTP client based on the JDK client do not limit the time between two reads. For them, the `read-timeout` limits the wait for the response headers.
 
 === Streaming Server Sent Events
 
