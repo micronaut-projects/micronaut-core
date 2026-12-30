@@ -1,5 +1,9 @@
 package io.micronaut.http.netty.channel.loom;
 
+import io.netty.channel.IoHandlerContext;
+import io.netty.channel.IoHandlerFactory;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.ThreadPerTaskExecutor;
@@ -43,19 +47,23 @@ class LoomCarrierGroupTest {
     }
 
     private static LoomCarrierGroup createGroup(int nThreads, int workSpillThreshold, Duration workSpillMinQueueAge) {
+        return createGroup(nThreads, workSpillThreshold, workSpillMinQueueAge, Duration.ofSeconds(1), NioIoHandler.newFactory());
+    }
+
+    private static LoomCarrierGroup createGroup(int nThreads, int workSpillThreshold, Duration workSpillMinQueueAge, Duration blockTime, IoHandlerFactory ioHandlerFactory) {
         LoomCarrierConfiguration configuration = new LoomCarrierConfiguration(
             Duration.ofNanos(1), // one continuation per carrier loop iteration
             Duration.ofNanos(1),
             Duration.ofMillis(1),
             Duration.ofMillis(5),
-            Duration.ofSeconds(1),
+            blockTime,
             10,
             workSpillThreshold,
             workSpillMinQueueAge,
             0 // no warmup, every thread goes straight to the runner
         );
         LoomCarrierGroup.Factory factory = new LoomCarrierGroup.Factory(new EventLoopLoomFactory(), configuration);
-        return (LoomCarrierGroup) factory.create(nThreads, new ThreadPerTaskExecutor(new DefaultThreadFactory("loom-carrier-test")), NioIoHandler.newFactory());
+        return (LoomCarrierGroup) factory.create(nThreads, new ThreadPerTaskExecutor(new DefaultThreadFactory("loom-carrier-test")), ioHandlerFactory);
     }
 
     @AfterEach
@@ -368,6 +376,73 @@ class LoomCarrierGroupTest {
             unparker.join(10_000);
             assertFalse(holder.isAlive(), "holder never ran in iteration " + i);
             assertFalse(unparker.isAlive(), "unparker never ran in iteration " + i);
+        }
+    }
+
+    @Test
+    void ioThreadFinishesOnShutdown() throws Exception {
+        // The event loop is terminated before its IO thread is done: the thread still has to notify
+        // the termination listeners, which can block. The carrier has to stay until it has finished.
+        group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+        assertTrue(group.awaitTermination(10, TimeUnit.SECONDS));
+        assertTrue(runner.ioThread.join(Duration.ofSeconds(10)), "IO thread was abandoned by its carrier");
+    }
+
+    @Test
+    void continuationSubmittedWhileAboutToBlockIsNotDelayed() throws Exception {
+        assumeTrue(Epoll.isAvailable(), "Needs native epoll");
+        CountDownLatch aboutToBlock = new CountDownLatch(1);
+        AtomicBoolean release = new AtomicBoolean();
+        IoHandlerFactory epoll = EpollIoHandler.newFactory();
+        LoomCarrierGroup epollGroup = createGroup(1, Integer.MAX_VALUE, Duration.ZERO, Duration.ofMinutes(1),
+            ioExecutor -> new DelegateIoHandler(epoll.newHandler(ioExecutor)) {
+                @Override
+                public int run(IoHandlerContext context) {
+                    return super.run(new HoldBeforeBlockingContext(context, aboutToBlock, release));
+                }
+            });
+        try {
+            assertTrue(aboutToBlock.await(10, TimeUnit.SECONDS));
+            // The carrier has drained its queues, but epoll still ignores wakeups because it has not
+            // announced yet that it will block.
+            CountDownLatch ran = new CountDownLatch(1);
+            epollGroup.runners.get(0).newThread(ran::countDown).start();
+            release.set(true);
+            assertTrue(ran.await(10, TimeUnit.SECONDS), "virtual thread was not started while the event loop was blocked");
+        } finally {
+            release.set(true);
+            epollGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+            assertTrue(epollGroup.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    /**
+     * {@link EpollIoHandler} asks for the deadline once it has decided to block, right before it
+     * starts to accept wakeups. This context holds the IO thread at that point. It spins so that
+     * the IO thread stays mounted on the carrier.
+     */
+    private record HoldBeforeBlockingContext(
+        IoHandlerContext delegate,
+        CountDownLatch aboutToBlock,
+        AtomicBoolean release
+    ) implements IoHandlerContext {
+        @Override
+        public boolean canBlock() {
+            return delegate.canBlock();
+        }
+
+        @Override
+        public long delayNanos(long currentTimeNanos) {
+            return delegate.delayNanos(currentTimeNanos);
+        }
+
+        @Override
+        public long deadlineNanos() {
+            aboutToBlock.countDown();
+            while (!release.get()) {
+                Thread.onSpinWait();
+            }
+            return delegate.deadlineNanos();
         }
     }
 
