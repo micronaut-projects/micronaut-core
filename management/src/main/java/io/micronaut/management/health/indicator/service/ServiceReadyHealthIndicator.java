@@ -27,8 +27,8 @@ import io.micronaut.management.health.indicator.HealthIndicator;
 import io.micronaut.management.health.indicator.HealthResult;
 import io.micronaut.management.health.indicator.annotation.Readiness;
 import io.micronaut.runtime.ApplicationConfiguration;
+import io.micronaut.runtime.event.ApplicationStartupEvent;
 import io.micronaut.runtime.event.annotation.EventListener;
-import io.micronaut.runtime.server.event.ServerStartupEvent;
 import jakarta.inject.Singleton;
 import org.reactivestreams.Publisher;
 
@@ -92,12 +92,14 @@ public class ServiceReadyHealthIndicator implements HealthIndicator {
     }
 
     /**
-     * Event listener triggered when the server starts up.
+     * Event listener triggered when the application starts up. A named application is ready once
+     * {@link ServiceReadyEvent} is published. That event is never published for an application without a name,
+     * so it is ready once it has started.
      *
      * @param event The event
      */
     @EventListener
-    void onServerStarted(ServerStartupEvent event) {
+    void onApplicationStarted(ApplicationStartupEvent event) {
         if (!isService) {
             serviceReady = true;
         }
