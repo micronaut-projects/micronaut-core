@@ -32,7 +32,7 @@ class ErrorResponseSpec extends Specification {
         def e = thrown(HttpClientResponseException)
         verifyAll {
             e.status == HttpStatus.BAD_REQUEST
-            e.response.getBody(String).get() == "expected flowable error"
+            e.response.getBody(Map).get()._embedded.errors*.message == ["expected flowable error"]
         }
     }
 

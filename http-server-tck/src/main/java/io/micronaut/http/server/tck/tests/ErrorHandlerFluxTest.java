@@ -24,15 +24,20 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Error;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.client.exceptions.HttpClientException;
+import io.micronaut.http.exceptions.HttpStatusException;
+import io.micronaut.http.server.exceptions.ExceptionHandler;
 import io.micronaut.http.tck.AssertionUtils;
 import io.micronaut.http.tck.BodyAssertion;
 import io.micronaut.http.tck.HttpResponseAssertion;
+import jakarta.inject.Singleton;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
 
 import static io.micronaut.http.tck.TestScenario.asserts;
@@ -68,12 +73,40 @@ public class ErrorHandlerFluxTest {
 
     @Test
     void testErrorHandlerWithFluxChunkedSignaledImmediateError() throws IOException {
-        //NOTE - This demonstrates the current behavior of the error handler not getting invoked
-        //when writing a chunked response, even if the error is signaled before any data to be
-        //written to the response body. It would be ideal if in this case the error handler could
-        //still be invoked with the exception from the error signal.
+        // nothing of the response was sent yet, so the error handling of the route applies
+        assertHandled("/errors/flux-chunked-immediate-error", "Your request is erroneous: Cannot process request.");
+    }
+
+    @Test
+    void testErrorHandlerWithFluxChunkedSignaledLateFirstError() throws IOException {
+        // the stream fails some time after the route returned, but before its first item
+        assertHandled("/errors/flux-chunked-late-first-error", "Your request is erroneous: Cannot process request.");
+    }
+
+    @Test
+    void testErrorHandlerWithFluxResponseBodySignaledImmediateError() throws IOException {
+        assertHandled("/errors/flux-response-immediate-error", "Your request is erroneous: Cannot process request.");
+    }
+
+    @Test
+    void testExceptionHandlerWithFluxChunkedSignaledImmediateError() throws IOException {
+        assertHandled("/errors/flux-chunked-exception-handler", "Exception handler: Cannot process request.");
+    }
+
+    @Test
+    void testStatusRouteWithFluxChunkedSignaledImmediateError() throws IOException {
         asserts(SPEC_NAME,
-            HttpRequest.GET("/errors/flux-chunked-immediate-error"),
+            HttpRequest.GET("/errors/flux-chunked-status-error"),
+            (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
+                .status(HttpStatus.CONFLICT)
+                .body("Status route")
+                .build()));
+    }
+
+    @Test
+    void testUnhandledFluxChunkedSignaledImmediateError() throws IOException {
+        asserts(SPEC_NAME,
+            HttpRequest.GET("/errors/flux-chunked-unhandled-error"),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body("Internal Server Error")
@@ -85,7 +118,7 @@ public class ErrorHandlerFluxTest {
     void testErrorHandlerWithFluxChunkedSignaledImmediateErrorIncludesMessageWhenConfigured() throws IOException {
         asserts(SPEC_NAME,
             Map.of("micronaut.server.error-response-include-message", "always"),
-            HttpRequest.GET("/errors/flux-chunked-immediate-error"),
+            HttpRequest.GET("/errors/flux-chunked-unhandled-error"),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body("Internal Server Error: Cannot process request.")
@@ -96,7 +129,7 @@ public class ErrorHandlerFluxTest {
     void testErrorHandlerWithFluxChunkedSignaledImmediateErrorIncludesMessageOnParam() throws IOException {
         asserts(SPEC_NAME,
             Map.of("micronaut.server.error-response-include-message", "on-param"),
-            HttpRequest.GET("/errors/flux-chunked-immediate-error?message"),
+            HttpRequest.GET("/errors/flux-chunked-unhandled-error?message"),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body("Internal Server Error: Cannot process request.")
@@ -107,7 +140,7 @@ public class ErrorHandlerFluxTest {
     void testErrorHandlerWithFluxChunkedSignaledImmediateErrorExcludesMessageOnParamFalse() throws IOException {
         asserts(SPEC_NAME,
             Map.of("micronaut.server.error-response-include-message", "on-param"),
-            HttpRequest.GET("/errors/flux-chunked-immediate-error?message=false"),
+            HttpRequest.GET("/errors/flux-chunked-unhandled-error?message=false"),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(BodyAssertion.builder().body("Cannot process request.").doesntContain())
@@ -118,7 +151,7 @@ public class ErrorHandlerFluxTest {
     void testErrorHandlerWithFluxChunkedSignaledImmediateErrorExcludesMessageWithoutParam() throws IOException {
         asserts(SPEC_NAME,
             Map.of("micronaut.server.error-response-include-message", "on-param"),
-            HttpRequest.GET("/errors/flux-chunked-immediate-error"),
+            HttpRequest.GET("/errors/flux-chunked-unhandled-error"),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(BodyAssertion.builder().body("Cannot process request.").doesntContain())
@@ -142,6 +175,15 @@ public class ErrorHandlerFluxTest {
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.I_AM_A_TEAPOT)
                 .body("Your request is erroneous: Cannot process request.")
+                .build()));
+    }
+
+    private static void assertHandled(String uri, String body) throws IOException {
+        asserts(SPEC_NAME,
+            HttpRequest.GET(uri),
+            (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
+                .status(HttpStatus.I_AM_A_TEAPOT)
+                .body(body)
                 .build()));
     }
 
@@ -171,6 +213,32 @@ public class ErrorHandlerFluxTest {
             return Flux.error(new MyTestException("Cannot process request."));
         }
 
+        @Get("/flux-chunked-late-first-error")
+        Flux<String> fluxChunkedLateFirstError() {
+            return Mono.delay(Duration.ofMillis(50))
+                .thenMany(Flux.error(new MyTestException("Cannot process request.")));
+        }
+
+        @Get("/flux-response-immediate-error")
+        HttpResponse<Flux<String>> fluxResponseImmediateError() {
+            return HttpResponse.ok(Flux.error(new MyTestException("Cannot process request.")));
+        }
+
+        @Get("/flux-chunked-exception-handler")
+        Flux<String> fluxChunkedExceptionHandler() {
+            return Flux.error(new HandlerTestException("Cannot process request."));
+        }
+
+        @Get("/flux-chunked-status-error")
+        Flux<String> fluxChunkedStatusError() {
+            return Flux.error(new HttpStatusException(HttpStatus.CONFLICT, "Cannot process request."));
+        }
+
+        @Get("/flux-chunked-unhandled-error")
+        Flux<String> fluxChunkedUnhandledError() {
+            return Flux.error(new IllegalStateException("Cannot process request."));
+        }
+
         @Get("/flux-chunked-delayed-error")
         Flux<String> fluxChunkedDelayedError() {
             return Flux.just("1", "2", "3").handle((data, sink) -> {
@@ -189,6 +257,30 @@ public class ErrorHandlerFluxTest {
                 .body(error);
         }
 
+        @Error(status = HttpStatus.CONFLICT)
+        public HttpResponse<String> handleConflict() {
+            return HttpResponse.<String>status(HttpStatus.CONFLICT)
+                .body("Status route");
+        }
+
+    }
+
+    @Requires(property = "spec.name", value = SPEC_NAME)
+    @Singleton
+    static class HandlerTestExceptionHandler implements ExceptionHandler<HandlerTestException, HttpResponse<String>> {
+
+        @Override
+        public HttpResponse<String> handle(HttpRequest request, HandlerTestException exception) {
+            return HttpResponse.<String>status(HttpStatus.I_AM_A_TEAPOT)
+                .body("Exception handler: " + exception.getMessage());
+        }
+    }
+
+    static class HandlerTestException extends RuntimeException {
+
+        public HandlerTestException(String message) {
+            super(message);
+        }
     }
 
     static class MyTestException extends RuntimeException {

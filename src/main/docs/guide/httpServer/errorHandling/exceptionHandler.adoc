@@ -1,3 +1,5 @@
 Alternatively, you can implement an api:http.server.exceptions.ExceptionHandler[], a generic hook for handling exceptions that occur during execution of an HTTP request.
 
 IMPORTANT: An `@Error` annotation capturing an exception has precedence over an implementation of `ExceptionHandler` capturing the same exception.
+
+NOTE: Error handlers also apply to a streamed response, such as a `Flux`, that fails before its first item. After the first item the response has been sent, so a later failure aborts it instead.

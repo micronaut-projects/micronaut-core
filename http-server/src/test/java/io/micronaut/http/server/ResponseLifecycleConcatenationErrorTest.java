@@ -62,6 +62,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -74,9 +75,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A failure to concatenate the pieces of a streamed body is answered by the streaming error
- * handling, whether the first piece is written at once or later, and whatever the type of the
- * failure. The pieces the concatenation did not take are closed, and the body is cancelled.
+ * A failure to concatenate the pieces of a streamed body is answered by the write error handler,
+ * or without one by the streaming error handling, whether the first piece is written at once or
+ * later, and whatever the type of the failure. The pieces the concatenation did not take are closed, and the body is cancelled.
  */
 class ResponseLifecycleConcatenationErrorTest {
 
@@ -139,12 +140,13 @@ class ResponseLifecycleConcatenationErrorTest {
     }
 
     static Stream<Arguments> cases() {
-        return Stream.of(Failure.values()).flatMap(failure -> Stream.of(Arguments.of(failure, false), Arguments.of(failure, true)));
+        return Stream.of(Failure.values()).flatMap(failure -> Stream.of(false, true).flatMap(later ->
+            Stream.of(Arguments.of(failure, later, false), Arguments.of(failure, later, true))));
     }
 
-    @ParameterizedTest(name = "{0}, written later: {1}")
+    @ParameterizedTest(name = "{0}, written later: {1}, write error handler: {2}")
     @MethodSource("cases")
-    void theFailureIsAStreamingErrorAndThePiecesAreReleased(Failure failure, boolean later) throws Exception {
+    void theFailureIsAnsweredAndThePiecesAreReleased(Failure failure, boolean later, boolean handler) throws Exception {
         List<TrackedPiece> pieces = new CopyOnWriteArrayList<>();
         AtomicBoolean bodyCancelled = new AtomicBoolean();
         // the first item is written, the second waits for demand: the body is cancelled unless it
@@ -153,11 +155,13 @@ class ResponseLifecycleConcatenationErrorTest {
         Flux<String> body = body(release).doOnCancel(() -> bodyCancelled.set(true));
         CompletableFuture<Void> concatenationDone = new CompletableFuture<>();
 
-        try (ByteBodyHttpResponse<?> response = encode(body, release, failure, pieces, concatenationDone, new CopyOnWriteArrayList<>(), false)) {
+        try (ByteBodyHttpResponse<?> response = encode(body, release, failure, pieces, concatenationDone, new CopyOnWriteArrayList<>(), false, handler)) {
             String text = new String(response.byteBody().buffer().get().toByteArray(), StandardCharsets.UTF_8);
-            if (failure == Failure.ERROR_BEFORE_SUBSCRIBING) {
-                // the default error response of the streaming error handling, not the write error
-                // handler, which a failure before the flow would reach
+            if (handler) {
+                assertEquals(HttpStatus.INTERNAL_SERVER_ERROR.getCode(), response.code());
+                assertEquals(WRITE_ERROR_HANDLER, text);
+            } else if (failure == Failure.ERROR_BEFORE_SUBSCRIBING) {
+                // the default error response of the streaming error handling
                 assertEquals(HttpStatus.INTERNAL_SERVER_ERROR.getCode(), response.code());
                 assertEquals(DEFAULT_ERROR, text);
             } else {
@@ -183,17 +187,17 @@ class ResponseLifecycleConcatenationErrorTest {
 
     @ParameterizedTest(name = "written later: {0}")
     @ValueSource(booleans = {false, true})
-    void aFailureToEncodeTheErrorResponseReachesTheWriteErrorHandlerOnce(boolean later) throws Exception {
+    void aFailureToEncodeEveryErrorResponseFailsTheFlow(boolean later) throws Exception {
         CompletableFuture<Void> release = later ? new CompletableFuture<>() : null;
         List<String> errorBodies = new CopyOnWriteArrayList<>();
-        try (ByteBodyHttpResponse<?> response = encode(body(release), release, Failure.BEFORE_SUBSCRIBING, new CopyOnWriteArrayList<>(), new CompletableFuture<>(), errorBodies, true)) {
-            String text = new String(response.byteBody().buffer().get().toByteArray(), StandardCharsets.UTF_8);
-            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR.getCode(), response.code());
-            assertEquals(WRITE_ERROR_HANDLER, text);
+        try (ByteBodyHttpResponse<?> response = encode(body(release), release, Failure.BEFORE_SUBSCRIBING, new CopyOnWriteArrayList<>(), new CompletableFuture<>(), errorBodies, true, false)) {
+            throw new AssertionError("answered " + response.code());
+        } catch (ExecutionException e) {
+            assertEquals("cannot write " + DEFAULT_ERROR, e.getCause().getMessage());
         }
-        // the streaming error response, then its fallback, each once: the failure of the fallback
-        // is not answered as a streaming error again
-        assertEquals(List.of("concatenation failed", DEFAULT_ERROR), errorBodies);
+        // the streaming error response once, then its fallback, then the fallback of the whole
+        // response: the failure of a fallback is not answered as a streaming error again
+        assertEquals(List.of("concatenation failed", DEFAULT_ERROR, DEFAULT_ERROR), errorBodies);
     }
 
     /**
@@ -218,6 +222,7 @@ class ResponseLifecycleConcatenationErrorTest {
      * @param concatenationDone Completed once a concatenation that subscribed is done
      * @param errorBodies       Receives the bodies of the error responses that are written
      * @param failErrorBodies   Whether writing the bodies of the error responses fails
+     * @param handler           Whether there is a write error handler
      * @return The response
      */
     private static ByteBodyHttpResponse<?> encode(Publisher<String> body,
@@ -226,7 +231,8 @@ class ResponseLifecycleConcatenationErrorTest {
                                                   List<TrackedPiece> pieces,
                                                   CompletableFuture<Void> concatenationDone,
                                                   List<String> errorBodies,
-                                                  boolean failErrorBodies) throws Exception {
+                                                  boolean failErrorBodies,
+                                                  boolean handler) throws Exception {
         // anonymous: JUnit discovery would reflect over a nested class, and ResponseLifecycle
         // references optional JSON types
         ResponseLifecycle lifecycle = new ResponseLifecycle(routeExecutor, ResponseLifecycleWriteErrorTest.REGISTRY, ConversionService.SHARED, ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE)) {
@@ -258,7 +264,9 @@ class ResponseLifecycleConcatenationErrorTest {
         };
         CompletableFuture<ByteBodyHttpResponse<?>> future = new CompletableFuture<>();
         HttpResponse<?> response = HttpResponse.ok(body).contentType(MediaType.TEXT_PLAIN_TYPE);
-        ExecutionFlow<? extends ByteBodyHttpResponse<?>> flow = lifecycle.encodeHttpResponseSafe(HttpRequest.GET("/"), response, e -> ExecutionFlow.just(HttpResponse.serverError(WRITE_ERROR_HANDLER)));
+        ExecutionFlow<? extends ByteBodyHttpResponse<?>> flow = handler
+            ? lifecycle.encodeHttpResponseSafe(HttpRequest.GET("/"), response, e -> ExecutionFlow.just(HttpResponse.serverError(WRITE_ERROR_HANDLER)))
+            : lifecycle.encodeHttpResponseSafe(HttpRequest.GET("/"), response);
         if (release != null) {
             // the first piece arrives only once the encoding waits for it: the delayed path
             assertNull(flow.tryComplete(), "the encoding did not wait for the first piece");

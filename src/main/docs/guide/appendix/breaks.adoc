@@ -1,6 +1,12 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Error handlers answer a streamed response that fails before its first item (5.3.4)
+
+A route that returns a stream, such as a `Flux`, now uses the same error handling as other routes if the stream fails before its first item: `@Error` methods, api:http.server.exceptions.ExceptionHandler[] beans and status routes answer the failure, and the response filters run on that answer. Previously, these handlers were skipped, and the server answered with the default error response. An api:http.exceptions.HttpStatusException[] without a body is now answered in the format of the error response processor, not with its message as the plain body.
+
+A stream that fails after its first item still aborts the response.
+
 === The JDK HTTP client applies `ssl.key.alias` (5.3.4)
 
 The JDK HTTP client used to ignore `ssl.key.alias` and let the JDK pick a key of the key store. It now authenticates with the key of the configured alias only, like the Netty client. If the key store has no private key with that alias, creating the client fails with an api:http.ssl.SslConfigurationException[]. Correct or remove an alias that does not match. The key of a PEM file has the alias `key`.

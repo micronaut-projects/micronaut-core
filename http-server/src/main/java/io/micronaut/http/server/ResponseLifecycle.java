@@ -140,7 +140,7 @@ public abstract class ResponseLifecycle {
     public final ExecutionFlow<? extends ByteBodyHttpResponse<?>> encodeHttpResponseSafe(HttpRequest<?> httpRequest, HttpResponse<?> response) {
         ExecutionFlow<ByteBodyHttpResponse<?>> flow;
         try {
-            flow = (ExecutionFlow<ByteBodyHttpResponse<?>>) encodeHttpResponse(httpRequest, response);
+            flow = (ExecutionFlow<ByteBodyHttpResponse<?>>) encodeHttpResponse(httpRequest, response, true);
         } catch (Throwable e) {
             return encodeDefaultErrorResponse(httpRequest, e);
         }
@@ -161,7 +161,8 @@ public abstract class ResponseLifecycle {
         try {
             return (ExecutionFlow<ByteBodyHttpResponse<?>>) encodeHttpResponse(
                 httpRequest,
-                routeExecutor.createDefaultErrorResponse(httpRequest, e)
+                routeExecutor.createDefaultErrorResponse(httpRequest, e),
+                true
             );
         } catch (Throwable f) {
             f.addSuppressed(e);
@@ -170,7 +171,8 @@ public abstract class ResponseLifecycle {
     }
 
     /**
-     * Encode the response. If writing the body fails before anything was sent, the given handler
+     * Encode the response. If writing the body fails before anything was sent, or a streamed body
+     * fails before its first item, the given handler
      * gives the error response for the failure, e.g. from the exception handlers and the error and
      * status routes, and that response is encoded instead. The handler runs at most once: if the
      * error response fails to encode too, this falls back like
@@ -188,7 +190,7 @@ public abstract class ResponseLifecycle {
                                                                                         Function<Throwable, ExecutionFlow<HttpResponse<?>>> writeErrorHandler) {
         ExecutionFlow<ByteBodyHttpResponse<?>> flow;
         try {
-            flow = (ExecutionFlow<ByteBodyHttpResponse<?>>) encodeHttpResponse(httpRequest, response);
+            flow = (ExecutionFlow<ByteBodyHttpResponse<?>>) encodeHttpResponse(httpRequest, response, false);
         } catch (Throwable e) {
             flow = ExecutionFlow.error(e);
         }
@@ -205,10 +207,21 @@ public abstract class ResponseLifecycle {
         });
     }
 
+    /**
+     * Encode the response.
+     *
+     * @param nettyRequest        The request
+     * @param httpResponse        The unencoded response
+     * @param recoverStreamErrors Whether a streamed body that fails before its first item is
+     *                            answered by {@link #handleStreamingError}. If not, the failure is
+     *                            left to the caller, which has the error handling of the route
+     * @return The encoded response
+     */
     @SuppressWarnings("unchecked")
     private ExecutionFlow<? extends ByteBodyHttpResponse<?>> encodeHttpResponse(
         HttpRequest<?> nettyRequest,
-        HttpResponse<?> httpResponse) {
+        HttpResponse<?> httpResponse,
+        boolean recoverStreamErrors) {
         ExecutionFlow<? extends ByteBodyHttpResponse<?>> byteBodyResponse = encodeByteBodyResponse(nettyRequest, httpResponse);
         if (byteBodyResponse != null) {
             return byteBodyResponse;
@@ -224,7 +237,7 @@ public abstract class ResponseLifecycle {
                 // and the writer of an object sets its type and length (RFC 9110 9.3.2), so write
                 // it and discard the content
                 ((MutableHttpResponse<Object>) response).body(headBody);
-                return encodeBody(nettyRequest, response, headBody).map(this::discardContent);
+                return encodeBody(nettyRequest, response, headBody, recoverStreamErrors).map(this::discardContent);
             }
             if (body instanceof BodyElements<?> elements) {
                 // the response of a HEAD request: the elements are not written; the route
@@ -241,13 +254,13 @@ public abstract class ResponseLifecycle {
                 // the headers of a GET request: the media type the elements are written with
                 bodyElementsMediaType(nettyRequest, response, routeInfo(response));
             }
-            return encodeNoBody(response);
+            return encodeNoBody(nettyRequest, response, recoverStreamErrors);
         } else if (body != null) {
-            return encodeBody(nettyRequest, response, body);
+            return encodeBody(nettyRequest, response, body, recoverStreamErrors);
         } else {
             response.body(null);
 
-            return encodeNoBody(response);
+            return encodeNoBody(nettyRequest, response, recoverStreamErrors);
         }
     }
 
@@ -288,12 +301,13 @@ public abstract class ResponseLifecycle {
     @SuppressWarnings("unchecked")
     private ExecutionFlow<? extends ByteBodyHttpResponse<?>> encodeBody(HttpRequest<?> nettyRequest,
                                                                        MutableHttpResponse<?> response,
-                                                                       Object body) {
+                                                                       Object body,
+                                                                       boolean recoverStreamErrors) {
         final RouteInfo<Object> routeInfo = routeInfo(response);
 
         if (isImplicitlyEmptyBody(body)) {
             response.body(null);
-            return encodeNoBody(response);
+            return encodeNoBody(nettyRequest, response, recoverStreamErrors);
         }
 
         if (body instanceof BodyElements<?> elements) {
@@ -303,7 +317,10 @@ public abstract class ResponseLifecycle {
 
         if (Publishers.isConvertibleToPublisher(body)) {
             response.body(null);
-            return mapToHttpContent(nettyRequest, response, body, routeInfo);
+            ExecutionFlow<ByteBodyHttpResponse<?>> streamed = mapToHttpContent(nettyRequest, response, body, routeInfo);
+            // the one recovery of a stream, whenever its first piece arrived: a failure of the
+            // error response itself reaches the caller
+            return recoverStreamErrors ? recoverStreamError(nettyRequest, streamed) : streamed;
         }
 
         // avoid checkcast for MessageBodyWriter interface here
@@ -623,9 +640,20 @@ public abstract class ResponseLifecycle {
         return Optional.empty();
     }
 
+    private ExecutionFlow<? extends ByteBodyHttpResponse<?>> encodeNoBody(HttpRequest<?> request, HttpResponse<?> response, boolean recoverStreamErrors) {
+        ExecutionFlow<? extends ByteBodyHttpResponse<?>> flow = encodeNoBody(response);
+        return recoverStreamErrors ? recoverStreamError(request, flow) : flow;
+    }
+
+    @SuppressWarnings("unchecked")
+    private ExecutionFlow<? extends ByteBodyHttpResponse<?>> recoverStreamError(HttpRequest<?> request, ExecutionFlow<? extends ByteBodyHttpResponse<?>> flow) {
+        return ((ExecutionFlow<ByteBodyHttpResponse<?>>) flow).onErrorResume(t -> handleStreamingError(request, t));
+    }
+
     /**
      * Encode the given response without body, either because it has none or because this is a HEAD
-     * response.
+     * response. The response may still carry a stream that is not visible as its body, e.g. a
+     * proxied one: if it fails before its first item, the flow fails, and the caller answers it.
      *
      * @param response The response
      * @return The encoded response
@@ -638,10 +666,20 @@ public abstract class ResponseLifecycle {
         return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBodyFactory.createEmpty()));
     }
 
-    private ExecutionFlow<? extends ByteBodyHttpResponse<?>> mapToHttpContent(HttpRequest<?> request,
-                                                                              MutableHttpResponse<?> response,
-                                                                              Object body,
-                                                                              @Nullable RouteInfo<Object> routeInfo) {
+    /**
+     * Stream the items of a publisher body. The flow completes once the first item is written, or
+     * the body ended without items, and fails with a failure before that. The caller answers it.
+     *
+     * @param request   The request
+     * @param response  The response
+     * @param body      The publisher
+     * @param routeInfo The route, if any
+     * @return The encoded response
+     */
+    private ExecutionFlow<ByteBodyHttpResponse<?>> mapToHttpContent(HttpRequest<?> request,
+                                                                    MutableHttpResponse<?> response,
+                                                                    Object body,
+                                                                    @Nullable RouteInfo<Object> routeInfo) {
         MediaType mediaType = response.getContentType().orElse(null);
         Publisher<Object> bodyPublisher = Publishers.convertToPublisher(conversionService, body);
         ResponsePieces.PieceEncoder<Object> writePiece;
@@ -705,24 +743,19 @@ public abstract class ResponseLifecycle {
         // written yet; the pieces that were written already are closed by the pieces
         ExecutionFlow<Publisher<ByteBody>> piecesFlow = ResponsePieces.writeDirect(bodyPublisher, writePiece, pieces::close, this::discardItem);
         ImperativeExecutionFlow<Publisher<ByteBody>> immediate = piecesFlow.tryComplete();
-        ExecutionFlow<ByteBodyHttpResponse<?>> concatenated;
         if (immediate != null) {
             Throwable error = immediate.getError();
-            concatenated = error != null
+            return error != null
                 ? ExecutionFlow.error(error)
                 : concatenatePieces(response, isJson, Objects.requireNonNull(immediate.getValue()));
-        } else {
-            concatenated = piecesFlow.flatMap(items -> concatenatePieces(response, isJson, items));
         }
-        // the one recovery of both timing paths: a failure of the error response itself reaches
-        // the caller, whenever the first piece arrived
-        return concatenated.onErrorResume(t -> handleStreamingError(request, t));
+        return piecesFlow.flatMap(items -> concatenatePieces(response, isJson, items));
     }
 
     /**
      * Concatenate the pieces of a streamed body into the body of the response. The same on both
      * timing paths of {@link #mapToHttpContent}: a failure of the concatenation, whatever its type,
-     * is a failed flow, answered as a streaming error by the caller, and the pieces that the
+     * is a failed flow, answered by the caller like a failure of the body, and the pieces that the
      * concatenation did not take are abandoned.
      *
      * @param response The response
@@ -830,7 +863,8 @@ public abstract class ResponseLifecycle {
     }
 
     /**
-     * Handle an error that happened before the first item of a streaming response.
+     * Handle an error that happened before the first item of a streaming response, when there is
+     * no error handling of the route to answer it, e.g. for a streamed error response.
      *
      * @param request The request
      * @param t The error
@@ -867,7 +901,7 @@ public abstract class ResponseLifecycle {
         Throwable cause = t;
         ExecutionFlow<? extends ByteBodyHttpResponse<?>> flow;
         try {
-            flow = encodeHttpResponse(request, errorResponse);
+            flow = encodeHttpResponse(request, errorResponse, true);
         } catch (Throwable e) {
             return encodeDefaultErrorResponse(request, suppress(e, cause));
         }

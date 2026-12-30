@@ -190,6 +190,22 @@ public class WriterErrorHandlingTest {
     }
 
     @Test
+    void exceptionHandlerForWriterExceptionOnTheFirstElementOfAStreamingBody() throws Exception {
+        var response = get("/writer-errors/stream-first-fails");
+        assertEquals(418, response.statusCode());
+        assertEquals("handled: streamed writer failure", response.body());
+        assertEquals("true", response.headers().firstValue("X-Filtered").orElse(null));
+        assertEquals(1, ctx.getBean(WriterErrorFilter.class).requests.get());
+    }
+
+    @Test
+    void errorRouteForAStreamingBodyThatFailsBeforeTheFirstElement() throws Exception {
+        var response = get("/writer-errors-local/stream");
+        assertEquals(409, response.statusCode());
+        assertEquals("local error route: stream failure", response.body());
+    }
+
+    @Test
     void codecErrorResponseWriterFailsToo() throws Exception {
         // the error route answers a body whose writer fails with a CodecException too: the
         // default error response is answered then
@@ -200,10 +216,10 @@ public class WriterErrorHandlingTest {
 
     @Test
     void codecExceptionOnTheFirstElementOfAStreamingBody() throws Exception {
-        // nothing was sent yet: the streaming error handling answers the default error response
+        // nothing was sent yet: the exception handler answers
         var response = get("/writer-errors/codec-stream");
-        assertEquals(500, response.statusCode());
-        assertEquals(MediaType.APPLICATION_JSON, response.headers().firstValue("Content-Type").orElse(null));
+        assertEquals(418, response.statusCode());
+        assertEquals("handled codec: streamed codec failure", response.body());
     }
 
     @Test
@@ -309,6 +325,11 @@ public class WriterErrorHandlingTest {
             return Flux.just(new CustomBody("first"), new CustomBody("fail"));
         }
 
+        @Get(value = "/stream-first-fails", produces = MediaType.TEXT_PLAIN)
+        Flux<CustomBody> streamFirstFails() {
+            return Flux.just(new CustomBody("streamed writer failure"), new CustomBody("first"));
+        }
+
         @Get(value = "/codec-stream", produces = MediaType.TEXT_PLAIN)
         Flux<CodecBody> codecStream() {
             return Flux.just(new CodecBody("streamed codec failure"));
@@ -366,6 +387,11 @@ public class WriterErrorHandlingTest {
         @Get(value = "/codec", produces = MediaType.TEXT_PLAIN)
         CodecBody codec() {
             return new CodecBody("codec writer failure");
+        }
+
+        @Get(value = "/stream", produces = MediaType.TEXT_PLAIN)
+        Flux<String> stream() {
+            return Flux.error(new CustomWriterException("stream failure"));
         }
 
         @Error(CustomWriterException.class)
