@@ -106,6 +106,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.ConversionServiceProvider;
+import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.naming.Described;
 import io.micronaut.core.naming.NameUtils;
@@ -473,6 +474,15 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
         "containsPropertyValue",
         BeanResolutionContext.class,
         BeanContext.class,
+        String.class);
+
+    private static final Method CONTAINS_CONVERTIBLE_PROPERTY_VALUE_METHOD = ReflectionUtils.getRequiredInternalMethod(
+        AbstractInitializableBeanDefinition.class,
+        "containsConvertiblePropertyValue",
+        BeanResolutionContext.class,
+        BeanContext.class,
+        String.class,
+        Class.class,
         String.class);
 
     private static final ClassTypeDef TYPE_ABSTRACT_BEAN_DEFINITION_AND_REFERENCE = ClassTypeDef.of(AbstractInitializableBeanDefinitionAndReference.class);
@@ -1830,6 +1840,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
             injectFieldStatement = getPropertyContainsCheck(
                 injectMethodSignature,
                 fieldElement.getGenericField(),
+                fieldElement.getAnnotationMetadata(),
                 property,
                 fieldElement.getName()
             ).ifTrue(injectFieldStatement);
@@ -2319,12 +2330,37 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                                                    AnnotationMetadata annotationMetadata) {
         String propertyName = findProperty(annotationMetadata).orElseThrow();
 
-        return aThis.invoke(
-            isMultiValueProperty(type) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
+        return invokeContainsProperty(aThis, methodParameters.get(0), methodParameters.get(1), type, annotationMetadata, propertyName);
+    }
 
-            methodParameters.get(0),
-            methodParameters.get(1),
-            ExpressionDef.constant(propertyName)
+    private ExpressionDef.InvokeInstanceMethod invokeContainsProperty(VariableDef.This aThis,
+                                                                      ExpressionDef beanResolutionContext,
+                                                                      ExpressionDef beanContext,
+                                                                      ClassElement type,
+                                                                      AnnotationMetadata annotationMetadata,
+                                                                      String propertyName) {
+        if (isMultiValueProperty(type)) {
+            return aThis.invoke(CONTAINS_PROPERTIES_VALUE_METHOD, beanResolutionContext, beanContext, ExpressionDef.constant(propertyName));
+        }
+        ClassElement valueType = type;
+        AnnotationMetadata valueMetadata = annotationMetadata;
+        if (type.isOptional()) {
+            // the value is converted to the type argument, with the annotations of the type argument
+            valueType = type.getFirstTypeArgument().orElse(type);
+            valueMetadata = valueType.getTypeAnnotationMetadata();
+        }
+        if (valueType.isPrimitive() || valueType.isArray() || ClassUtils.isJavaLangType(valueType.getName())) {
+            // never resolved from sub-properties
+            return aThis.invoke(CONTAINS_PROPERTY_VALUE_METHOD, beanResolutionContext, beanContext, ExpressionDef.constant(propertyName));
+        }
+        return aThis.invoke(
+            CONTAINS_CONVERTIBLE_PROPERTY_VALUE_METHOD,
+
+            beanResolutionContext,
+            beanContext,
+            ExpressionDef.constant(propertyName),
+            ExpressionDef.constant(TypeDef.erasure(valueType)),
+            ExpressionDef.constant(valueMetadata.getAnnotationNameByStereotype(Format.class).orElse(null))
         );
     }
 
@@ -3484,15 +3520,17 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
 
     private ExpressionDef getPropertyContainsCheck(InjectMethodSignature injectMethodSignature,
                                                    ClassElement propertyType,
+                                                   AnnotationMetadata annotationMetadata,
                                                    String propertyValue,
                                                    String propertyName) {
 
-        ExpressionDef.InvokeInstanceMethod containsProperty = injectMethodSignature.aThis.invoke(
-            isMultiValueProperty(propertyType) ? CONTAINS_PROPERTIES_VALUE_METHOD : CONTAINS_PROPERTY_VALUE_METHOD,
-
+        ExpressionDef.InvokeInstanceMethod containsProperty = invokeContainsProperty(
+            injectMethodSignature.aThis,
             injectMethodSignature.beanResolutionContext,
             injectMethodSignature.beanContext,
-            ExpressionDef.constant(propertyValue) // property name
+            propertyType,
+            annotationMetadata,
+            propertyValue
         );
 
         String cliProperty = getCliPrefix(propertyName);
@@ -3669,6 +3707,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
             return getPropertyContainsCheck(
                 injectMethodSignature,
                 methodElement.getParameters()[0].getGenericType(),
+                methodDefinition.injectionPoints().get(0).getAnnotationMetadata(),
                 property,
                 ""
             ).ifTrue(injectStatement);

@@ -15,6 +15,12 @@
  */
 package io.micronaut.context.env
 
+import io.micronaut.core.convert.ConversionContext
+import io.micronaut.core.convert.DefaultMutableConversionService
+import io.micronaut.core.convert.format.Format
+import io.micronaut.core.convert.format.FormattingTypeConverter
+import io.micronaut.core.convert.format.ReadableBytes
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
 import com.github.stefanbirkner.systemlambda.SystemLambda
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextConfiguration
@@ -295,6 +301,31 @@ class PropertySourcePropertyResolverSpec extends Specification {
 
         expect:
         resolver.getProperty("target", Map).get().isEmpty()
+        !resolver.getProperty("target", MapConvertible).isPresent()
+    }
+
+    void "sub-properties are converted with the format supplied by the conversion context"() {
+        given:
+        DefaultMutableConversionService conversionService = new DefaultMutableConversionService()
+        conversionService.addConverter(Map, MapConvertible, new FormattingTypeConverter<Map, MapConvertible, ReadableBytes>() {
+            @Override
+            Class<ReadableBytes> annotationType() {
+                return ReadableBytes
+            }
+
+            @Override
+            Optional<MapConvertible> convert(Map value, Class<MapConvertible> targetType, ConversionContext context) {
+                return Optional.of(new MapConvertible(value))
+            }
+        })
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(conversionService)
+        resolver.addPropertySource(PropertySource.of("test", ["target.value": "converted"]))
+        MutableAnnotationMetadata format = new MutableAnnotationMetadata()
+        format.addDeclaredAnnotation(ReadableBytes.name, [:])
+        format.addDeclaredStereotype([ReadableBytes.name], Format.name, [:])
+
+        expect:
+        resolver.getProperty("target", ConversionContext.of(MapConvertible).with(format)).get().values == [value: "converted"]
         !resolver.getProperty("target", MapConvertible).isPresent()
     }
 

@@ -39,6 +39,40 @@ interface MyConfig {
         beanDefinition.getRequiredMethod("getPort").synthesize(Property).name() == 'foo.bar.*.port'
     }
 
+    void "test a converter from Map is used for a constructor parameter with a default value given #properties"() {
+        given:
+        ApplicationContext context = buildContext('''
+package test
+
+import io.micronaut.context.annotation.*
+import io.micronaut.core.convert.*
+import jakarta.inject.Singleton
+import java.util.Optional
+
+class Model(val name: String)
+
+@ConfigurationProperties("app.main")
+class MyConfig @ConfigurationInject constructor(val model: Model = Model("default"))
+
+@Singleton
+class ModelConverter : TypeConverter<Map<String, String>, Model> {
+    override fun convert(map: Map<String, String>, targetType: Class<Model>, context: ConversionContext): Optional<Model> =
+        Optional.of(Model(map["key1"]!!))
+}
+''', false, properties)
+
+        expect:
+        getBean(context, 'test.MyConfig').model.name == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        properties                         | expected
+        ['app.main.model.key1': 'one']     | 'one'
+        ['app.main.other': 'x']            | 'default'
+    }
+
     void "test parse immutable configuration properties"() {
 
         when:

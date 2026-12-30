@@ -484,6 +484,35 @@ public class DefaultMutableConversionService implements MutableConversionService
         return resolveTypeConverter(sourceType, targetType, null) != UNCONVERTIBLE;
     }
 
+    /**
+     * Whether the converter of a {@link Map} to the given type is one registered for maps and the type or one
+     * of its super types, not one that converts any object to the type or any map to {@link Object}.
+     *
+     * @param targetType           The target type
+     * @param formattingAnnotation The name of the {@link Format} annotation of the target, if any
+     * @return True if there is such a converter
+     * @since 5.3.4
+     */
+    @Internal
+    public final boolean hasMapConverter(Class<?> targetType, @Nullable String formattingAnnotation) {
+        TypeConverter<Object, ?> converter = resolveTypeConverter(Map.class, targetType, formattingAnnotation);
+        return converter != UNCONVERTIBLE
+            && converter != resolveTypeConverter(Object.class, targetType, formattingAnnotation)
+            && converter != resolveTypeConverter(Map.class, Object.class, formattingAnnotation);
+    }
+
+    /**
+     * Variation of {@link #hasMapConverter(Class, String)} with the target and annotations of a context.
+     *
+     * @param context The conversion context
+     * @return True if there is such a converter
+     * @since 5.3.4
+     */
+    @Internal
+    public final boolean hasMapConverter(ArgumentConversionContext<?> context) {
+        return hasMapConverter(context.getArgument().getType(), formattingAnnotation(context.getAnnotationMetadata()));
+    }
+
     @Nullable
     private <T, S> TypeConverter<T, S> findConverter(ConvertiblePair pair, ConverterCache cache) {
         TypeConverter typeConverter = internalConverters.get(pair);

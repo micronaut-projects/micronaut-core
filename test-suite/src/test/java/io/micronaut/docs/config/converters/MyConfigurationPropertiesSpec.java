@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -60,6 +61,18 @@ class MyConfigurationPropertiesSpec {
 
         LocalDate expectedDate = LocalDate.of(1982, 10, 28);
         assertEquals(expectedDate, props.getUpdatedAt());
+    }
+
+    @Test
+    void testConvertDateFromSubProperties() {
+        // as a configuration file supplies them
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "myapp.updated-at.day", 28,
+            "myapp.updated-at.month", 10,
+            "myapp.updated-at.year", 1982
+        ))) {
+            assertEquals(LocalDate.of(1982, 10, 28), context.getBean(MyConfigurationProperties.class).getUpdatedAt());
+        }
     }
 }
 //end::configSpec[]
