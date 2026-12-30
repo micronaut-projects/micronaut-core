@@ -25,7 +25,7 @@ abstract class Deferred<T> {
         new Implementation<T>(result)
     }
 
-    /** A class that the provider does not know, as the values of an interface have. */
+    /** The class of the values, which methods do not declare. */
     private static final class Implementation<T> extends Deferred<T> {
         Implementation(CompletableFuture<T> result) {
             super(result)
@@ -82,13 +82,26 @@ abstract class Deferred<T> {
 
         @Override
         CompletionStage<T> stage() {
-            def future = new ReactiveFuture<T>()
-            super.stage().whenComplete { value, error -> error == null ? future.complete(value) : future.completeExceptionally(error) }
-            future
+            ReactiveFuture.of(super.stage())
         }
     }
 
-    private static final class ReactiveFuture<T> extends CompletableFuture<T> implements Publisher<T> {
+    /**
+     * An interface that is asynchronous too.
+     */
+    static interface Awaitable<T> {
+    }
+
+    /**
+     * A stage that is reactive too, without a provider, and has to be used as a stage.
+     */
+    static final class ReactiveFuture<T> extends CompletableFuture<T> implements Publisher<T> {
+        static <T> ReactiveFuture<T> of(CompletionStage<T> stage) {
+            def future = new ReactiveFuture<T>()
+            stage.whenComplete { value, error -> error == null ? future.complete(value) : future.completeExceptionally(error) }
+            future
+        }
+
         @Override
         void subscribe(Subscriber<? super T> subscriber) {
             throw new UnsupportedOperationException('used as a publisher')
@@ -98,7 +111,7 @@ abstract class Deferred<T> {
     static final class Provider implements TypeInformationProvider {
         @Override
         boolean isAsync(Class<?> type) {
-            type == Deferred || type == AndReactive
+            Deferred.isAssignableFrom(type) || Awaitable.isAssignableFrom(type)
         }
     }
 

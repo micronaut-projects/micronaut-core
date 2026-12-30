@@ -1,1 +1,2 @@
 io.micronaut.http.asynctype.Deferred$Provider
+io.micronaut.docs.aop.asynctypes.LibraryFutureTypeProvider

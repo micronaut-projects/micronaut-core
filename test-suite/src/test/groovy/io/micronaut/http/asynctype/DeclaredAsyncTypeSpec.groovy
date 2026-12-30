@@ -32,6 +32,8 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.filter.FilterContinuation
+import io.micronaut.retry.annotation.Fallback
+import io.micronaut.retry.annotation.Recoverable
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.websocket.WebSocketClient
 import io.micronaut.websocket.WebSocketSession
@@ -93,6 +95,7 @@ class DeclaredAsyncTypeSpec extends Specification {
         !Argument.STRING.async
         Argument.of(Deferred.AndReactive, String).async
         Argument.of(Deferred.AndReactive, String).reactive
+        Argument.of(Deferred.of(new CompletableFuture<String>()).getClass(), String).async
     }
 
     void "advice waits for the value and returns the declared type"() {
@@ -116,6 +119,21 @@ class DeclaredAsyncTypeSpec extends Specification {
         def e = thrown(CompletionException)
         e.cause.message == 'too late'
         advice.events.poll(5, TimeUnit.SECONDS) == 'failed: too late'
+    }
+
+    void "a fallback completes the value of a method that fails"() {
+        given:
+        def service = server.applicationContext.getBean(RecoverableService)
+
+        expect:
+        service.recovered().join() == 'fallback'
+
+        when:
+        service.failed().join()
+
+        then:
+        def e = thrown(CompletionException)
+        e.cause.message == 'fallback'
     }
 
     void "the exception of advice is in the returned value"() {
@@ -149,6 +167,9 @@ class DeclaredAsyncTypeSpec extends Specification {
         'reactive-body'  | '{"name":"reactive"}'
         'stage-body'     | '{"name":"stage"}'
         'reactive-stage' | '{"name":"reactive stage"}'
+        'hybrid-body'    | '{"name":"hybrid"}'
+        'hybrid-nested'  | '{"name":"hybrid nested"}'
+        'hybrid-mono'    | '{"name":"hybrid mono"}'
         'both'           | 'both by request by response'
         'both-around'    | 'both-around by continuation'
         'filtered'       | 'filtered by request by response'
@@ -318,6 +339,41 @@ class DeclaredAsyncTypeSpec extends Specification {
         }
     }
 
+    static interface RecoverableService {
+        Deferred<String> recovered()
+
+        Deferred<String> failed()
+    }
+
+    @Requires(property = 'spec.name', value = 'DeclaredAsyncTypeSpec')
+    @Recoverable(api = RecoverableService)
+    @Singleton
+    static class FailingService implements RecoverableService {
+        @Override
+        Deferred<String> recovered() {
+            Deferred.later { throw new IllegalStateException('primary') }
+        }
+
+        @Override
+        Deferred<String> failed() {
+            Deferred.later { throw new IllegalStateException('primary') }
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'DeclaredAsyncTypeSpec')
+    @Fallback
+    static class FallbackService implements RecoverableService {
+        @Override
+        Deferred<String> recovered() {
+            Deferred.later { 'fallback' }
+        }
+
+        @Override
+        Deferred<String> failed() {
+            Deferred.later { throw new IllegalStateException('fallback') }
+        }
+    }
+
     @Requires(property = 'spec.name', value = 'DeclaredAsyncTypeSpec')
     @Controller('/deferred')
     static class DeferredController {
@@ -369,6 +425,21 @@ class DeclaredAsyncTypeSpec extends Specification {
         @Get('/reactive-stage')
         HttpResponse<Deferred<Map<String, String>>> reactiveStage() {
             HttpResponse.ok(new Deferred.OfReactiveStage<>(Deferred.later { [name: 'reactive stage'] }))
+        }
+
+        @Get('/hybrid-body')
+        HttpResponse<Deferred.ReactiveFuture<Map<String, String>>> hybridBody() {
+            HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid'] }.stage()))
+        }
+
+        @Get('/hybrid-nested')
+        Deferred<HttpResponse<Deferred.ReactiveFuture<Map<String, String>>>> hybridNested() {
+            Deferred.later { HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid nested'] }.stage())) }
+        }
+
+        @Get('/hybrid-mono')
+        Mono<HttpResponse<Deferred.ReactiveFuture<Map<String, String>>>> hybridMono() {
+            Mono.just(HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid mono'] }.stage())))
         }
 
         @Get('/null-body')

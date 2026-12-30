@@ -64,8 +64,13 @@ public interface TypeInformationProvider {
      * {@code io.micronaut.aop.InterceptedMethod}. This takes precedence for a type that is
      * {@link #isReactive(Class) reactive} too.</p>
      *
+     * <p>A provider has to return {@code true} for the subtypes of its type too, as the subtypes
+     * of {@code CompletionStage} are asynchronous. A method with advice can only return a subtype
+     * if there is a converter from {@code CompletionStage} to it.</p>
+     *
      * <p>The checks of {@code @Async} and filter methods at compile time ask the providers on the
-     * classpath of the annotation processor, where the module has to be as well.</p>
+     * classpath of the annotation processor, where the module has to be as well. A type that is
+     * compiled has no class to ask them about: it is asynchronous if one of its supertypes is.</p>
      *
      * @param type The type
      * @return True if it is asynchronous

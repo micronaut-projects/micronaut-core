@@ -34,7 +34,9 @@ public final class DeclaredAsyncTypes {
     /**
      * Whether a type is declared to be asynchronous. The providers are those on the classpath of
      * the compiler plugin or annotation processor, so the module that has the type and its
-     * provider has to be there too.
+     * provider has to be there too. A type that is not there, such as one that is compiled, has no
+     * class to ask the providers about. It is asynchronous if one of its supertypes is, as a
+     * provider has to accept the subtypes of its type.
      *
      * @param type The type
      * @return Whether it is asynchronous
@@ -47,8 +49,8 @@ public final class DeclaredAsyncTypes {
             Class<?> loaded = Class.forName(type.getName(), false, DeclaredAsyncTypes.class.getClassLoader());
             return Argument.of(loaded).isAsync();
         } catch (ClassNotFoundException | LinkageError e) {
-            // a type of the application that is compiled
-            return false;
+            return type.getSuperType().filter(DeclaredAsyncTypes::contains).isPresent()
+                || type.getInterfaces().stream().anyMatch(DeclaredAsyncTypes::contains);
         }
     }
 }

@@ -464,8 +464,8 @@ abstract sealed class RouteResult {
      * @param request           The request
      * @param response          The response with the body
      * @param declaredAsync     Whether the body is of a type that a module declares to be
-     *                          asynchronous. The class of the body does not tell: a provider may
-     *                          only know the declared type
+     *                          asynchronous. The class of the body does not tell: it can be a
+     *                          stage or a publisher too
      * @param routeInfo         The route
      * @return The response
      */
@@ -650,7 +650,7 @@ abstract sealed class RouteResult {
     /**
      * @param routeInfo The route
      * @return Whether the body of a response the route returns is of a type that a module declares
-     * to be asynchronous
+     * to be asynchronous, see {@link #isDeclaredAsync}
      */
     boolean responseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
         return isDeclaredAsync(typeVariable(routeInfo.getReturnType()));
@@ -659,7 +659,7 @@ abstract sealed class RouteResult {
     /**
      * @param routeInfo The route
      * @return Whether the body of a response the route returns in a stage or publisher is of a
-     * type that a module declares to be asynchronous
+     * type that a module declares to be asynchronous, see {@link #isDeclaredAsync}
      */
     boolean nestedResponseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
         return isDeclaredAsync(typeVariable(typeVariable(routeInfo.getReturnType())));
@@ -667,10 +667,11 @@ abstract sealed class RouteResult {
 
     /**
      * @param type A type
-     * @return Whether it is asynchronous without being a {@link CompletionStage}
+     * @return Whether it is asynchronous without being a plain {@link CompletionStage}: a type that
+     * a module declares, or a stage that is reactive too, which is used as a stage
      */
     static boolean isDeclaredAsync(Argument<?> type) {
-        return type.isAsync() && !CompletionStage.class.isAssignableFrom(type.getType());
+        return type.isAsync() && (type.isReactive() || !CompletionStage.class.isAssignableFrom(type.getType()));
     }
 
     /**
