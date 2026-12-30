@@ -26,7 +26,7 @@ The HTTP server emits a number of <<events, Bean Events>>, defined in the pkg:io
 
 The api:discovery.event.ServiceReadyEvent[] and api:discovery.event.ServiceStoppedEvent[] events are only emitted if `micronaut.application.name` is configured.
 
-An application that runs without a server, such as a <<messaging, message-driven application>>, emits none of these events. Listen for api:runtime.event.ApplicationStartupEvent[] and api:runtime.event.ApplicationShutdownEvent[] instead, which are the parent classes of api:runtime.server.event.ServerStartupEvent[] and api:runtime.server.event.ServerShutdownEvent[].
+An application that runs without a server, such as a <<messaging, message-driven application>>, emits neither the server nor the request events. Listen for api:runtime.event.ApplicationStartupEvent[] and api:runtime.event.ApplicationShutdownEvent[] instead, which are the parent classes of api:runtime.server.event.ServerStartupEvent[] and api:runtime.server.event.ServerShutdownEvent[]. See <<messaging, Message-Driven Microservices>> for the service events of such an application.
 
 WARNING: Doing significant work within a listener for a api:runtime.server.event.ServerStartupEvent[] will increase startup time.
 

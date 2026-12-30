@@ -20,10 +20,9 @@ import io.micronaut.discovery.ServiceInstance;
 /**
  * An event fired when a service has completed starting and is ready to service requests.
  *
- * <p>The event exposes the {@link ServiceInstance} that service discovery registers, so it is only fired for
- * a server that has an address and a configured {@code micronaut.application.name}. An application without a
- * server, such as a messaging application, fires
- * {@link io.micronaut.runtime.event.ApplicationStartupEvent} instead.</p>
+ * <p>The event is only fired if {@code micronaut.application.name} is configured. For a server it exposes an
+ * {@link io.micronaut.discovery.EmbeddedServerInstance}. For a messaging application, which has no network
+ * address, it exposes an {@link io.micronaut.discovery.EmbeddedApplicationInstance}.</p>
  *
  * @author graemerocher
  * @since 1.0

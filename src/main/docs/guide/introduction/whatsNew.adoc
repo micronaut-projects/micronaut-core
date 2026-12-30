@@ -1,5 +1,9 @@
 This page is a curated overview of the most important additions in Micronaut Framework 5. For upgrade guidance, see <<upgrading, Upgrading your Micronaut Application>>, and for incompatible changes, review <<breaks, Breaking Changes>>.
 
+=== Service Events in Messaging Applications in Micronaut Framework 5.4
+
+A messaging application without an HTTP server now emits api:discovery.event.ServiceReadyEvent[] and api:discovery.event.ServiceStoppedEvent[] when `micronaut.application.name` is configured, as a server does. The events expose an api:discovery.EmbeddedApplicationInstance[] that has no network address and is not registered with service discovery. See <<messaging, Message-Driven Microservices>>.
+
 === Development Mode in Micronaut Framework 5.3
 
 Micronaut Framework 5.3 adds <<devMode, development mode>>: the application keeps running while you edit it. A change is compiled inside the running JVM and applied in place when it can be, as an edit of method bodies, configuration, templates or static files usually can. Any other change restarts the application context on a new class loader, while the JVM, the compilers and the retained resources, such as connection pools and the HTTP server's listening socket, stay. Requests made during a reload wait for it rather than fail.

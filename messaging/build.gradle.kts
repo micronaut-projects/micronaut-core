@@ -11,6 +11,7 @@ micronautBuild {
 dependencies {
     annotationProcessor(projects.micronautInjectJava)
     api(projects.micronautContext)
+    compileOnly(projects.micronautDiscoveryCore)
 
     testAnnotationProcessor(projects.micronautInjectJava)
     testImplementation(projects.micronautInject)

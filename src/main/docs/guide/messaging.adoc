@@ -6,7 +6,7 @@ In fact a Message-driven Microservice may not even feature an HTTP endpoint or H
 
 === Startup and Shutdown Events
 
-A Message-driven Microservice without an HTTP server has no port and no address to register with service discovery. It therefore does not emit the <<serverEvents, server events>>: neither api:runtime.server.event.ServerStartupEvent[], which exposes the server, nor api:discovery.event.ServiceReadyEvent[], which exposes the instance that service discovery registers.
+A Message-driven Microservice without an HTTP server does not emit api:runtime.server.event.ServerStartupEvent[] and api:runtime.server.event.ServerShutdownEvent[], which expose the server.
 
 Listen for the following <<contextEvents, events>> instead. They are emitted with or without a server:
 
@@ -20,7 +20,15 @@ Listen for the following <<contextEvents, events>> instead. They are emitted wit
 |api:runtime.event.ApplicationShutdownEvent[]
 |Emitted when the application shuts down. api:runtime.server.event.ServerShutdownEvent[] extends this event.
 
+|api:discovery.event.ServiceReadyEvent[]
+|Emitted after all api:runtime.event.ApplicationStartupEvent[] listeners have been invoked, if `micronaut.application.name` is configured
+
+|api:discovery.event.ServiceStoppedEvent[]
+|Emitted after all api:runtime.event.ApplicationShutdownEvent[] listeners have been invoked, if `micronaut.application.name` is configured
+
 |===
+
+The service events require the `micronaut-discovery-core` module, which the HTTP client and `micronaut-management` include. Without a server they expose an api:discovery.EmbeddedApplicationInstance[], which has a name and metadata but no host or port. Such an instance is never registered with a <<serviceDiscovery, service discovery>> server.
 
 NOTE: These events come from a running messaging application or embedded server. If you only start an api:context.ApplicationContext[], for example with `ApplicationContext.run()`, listen for api:context.event.StartupEvent[] instead.
 

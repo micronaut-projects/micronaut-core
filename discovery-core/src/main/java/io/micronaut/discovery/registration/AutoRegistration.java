@@ -16,6 +16,7 @@
 package io.micronaut.discovery.registration;
 
 import io.micronaut.context.event.ApplicationEventListener;
+import io.micronaut.discovery.EmbeddedApplicationInstance;
 import io.micronaut.discovery.ServiceInstance;
 import io.micronaut.discovery.event.AbstractServiceInstanceEvent;
 import io.micronaut.discovery.event.ServiceReadyEvent;
@@ -53,6 +54,10 @@ public abstract class AutoRegistration implements ApplicationEventListener<Abstr
 
     @Override
     public void onApplicationEvent(AbstractServiceInstanceEvent event) {
+        if (event.getSource() instanceof EmbeddedApplicationInstance) {
+            // not a server, so there is no address to register
+            return;
+        }
         if (registrationConfiguration.isEnabled()) {
             if (event instanceof ServiceReadyEvent) {
                 register(event.getSource());
