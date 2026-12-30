@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.util.concurrent.CopyOnWriteArrayList
+
 class HttpClientTraceLoggingSpec extends Specification {
 
     @AutoCleanup
@@ -24,6 +26,8 @@ class HttpClientTraceLoggingSpec extends Specification {
         given:
         String loggerName = 'io.micronaut.http.client.HttpClientTraceLoggingSpec.' + UUID.randomUUID()
         def appender = new ListAppender<ILoggingEvent>()
+        // the client can still log on the event loop while the messages are read
+        appender.list = new CopyOnWriteArrayList<>()
         Logger l = (Logger) LoggerFactory.getLogger(loggerName)
         l.addAppender(appender)
         l.setLevel(Level.ALL)

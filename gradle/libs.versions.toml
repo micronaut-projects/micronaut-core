@@ -86,7 +86,7 @@ managed-netty-tcnative = "2.0.87.Final"
 managed-netty-contrib-multipart = "1.0.1.Final"
 managed-reactive-streams = "1.0.4"
 # This should be kept aligned with https://github.com/micronaut-projects/micronaut-reactor/blob/master/gradle.properties from the BOM
-managed-reactor = "3.7.12"
+managed-reactor = "3.8.10"
 managed-snakeyaml = "2.4"
 managed-java-parser-core = "3.27.0"
 managed-ksp = "1.9.25-1.0.20"

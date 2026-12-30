@@ -35,7 +35,7 @@ class KotlinUploadControllerSpec: StringSpec() {
             ))
             val response = flowable.blockFirst()
 
-            response.status() shouldBe HttpStatus.OK
+            response!!.status() shouldBe HttpStatus.OK
             response.body.get() shouldBe 15
         }
 
@@ -52,7 +52,7 @@ class KotlinUploadControllerSpec: StringSpec() {
             ))
             val response = flowable.blockFirst()
 
-            response.status() shouldBe HttpStatus.OK
+            response!!.status() shouldBe HttpStatus.OK
             response.body.get() shouldBe 15
         }
     }
