@@ -1214,7 +1214,10 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     // find the creator method
                     BeanMethod<Object, Object> constructorMethod = findCreatorMethod(
                         beanMethods,
-                        getAnnotationMetadata().stringValue(Introspected.class, "creatorMethod").orElse(null)
+                        getAnnotationMetadata().stringValue(Introspected.class, "creatorMethod")
+                            // compiled by a processor that did not record it beside the builder class
+                            .or(() -> builderAnn == null ? Optional.empty() : builderAnn.stringValue("creatorMethod"))
+                            .orElse(null)
                     );
                     if (constructorMethod == null) {
                         throw new IntrospectionException("No build method found in builder: " + builderClass.getName());

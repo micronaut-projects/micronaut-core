@@ -335,7 +335,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 // Lombok processing not done yet, try again in the next round.
                 throw new ElementPostponedToNextRoundException(element);
             }
-            String creatorMethod = lombokBuilder.stringValue("buildMethodName").orElse("build");
+            String creatorMethod = lombokBuilder.stringValue("buildMethodName").orElse(DEFAULT_CREATOR_METHOD);
             String[] writePrefixes = lombokBuilder.stringValue("setterPrefix").map(sp -> new String[]{sp}).orElse(new String[]{""});
             processBuilderDefinition(
                 element,
