@@ -133,9 +133,7 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
                 // The factory disabled the bean
                 continue;
             }
-            if (registration.bean() != null) {
-                producedMethod.invoke(registration, context.getParameterValues());
-            }
+            producedMethod.invoke(registration, registration.bean(), context.getParameterValues());
         }
         // Only an interface whose method returns nothing is adapted to a produced bean
         return null;

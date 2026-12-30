@@ -86,15 +86,18 @@ final class AdaptedMethod {
      * Resolves the bean in its scope and invokes the method on it.
      */
     @Nullable Object invoke(@Nullable Object... arguments) {
-        return invoke(resolveBean(), arguments);
+        BeanRegistration<Object> registration = resolveBean();
+        return invoke(registration, registration.getBean(), arguments);
     }
 
     /**
-     * Invokes the method on the given bean.
+     * Invokes the method on the given bean, if there is one: a factory method that is nullable can produce none.
      */
     @SuppressWarnings("unchecked")
-    @Nullable Object invoke(BeanRegistration<Object> registration, @Nullable Object... arguments) {
-        Object bean = registration.getBean();
+    @Nullable Object invoke(BeanRegistration<Object> registration, @Nullable Object bean, @Nullable Object... arguments) {
+        if (bean == null) {
+            return null;
+        }
         if (interceptors == null || bean instanceof Intercepted) {
             return method.invoke(bean, arguments);
         }
