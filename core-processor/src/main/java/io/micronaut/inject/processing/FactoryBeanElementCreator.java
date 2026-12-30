@@ -71,6 +71,7 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
 
     private static final String MEMBER_PRE_DESTROY = "preDestroy";
     private static final String MEMBER_CLASSES = "classes";
+    private static final String MEMBER_TYPED = "typed";
 
     /**
      * Distinguishes the producing elements of the factory, which can be overloaded.
@@ -263,8 +264,14 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
             ElementProxyBuilder<R> proxyBuilder = beanDefinitionBuilderFactory.aroundProxy(producedType, producedAnnotationMetadata, beanDefinitionBuilder);
             additionalBuilders.add(proxyBuilder);
 
-            List<MethodElement> methodElements = producedType.getEnclosedElements(ElementQuery.ALL_METHODS)
-                .stream()
+            List<MethodElement> producedMethods = producedType.getEnclosedElements(ElementQuery.ALL_METHODS);
+            for (MethodElement producedMethod : producedMethods) {
+                if (producedMethod.isFinal() && !producedMethod.isPrivate() && !producedMethod.isStatic() && producedMethod.hasStereotype(Adapter.class)) {
+                    throw new ProcessingException(producingElement, "The produced type from a factory which has AOP proxy advice specified declares the adapted method [" + producedMethod.getName() + "] final. " +
+                        "Change the method to be non-final so that the proxy can delegate it to the produced bean.");
+                }
+            }
+            List<MethodElement> methodElements = producedMethods.stream()
                 .filter(m -> (m.isPublic() || isOverridableAdaptedMethod(m)) && !m.isFinal() && !m.isStatic())
                 .filter(m -> !isPreDestroyCallback(m, preDestroyMethodName))
                 .toList();
@@ -364,6 +371,9 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
      * <p>A type that is a bean itself has an adapter already. That one resolves the bean by its type, which is the
      * produced bean when it replaces the class or is preferred over it.</p>
      *
+     * <p>Only an interface whose method returns nothing, such as a listener, is adapted: the adapter calls each of the
+     * produced beans that are available, which can be none, so it has no result to return.</p>
+     *
      * @param methodElement              The method
      * @param producedType               The produced type, with the annotation metadata of the type alone
      * @param producer                   Identifies the producing element
@@ -375,7 +385,7 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
                                               String producer,
                                               AnnotationMetadata producedAnnotationMetadata) {
         if (!methodElement.hasStereotype(Adapter.class) || methodElement.isStatic() || !methodElement.isAccessible()
-            || BeanDefinitionCreatorFactory.mayProduce(producedType)) {
+            || BeanDefinitionCreatorFactory.mayProduce(producedType) || !adaptsVoidMethod(methodElement)) {
             return methodElement;
         }
         MutableAnnotationMetadata adapterMetadata = new MutableAnnotationMetadata();
@@ -386,12 +396,26 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
         producedAnnotationMetadata.intValue(Order.class).ifPresent(order ->
             adapterMetadata.addDeclaredAnnotation(Order.class.getName(), Map.of(AnnotationMetadata.VALUE_MEMBER, order)));
 
-        addMethodAdapter(methodElement, producedType, adapterMetadata, producer);
+        // The bean is looked up by a type it is exposed as
+        ClassElement exposedType = Arrays.stream(producedAnnotationMetadata.stringValues(Bean.class, MEMBER_TYPED))
+            .findFirst()
+            .flatMap(visitorContext::getClassElement)
+            .orElse(producedType);
+        addMethodAdapter(methodElement, exposedType, adapterMetadata, producer);
 
         MethodElement adaptedMethod = methodElement.withAnnotationMetadata(
             MutableAnnotationMetadata.of(methodElement.getMethodAnnotationMetadata()));
         adaptedMethod.annotate(Adapter.class, builder -> builder.member(Adapter.InternalAttributes.ADAPTED_PRODUCER, producer));
         return adaptedMethod;
+    }
+
+    private boolean adaptsVoidMethod(MethodElement methodElement) {
+        return methodElement.stringValue(Adapter.class)
+            .flatMap(visitorContext::getClassElement)
+            .flatMap(type -> type.getEnclosedElement(ElementQuery.ALL_METHODS.onlyAbstract()))
+            .map(method -> method.getReturnType().isVoid())
+            // An invalid type to adapt is reported when the adapter is added
+            .orElse(true);
     }
 
     private static void addRequiredClasses(AnnotationMetadata annotationMetadata, MutableAnnotationMetadata adapterMetadata) {

@@ -93,6 +93,8 @@ ${factory ? "@Factory class ServiceFactory { @Bean @Singleton $returned service(
         'missing beans'        | ['a']      | '@Factory class F { @Singleton @Requires(missingBeans = Listener.class) Listener a() { return new Listener("a"); } }'
         'prototype'            | ['1', '2'] | '@Factory class F { int n; @Prototype Listener a() { return new Listener(String.valueOf(++n)); } }'
         'disabled by factory'  | ['b']      | '@Factory class F { @Singleton Listener a() { throw new io.micronaut.context.exceptions.DisabledBeanException("off"); } @Singleton Listener b() { return new Listener("b"); } }'
+        'null bean'            | ['b']      | '@Factory class F { @Singleton @io.micronaut.core.annotation.Nullable Listener a() { return null; } @Singleton Listener b() { return new Listener("b"); } }'
+        'typed as interface'   | ['a']      | 'interface Service { } class Typed extends Listener implements Service { Typed() { super("a"); } } @Factory class F { @Singleton @Bean(typed = Service.class) Typed a() { return new Typed(); } }'
         'executable'           | ['a']      | '@Factory class F { @Singleton @Executable Listener a() { return new Listener("a"); } }'
         'advised'              | ['a']      | '@Factory class F { @Singleton @Advised Listener a() { return new Listener("a"); } }'
         'preDestroy and typed' | ['a']      | '@Factory class F { @Singleton @Bean(preDestroy = "stop", typed = Listener.class) Listener a() { return new Listener("a"); } }'
@@ -122,6 +124,40 @@ class Listener extends Base {
         scenario           | method      | orders
         'factory method'   | ''          | [1, 2]
         'adapted method'   | '@Order(5)' | [5, 5]
+    }
+
+    void "a final listener method of an advised produced bean fails to compile"() {
+        when:
+        context('''
+class Listener extends Base {
+    @EventListener public final void onCreated(Created event) { received(); }
+}
+@Factory class F { @Singleton @Advised Listener listener() { return new Listener(); } }
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('declares the adapted method [onCreated] final')
+    }
+
+    void "a method adapted to an interface that returns a value adds no adapter for a produced bean"() {
+        given:
+        ApplicationContext context = context('''
+@Adapter(java.util.function.BooleanSupplier.class)
+@Retention(RetentionPolicy.RUNTIME)
+@interface Check {
+}
+class Checks {
+    @Check boolean check() { return true; }
+}
+@Factory class F { @Singleton Checks checks() { return new Checks(); } }
+''')
+
+        expect:
+        !context.containsBean(java.util.function.BooleanSupplier)
+
+        cleanup:
+        context.close()
     }
 
     private ApplicationContext context(String source) {

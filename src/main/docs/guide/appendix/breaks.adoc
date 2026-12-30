@@ -5,6 +5,8 @@ This section documents breaking changes between Micronaut versions
 
 An ann:runtime.event.annotation.EventListener[] method, or another method annotated with ann:aop.Adapter[], of the type that a ann:context.annotation.Factory[] method or field produces was silently ignored. Such a listener is now invoked once the factory is compiled with Micronaut 5.4. Publishing the event creates the bean if it does not exist yet, as for any other listener.
 
+If the produced bean has AOP advice, compilation fails when such a method is final, since the proxy could not delegate it to the bean.
+
 Remove the annotation from the method if it should not be invoked. See <<contextEvents, Context Events>>.
 
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
