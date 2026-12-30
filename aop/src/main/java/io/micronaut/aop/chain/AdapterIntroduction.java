@@ -19,12 +19,18 @@ import io.micronaut.aop.Adapter;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.Qualifier;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
+import io.micronaut.inject.ExecutionHandle;
+import io.micronaut.inject.MethodExecutionHandle;
 import io.micronaut.inject.qualifiers.Qualifiers;
+
+import java.util.Optional;
 
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_ARGUMENT_TYPES;
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_BEAN;
@@ -40,7 +46,11 @@ import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_QUALIFIER;
 @Internal
 final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
 
-    private final AdaptedMethod adaptedMethod;
+    private final ExecutionHandle<?, ?> executionHandle;
+    /**
+     * Used instead of the handle if calling the method does not apply its advice.
+     */
+    private final @Nullable AdaptedMethod advisedMethod;
 
     /**
      * Default constructor.
@@ -48,6 +58,7 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
      * @param beanContext The bean context
      * @param method The target method
      */
+    @SuppressWarnings("unchecked")
     AdapterIntroduction(BeanContext beanContext, ExecutableMethod<?, ?> method) {
         AnnotationValue<Adapter> adapterAnnotationValue = method.getAnnotation(Adapter.class);
         if (adapterAnnotationValue == null) {
@@ -67,26 +78,27 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         Class<?>[] argumentTypes = adapterAnnotationValue.classValues(ADAPTED_ARGUMENT_TYPES);
         Class<?>[] methodArgumentTypes = method.getArgumentTypes();
         Class<?>[] arguments = argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
-        if (StringUtils.isNotEmpty(beanQualifier)) {
-            this.adaptedMethod = new AdaptedMethod(beanContext, beanContext.findExecutionHandle(
-                beanType,
-                Qualifiers.byName(beanQualifier),
-                beanMethod,
-                arguments
-            ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType)));
-
-        } else {
-            this.adaptedMethod = new AdaptedMethod(beanContext, beanContext.findExecutionHandle(
-                beanType,
-                beanMethod,
-                arguments
-            ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType)));
-        }
+        Class<Object> adaptedType = (Class<Object>) beanType;
+        Qualifier<Object> qualifier = StringUtils.isNotEmpty(beanQualifier) ? Qualifiers.byName(beanQualifier) : null;
+        Optional<MethodExecutionHandle<Object, Object>> foundHandle = qualifier != null
+            ? beanContext.findExecutionHandle(adaptedType, qualifier, beanMethod, arguments)
+            : beanContext.findExecutionHandle(adaptedType, beanMethod, arguments);
+        MethodExecutionHandle<Object, Object> handle = foundHandle
+            .orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType));
+        BeanDefinition<Object> definition = beanContext.getBeanDefinition(adaptedType, qualifier);
+        ExecutableMethod<Object, Object> adaptedMethod = handle.getExecutableMethod();
+        this.executionHandle = handle;
+        this.advisedMethod = AdaptedMethod.isUnappliedAdvice(definition, adaptedMethod)
+            ? new AdaptedMethod(beanContext, definition, adaptedMethod)
+            : null;
     }
 
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
-        return adaptedMethod.invoke(context.getParameterValues());
+        if (advisedMethod != null) {
+            return advisedMethod.invoke(context.getParameterValues());
+        }
+        return executionHandle.invoke(context.getParameterValues());
     }
 }
