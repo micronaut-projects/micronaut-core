@@ -22,6 +22,7 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.context.Qualifier;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.type.Argument;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.BeanDefinition;
@@ -89,7 +90,8 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         ExecutableMethod<Object, Object> adaptedMethod = handle.getExecutableMethod();
         this.executionHandle = handle;
         this.advisedMethod = AdaptedMethod.isUnappliedAdvice(definition, adaptedMethod)
-            ? new AdaptedMethod(beanContext, () -> beanContext.getBeanRegistration(adaptedType, qualifier), adaptedMethod)
+            ? new AdaptedMethod(beanContext, () ->
+                AdaptedMethod.resolve(beanContext, beanContext.getBeanDefinition(adaptedType, qualifier), Argument.of(adaptedType), qualifier), adaptedMethod)
             : null;
     }
 

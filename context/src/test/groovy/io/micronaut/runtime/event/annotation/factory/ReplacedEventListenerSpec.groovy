@@ -263,6 +263,120 @@ class ListenerFactory {
         'Singleton' | '@Named("events")' | '@Any'            | 1         | "@Named('events')"
     }
 
+    void "the interceptors of a scoped listener are destroyed with it if the instance is also a singleton"() {
+        given:
+        ApplicationContext context = buildContext('listener.Listener', """
+package listener;
+
+import io.micronaut.aop.*;
+import io.micronaut.context.annotation.*;
+import io.micronaut.context.scope.*;
+import io.micronaut.inject.BeanIdentifier;
+import io.micronaut.runtime.event.annotation.EventListener;
+import jakarta.annotation.PreDestroy;
+import jakarta.inject.Named;
+import jakarta.inject.Scope;
+import jakarta.inject.Singleton;
+import java.lang.annotation.*;
+import java.util.*;
+
+@Scope
+@Retention(RetentionPolicy.RUNTIME)
+@interface Held {
+}
+
+@Singleton
+class HeldScope extends AbstractConcurrentCustomScope<Held> {
+    private final Map<BeanIdentifier, CreatedBean<?>> beans = new HashMap<>();
+
+    HeldScope() {
+        super(Held.class);
+    }
+
+    protected Map<BeanIdentifier, CreatedBean<?>> getScopeMap(boolean forCreation) {
+        return beans;
+    }
+
+    public boolean isRunning() {
+        return true;
+    }
+
+    public void close() {
+        destroyScope(beans);
+    }
+}
+
+@Around
+@Retention(RetentionPolicy.RUNTIME)
+@interface Advised {
+}
+
+@Prototype
+@InterceptorBean(Advised.class)
+class AdvisedInterceptor implements MethodInterceptor<Object, Object> {
+    public static int calls;
+    public static int destroyed;
+
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        calls++;
+        return context.proceed();
+    }
+
+    @PreDestroy
+    void destroyed() {
+        destroyed++;
+    }
+}
+
+interface Shared {
+}
+
+@Held
+class Listener implements Shared {
+    @Advised
+    @EventListener
+    void onCreated(String event) {
+    }
+}
+
+@Factory
+class ListenerFactory {
+    @Singleton
+    @Named("shared")
+    Shared shared() {
+        return new Listener();
+    }
+
+    @Held
+    @Replaces(Listener.class)
+    Listener listener(@Named("shared") Shared shared) {
+        return (Listener) shared;
+    }
+}
+""", true)
+        def count = { String name ->
+            def field = context.classLoader.loadClass('listener.AdvisedInterceptor').getDeclaredField(name)
+            field.accessible = true
+            field.get(null)
+        }
+
+        when:
+        2.times { context.publishEvent('created') }
+
+        then:
+        count('calls') == 2
+        count('destroyed') == 0
+
+        when:
+        getBean(context, 'listener.HeldScope').close()
+
+        then:
+        count('destroyed') == 1
+
+        cleanup:
+        context.close()
+    }
+
     void "an advised bean that a factory of another package produces listens with a protected method"() {
         given:
         ApplicationContext context = buildContext(new JavaFiles()
