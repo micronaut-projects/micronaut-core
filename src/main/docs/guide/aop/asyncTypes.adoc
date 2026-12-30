@@ -28,7 +28,7 @@ dependency:library-future[groupId="com.example"]
 
 dependency:library-future[groupId="com.example",scope="annotationProcessor"]
 
-The checks of `@Async` and filter methods at compile time only know the types on the annotation processor path. Without the module there, or with the type in the same module as the method that returns it, such a method does not compile.
+The checks of `@Async` and filter methods at compile time ask the providers on the annotation processor path. Without the module there, such a method does not compile, nor does it if the type and its provider are in the same module as the method.
 
 A method can then return the type:
 
@@ -44,5 +44,7 @@ class ReportService {
     }
 }
 ----
+
+A method can also return a subtype of the declared type, which can be in the same module as the method. If the method has advice, a converter from `CompletionStage` to the subtype is needed too.
 
 A type that is declared as both asynchronous and reactive is used as an asynchronous one.

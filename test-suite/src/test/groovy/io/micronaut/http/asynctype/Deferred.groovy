@@ -9,6 +9,7 @@ import org.reactivestreams.Subscriber
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 
 /**
@@ -104,6 +105,16 @@ abstract class Deferred<T> {
 
         @Override
         void subscribe(Subscriber<? super T> subscriber) {
+            throw new UnsupportedOperationException('used as a publisher')
+        }
+    }
+
+    /**
+     * A stage that is a publisher of the JDK too, and has to be used as a stage.
+     */
+    static final class FlowFuture<T> extends CompletableFuture<T> implements Flow.Publisher<T> {
+        @Override
+        void subscribe(Flow.Subscriber<? super T> subscriber) {
             throw new UnsupportedOperationException('used as a publisher')
         }
     }

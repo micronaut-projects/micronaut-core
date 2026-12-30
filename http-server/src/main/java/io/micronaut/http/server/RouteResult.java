@@ -51,6 +51,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Flow;
 
 import static io.micronaut.core.util.KotlinUtils.isKotlinCoroutineSuspended;
 import static io.micronaut.inject.beans.KotlinExecutableMethodUtils.isKotlinFunctionReturnTypeUnit;
@@ -104,7 +105,7 @@ abstract sealed class RouteResult {
         }
 
         if (publisherBody(routeInfo, outgoingResponse)) {
-            return processPublisherBody(propagatedContext, request, outgoingResponse, responseBodyDeclaredAsync(routeInfo), routeInfo);
+            return processPublisherBody(propagatedContext, request, outgoingResponse, isStageBody(routeInfo, outgoingResponse), routeInfo);
         }
         return ExecutionFlow.just(outgoingResponse);
     }
@@ -331,7 +332,7 @@ abstract sealed class RouteResult {
                 if (obj instanceof HttpResponse<?> httpResponse) {
                     response = httpResponse.toMutableResponse();
                     if (publisherBody(routeInfo, response)) {
-                        return processPublisherBody(propagatedContext, request, response, responseBodyDeclaredAsync(routeInfo), routeInfo);
+                        return processPublisherBody(propagatedContext, request, response, isStageBody(routeInfo, response), routeInfo);
                     }
                 } else {
                     response = owner.forStatus(routeInfo, null);
@@ -384,7 +385,7 @@ abstract sealed class RouteResult {
                 .map(HttpResponse::toMutableResponse);
             if (nestedResponseBodyAsyncOrReactive(routeInfo) || untypedNestedResponseBodyOnExecutor(routeInfo)) {
                 response = response.flatMap(resp -> nestedPublisherBody(routeInfo, resp)
-                    ? ReactiveExecutionFlow.toPublisher(processPublisherBody(propagatedContext, request, resp, nestedResponseBodyDeclaredAsync(routeInfo), routeInfo))
+                    ? ReactiveExecutionFlow.toPublisher(processPublisherBody(propagatedContext, request, resp, isNestedStageBody(routeInfo, resp), routeInfo))
                     : Mono.just(resp));
             }
             // the outer publisher sees the request and the propagated context, whether or not the
@@ -412,7 +413,7 @@ abstract sealed class RouteResult {
             singleResponse = httpResponse.toMutableResponse();
             // Mono<HttpResponse<Mono<T>>>
             if (nestedPublisherBody(routeInfo, singleResponse)) {
-                return processPublisherBody(propagatedContext, request, singleResponse, nestedResponseBodyDeclaredAsync(routeInfo), routeInfo);
+                return processPublisherBody(propagatedContext, request, singleResponse, isNestedStageBody(routeInfo, singleResponse), routeInfo);
             }
         } else if (o instanceof HttpStatus status) {
             singleResponse = owner.forStatus(routeInfo, status);
@@ -463,23 +464,22 @@ abstract sealed class RouteResult {
      * @param propagatedContext The propagated context
      * @param request           The request
      * @param response          The response with the body
-     * @param declaredAsync     Whether the body is of a type that a module declares to be
-     *                          asynchronous. The class of the body does not tell: it can be a
-     *                          stage or a publisher too
+     * @param stageBody         Whether the body has to be used as a stage, see {@link #isStageBody}.
+     *                          Its class does not tell: it can be a stage or a publisher too
      * @param routeInfo         The route
      * @return The response
      */
     ExecutionFlow<MutableHttpResponse<?>> processPublisherBody(PropagatedContext propagatedContext,
                                                                HttpRequest<?> request,
                                                                MutableHttpResponse<?> response,
-                                                               boolean declaredAsync,
+                                                               boolean stageBody,
                                                                RouteInfo<?> routeInfo) {
         Object body = response.body();
         if (body == null) {
             return ExecutionFlow.just(response);
         }
         boolean isSinglePublisher = Publishers.isSingle(body.getClass());
-        if (declaredAsync) {
+        if (stageBody) {
             // converts to a stage of one value, also if the body or its future can be used as a
             // publisher
             isSinglePublisher = true;
@@ -663,6 +663,31 @@ abstract sealed class RouteResult {
      */
     boolean nestedResponseBodyDeclaredAsync(RouteInfo<?> routeInfo) {
         return isDeclaredAsync(typeVariable(typeVariable(routeInfo.getReturnType())));
+    }
+
+    /**
+     * @param routeInfo The route
+     * @param response  A response the route returns
+     * @return Whether its body has to be used as a stage: it is declared with a type that a module
+     * declares to be asynchronous, or as a stage while its class is reactive too
+     */
+    private boolean isStageBody(RouteInfo<?> routeInfo, HttpResponse<?> response) {
+        return responseBodyDeclaredAsync(routeInfo)
+            || isReactiveStage(response.body()) && typeVariable(routeInfo.getReturnType()).isAsync();
+    }
+
+    /**
+     * @param routeInfo The route
+     * @param response  A response the route returns in a stage or publisher
+     * @return Whether its body has to be used as a stage, see {@link #isStageBody}
+     */
+    private boolean isNestedStageBody(RouteInfo<?> routeInfo, HttpResponse<?> response) {
+        return nestedResponseBodyDeclaredAsync(routeInfo)
+            || isReactiveStage(response.body()) && nestedResponseBodyAsync(routeInfo);
+    }
+
+    private static boolean isReactiveStage(@Nullable Object body) {
+        return body instanceof CompletionStage<?> && (body instanceof Publisher<?> || body instanceof Flow.Publisher<?>);
     }
 
     /**

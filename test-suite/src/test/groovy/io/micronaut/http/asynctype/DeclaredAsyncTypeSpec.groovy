@@ -170,6 +170,10 @@ class DeclaredAsyncTypeSpec extends Specification {
         'hybrid-body'    | '{"name":"hybrid"}'
         'hybrid-nested'  | '{"name":"hybrid nested"}'
         'hybrid-mono'    | '{"name":"hybrid mono"}'
+        'hybrid-stage'   | '{"name":"hybrid stage"}'
+        'hybrid-stages'  | '{"name":"hybrid stages"}'
+        'hybrid-in-mono' | '{"name":"hybrid in mono"}'
+        'hybrid-flow'    | '{"name":"hybrid flow"}'
         'both'           | 'both by request by response'
         'both-around'    | 'both-around by continuation'
         'filtered'       | 'filtered by request by response'
@@ -440,6 +444,28 @@ class DeclaredAsyncTypeSpec extends Specification {
         @Get('/hybrid-mono')
         Mono<HttpResponse<Deferred.ReactiveFuture<Map<String, String>>>> hybridMono() {
             Mono.just(HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid mono'] }.stage())))
+        }
+
+        @Get('/hybrid-stage')
+        HttpResponse<CompletionStage<Map<String, String>>> hybridStage() {
+            HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid stage'] }.stage()))
+        }
+
+        @Get('/hybrid-stages')
+        CompletionStage<HttpResponse<CompletionStage<Map<String, String>>>> hybridStages() {
+            CompletableFuture.completedFuture(HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid stages'] }.stage())))
+        }
+
+        @Get('/hybrid-in-mono')
+        Mono<HttpResponse<CompletionStage<Map<String, String>>>> hybridInMono() {
+            Mono.just(HttpResponse.ok(Deferred.ReactiveFuture.of(Deferred.later { [name: 'hybrid in mono'] }.stage())))
+        }
+
+        @Get('/hybrid-flow')
+        HttpResponse<CompletionStage<Map<String, String>>> hybridFlow() {
+            def future = new Deferred.FlowFuture<Map<String, String>>()
+            future.complete([name: 'hybrid flow'])
+            HttpResponse.ok(future)
         }
 
         @Get('/null-body')
