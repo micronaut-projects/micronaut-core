@@ -719,16 +719,19 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             FilterRunner.sortReverse(filters);
         }
 
+        // read the redirect count before the filters run: a filter may continue with a new
+        // request object that does not carry the attribute, which must not reset the count
+        int redirectCount = request.getAttribute(REDIRECT_COUNT, Integer.class).orElse(0);
         URI resolvedUri = request.getUri();
         ExecutionFlow<HttpResponse<?>> flow;
         if (filters.isEmpty()) {
             // what the filter runner does without a filter
-            flow = sendFiltered(propagatedContext, preferredScheduler, blockedThread, resolvedUri, request, selection, bufferedHeaders, readResponse);
+            flow = sendFiltered(propagatedContext, preferredScheduler, blockedThread, resolvedUri, request, redirectCount, selection, bufferedHeaders, readResponse);
         } else {
             FilterRunner runner = new FilterRunner(filters) {
                 @Override
                 protected ExecutionFlow<HttpResponse<?>> provideResponse(HttpRequest<?> request, PropagatedContext propagatedContext) {
-                    return sendFiltered(propagatedContext, preferredScheduler, blockedThread, resolvedUri, request, selection, bufferedHeaders, readResponse);
+                    return sendFiltered(propagatedContext, preferredScheduler, blockedThread, resolvedUri, request, redirectCount, selection, bufferedHeaders, readResponse);
                 }
             };
             flow = runner.run(request, propagatedContext);
@@ -764,6 +767,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         @Nullable Thread blockedThread,
         URI resolvedUri,
         HttpRequest<?> request,
+        int redirectCount,
         @Nullable LoadBalancerSelection selection,
         @Nullable AtomicBoolean bufferedHeaders,
         BiFunction<MutableHttpRequest<?>, R, ? extends ExecutionFlow<? extends HttpResponse<?>>> readResponse
@@ -777,6 +781,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     preferredScheduler,
                     blockedThread,
                     sent.uri().equals(filtered.getUri()) ? filtered : filtered.uri(sent.uri()),
+                    redirectCount,
                     sent.selection(),
                     bufferedHeaders,
                     readResponse
@@ -851,11 +856,13 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         }
     }
 
+    @SuppressWarnings("java:S107") // the parameters are the state of one exchange, kept out of the request a filter may replace
     private ExecutionFlow<HttpResponse<?>> sendRequestWithRedirectsNoFilter(
         PropagatedContext propagatedContext,
         AtomicReference<ScheduledExecutorService> preferredScheduler,
         @Nullable Thread blockedThread,
         MutableHttpRequest<?> request,
+        int previousRedirectCount,
         @Nullable LoadBalancerSelection selection,
         @Nullable AtomicBoolean bufferedHeaders,
         BiFunction<MutableHttpRequest<?>, R, ? extends ExecutionFlow<? extends HttpResponse<?>>> readResponse
@@ -886,7 +893,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                 } else {
                     redirectRequest = HttpRequest.GET(location);
                 }
-                int redirectCount = request.getAttribute(REDIRECT_COUNT, Integer.class).orElse(0) + 1;
+                int redirectCount = previousRedirectCount + 1;
                 if (redirectCount > configuration.getMaxRedirects()) {
                     return ExecutionFlow.error(decorate(new HttpClientException("Maximum number of redirects exceeded at redirect count: " + redirectCount)));
                 }
