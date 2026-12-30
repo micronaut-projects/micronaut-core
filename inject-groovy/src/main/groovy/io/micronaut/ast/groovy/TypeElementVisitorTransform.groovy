@@ -39,7 +39,6 @@ import org.codehaus.groovy.ast.ASTNode
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.CompileUnit
 import org.codehaus.groovy.ast.ConstructorNode
-import org.codehaus.groovy.ast.InnerClassNode
 import org.codehaus.groovy.ast.ModuleNode
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.CompilePhase
@@ -48,7 +47,6 @@ import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.transform.ASTTransformation
 import org.codehaus.groovy.transform.GroovyASTTransformation
 
-import java.lang.reflect.Modifier
 /**
  * Executes type element visitors.
  *
@@ -119,7 +117,7 @@ class TypeElementVisitorTransform implements ASTTransformation, CompilationUnitA
 
         for (LoadedVisitor loadedVisitor : sortedVisitors) {
             for (ClassNode classNode in classes) {
-                if (!(classNode instanceof InnerClassNode && !Modifier.isStatic(classNode.getModifiers())) && classNode.getAnnotations(generatedNode).empty) {
+                if (InjectTransform.isProcessedClass(classNode) && classNode.getAnnotations(generatedNode).empty) {
                     ClassElement targetClassElement = visitorContext.getElementFactory().newSourceClassElement(classNode, visitorContext.getElementAnnotationMetadataFactory())
                     if (!loadedVisitor.matchesClass(targetClassElement)) {
                         continue
