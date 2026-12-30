@@ -1,4 +1,4 @@
-TypeScript applications frequently define data models using schema libraries such as Zod, Valibot, or ArkType. A schema validates data at runtime while TypeScript infers the static type directly from it, keeping runtime validation and compile-time types in sync. Micronaut integrates with both so you do not have to duplicate your models as classes.
+TypeScript applications frequently define data models using schema libraries such as Zod, Valibot, or ArkType. A schema validates data at runtime while TypeScript infers the static type directly from it, keeping runtime validation and compile-time types in sync. Micronaut integrates with both so you do not have to duplicate your models as classes. See <<tsLibraries, Using TypeScript Libraries>> for examples with Zod and Effect Schema.
 
 == Inferring Java types from schemas
 

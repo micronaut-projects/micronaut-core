@@ -168,7 +168,7 @@ The module node:fs of Node.js is not supported: Micronaut runs TypeScript on Gra
 
 WARNING: Loading npm packages is at an early stage.
 
-You can use npm packages that rely only on standard JavaScript, the six built-in Node.js modules above, and the supported Web APIs.
+You can use npm packages that rely only on standard JavaScript, the six built-in Node.js modules above, and the supported Web APIs. See <<tsLibraries, Using TypeScript Libraries>> for libraries that are known to work, such as Effect and Zod, and <<tsBuilding, Packaging npm packages>> for how to add packages to the application.
 
 At build time, Micronaut reads packages from `--node-modules` and resolves all module specifiers—including `package.json` `exports` maps and wildcard patterns like `"./utils/*"`, and the `imports` a package uses for its own files (`#styles`). No module resolution happens at runtime. Installed npm package names always take precedence over application module paths with the same name.
 

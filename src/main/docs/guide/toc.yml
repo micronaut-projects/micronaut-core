@@ -438,6 +438,7 @@ languageSupport:
     tsTypes: Type Mapping
     tsExceptions: Exceptions
     tsModules: Modules, Packages and npm
+    tsLibraries: Using TypeScript Libraries
     tsTesting: Testing
     tsNativeImage: Native Images
     tsLimitations: Limitations
