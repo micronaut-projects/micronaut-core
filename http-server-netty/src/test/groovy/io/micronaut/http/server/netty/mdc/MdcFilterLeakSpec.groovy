@@ -7,6 +7,7 @@ import io.micronaut.core.order.Ordered
 import io.micronaut.core.propagation.MutablePropagatedContext
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.MutableHttpRequest
 import io.micronaut.http.MutableHttpResponse
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Filter
@@ -22,6 +23,7 @@ import io.micronaut.scheduling.annotation.ExecuteOn
 import org.reactivestreams.Publisher
 import org.slf4j.MDC
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Issue
 import spock.lang.Shared
@@ -37,6 +39,7 @@ class MdcFilterLeakSpec extends Specification {
 
     static final String TRACKING_ID = 'trackingId'
     static final String TRACKING_HEADER = 'X-TrackingId'
+    static final String EXISTING_HEADER = 'X-Existing'
 
     @Shared
     @AutoCleanup
@@ -80,7 +83,31 @@ class MdcFilterLeakSpec extends Specification {
                  '/mdc-leak/legacy/event-loop', '/mdc-leak/legacy/blocking']
     }
 
-    private static HttpRequest<?> request(String path, String id) {
+    void 'MDC that is already set survives the filter: #path'() {
+        given:
+        def entry = embeddedServer.applicationContext.getBean(EntryFilter)
+        entry.afterDownstream.clear()
+
+        when:
+        def response = client.toBlocking().retrieve(request(path, 'new').header(EXISTING_HEADER, 'existing'))
+
+        then: 'the route sees the value of the filter'
+        response == 'new'
+
+        and: 'the thread that called the filter has its own value back'
+        entry.afterDownstream.toList() == ['existing']
+
+        where:
+        path << ['/mdc-leak/legacy/event-loop', '/mdc-leak/method/event-loop']
+    }
+
+    private static Map<String, String> mdcOf(HttpRequest<?> request) {
+        Map<String, String> mdc = MDC.copyOfContextMap ?: [:]
+        mdc.put(TRACKING_ID, request.headers.get(TRACKING_HEADER))
+        return mdc
+    }
+
+    private static MutableHttpRequest<?> request(String path, String id) {
         HttpRequest.GET(path).header(TRACKING_HEADER, id)
     }
 
@@ -105,11 +132,25 @@ class MdcFilterLeakSpec extends Specification {
     @Requires(property = 'spec.name', value = 'MdcFilterLeakSpec')
     static class EntryFilter implements HttpServerFilter {
         final Queue<Map<String, String>> seen = new ConcurrentLinkedQueue<>()
+        final Queue<String> afterDownstream = new ConcurrentLinkedQueue<>()
 
         @Override
         Publisher<MutableHttpResponse<?>> doFilter(HttpRequest<?> request, ServerFilterChain chain) {
             seen.add(MDC.copyOfContextMap ?: [:])
-            return chain.proceed(request)
+            String existing = request.headers.get(EXISTING_HEADER)
+            if (existing == null) {
+                return chain.proceed(request)
+            }
+            MDC.put(TRACKING_ID, existing)
+            try {
+                // subscribe here, so that the later filters run on this thread before it returns
+                def response = Mono.from(chain.proceed(request)).cache()
+                response.subscribe()
+                afterDownstream.add(MDC.get(TRACKING_ID))
+                return response
+            } finally {
+                MDC.remove(TRACKING_ID)
+            }
         }
 
         @Override
@@ -123,12 +164,7 @@ class MdcFilterLeakSpec extends Specification {
     static class MethodMdcFilter implements Ordered {
         @RequestFilter
         void filterRequest(HttpRequest<?> request, MutablePropagatedContext mutablePropagatedContext) {
-            try {
-                MDC.put(TRACKING_ID, request.headers.get(TRACKING_HEADER))
-                mutablePropagatedContext.add(new MdcPropagationContext())
-            } finally {
-                MDC.remove(TRACKING_ID)
-            }
+            mutablePropagatedContext.add(new MdcPropagationContext(mdcOf(request)))
         }
 
         @Override
@@ -142,13 +178,8 @@ class MdcFilterLeakSpec extends Specification {
     static class LegacyMdcFilter implements HttpServerFilter {
         @Override
         Publisher<MutableHttpResponse<?>> doFilter(HttpRequest<?> request, ServerFilterChain chain) {
-            try {
-                MDC.put(TRACKING_ID, request.headers.get(TRACKING_HEADER))
-                Supplier<Publisher<MutableHttpResponse<?>>> proceed = () -> chain.proceed(request)
-                return PropagatedContext.getOrEmpty().plus(new MdcPropagationContext()).propagate(proceed)
-            } finally {
-                MDC.remove(TRACKING_ID)
-            }
+            Supplier<Publisher<MutableHttpResponse<?>>> proceed = () -> chain.proceed(request)
+            return PropagatedContext.getOrEmpty().plus(new MdcPropagationContext(mdcOf(request))).propagate(proceed)
         }
 
         @Override

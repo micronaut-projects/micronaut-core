@@ -11,6 +11,9 @@ import io.micronaut.http.filter.ServerFilterChain;
 import org.reactivestreams.Publisher;
 import org.slf4j.MDC;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import static io.micronaut.http.annotation.Filter.MATCH_ALL_PATTERN;
 
 @Requires(property = "mdc.example.legacy.filter.enabled")
@@ -21,14 +24,13 @@ public class MdcLegacyFilter implements HttpServerFilter {
     @Override
     public Publisher<MutableHttpResponse<?>> doFilter(HttpRequest<?> request,
                                                       ServerFilterChain chain) {
-        try {
-            String trackingId = request.getHeaders().get("X-TrackingId");
-            MDC.put("trackingId", trackingId);
-            return PropagatedContext.get().plus(new MdcPropagationContext())
-                .propagate(() -> chain.proceed(request));
-        } finally {
-            MDC.remove("trackingId");
+        Map<String, String> mdc = MDC.getCopyOfContextMap(); // <1>
+        if (mdc == null) {
+            mdc = new HashMap<>();
         }
+        mdc.put("trackingId", request.getHeaders().get("X-TrackingId"));
+        return PropagatedContext.get().plus(new MdcPropagationContext(mdc)) // <2>
+            .propagate(() -> chain.proceed(request));
     }
 
 }
