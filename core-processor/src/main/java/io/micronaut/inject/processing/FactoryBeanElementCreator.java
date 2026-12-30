@@ -329,7 +329,8 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
                                    ClassElement producedType,
                                    MemberElement producingElement) {
         if (producedType.isArray() || producedType.isPrimitive()
-            || !BeanDefinitionCreatorFactory.isDeclaredBeanInMetadata(producedType.getAnnotationMetadata())) {
+            || !BeanDefinitionCreatorFactory.isDeclaredBeanInMetadata(producedType.getAnnotationMetadata())
+                && !producedType.hasStereotype(AnnotationUtil.QUALIFIER)) {
             // Nothing adapts the methods of a type that is no bean itself. Decide that from the metadata of the type,
             // since searching the members of a library type fails when it references classes that are missing
             return;
@@ -369,7 +370,7 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
     private boolean isOverridableAdaptedMethod(MethodElement methodElement) {
         return !methodElement.isPrivate()
             && methodElement.hasStereotype(Adapter.class)
-            && methodElement.isAccessible(classElement, false);
+            && (methodElement.isProtected() || methodElement.isAccessible(classElement, false));
     }
 
     private static boolean isPreDestroyCallback(MethodElement methodElement, @Nullable String preDestroyMethodName) {

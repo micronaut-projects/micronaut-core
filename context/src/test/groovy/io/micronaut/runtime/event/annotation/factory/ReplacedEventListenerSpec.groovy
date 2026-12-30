@@ -17,6 +17,7 @@ import io.micronaut.aop.*;
 import io.micronaut.context.annotation.*;
 import io.micronaut.runtime.event.annotation.EventListener;
 import io.micronaut.scheduling.annotation.Async;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.lang.annotation.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -47,9 +48,11 @@ class Listener implements Contract {
     final AtomicInteger received = new AtomicInteger();
     final AtomicInteger packagePrivateReceived = new AtomicInteger();
     String origin = "class";
+    volatile String thread;
 
     $methodAnnotations
     public void onCreated(Created event) {
+        thread = Thread.currentThread().getName();
         received.incrementAndGet();
     }
 
@@ -64,6 +67,10 @@ class Listener implements Contract {
 
     public int packagePrivateReceived() {
         return packagePrivateReceived.get();
+    }
+
+    public String thread() {
+        return thread;
     }
 
     public String origin() {
@@ -96,6 +103,7 @@ class ListenerFactory {
             assert listener.received() == 1
             assert listener.packagePrivateReceived() == 1
         }
+        listener.thread().startsWith('scheduled-executor') == methodAnnotations.contains('@Async')
 
         cleanup:
         context.close()
@@ -108,6 +116,88 @@ class ListenerFactory {
         'async listener'         | '@Singleton'          | ''                   | '@EventListener @Async' | '@Singleton @Replaces(Listener.class)'             | false
         'primary, not replacing' | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Primary'                              | false
         'executable product'     | '@Singleton'          | ''                   | '@EventListener'        | '@Singleton @Executable @Replaces(Listener.class)' | false
+        'named class'            | '@Named("events")'    | ''                   | '@EventListener'        | '@Singleton @Named("events") @Replaces(Listener.class)' | false
+        'advised async listener' | '@Singleton @Advised' | ''                   | '@EventListener @Async' | '@Singleton @Replaces(Listener.class)'             | false
         'advised class'          | '@Singleton @Advised' | ''                   | '@EventListener'        | '@Singleton @Replaces(Listener.class)'             | false
+    }
+
+    void "an advised bean that a factory of another package produces listens with a protected method"() {
+        given:
+        ApplicationContext context = buildContext(new JavaFiles()
+            .add('listener.Listener', """
+package listener;
+
+import io.micronaut.runtime.event.annotation.EventListener;
+
+@Advised
+@jakarta.inject.Singleton
+public class Listener {
+    private int received;
+
+    @EventListener
+    protected void onCreated(Created event) {
+        received++;
+    }
+
+    public int received() {
+        return received;
+    }
+}
+""")
+            .add('listener.Created', """
+package listener;
+
+public class Created {
+}
+""")
+            .add('listener.Advised', """
+package listener;
+
+import io.micronaut.aop.Around;
+import java.lang.annotation.*;
+
+@Around
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Advised {
+}
+""")
+            .add('listener.AdvisedInterceptor', """
+package listener;
+
+import io.micronaut.aop.*;
+
+@jakarta.inject.Singleton
+@InterceptorBean(Advised.class)
+public class AdvisedInterceptor implements MethodInterceptor<Object, Object> {
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        return context.proceed();
+    }
+}
+""")
+            .add('other.ListenerFactory', """
+package other;
+
+import io.micronaut.context.annotation.*;
+import jakarta.inject.Singleton;
+import listener.Listener;
+
+@Factory
+public class ListenerFactory {
+    @Singleton
+    @Replaces(Listener.class)
+    Listener listener() {
+        return new Listener();
+    }
+}
+"""), true)
+
+        when:
+        context.publishEvent(context.classLoader.loadClass('listener.Created').getDeclaredConstructor().newInstance())
+
+        then:
+        getBean(context, 'listener.Listener').received() == 1
+
+        cleanup:
+        context.close()
     }
 }
