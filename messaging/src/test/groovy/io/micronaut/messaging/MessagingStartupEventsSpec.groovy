@@ -3,6 +3,8 @@ package io.micronaut.messaging
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.event.ApplicationEventListener
+import io.micronaut.core.annotation.Order
+import io.micronaut.core.order.Ordered
 import io.micronaut.discovery.EmbeddedApplicationInstance
 import io.micronaut.discovery.ServiceInstance
 import io.micronaut.discovery.event.AbstractServiceInstanceEvent
@@ -166,28 +168,39 @@ class MessagingStartupEventsSpec extends Specification {
         context.close()
     }
 
-    void "a start that fails in a ready listener can be repeated"() {
+    void "a listener that got the ready event sees the same instance after another listener failed, with retry #retry"() {
         given:
         ApplicationContext context = ApplicationContext.run(['spec.name': 'MessagingStartupEventsSpec', 'micronaut.application.name': 'demo'])
         EmbeddedApplication<?> application = context.getBean(EmbeddedApplication)
         EventRecorder recorder = context.getBean(EventRecorder)
-        recorder.failOnReady = true
+        FailingListener failing = context.getBean(FailingListener)
+        failing.fail = true
 
         when:
         application.start()
 
         then:
         thrown(IllegalStateException)
+        recorder.events.count { it instanceof ServiceReadyEvent } == 1
 
         when:
-        recorder.failOnReady = false
-        application.start()
+        failing.fail = false
+        if (retry) {
+            application.start()
+        }
+        application.stop()
+        def serviceEvents = recorder.events.findAll { it instanceof AbstractServiceInstanceEvent }
 
         then:
-        recorder.events.count { it instanceof ServiceReadyEvent } == 1
+        failing.received == (retry ? 1 : 0)
+        serviceEvents*.class == [ServiceReadyEvent] * (retry ? 2 : 1) + [ServiceStoppedEvent]
+        serviceEvents.every { it.source.is(serviceEvents[0].source) }
 
         cleanup:
         context.close()
+
+        where:
+        retry << [true, false]
     }
 
     void "a named messaging application is not ready while its startup listeners run"() {
@@ -233,7 +246,6 @@ class MessagingStartupEventsSpec extends Specification {
         final List<Object> events = []
         final ServiceReadyHealthIndicator indicator
         HealthStatus statusDuringStartup
-        boolean failOnReady
 
         EventRecorder(ServiceReadyHealthIndicator indicator) {
             this.indicator = indicator
@@ -241,9 +253,6 @@ class MessagingStartupEventsSpec extends Specification {
 
         @Override
         void onApplicationEvent(Object event) {
-            if (failOnReady && event instanceof ServiceReadyEvent) {
-                throw new IllegalStateException('not ready')
-            }
             events.add(event)
             if (event instanceof ApplicationStartupEvent) {
                 statusDuringStartup = Mono.from(indicator.result).block().status
@@ -278,6 +287,22 @@ class MessagingStartupEventsSpec extends Specification {
         @Override
         protected void register(ServiceInstance instance) {
             calls.add('register ' + instance.id)
+        }
+    }
+
+    @Singleton
+    @Order(Ordered.LOWEST_PRECEDENCE)
+    @Requires(property = 'spec.name', value = 'MessagingStartupEventsSpec')
+    static class FailingListener implements ApplicationEventListener<ServiceReadyEvent> {
+        boolean fail
+        int received
+
+        @Override
+        void onApplicationEvent(ServiceReadyEvent event) {
+            if (fail) {
+                throw new IllegalStateException('not ready')
+            }
+            received++
         }
     }
 }

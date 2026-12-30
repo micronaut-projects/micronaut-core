@@ -31,6 +31,7 @@ import jakarta.inject.Singleton;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Publishes {@link ServiceReadyEvent} and {@link ServiceStoppedEvent} for a named {@link EmbeddedApplication} that is not
@@ -45,7 +46,7 @@ final class EmbeddedApplicationServiceDiscovery {
 
     private final ApplicationEventPublisher<ServiceReadyEvent> readyEventPublisher;
     private final ApplicationEventPublisher<ServiceStoppedEvent> stoppedEventPublisher;
-    private final Map<EmbeddedApplication<?>, EmbeddedApplicationInstance> readyInstances =
+    private final Map<EmbeddedApplication<?>, ActiveApplication> activeApplications =
         Collections.synchronizedMap(new IdentityHashMap<>());
 
     EmbeddedApplicationServiceDiscovery(ApplicationEventPublisher<ServiceReadyEvent> readyEventPublisher,
@@ -59,14 +60,16 @@ final class EmbeddedApplicationServiceDiscovery {
         EmbeddedApplication<?> application = event.getSource();
         if (!(application instanceof EmbeddedServer)) {
             application.getApplicationConfiguration().getName().ifPresent(name -> {
-                var instance = new DefaultEmbeddedApplicationInstance(name, application);
+                ActiveApplication active = activeApplications.computeIfAbsent(application, app ->
+                    new ActiveApplication(new DefaultEmbeddedApplicationInstance(name, app), new AtomicBoolean()));
                 // the startup event is published again if a running application is started again
-                if (readyInstances.putIfAbsent(application, instance) == null) {
+                if (active.readyPublished.compareAndSet(false, true)) {
                     try {
-                        readyEventPublisher.publishEvent(new ServiceReadyEvent(instance));
+                        readyEventPublisher.publishEvent(new ServiceReadyEvent(active.instance));
                     } catch (Throwable e) {
-                        // let the next start notify the listeners that did not get the event
-                        readyInstances.remove(application);
+                        // The next start publishes the event again, for the listeners that did not get it. The
+                        // instance stays the same, for the listeners that did.
+                        active.readyPublished.set(false);
                         throw e;
                     }
                 }
@@ -78,10 +81,13 @@ final class EmbeddedApplicationServiceDiscovery {
     void onStop(ApplicationShutdownEvent event) {
         if (!(event.getSource() instanceof EmbeddedServer)) {
             // the shutdown event can be published more than once while the context stops
-            EmbeddedApplicationInstance instance = readyInstances.remove(event.getSource());
-            if (instance != null) {
-                stoppedEventPublisher.publishEvent(new ServiceStoppedEvent(instance));
+            ActiveApplication active = activeApplications.remove(event.getSource());
+            if (active != null) {
+                stoppedEventPublisher.publishEvent(new ServiceStoppedEvent(active.instance));
             }
         }
+    }
+
+    private record ActiveApplication(EmbeddedApplicationInstance instance, AtomicBoolean readyPublished) {
     }
 }
