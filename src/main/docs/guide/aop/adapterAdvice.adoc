@@ -47,3 +47,17 @@ Advice declared on the adapted method itself is unaffected. It stays on the decl
 the adapter delegates, so for instance ann:retry.annotation.Retryable[] on an ann:runtime.event.annotation.EventListener[]
 method keeps retrying. Advice declared on the adapted SAM interface is kept on the adapter, since it describes the
 adapter.
+
+=== Adapted methods of beans produced by a factory
+
+Since Micronaut framework 5.4 an adapter is also generated for the adapted methods of the type that a
+ann:context.annotation.Factory[] method or field produces. It delegates to every available bean of that factory method,
+for instance one for each ann:context.annotation.EachBean[] entry, and does nothing if there is none, for instance
+because the bean is replaced. This only applies to an interface whose method returns nothing, such as
+api:context.event.ApplicationEventListener[].
+
+Methods of a produced bean are not advised unless the bean itself is, so in that case the adapter applies the advice
+declared on the adapted method when it delegates, such as ann:scheduling.annotation.Async[].
+
+If the produced type is itself a bean class, only the adapter of that class is used. It calls the produced bean when that
+bean replaces the class or is preferred over it.

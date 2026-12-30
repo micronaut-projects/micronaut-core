@@ -30,7 +30,9 @@ If your listener performs work that might take a while, use the ann:scheduling.a
 
 snippet::io.micronaut.docs.context.events.async.SampleEventListener,io.micronaut.docs.context.events.async.SampleEventListenerSpec[tags="imports,class",indent=0,title="Asynchronously listening for Events with `@EventListener`"]
 
-The event listener by default runs on the `scheduled` executor. You can configure this thread pool as required in your configuration file (e.g `application.yml`):
+An ann:runtime.event.annotation.EventListener[] method also works on a bean that a <<factories, factory>> produces, if the return type of the factory method or the type of the field declares or inherits the method. A listener that only the returned implementation declares is ignored, since the factory exposes the declared type.
+
+An asynchronous event listener by default runs on the `scheduled` executor. You can configure this thread pool as required in your configuration file (e.g `application.yml`):
 
 //TODO: Move YAML snippet to ExecutorServiceConfigSpec
 .Configuring Scheduled Task Thread Pool

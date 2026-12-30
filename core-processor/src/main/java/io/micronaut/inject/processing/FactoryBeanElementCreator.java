@@ -15,17 +15,22 @@
  */
 package io.micronaut.inject.processing;
 
+import io.micronaut.aop.Adapter;
 import io.micronaut.aop.internal.intercepted.InterceptedMethodUtil;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.EachProperty;
 import io.micronaut.context.annotation.Executable;
+import io.micronaut.context.annotation.Requirements;
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
+import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.annotation.Order;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilder;
@@ -65,6 +70,13 @@ import java.util.Set;
 final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
 
     private static final String MEMBER_PRE_DESTROY = "preDestroy";
+    private static final String MEMBER_CLASSES = "classes";
+    private static final String MEMBER_TYPED = "typed";
+
+    /**
+     * Distinguishes the producing elements of the factory, which can be overloaded.
+     */
+    private int producerIndex;
 
     FactoryBeanElementCreator(ClassElement classElement, VisitorContext visitorContext, boolean isAopProxy, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder) {
         super(classElement, visitorContext, isAopProxy, beanDefinitionBuilder);
@@ -214,6 +226,8 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
         // as a lifecycle method before any around advice is applied to it.
         String preDestroyMethodName = resolvePreDestroyMethodName(producedType, producedAnnotationMetadata);
 
+        String producer = classElement.getName() + '.' + producingElement.getName() + '#' + producerIndex++;
+
         if (InterceptedMethodUtil.hasAroundStereotype(producedAnnotationMetadata) && !producedType.isAssignable("io.micronaut.aop.Interceptor")) {
             if (producedType.isArray()) {
                 throw new ProcessingException(producingElement, "Cannot apply AOP advice to arrays");
@@ -250,12 +264,20 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
             ElementProxyBuilder<R> proxyBuilder = beanDefinitionBuilderFactory.aroundProxy(producedType, producedAnnotationMetadata, beanDefinitionBuilder);
             additionalBuilders.add(proxyBuilder);
 
-            List<MethodElement> methodElements = producedType.getEnclosedElements(ElementQuery.ALL_METHODS)
-                .stream()
-                .filter(m -> m.isPublic() && !m.isFinal() && !m.isStatic())
+            List<MethodElement> producedMethods = producedType.getEnclosedElements(ElementQuery.ALL_METHODS);
+            for (MethodElement producedMethod : producedMethods) {
+                if (producedMethod.isFinal() && !producedMethod.isPrivate() && !producedMethod.isStatic() && producedMethod.hasStereotype(Adapter.class)
+                    && (adaptsVoidMethod(producedMethod) || BeanDefinitionCreatorFactory.mayProduce(originalProducedType))) {
+                    throw new ProcessingException(producingElement, "The produced type from a factory which has AOP proxy advice specified declares the adapted method [" + producedMethod.getName() + "] final. " +
+                        "Change the method to be non-final so that the proxy can delegate it to the produced bean.");
+                }
+            }
+            List<MethodElement> methodElements = producedMethods.stream()
+                .filter(m -> (m.isPublic() || isOverridableAdaptedMethod(m)) && !m.isFinal() && !m.isStatic())
                 .filter(m -> !isPreDestroyCallback(m, preDestroyMethodName))
                 .toList();
-            methodElements
+            methodElements.stream()
+                .map(methodElement -> adaptProducedMethod(methodElement, originalProducedType, producer, producedAnnotationMetadata))
                 .forEach(methodElement -> visitAroundMethod(proxyBuilder, methodElement.getDeclaringType(), methodElement));
             List<PropertyElement> syntheticBeanProperties = producedType.getSyntheticBeanProperties();
             for (PropertyElement syntheticBeanProperty : syntheticBeanProperties) {
@@ -281,8 +303,12 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
                 throw new ProcessingException(producingElement, "Using '@Executable' is not allowed on primitive type beans");
             }
             producedType.getEnclosedElements(ElementQuery.ALL_METHODS)
+                .stream()
+                .map(methodElement -> adaptProducedMethod(methodElement, originalProducedType, producer, producedAnnotationMetadata))
                 .forEach(methodElement -> beanDefinitionBuilder.addExecutableMethod(
                     methodElement, methodElement.isReflectionRequired(producingElement.getDeclaringType())));
+        } else {
+            addAdaptedMethods(beanDefinitionBuilder, originalProducedType, producingElement, producer, producedAnnotationMetadata);
         }
 
         if (producedAnnotationMetadata.isPresent(Bean.class, MEMBER_PRE_DESTROY)) {
@@ -313,6 +339,99 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
     }
 
     /**
+     * Adds the {@link Adapter} methods of a produced type, such as its {@code @EventListener} methods, as executable
+     * methods an adapter can delegate to.
+     *
+     * @param beanDefinitionBuilder      The builder of the produced bean
+     * @param producedType               The produced type, with the annotation metadata of the type alone
+     * @param producingElement           The producing element
+     * @param producer                   Identifies the producing element
+     * @param producedAnnotationMetadata The annotation metadata of the produced bean
+     */
+    private void addAdaptedMethods(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder,
+                                   ClassElement producedType,
+                                   MemberElement producingElement,
+                                   String producer,
+                                   AnnotationMetadata producedAnnotationMetadata) {
+        if (producedType.isArray() || producedType.isPrimitive()) {
+            return;
+        }
+        producedType.getEnclosedElements(ElementQuery.ALL_METHODS
+                .onlyInstance()
+                .annotated(annotationMetadata -> annotationMetadata.hasStereotype(Adapter.class)))
+            .stream()
+            .filter(MethodElement::isAccessible)
+            .map(methodElement -> adaptProducedMethod(methodElement, producedType, producer, producedAnnotationMetadata))
+            .forEach(methodElement -> beanDefinitionBuilder.addExecutableMethod(
+                methodElement, methodElement.isReflectionRequired(producingElement.getDeclaringType())));
+    }
+
+    /**
+     * Adds the adapter of a method of a produced bean if the method is annotated with {@link Adapter}.
+     *
+     * <p>A type that is a bean itself has an adapter already. That one resolves the bean by its type, which is the
+     * produced bean when it replaces the class or is preferred over it.</p>
+     *
+     * <p>Only an interface whose method returns nothing, such as a listener, is adapted: the adapter calls each of the
+     * produced beans that are available, which can be none, so it has no result to return.</p>
+     *
+     * @param methodElement              The method
+     * @param producedType               The produced type, with the annotation metadata of the type alone
+     * @param producer                   Identifies the producing element
+     * @param producedAnnotationMetadata The annotation metadata of the produced bean
+     * @return The method to add to the produced bean
+     */
+    private MethodElement adaptProducedMethod(MethodElement methodElement,
+                                              ClassElement producedType,
+                                              String producer,
+                                              AnnotationMetadata producedAnnotationMetadata) {
+        if (!methodElement.hasStereotype(Adapter.class) || methodElement.isStatic() || !methodElement.isAccessible()
+            || BeanDefinitionCreatorFactory.mayProduce(producedType) || !adaptsVoidMethod(methodElement)) {
+            return methodElement;
+        }
+        MutableAnnotationMetadata adapterMetadata = new MutableAnnotationMetadata();
+        // The adapter delegates to the produced beans that are available, so it takes over no other condition than the
+        // classes that have to be present to load it
+        addRequiredClasses(classElement.getAnnotationMetadata(), adapterMetadata);
+        addRequiredClasses(producedAnnotationMetadata, adapterMetadata);
+        producedAnnotationMetadata.intValue(Order.class).ifPresent(order ->
+            adapterMetadata.addDeclaredAnnotation(Order.class.getName(), Map.of(AnnotationMetadata.VALUE_MEMBER, order)));
+
+        // The bean is looked up by a type it is exposed as
+        ClassElement exposedType = Arrays.stream(producedAnnotationMetadata.stringValues(Bean.class, MEMBER_TYPED))
+            .findFirst()
+            .flatMap(visitorContext::getClassElement)
+            .orElse(producedType);
+        addMethodAdapter(methodElement, exposedType, adapterMetadata, producer);
+
+        MethodElement adaptedMethod = methodElement.withAnnotationMetadata(
+            MutableAnnotationMetadata.of(methodElement.getMethodAnnotationMetadata()));
+        adaptedMethod.annotate(Adapter.class, builder -> builder.member(Adapter.InternalAttributes.ADAPTED_PRODUCER, producer));
+        return adaptedMethod;
+    }
+
+    private boolean adaptsVoidMethod(MethodElement methodElement) {
+        return methodElement.stringValue(Adapter.class)
+            .flatMap(visitorContext::getClassElement)
+            .flatMap(type -> type.getEnclosedElement(ElementQuery.ALL_METHODS.onlyAbstract()))
+            .map(method -> method.getReturnType().isVoid())
+            // An invalid type to adapt is reported when the adapter is added
+            .orElse(true);
+    }
+
+    private static void addRequiredClasses(AnnotationMetadata annotationMetadata, MutableAnnotationMetadata adapterMetadata) {
+        for (AnnotationValue<Requires> requires : annotationMetadata.getAnnotationValuesByType(Requires.class)) {
+            AnnotationClassValue<?>[] classes = requires.annotationClassValues(MEMBER_CLASSES);
+            if (classes.length > 0) {
+                adapterMetadata.addDeclaredRepeatable(
+                    Requirements.class.getName(),
+                    AnnotationValue.builder(Requires.class).member(MEMBER_CLASSES, classes).build()
+                );
+            }
+        }
+    }
+
+    /**
      * The name of the pre-destroy callback the producing element declares with {@link Bean#preDestroy()}, when the
      * produced type can have one.
      *
@@ -329,6 +448,16 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
         return producedType.getValue(Bean.class, MEMBER_PRE_DESTROY, String.class)
             .filter(StringUtils::isNotEmpty)
             .orElse(null);
+    }
+
+    /**
+     * Whether a non-public method is adapted, such as a package-private {@code @EventListener} method. The adapter calls
+     * it on the proxy, so the proxy has to override it to delegate to the produced instance.
+     */
+    private boolean isOverridableAdaptedMethod(MethodElement methodElement) {
+        return !methodElement.isPrivate()
+            && methodElement.hasStereotype(Adapter.class)
+            && (methodElement.isProtected() || methodElement.isAccessible(classElement, false));
     }
 
     private static boolean isPreDestroyCallback(MethodElement methodElement, @Nullable String preDestroyMethodName) {

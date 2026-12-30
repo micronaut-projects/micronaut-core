@@ -712,6 +712,23 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     }
 
     private void visitAdaptedMethod(MethodElement sourceMethod) {
+        addMethodAdapter(sourceMethod, classElement, classElement, null);
+    }
+
+    /**
+     * Adds a bean that implements the interface a method annotated with {@link Adapter} adapts to, and delegates to
+     * that method.
+     *
+     * @param sourceMethod    The adapted method
+     * @param adaptedType     The type of the bean the method belongs to
+     * @param adapterMetadata The annotation metadata the adapter takes over
+     * @param producer        Identifies the factory method or field that produces the adapted bean, as its
+     *                        executable method does too, or {@code null} if the bean is resolved by its type
+     */
+    final void addMethodAdapter(MethodElement sourceMethod,
+                                ClassElement adaptedType,
+                                AnnotationMetadata adapterMetadata,
+                                @Nullable String producer) {
         AnnotationMetadata methodAnnotationMetadata = sourceMethod.getDeclaredMetadata();
 
         Optional<ClassElement> interfaceToAdaptValue = methodAnnotationMetadata.getValue(Adapter.class, String.class)
@@ -784,10 +801,14 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
             .toArray(AnnotationClassValue[]::new);
 
         interfaceToAdapt.annotate(Adapter.class, builder -> {
-            builder.member(Adapter.InternalAttributes.ADAPTED_BEAN, new AnnotationClassValue<>(getClassName(classElement)));
+            builder.member(Adapter.InternalAttributes.ADAPTED_BEAN, new AnnotationClassValue<>(getClassName(adaptedType)));
             builder.member(Adapter.InternalAttributes.ADAPTED_METHOD, sourceMethod.getName());
             builder.member(Adapter.InternalAttributes.ADAPTED_ARGUMENT_TYPES, adaptedArgumentTypes);
-            String qualifier = classElement.stringValue(AnnotationUtil.NAMED).orElse(null);
+            if (producer != null) {
+                builder.member(Adapter.InternalAttributes.ADAPTED_PRODUCER, producer);
+                return;
+            }
+            String qualifier = adaptedType.stringValue(AnnotationUtil.NAMED).orElse(null);
             if (StringUtils.isNotEmpty(qualifier)) {
                 builder.member(Adapter.InternalAttributes.ADAPTED_QUALIFIER, qualifier);
             }
@@ -802,7 +823,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
             .ifPresent(order -> finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(order)));
 
         MutableAnnotationMetadata proxyAnnotationMetadata = MutableAnnotationMetadata.of(
-            new AnnotationMetadataHierarchy(classElement, interfaceToAdapt)
+            new AnnotationMetadataHierarchy(adapterMetadata, interfaceToAdapt)
         );
 
         removeInheritedInterceptorAdvice(proxyAnnotationMetadata, interfaceToAdapt);

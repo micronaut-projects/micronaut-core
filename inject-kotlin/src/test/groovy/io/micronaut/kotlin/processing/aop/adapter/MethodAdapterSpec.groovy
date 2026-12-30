@@ -377,4 +377,66 @@ class EventListener {
         cleanup:
         ctx.close()
     }
+
+    void 'test method adapter of beans produced by a factory'() {
+        given:
+        def context = buildContext('''
+package factoryadapter
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.runtime.event.annotation.EventListener
+import jakarta.inject.Named
+import jakarta.inject.Singleton
+
+class Created
+
+interface Contract {
+    @EventListener
+    fun onCreated(event: Created)
+}
+
+class Listener {
+    var received = 0
+
+    @EventListener
+    fun onCreated(event: Created) {
+        received++
+    }
+}
+
+class ContractListener : Contract {
+    var received = 0
+
+    override fun onCreated(event: Created) {
+        received++
+    }
+}
+
+@Factory
+class ListenerFactory {
+    @Singleton
+    @Named("a")
+    fun a() = Listener()
+
+    @get:Bean
+    @get:Singleton
+    @get:Named("b")
+    val b = Listener()
+
+    @Singleton
+    fun contract(): Contract = ContractListener()
+}
+''')
+
+        when:
+        context.publishEvent(context.classLoader.loadClass('factoryadapter.Created').getDeclaredConstructor().newInstance())
+
+        then:
+        context.getBeansOfType(context.classLoader.loadClass('factoryadapter.Listener'))*.received == [1, 1]
+        context.getBean(context.classLoader.loadClass('factoryadapter.Contract')).received == 1
+
+        cleanup:
+        context.close()
+    }
 }

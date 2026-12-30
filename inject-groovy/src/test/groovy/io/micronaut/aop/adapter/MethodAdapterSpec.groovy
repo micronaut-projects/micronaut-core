@@ -247,4 +247,52 @@ class MethodAdapterTest4 {
         e.message.contains "Cannot adapt method [test.MethodAdapterTest4.onStartup(..)] to target method [io.micronaut.context.event.ApplicationEventListener.onApplicationEvent(..)]. Argument lengths don't match."
 
     }
+
+    void 'test method adapter of beans produced by a factory'() {
+        given:
+        def context = buildContext('''
+package factoryadapter
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.runtime.event.annotation.EventListener
+import jakarta.inject.Named
+import jakarta.inject.Singleton
+
+class Created {
+}
+
+class Listener {
+    int received
+
+    @EventListener
+    void onCreated(Created event) {
+        received++
+    }
+}
+
+@Factory
+class ListenerFactory {
+    @Singleton
+    @Named("a")
+    Listener a() {
+        return new Listener()
+    }
+
+    @Bean
+    @Singleton
+    @Named("b")
+    Listener b = new Listener()
+}
+''')
+
+        when:
+        context.publishEvent(context.classLoader.loadClass('factoryadapter.Created').getDeclaredConstructor().newInstance())
+
+        then:
+        context.getBeansOfType(context.classLoader.loadClass('factoryadapter.Listener'))*.received == [1, 1]
+
+        cleanup:
+        context.close()
+    }
 }
