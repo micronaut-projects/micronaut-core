@@ -17,4 +17,4 @@ By skipping the generation of stubs, KSP offers several advantages:
 
 WARNING: If you use other annotation processors besides the Micronaut annotation processors, they will not work with KSP.
 
-NOTE: KAPT leaves properties whose names are not valid Java identifiers, such as `first-name` declared in backticks, out of the stubs it generates. Micronaut annotation processors never see these properties, so they are missing from the bean introspection of the class, and from anything built on it such as the form data that the HTTP client sends. KSP supports these names.
+NOTE: KAPT leaves properties whose getter and setter names are not valid in Java, such as `first-name` declared in backticks, out of the stubs it generates. Micronaut annotation processors never see these properties, so they are missing from the bean introspection of the class, and from anything built on it such as the form data that the HTTP client sends. KSP supports these names.
