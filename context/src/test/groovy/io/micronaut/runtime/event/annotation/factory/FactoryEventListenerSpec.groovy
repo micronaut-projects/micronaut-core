@@ -140,21 +140,69 @@ class Listener extends Base {
         e.message.contains('declares the adapted method [onCreated] final')
     }
 
-    void "a method adapted to an interface that returns a value adds no adapter for a produced bean"() {
+    void "a method adapted to an interface that returns a value adds no adapter for a produced bean: advised=#advised, final=#isFinal"() {
         given:
-        ApplicationContext context = context('''
+        ApplicationContext context = context("""
 @Adapter(java.util.function.BooleanSupplier.class)
 @Retention(RetentionPolicy.RUNTIME)
 @interface Check {
 }
 class Checks {
-    @Check boolean check() { return true; }
+    @Check public ${isFinal ? 'final' : ''} boolean check() { return true; }
 }
-@Factory class F { @Singleton Checks checks() { return new Checks(); } }
-''')
+@Factory class F { @Singleton ${advised ? '@Advised' : ''} Checks checks() { return new Checks(); } }
+""")
 
         expect:
         !context.containsBean(java.util.function.BooleanSupplier)
+
+        cleanup:
+        context.close()
+
+        where:
+        advised | isFinal
+        false   | false
+        false   | true
+        true    | false
+        true    | true
+    }
+
+    void "the advice of a listener belongs to the producer that is called when two return the same instance"() {
+        given:
+        ApplicationContext context = context('''
+@Around
+@Retention(RetentionPolicy.RUNTIME)
+@interface Traced {
+}
+@Prototype
+@InterceptorBean(Traced.class)
+class TracedInterceptor implements MethodInterceptor<Object, Object> {
+    public static final List<String> TARGETS = new ArrayList<>();
+    private final io.micronaut.context.InterceptionTarget target;
+    TracedInterceptor(io.micronaut.context.InterceptionTarget target) { this.target = target; }
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        TARGETS.add(target.definition().stringValue(Named.class).get());
+        return context.proceed();
+    }
+}
+class Listener extends Base {
+    @Traced @EventListener void onCreated(Created event) { received(); }
+}
+@Factory class F {
+    private final Listener shared = new Listener();
+    @Singleton @Named("a") Listener a() { return shared; }
+    @Singleton @Named("b") Listener b() { return shared; }
+}
+''')
+
+        when:
+        publish(context)
+        publish(context)
+        def targets = context.classLoader.loadClass('listener.TracedInterceptor').getDeclaredField('TARGETS')
+        targets.accessible = true
+
+        then:
+        (targets.get(null) as List).sort() == ['a', 'a', 'b', 'b']
 
         cleanup:
         context.close()

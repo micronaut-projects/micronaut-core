@@ -266,7 +266,8 @@ final class FactoryBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
 
             List<MethodElement> producedMethods = producedType.getEnclosedElements(ElementQuery.ALL_METHODS);
             for (MethodElement producedMethod : producedMethods) {
-                if (producedMethod.isFinal() && !producedMethod.isPrivate() && !producedMethod.isStatic() && producedMethod.hasStereotype(Adapter.class)) {
+                if (producedMethod.isFinal() && !producedMethod.isPrivate() && !producedMethod.isStatic() && producedMethod.hasStereotype(Adapter.class)
+                    && (adaptsVoidMethod(producedMethod) || BeanDefinitionCreatorFactory.mayProduce(originalProducedType))) {
                     throw new ProcessingException(producingElement, "The produced type from a factory which has AOP proxy advice specified declares the adapted method [" + producedMethod.getName() + "] final. " +
                         "Change the method to be non-final so that the proxy can delegate it to the produced bean.");
                 }

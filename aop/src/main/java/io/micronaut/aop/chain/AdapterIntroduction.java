@@ -156,9 +156,10 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         for (BeanDefinition<?> beanDefinition : beanContext.getBeanDefinitions(beanType)) {
             ExecutableMethod<?, ?> executableMethod = beanDefinition.findMethod(beanMethod, arguments).orElse(null);
             if (executableMethod != null && producer.equals(executableMethod.stringValue(Adapter.class, ADAPTED_PRODUCER).orElse(null))) {
+                BeanDefinition<Object> definition = (BeanDefinition<Object>) beanDefinition;
                 methods.add(new AdaptedMethod(
                     beanContext,
-                    () -> (BeanRegistration<Object>) beanContext.getBeanRegistration(beanDefinition),
+                    () -> AdaptedMethod.resolve(beanContext, definition, definition.asArgument(), definition.getDeclaredQualifier()),
                     (ExecutableMethod<Object, Object>) executableMethod
                 ));
             }
