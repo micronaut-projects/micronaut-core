@@ -1670,6 +1670,15 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         Object value,
         PropertySource.Origin origin,
         long order) {
+        if (value instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry: map.entrySet()) {
+                Object key = entry.getKey();
+                if (key instanceof CharSequence charSequence) {
+                    collapseProperty(originalProperty, prefix + "." + charSequence, entries, entry.getValue(), origin, order);
+                }
+            }
+            return;
+        }
         if (value instanceof List<?> list) {
             for (int i = 0; i < list.size(); i++) {
                 Object item = list.get(i);
@@ -1677,29 +1686,14 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     collapseProperty(originalProperty, prefix + "[" + i + "]", entries, item, origin, order);
                 }
             }
-            entries.put(prefix, new DefaultPropertyEntry(
-                prefix,
-                value,
-                originalProperty,
-                origin,
-                order
-            ));
-        } else if (value instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry: map.entrySet()) {
-                Object key = entry.getKey();
-                if (key instanceof CharSequence charSequence) {
-                    collapseProperty(originalProperty, prefix + "." + charSequence, entries, entry.getValue(), origin, order);
-                }
-            }
-        } else {
-            entries.put(prefix, new DefaultPropertyEntry(
-                prefix,
-                value,
-                originalProperty,
-                origin,
-                order
-            ));
         }
+        entries.put(prefix, new DefaultPropertyEntry(
+            prefix,
+            value,
+            originalProperty,
+            origin,
+            order
+        ));
     }
 
     /**
