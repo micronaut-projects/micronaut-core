@@ -47,6 +47,8 @@ import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.jspecify.annotations.Nullable;
@@ -494,7 +496,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         dropHeldBody();
         response = new Response.Receiving(head.status().code());
         closeReplay();
-        if (!HttpUtil.isKeepAlive(head)) {
+        if (!HttpUtil.isKeepAlive(head) || switchedProtocol(head)) {
             poolHandle.taint();
         }
         if (sink.isCancelled()) {
@@ -509,6 +511,19 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
             // streamed request body failed
             body.close();
         }
+    }
+
+    /**
+     * After a {@code 101} or a successful {@code CONNECT}, the HTTP/1 codec passes all further
+     * bytes through raw, so the connection can never carry another HTTP exchange.
+     *
+     * @param head The response head
+     * @return Whether the connection no longer carries HTTP after this response
+     */
+    private boolean switchedProtocol(HttpResponse head) {
+        HttpResponseStatus status = head.status();
+        return status.code() == HttpResponseStatus.SWITCHING_PROTOCOLS.code()
+            || (status.codeClass() == HttpStatusClass.SUCCESS && plan.nettyRequest().method().equals(HttpMethod.CONNECT));
     }
 
     /**
@@ -614,7 +629,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         if (!sink.isCancelled()) {
             // nobody takes the error of a cancelled exchange, e.g. its closed connection
             LoadBalancerSelection selection = plan.selection();
-            ServiceInstance instance = selection == null ? null : selection.instance();
+            ServiceInstance instance = selection == null ? null : selection.reportedInstance();
             HttpClientException failure = client.handleResponseError(plan.request(), instance, cause);
             if (NettyHttpClient.isReadTimeout(cause) && requestBodyOwedByCaller()) {
                 // the instance waited for the rest of the request, which the caller did not send.
@@ -652,6 +667,11 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         } else {
             // an exchange that ended without a response, e.g. cancelled, is released
             reportOnce(null);
+            LoadBalancerSelection selection = plan.selection();
+            if (selection != null) {
+                // the body ended or failed: the exchange is over
+                selection.end();
+            }
         }
         // the body is still held if the exchange failed before any response arrived
         stopUpload();
@@ -707,6 +727,11 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
     public void allowDiscard() {
         // the caller is done with the response before its body ended: the instance responded,
         // and what the connection does after that is not counted against it
+        LoadBalancerSelection selection = plan.selection();
+        if (selection != null && !reported && response instanceof Response.Receiving) {
+            // the exchange still ends with the body, in finish
+            selection.holdEnd();
+        }
         reportResponse();
         if (plan.closeOnDiscard() && response instanceof Response.Receiving) {
             // the caller asked not to drain the rest of the body; once the body ended, the

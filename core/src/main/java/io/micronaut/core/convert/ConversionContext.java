@@ -44,6 +44,10 @@ public interface ConversionContext extends AnnotationMetadataProvider, TypeVaria
      * The default conversion context.
      */
     ConversionContext DEFAULT = new ConversionContext() {
+        @Override
+        public <T> ArgumentConversionContext<T> with(Argument<T> argument) {
+            return ImmutableArgumentConversionContext.of(argument);
+        }
     };
 
     /**
@@ -232,9 +236,7 @@ public interface ConversionContext extends AnnotationMetadataProvider, TypeVaria
      */
     static <T> ArgumentConversionContext<T> of(Argument<T> argument, @Nullable Locale locale, @Nullable Charset charset) {
         ArgumentUtils.requireNonNull("argument", argument);
-        Charset finalCharset = charset != null ? charset : StandardCharsets.UTF_8;
-        Locale finalLocale = locale != null ? locale : Locale.getDefault();
-        return new DefaultArgumentConversionContext<>(argument, finalLocale, finalCharset);
+        return new DefaultArgumentConversionContext<>(argument, locale, charset);
     }
 
     /**

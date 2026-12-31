@@ -24,21 +24,11 @@ import io.micronaut.context.DisabledBean;
 import io.micronaut.context.Qualifier;
 import io.micronaut.context.RuntimeBeanDefinition;
 import io.micronaut.context.annotation.Replaces;
-import io.micronaut.context.event.ApplicationEventListener;
-import io.micronaut.context.event.BeanCreatedEventListener;
-import io.micronaut.context.event.BeanDestroyedEventListener;
-import io.micronaut.context.event.BeanInitializedEventListener;
-import io.micronaut.context.event.BeanPreDestroyEventListener;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
-import io.micronaut.core.convert.ConversionService;
-import io.micronaut.core.convert.TypeConverter;
-import io.micronaut.core.convert.TypeConverterRegistrar;
-import io.micronaut.core.io.ResourceLoader;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
-import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.BeanConfiguration;
 import io.micronaut.inject.BeanDefinition;
@@ -72,18 +62,6 @@ import java.util.function.Predicate;
 @Internal
 public final class DefaultBeanDefinitionService implements BeanDefinitionService {
 
-    private static final List<Class<?>> KNOWN_INDEX_TYPES = List.of(
-        ResourceLoader.class,
-        TypeConverter.class,
-        TypeConverterRegistrar.class,
-        ApplicationEventListener.class,
-        BeanCreatedEventListener.class,
-        BeanInitializedEventListener.class,
-        BeanPreDestroyEventListener.class,
-        BeanDestroyedEventListener.class,
-        ConversionService.class
-    );
-
     private final String[] eagerInitStereotypes;
     private final boolean eagerInitStereotypesPresent;
     private final boolean eagerInitSingletons;
@@ -99,7 +77,7 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         // Keep an anonymous class for performance
         @Override
         public List<BeanDefinitionProducer> apply(Class<?> indexedType) {
-            return new ArrayList<>(20);
+            return new ArrayList<>(2);
         }
     };
 
@@ -186,9 +164,6 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     @Override
     public void initialize(BeanContext beanContext) {
         readBeanDefinitionReferences(beanContext);
-        for (Class<?> indexType : KNOWN_INDEX_TYPES) {
-            resolveTypeIndex(indexType);
-        }
     }
 
     @Override
@@ -512,6 +487,12 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     }
 
     @Override
+    public boolean hasParallelBeans() {
+        Beans current = beans;
+        return current != null && !current.parallelBeans.isEmpty();
+    }
+
+    @Override
     public Iterable<BeanDefinition<Object>> getParallelBeans(BeanContext beanContext) {
         return getBeanDefinitions(requireBeans().parallelBeans, beanContext, Argument.OBJECT_ARGUMENT, null, null);
     }
@@ -560,7 +541,7 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     @Override
     public List<DisabledBean<?>> getDisabledBeans(BeanContext beanContext) {
         synchronized (disabledBeans) {
-            return new ArrayList<>(disabledBeans);
+            return disabledBeans.isEmpty() ? List.of() : new ArrayList<>(disabledBeans);
         }
     }
 
@@ -650,13 +631,14 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     }
 
     private static Beans createBeans(List<BeanDefinitionReference<?>> beanDefinitionReferences, List<BeanConfiguration> beanConfigurations) {
-        List<BeanDefinitionProducer> eagerInitBeans = new ArrayList<>(20);
-        List<BeanDefinitionProducer> processedBeans = new ArrayList<>(10);
-        List<BeanDefinitionProducer> parallelBeans = new ArrayList<>(10);
+        int refCount = beanDefinitionReferences.size();
+        List<BeanDefinitionProducer> eagerInitBeans = new ArrayList<>(16);
+        List<BeanDefinitionProducer> processedBeans = new ArrayList<>(8);
+        List<BeanDefinitionProducer> parallelBeans = new ArrayList<>(4);
 
-        Map<Class<?>, List<BeanDefinitionProducer>> indexByType = CollectionUtils.newHashMap(beanDefinitionReferences.size());
-        List<BeanDefinitionProducer> all = new ArrayList<>(beanDefinitionReferences.size());
-        List<BeanDefinitionProducer> proxyTargetBeans = new ArrayList<>(beanDefinitionReferences.size());
+        ConcurrentHashMap<Class<?>, List<BeanDefinitionProducer>> indexByType = new ConcurrentHashMap<>(Math.max(16, (int) (refCount / 0.75f) + 1));
+        List<BeanDefinitionProducer> all = new ArrayList<>(refCount);
+        List<BeanDefinitionProducer> proxyTargetBeans = new ArrayList<>(Math.min(16, refCount));
         for (BeanDefinitionReference<?> beanDefinitionReference : beanDefinitionReferences) {
             all.add(new BeanDefinitionProducer(beanDefinitionReference));
         }
@@ -679,7 +661,6 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             }
             if (beanDefinitionReference.isProxiedBean()) {
                 beanDefinitionProducer.disable();
-                indexDisabledBean(indexByType, beanDefinitionReference);
                 // retain only if proxy target otherwise the target is never used
                 if (beanDefinitionReference.isProxyTarget()) {
                     proxyTargetBeans.add(new BeanDefinitionProducer(beanDefinitionReference));
@@ -733,16 +714,6 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             if (!exposedTypes.contains(indexedType)) {
                 indexByType.computeIfAbsent(indexedType, COMPUTE_INDEXES_FN).add(beanDefinitionProducer);
             }
-        }
-    }
-
-    private static void indexDisabledBean(Map<Class<?>, List<BeanDefinitionProducer>> indexByType, BeanDefinitionReference<?> reference) {
-        // For disabled beans we want to initialize the index collection, otherwise MISS will cause N search
-        for (Class<?> indexedType : reference.getExposedTypes()) {
-            indexByType.computeIfAbsent(indexedType, COMPUTE_INDEXES_FN);
-        }
-        for (Class<?> indexedType : reference.getIndexes()) {
-            indexByType.computeIfAbsent(indexedType, COMPUTE_INDEXES_FN);
         }
     }
 

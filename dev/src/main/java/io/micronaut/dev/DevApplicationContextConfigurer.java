@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.ApplicationContextBuilder;
 import io.micronaut.context.ApplicationContextConfigurer;
 import io.micronaut.context.BeanContextConfiguration;
+import io.micronaut.context.DefaultBeanDefinitionsProvider;
 import io.micronaut.context.env.DevelopmentMode;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.env.PropertySource;
@@ -32,8 +33,8 @@ import java.util.Map;
 
 /**
  * Configures every application context an application builds while a {@link DevRuntime} runs the
- * process: the reloadable class loader, the {@code dev} environment, the HTTP server on the loopback address unless
- * configured otherwise, the retained beans of the
+ * process: the reloadable class loader, the thread that reads the bean definitions, the {@code dev} environment,
+ * the HTTP server on the loopback address unless configured otherwise, the retained beans of the
  * previous generation, the runtime itself as a bean, and a {@link FileWatcher} backed by the runtime's one
  * watcher. Service-loaded through the thread context loader, which the launcher points at the
  * reloadable tier; does nothing outside development mode.
@@ -54,6 +55,7 @@ public final class DevApplicationContextConfigurer implements ApplicationContext
         if (runtime == null) {
             return;
         }
+        readDefinitionsOnOwnThread(builder);
         if (runtime.manifest().mode() == DevMode.TEST) {
             // in test mode the tests start their own contexts, as they would in the build, on the generation that
             // loaded them: a context built without a class of the tests, ApplicationContext.run(), would otherwise
@@ -96,6 +98,19 @@ public final class DevApplicationContextConfigurer implements ApplicationContext
             // the context's own watch thread is off: modules register with the engine's one watcher instead, through a
             // view that closes their registrations when this context stops
             applicationContext.registerSingleton(FileWatcher.class, new DevFileWatcher(watcher, runtime.pinnedWatches(), DevFileWatcher.runtimeTrees(runtime), applicationContext.getClassLoader()));
+        }
+    }
+
+    /**
+     * Has the context read the bean definitions on a thread without the application, or a test, on its stack: a
+     * definition of the parent tier that fails to initialize may keep every class on it, and so their generation, for
+     * the life of the process. A provider that the application chose stays.
+     *
+     * @param builder The builder of the context
+     */
+    private static void readDefinitionsOnOwnThread(ApplicationContextBuilder builder) {
+        if (builder instanceof BeanContextConfiguration configuration && configuration.getBeanDefinitionsProvider() instanceof DefaultBeanDefinitionsProvider) {
+            builder.beanDefinitionsProvider(new DefaultBeanDefinitionsProvider(true));
         }
     }
 
