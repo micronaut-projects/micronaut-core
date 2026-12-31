@@ -52,11 +52,13 @@ import io.micronaut.inject.qualifiers.Qualifiers;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -416,15 +418,13 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
      * @return The value to map
      */
     private Object convertElements(Object value, @Nullable Argument<?> valueType, Argument<?> argument, AnnotationMetadata annotationMetadata) {
-        if (!(value instanceof Collection<?> collection)
-            || argument.getTypeParameters().length != 1
-            // don't iterate without a need: the collection may be large or loaded lazily
-            || argument.equalsType(valueType)) {
+        if (!(value instanceof Collection<?> collection) || argument.getTypeParameters().length != 1) {
             return value;
         }
         Argument<?> elementArgument = argument.getTypeParameters()[0];
         Class<?> elementType = elementArgument.getType();
-        if (elementType == Object.class) {
+        // don't iterate without a need: the collection may be large or loaded lazily
+        if (elementType == Object.class || hasElementsOf(valueType, elementArgument)) {
             return value;
         }
         ArgumentConversionContext<?> elementContext = null;
@@ -434,17 +434,38 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
             Object converted = element;
             if (elementType.isInstance(element)) {
                 converted = convertElements(element, null, elementArgument, annotationMetadata);
-            } else if (element != null && conversionService.canConvert(element.getClass(), elementType)) {
+            } else if (element != null) {
                 if (elementContext == null) {
                     elementContext = ConversionContext.of(elementArgument)
                         .with(new AnnotationMetadataHierarchy(annotationMetadata, elementArgument.getAnnotationMetadata()));
                 }
-                converted = conversionService.convertRequired(element, elementContext);
+                converted = convertElement(element, elementContext);
             }
             changed |= converted != element;
             elements.add(converted);
         }
         return changed ? toCollection(collection, elements, argument.getType()) : value;
+    }
+
+    private static boolean hasElementsOf(@Nullable Argument<?> collectionType, Argument<?> elementArgument) {
+        if (collectionType == null || collectionType.getTypeParameters().length != 1) {
+            return false;
+        }
+        Argument<?> declared = collectionType.getTypeParameters()[0];
+        return elementArgument.equalsType(declared)
+            || elementArgument.getTypeParameters().length == 0 && elementArgument.isAssignableFrom(declared.getType());
+    }
+
+    private Object convertElement(Object element, ArgumentConversionContext<?> context) {
+        Optional<?> converted = conversionService.convert(element, context);
+        if (converted.isPresent()) {
+            return converted.get();
+        }
+        // canConvert doesn't see the converters of a formatting annotation: those report an error if they fail
+        if (context.getLastError().isPresent() || conversionService.canConvert(element.getClass(), context.getArgument().getType())) {
+            return conversionService.convertRequired(element, context);
+        }
+        return element;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -454,13 +475,28 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
             return result;
         }
         if (targetType.isAssignableFrom(TreeSet.class)) {
-            return new TreeSet<>(elements);
+            return toSortedSet(original, elements);
         }
         if (targetType.isAssignableFrom(LinkedList.class)) {
             return new LinkedList<>(elements);
         }
         // a collection type that can't be created keeps the original
         return CollectionUtils.convertCollection((Class) targetType, result).orElse(original);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object toSortedSet(Collection<?> original, List<Object> elements) {
+        for (Object element : elements) {
+            if (element != null && !(element instanceof Comparable)) {
+                // the comparator of the original can't compare the converted elements
+                return original;
+            }
+        }
+        // a null is only here if the original sorts it: keep it on the same side
+        Comparator natural = Comparator.naturalOrder();
+        TreeSet<Object> result = new TreeSet<>(elements.get(0) == null ? Comparator.nullsFirst(natural) : Comparator.nullsLast(natural));
+        result.addAll(elements);
+        return result;
     }
 
     private <I, O> void processCustomMappers(I input, MapStrategy mapStrategy, MappingBuilder<O> builder) {

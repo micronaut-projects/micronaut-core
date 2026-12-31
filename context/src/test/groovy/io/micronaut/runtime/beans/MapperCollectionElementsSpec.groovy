@@ -6,6 +6,8 @@ import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.TypeConverter
 import io.micronaut.core.convert.exceptions.ConversionErrorException
+import io.micronaut.core.convert.format.Format
+import io.micronaut.core.convert.format.FormattingTypeConverter
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Issue
@@ -82,6 +84,7 @@ class MapperCollectionElementsSpec extends Specification {
         expect:
         mapper.toTarget(new ElementsSource(same: lazy)).same.is(lazy)
         mapper.toTargetRenamed(new ElementsSource(same: lazy)).renamed.is(lazy)
+        mapper.toTarget(new ElementsSource(widened: lazy)).widened.is(lazy)
     }
 
     void "an element that fails to convert is an error"() {
@@ -98,6 +101,49 @@ class MapperCollectionElementsSpec extends Specification {
 
         expect:
         mapper.toTargetStrict(new ElementsSource(numbers: list)).numbers.is(list)
+    }
+
+    void "an explicit format converts elements with the error strategy as it converts plain properties"() {
+        expect:
+        mapper.toTargetStrictFormat(new ElementsSource(amounts: [1.5d])).renamed == ["1.50"]
+    }
+
+    void "elements are converted with a converter of a formatting annotation"() {
+        when:
+        def result = mapper.toTargetFormatted(new ElementsSource(formatted: [new FormattedSource("a")]))
+
+        then:
+        result.formattedTarget[0] instanceof FormattedTarget
+        result.formattedTarget[0].name == "a:x"
+    }
+
+    void "sorted sets keep nulls"(Comparator<String> comparator, List<Integer> expected) {
+        given:
+        def sorted = new TreeSet<String>(comparator)
+        sorted.addAll(["10", null, "9"])
+
+        expect:
+        mapper.toTarget(new ElementsSource(sorted: sorted)).sorted.toList() == expected
+
+        where:
+        comparator                                   || expected
+        Comparator.nullsFirst(Comparator.naturalOrder()) || [null, 9, 10]
+        Comparator.nullsLast(Comparator.naturalOrder())  || [9, 10, null]
+    }
+
+    void "the original is kept if the target collection can't be created"() {
+        given:
+        def sorted = new TreeSet<ItemSource>(Comparator.comparing((ItemSource i) -> i.name))
+        sorted.add(new ItemSource("a"))
+        def queue = new java.util.concurrent.ArrayBlockingQueue<String>(1)
+        queue.add("1")
+
+        when:
+        def result = mapper.toTarget(new ElementsSource(sortedItems: sorted, blocking: queue))
+
+        then:
+        result.sortedItems.is(sorted)
+        result.blocking.is(queue)
     }
 
     void "elements are converted with explicit mappings"() {
@@ -144,6 +190,12 @@ abstract class ElementsMapper {
     @Mapper(conflictStrategy = Mapper.ConflictStrategy.ERROR)
     abstract ElementsTarget toTargetStrict(ElementsSource source)
 
+    @Mapper(value = @Mapper.Mapping(to = "renamed", from = "amounts", format = "0.00"), conflictStrategy = Mapper.ConflictStrategy.ERROR)
+    abstract ElementsTarget toTargetStrictFormat(ElementsSource source)
+
+    @Mapper.Mapping(to = "formattedTarget", from = "formatted", format = "x")
+    abstract ElementsTarget toTargetFormatted(ElementsSource source)
+
     @Mapper.Mapping(to = "renamed", from = "same")
     abstract ElementsTarget toTargetRenamed(ElementsSource source)
 
@@ -167,6 +219,35 @@ class OtherConverter implements TypeConverter<OtherSource, OtherTarget> {
     @Override
     Optional<OtherTarget> convert(OtherSource object, Class<OtherTarget> targetType, ConversionContext context) {
         return Optional.of(new OtherTarget(object.name))
+    }
+}
+
+@Singleton
+class FormattedConverter implements FormattingTypeConverter<FormattedSource, FormattedTarget, Format> {
+    @Override
+    Class<Format> annotationType() {
+        return Format
+    }
+
+    @Override
+    Optional<FormattedTarget> convert(FormattedSource object, Class<FormattedTarget> targetType, ConversionContext context) {
+        return Optional.of(new FormattedTarget(object.name + ":" + context.annotationMetadata.stringValue(Format).get()))
+    }
+}
+
+class FormattedSource {
+    final String name
+
+    FormattedSource(String name) {
+        this.name = name
+    }
+}
+
+class FormattedTarget {
+    final String name
+
+    FormattedTarget(String name) {
+        this.name = name
     }
 }
 
@@ -202,6 +283,10 @@ class ElementsSource {
     List<UnmappedSource> unmapped
     List<String> same
     List<Double> amounts
+    List<String> widened
+    List<FormattedSource> formatted
+    SortedSet<ItemSource> sortedItems
+    java.util.concurrent.ArrayBlockingQueue<String> blocking
 }
 
 @Introspected
@@ -218,6 +303,10 @@ class ElementsTarget {
     List<ItemTarget> unmapped
     List<String> same
     List<String> renamed
+    Collection<CharSequence> widened
+    List<FormattedTarget> formattedTarget
+    SortedSet<ItemTarget> sortedItems
+    java.util.concurrent.ArrayBlockingQueue<Integer> blocking
 }
 
 @Introspected
