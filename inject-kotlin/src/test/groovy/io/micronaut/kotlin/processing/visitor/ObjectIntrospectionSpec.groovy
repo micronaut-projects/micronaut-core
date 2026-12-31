@@ -121,16 +121,52 @@ import io.micronaut.core.annotation.Introspected
 
 @Introspected
 object Test {
+    @JvmField
+    var created = 0
+
+    @JvmStatic
+    @Creator
+    fun create(): Test {
+        created++
+        return Test
+    }
+}
+""")
+        def singleton = introspection.beanType.getField("INSTANCE").get(null)
+        def created = introspection.beanType.getField("created")
+
+        then:
+        introspection.instantiate().is(singleton)
+        created.getInt(null) == 1
+        introspection.instantiateInternal(new Object[0]).is(singleton)
+        created.getInt(null) == 2
+    }
+
+    void "test object with a static creator and #kind property is buildable: #buildable"() {
+        when:
+        BeanIntrospection introspection = buildBeanIntrospection("test.Test", """
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+object Test {
+    $property
+
     @JvmStatic
     @Creator
     fun create(): Test = Test
 }
 """)
-        def singleton = introspection.beanType.getField("INSTANCE").get(null)
 
         then:
-        introspection.instantiate().is(singleton)
-        introspection.instantiateInternal(new Object[0]).is(singleton)
+        introspection.isBuildable() == buildable
+
+        where:
+        kind          | property                   || buildable
+        "a writable"  | 'var name: String = "one"' || false
+        "a read-only" | 'val name: String = "one"' || true
     }
 
     void "test object introspection with constructors does not expose the private constructor"() {
@@ -167,13 +203,13 @@ class Test {
         BeanIntrospection introspection = classLoader.loadClass("test.\$Test\$Companion\$Introspection").newInstance()
 
         then:
-        introspection.getConstructors().every {
-            try {
-                it.instantiate()
-                true
-            } catch (InstantiationException ignored) {
-                true
-            }
-        }
+        introspection.getConstructor().getTargetConstructor() == null
+        introspection.getConstructors().every { it.getTargetConstructor() == null }
+
+        when:
+        introspection.getConstructor().instantiate()
+
+        then:
+        thrown(InstantiationException)
     }
 }

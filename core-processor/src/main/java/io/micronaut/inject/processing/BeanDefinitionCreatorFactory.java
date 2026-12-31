@@ -31,6 +31,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilderFactory;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.utils.BeanInjectionUtils;
 import io.micronaut.inject.visitor.VisitorContext;
 
@@ -118,6 +119,10 @@ public abstract class BeanDefinitionCreatorFactory {
             || classElement.hasStereotype(Prototype.class)
             || hasScope && !classElement.hasStereotype(AnnotationUtil.SINGLETON)) {
             throw new ProcessingException(classElement, "A singleton object declaration (Kotlin object) has exactly one instance and cannot be declared with @EachProperty, @EachBean, @Prototype or any other scope than @Singleton. Declare a class, or produce the bean from a @Factory method");
+        }
+        String path = ConfigurationUtils.getTypePath(classElement).orElse("");
+        if (path.contains(".*") || path.contains("[*]")) {
+            throw new ProcessingException(classElement, "A singleton object declaration (Kotlin object) has exactly one instance and cannot be bound to the configuration path [" + path + "], which can have several entries. Declare a class instead");
         }
         if (!hasScope) {
             classElement.annotate(AnnotationUtil.SINGLETON);

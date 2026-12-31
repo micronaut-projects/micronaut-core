@@ -46,7 +46,7 @@ class Outer {
         def pair = KotlinCompiler.compile('Source', source, { })
         def root = pair.component1().component1().workingDir.toPath().resolve("ksp")
         try (def paths = Files.walk(root)) {
-            return paths.filter { Files.isRegularFile(it) }.map { root.relativize(it).toString() }.collect(Collectors.toSet())
+            return paths.filter { Files.isRegularFile(it) }.map { root.relativize(it).join('/') }.collect(Collectors.toSet())
         }
     }
 }

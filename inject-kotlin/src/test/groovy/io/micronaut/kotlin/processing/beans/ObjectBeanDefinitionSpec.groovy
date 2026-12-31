@@ -114,6 +114,60 @@ object Foo {
         "@ThreadLocal"  | '@ThreadLocal'
     }
 
+    void "test configuration object nested in a class with @EachProperty(list = #list) is a compilation error"() {
+        when:
+        buildBeanDefinition("test.Outer", """
+package test
+
+import io.micronaut.context.annotation.ConfigurationProperties
+import io.micronaut.context.annotation.EachProperty
+
+@EachProperty(value = "foos", list = $list)
+class Outer {
+    @ConfigurationProperties("inner")
+    object Inner {
+        var x: String? = null
+    }
+}
+""")
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("cannot be bound to the configuration path [$path], which can have several entries")
+
+        where:
+        list  | path
+        false | "foos.*.inner"
+        true  | "foos[*].inner"
+    }
+
+    void "test configuration object nested in a class with @ConfigurationProperties is bound"() {
+        when:
+        def context = buildContext("""
+package test
+
+import io.micronaut.context.annotation.ConfigurationProperties
+
+@ConfigurationProperties("outer")
+class Outer {
+    @ConfigurationProperties("inner")
+    object Inner {
+        var x: String? = null
+    }
+}
+""")
+        context.environment.addPropertySource("test", ["outer.inner.x": "value"])
+        def type = context.classLoader.loadClass('test.Outer$Inner')
+        def instance = type.getField("INSTANCE").get(null)
+
+        then:
+        context.getBean(type).is(instance)
+        instance.x == "value"
+
+        cleanup:
+        context?.close()
+    }
+
     void "test object #kind is a singleton that is injected once"() {
         when:
         def context = buildContext("""

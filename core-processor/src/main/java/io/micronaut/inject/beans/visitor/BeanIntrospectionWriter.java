@@ -1163,12 +1163,15 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             classDefBuilder.addMethod(getBooleanMethod(IS_STATIC_CREATOR_METHOD, true));
             classDefBuilder.addMethod(getSingletonInstanceMethod(INSTANTIATE_METHOD));
             classDefBuilder.addMethod(getSingletonInstanceMethod(INSTANTIATE_INTERNAL_METHOD));
-            // a builder sets properties on the instance it builds, here the instance the whole application shares
-            boolean hasWritableProperty = beanProperties.stream().anyMatch(property -> property.setDispatchIndex != -1);
-            classDefBuilder.addMethod(getBooleanMethod(IS_BUILDABLE_METHOD, hasBuilder || !hasWritableProperty));
         }
+        // a builder sets properties on the instance it builds, for an object the instance the whole application shares
+        boolean isBuildable = hasBuilder || !beanClassElement.isSingletonObject()
+            || beanProperties.stream().noneMatch(property -> property.setDispatchIndex != -1);
         MethodElement instantiatingConstructor = constructor != null ? constructor : defaultConstructor;
-        if (beanClassElement.isEnum() || (instantiatingConstructor != null && instantiatingConstructor.isStatic())) {
+        // a companion object: its private constructor is left out of the class element
+        boolean hiddenConstructor = instantiatingConstructor == null && !singletonObject && !beanClassElement.isAbstract()
+            && beanClassElement.getEnclosedElements(ElementQuery.CONSTRUCTORS).isEmpty();
+        if (beanClassElement.isEnum() || hiddenConstructor || (instantiatingConstructor != null && instantiatingConstructor.isStatic())) {
             // an enum valueOf or a static @Creator: the bean is not created through a constructor of its type
             classDefBuilder.addMethod(
                 getBooleanMethod(IS_STATIC_CREATOR_METHOD, true)
@@ -1184,7 +1187,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                     getInstantiateMethod(defaultConstructor, INSTANTIATE_INTERNAL_METHOD)
                 );
                 classDefBuilder.addMethod(
-                    getBooleanMethod(IS_BUILDABLE_METHOD, true)
+                    getBooleanMethod(IS_BUILDABLE_METHOD, isBuildable)
                 );
             }
         }
@@ -1216,11 +1219,11 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 );
             }
             classDefBuilder.addMethod(
-                getBooleanMethod(IS_BUILDABLE_METHOD, true)
+                getBooleanMethod(IS_BUILDABLE_METHOD, isBuildable)
             );
-        } else if (defaultConstructor == null && !singletonObject) {
+        } else if (defaultConstructor == null) {
             classDefBuilder.addMethod(
-                getBooleanMethod(IS_BUILDABLE_METHOD, hasBuilder)
+                getBooleanMethod(IS_BUILDABLE_METHOD, singletonObject ? isBuildable : hasBuilder)
             );
         }
         classDefBuilder.addMethod(
