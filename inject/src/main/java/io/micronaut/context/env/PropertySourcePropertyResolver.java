@@ -941,7 +941,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 if (value instanceof Map<?, ?> map && isMapOfSimpleValues(conversionContext.getArgument())
                     && mapTransformation(conversionContext) != MapFormat.MapTransformation.NESTED) {
                     Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
-                    collectLeaves(currentState, name, "", map, flat, lookupRevision);
+                    collectLeaves(currentState, name, "", map, flat, lookupRevision, new HashSet<>());
                     value = formatKeys(flat, conversionContext.getAnnotationMetadata()
                         .enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null));
                 }
@@ -1226,18 +1226,14 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         long lookupRevision = currentState.revision.get();
         String prefix = name + '.';
         Map<Object, Object> flat = new LinkedHashMap<>();
+        Set<Object> expanding = new HashSet<>();
         for (Map.Entry<String, DefaultPropertyEntry> entry : entries.entrySet()) {
             String property = entry.getKey();
             if (property.length() <= prefix.length() || !property.startsWith(prefix)) {
                 continue;
             }
             String key = property.substring(prefix.length());
-            Object value = entry.getValue().value();
-            if (value instanceof Map<?, ?> nested) {
-                collectLeaves(currentState, name, key + ".", nested, flat, lookupRevision);
-            } else {
-                flat.put(key, resolvePlaceHoldersIfNecessary(currentState, value, property, lookupRevision));
-            }
+            addLeaves(currentState, name, key, entry.getValue().value(), flat, lookupRevision, expanding);
         }
         // the keys are formatted last, once they are complete
         return formatKeys(flat, keyConvention);
@@ -1256,27 +1252,41 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @param map            The map
      * @param leaves         The flat map to add to
      * @param lookupRevision The revision read before the catalogs
+     * @param expanding      The placeholders whose maps are being collected
      */
-    private void collectLeaves(ResolverState resolverState, String name, String path, Map<?, ?> map, Map<Object, Object> leaves, long lookupRevision) {
+    private void collectLeaves(ResolverState resolverState, String name, String path, Map<?, ?> map, Map<Object, Object> leaves, long lookupRevision, Set<Object> expanding) {
         Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.GENERATED);
         map.forEach((key, value) -> {
             // a key at the top is kept as it is, since it may not be a string
             Object leafKey = path.isEmpty() ? key : path + key;
             Object leaf = value;
-            String property = name + '.' + leafKey;
             // the catalog only holds the values of string keys
             if (key instanceof CharSequence && !(leaf instanceof Map) && entries != null) {
-                DefaultPropertyEntry entry = entries.get(property);
+                DefaultPropertyEntry entry = entries.get(name + '.' + leafKey);
                 if (entry != null) {
                     leaf = entry.value();
                 }
             }
-            if (leaf instanceof Map<?, ?> nested) {
-                collectLeaves(resolverState, name, leafKey + ".", nested, leaves, lookupRevision);
-            } else {
-                leaves.put(leafKey, resolvePlaceHoldersIfNecessary(resolverState, leaf, property, lookupRevision));
-            }
+            addLeaves(resolverState, name, leafKey, leaf, leaves, lookupRevision, expanding);
         });
+    }
+
+    /**
+     * Adds a value to a flat map, or its leaves if it is a map or a placeholder that stands for one.
+     */
+    private void addLeaves(ResolverState resolverState, String name, Object key, Object value, Map<Object, Object> leaves, long lookupRevision, Set<Object> expanding) {
+        if (value instanceof Map<?, ?> nested) {
+            collectLeaves(resolverState, name, key + ".", nested, leaves, lookupRevision, expanding);
+            return;
+        }
+        Object resolved = resolvePlaceHoldersIfNecessary(resolverState, value, name + '.' + key, lookupRevision);
+        // a map can hold the placeholder that stands for it, which is not expanded again
+        if (resolved instanceof Map<?, ?> nested && expanding.add(value)) {
+            collectLeaves(resolverState, name, key + ".", nested, leaves, lookupRevision, expanding);
+            expanding.remove(value);
+        } else {
+            leaves.put(key, resolved);
+        }
     }
 
     private static Map<Object, Object> formatKeys(Map<Object, Object> map, @Nullable StringConvention keyConvention) {

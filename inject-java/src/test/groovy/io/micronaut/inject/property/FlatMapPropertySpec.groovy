@@ -195,6 +195,40 @@ class Config {
         ]
     }
 
+    void "test a placeholder that stands for a map is flat too"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'defaults': [port: 8080, more: '${others}'],
+                'others'  : [size: 5]
+        ] + configuration as Map<String, Object>)
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == ['server.port': 8080, 'server.more.size': 5]
+
+        cleanup:
+        context.close()
+
+        where:
+        configuration << [
+                ['my.map.server': '${defaults}'],
+                ['my.map': [server: '${defaults}']]
+        ]
+    }
+
+    void "test a map that holds a placeholder for itself does not expand forever"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'defaults'     : [port: 8080, self: '${defaults}'],
+                'my.map.server': '${defaults}'
+        ] as Map<String, Object>)
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == ['server.port': 8080]
+
+        cleanup:
+        context.close()
+    }
+
     void "test a random value is the same in the map and in a lookup of the property"() {
         given:
         ApplicationContext context = ApplicationContext.run(configuration as Map<String, Object>)
