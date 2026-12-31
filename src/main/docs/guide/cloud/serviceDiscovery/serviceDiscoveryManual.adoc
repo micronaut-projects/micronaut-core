@@ -16,7 +16,7 @@ micronaut:
 
 You can then inject a client with `@Client("foo")`, and it will use the above configuration to load balance between the two configured servers.
 
-IMPORTANT: When using `@Client` with service discovery, the service id must be specified in the annotation in kebab-case. The configuration in the example above however can be in camel case.
+NOTE: Service ids are in kebab-case. A service id in another form, such as `@Client("fooBar")`, is converted to kebab-case, so it selects both the URLs and the other settings of the service `foo-bar`. The exception is an `HttpClientConfiguration` bean that you name `fooBar` yourself: its settings are used instead of those of the service. The configuration in the example above can be in camel case too.
 
 TIP: You can override this configuration in production by specifying an environment variable such as `MICRONAUT_HTTP_SERVICES_FOO_URLS=http://prod1,http://prod2`
 
@@ -85,3 +85,31 @@ micronaut:
 - No more than `max-ejection-percent` of the instances are ejected at once, and when every instance is ejected the instances are selected as if none were, so a service whose instances all failed is still tried.
 
 See api:http.client.loadbalance.OutlierDetectionConfiguration[] and api:http.client.LoadBalancer#report-io.micronaut.discovery.ServiceInstance-io.micronaut.http.client.LoadBalancer.Outcome-[LoadBalancer.report].
+
+A service can have its own `ssl` block. What the block does not set is taken from `micronaut.http.client.ssl`, so that a trust store configured for all clients also applies to the service:
+
+.Overriding an SSL setting of a service
+[configuration]
+----
+micronaut:
+  http:
+    client:
+      ssl:
+        trust-store:
+          path: file:/path/to/private-ca.p12
+          password: secret
+    services:
+      foo:
+        url: https://foo1
+        ssl:
+          handshake-timeout: 5s
+----
+
+- The trust material is inherited if the service sets no `trust-store.path` or `trust-name`, and does not set `insecure-trust-all-certificates` to `true`.
+- The key material is inherited if the service sets no `key-name` and no path in `key-store`.
+- With an inherited store, `password`, `type`, `provider` and the `key` settings of the service still take precedence.
+- `protocols`, `ciphers`, `key-exchange-groups` and `pqc-policy` are inherited together, if the service sets none of them.
+- Certificate providers and path-based stores are not mixed. A service with a path-based key store does not inherit a `trust-name`, and a service with only a `key-name` does not inherit a `trust-store.path`. The same applies the other way round, where `insecure-trust-all-certificates: true` counts as a path-based trust store. A warning is logged, and you should configure the missing material on the service.
+- The other settings, such as `insecure-trust-all-certificates`, `endpoint-identification`, `handshake-timeout` and `prefer-openssl`, are not inherited.
+
+Set `inherit` to `false` in the `ssl` block to take nothing from `micronaut.http.client.ssl`, for example for a public service that is verified with the default trust store of the JVM.

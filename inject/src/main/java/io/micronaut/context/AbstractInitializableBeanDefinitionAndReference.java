@@ -20,6 +20,8 @@ import io.micronaut.context.condition.ConditionContext;
 import io.micronaut.context.conditions.MatchesDynamicCondition;
 import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.type.Argument;
 import io.micronaut.inject.BeanDefinition;
@@ -37,6 +39,15 @@ import java.util.Map;
  * @since 4.4.0
  */
 public abstract class AbstractInitializableBeanDefinitionAndReference<T> extends AbstractInitializableBeanDefinition<T> implements BeanDefinitionReference<T> {
+
+    /**
+     * Shared empty condition array for generated definitions without {@code @Requires} conditions.
+     *
+     * @since 5.3.0
+     */
+    @Internal
+    @UsedByGeneratedCode
+    public static final Condition[] EMPTY_CONDITIONS = new Condition[0];
 
     @Nullable
     private final Throwable failedInitialization;
@@ -83,18 +94,16 @@ public abstract class AbstractInitializableBeanDefinitionAndReference<T> extends
      */
     public final boolean isEnabled(BeanContext context, @Nullable BeanResolutionContext resolutionContext, boolean preCheck) {
         if (preLoadConditions != null && postLoadConditions != null) {
+            Condition[] conditions = preCheck ? preLoadConditions : postLoadConditions;
+            if (conditions.length == 0) {
+                return true;
+            }
             DefaultConditionContext<AbstractBeanContextConditional> conditionContext = new DefaultConditionContext<>(
                 context,
                 this,
                 resolutionContext
             );
-            boolean matches;
-            if (preCheck) {
-                matches = matches(conditionContext, preLoadConditions);
-            } else {
-                matches = matches(conditionContext, postLoadConditions);
-            }
-            if (matches) {
+            if (matches(conditionContext, conditions)) {
                 return true;
             }
             onFail(conditionContext, context);

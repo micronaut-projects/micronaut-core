@@ -35,6 +35,8 @@ public class SystemPropertiesPropertySource extends MapPropertySource {
      */
     public static final int POSITION = -100;
 
+    private static final Origin ORIGIN = Origin.of("System.properties");
+
     /**
      * Default constructor.
      */
@@ -49,6 +51,6 @@ public class SystemPropertiesPropertySource extends MapPropertySource {
 
     @Override
     public Origin getOrigin() {
-        return Origin.of("System.properties");
+        return ORIGIN;
     }
 }

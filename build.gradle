@@ -3,6 +3,8 @@ import io.micronaut.build.python.MicronautPythonPlugin
 import org.gradle.api.tasks.PathSensitivity
 
 plugins {
+    // the scala plugin of test-suite-scala configures the ideaProject task of the root project
+    id "idea"
     id "io.micronaut.build.internal.parent"
     id "io.micronaut.build.internal.dependency-updates"
     id "io.micronaut.build.internal.version-catalog-updates"
@@ -40,7 +42,9 @@ def languageSnippetSources = files(
         },
         fileTree("test-suite-python/src/test/python") {
             include "**/*.py"
-        }
+        },
+        // all files: the build examples of the Scala chapter are among them
+        fileTree("test-suite-scala/src/test/scala")
 )
 
 tasks.withType(PublishGuideTask).configureEach {
@@ -101,8 +105,10 @@ if (System.getenv("SONAR_TOKEN") != null) {
     }
     // GraalVM Feature code only ever executes during native image generation, so it can never be
     // covered by the JVM test suite. It is still analysed for issues, just not for coverage.
+    // The guide's code samples in the test suites have no JaCoCo report in the aggregate either.
     def coverageExcludes = pythonCoverageExcludes + [
-        "**/ServiceLoaderFeature.java"
+        "**/ServiceLoaderFeature.java",
+        "test-suite*/src/main/**/io/micronaut/docs/**"
     ]
     sonarqube {
         skipProject = project.name.contains("test")

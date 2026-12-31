@@ -51,6 +51,7 @@ import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.PropertySource;
+import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Replaces;
 import io.micronaut.context.annotation.Requirements;
 import io.micronaut.context.annotation.Requires;
@@ -2489,11 +2490,6 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
         }
 
         ClassTypeDef precalculatedInfoType = ClassTypeDef.of(AbstractInitializableBeanDefinition.PrecalculatedInfo.class);
-        FieldDef precalculatedInfoField = FieldDef.builder(FIELD_PRECALCULATED_INFO, precalculatedInfoType)
-            .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
-            .build();
-
-        classDefBuilder.addField(precalculatedInfoField);
         String scope = annotationMetadata.getAnnotationNameByStereotype(AnnotationUtil.SCOPE).orElse(null);
 
         AnnotationMetadata declaredAnnotationMetadata;
@@ -2544,47 +2540,69 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
         // the declaration is written only where the type arguments cannot say it, through the constructor that
         // takes it, so that a definition that has none to write costs nothing more
         ExpressionDef declaredBeanType = declaredBeanTypeArgument();
-        List<ExpressionDef> precalculatedInfoValues = new ArrayList<>(List.of(
-
-                        // 1: `Optional` scope
-                        scope == null ? TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_EMPTY)
-                            : TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_OF, ExpressionDef.constant(scope)),
-                        // 2: `boolean` isAbstract
-                        ExpressionDef.constant(isAbstract),
-                        // 3: `boolean` isIterable
-                        ExpressionDef.constant(isIterable(annotationMetadata)),
-                        // 4: `boolean` isSingleton
-                        ExpressionDef.constant(isSingleton(scope)),
-                        // 5: `boolean` isPrimary
-                        ExpressionDef.constant(annotationMetadata.hasDeclaredStereotype(Primary.class)),
-                        // 6: `boolean` isConfigurationProperties
-                        ExpressionDef.constant(isConfigurationProperties),
-                        // 7: isContainerType
-                        ExpressionDef.constant(isContainerType()),
-                        // 8: preprocessMethods
-                        hasExecutableMethods ?
-                            beanDefinitionTypeDef.getStaticField(executableMethodsField)
-                                .isNull().doIfElse(
-                                    ExpressionDef.constant(false),
-                                    beanDefinitionTypeDef.getStaticField(executableMethodsField).invoke(ExecutableMethodsDefinitionWriter.REQUIRES_METHOD_PROCESSING_METHOD)
-                                )
-                            : ExpressionDef.constant(false),
-                        // 9: hasEvaluatedExpressions
-                        ExpressionDef.constant(evaluatedExpressionProcessor.hasEvaluatedExpressions())
-        ));
-        if (declaredBeanType != null) {
-            // 10: declaredBeanType
-            precalculatedInfoValues.add(declaredBeanType);
-        }
-        statements.add(
-            beanDefinitionTypeDef.getStaticField(precalculatedInfoField)
-                .put(
-                    precalculatedInfoType.instantiate(
-                        declaredBeanType == null ? PRECALCULATED_INFO_CONSTRUCTOR : PRECALCULATED_INFO_WITH_DECLARATION_CONSTRUCTOR,
-                        precalculatedInfoValues.toArray(ExpressionDef[]::new)
-                    )
-                )
+        boolean isIterable = isIterable(annotationMetadata);
+        boolean isSingleton = isSingleton(scope);
+        boolean isPrimary = annotationMetadata.hasDeclaredStereotype(Primary.class);
+        boolean isContainerType = isContainerType();
+        boolean requiresMethodProcessing = hasExecutableMethods && executableMethodsDefinitionWriter.requiresMethodProcessing();
+        boolean hasEvaluatedExpressions = evaluatedExpressionProcessor.hasEvaluatedExpressions();
+        ExpressionDef precalculatedInfoExpr = findSharedPrecalculatedInfo(
+            precalculatedInfoType,
+            scope,
+            isAbstract,
+            isIterable,
+            isSingleton,
+            isPrimary,
+            isConfigurationProperties,
+            isContainerType,
+            requiresMethodProcessing,
+            hasEvaluatedExpressions,
+            declaredBeanType
         );
+        if (precalculatedInfoExpr == null) {
+            FieldDef precalculatedInfoField = FieldDef.builder(FIELD_PRECALCULATED_INFO, precalculatedInfoType)
+                .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
+                .build();
+            classDefBuilder.addField(precalculatedInfoField);
+            List<ExpressionDef> precalculatedInfoValues = new ArrayList<>(List.of(
+
+                            // 1: `Optional` scope
+                            scope == null ? TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_EMPTY)
+                                : TYPE_OPTIONAL.invokeStatic(METHOD_OPTIONAL_OF, ExpressionDef.constant(scope)),
+                            // 2: `boolean` isAbstract
+                            ExpressionDef.constant(isAbstract),
+                            // 3: `boolean` isIterable
+                            ExpressionDef.constant(isIterable),
+                            // 4: `boolean` isSingleton
+                            ExpressionDef.constant(isSingleton),
+                            // 5: `boolean` isPrimary
+                            ExpressionDef.constant(isPrimary),
+                            // 6: `boolean` isConfigurationProperties
+                            ExpressionDef.constant(isConfigurationProperties),
+                            // 7: isContainerType
+                            ExpressionDef.constant(isContainerType),
+                            // 8: preprocessMethods
+                            requiresMethodProcessing
+                                ? beanDefinitionTypeDef.getStaticField(executableMethodsField).isNonNull()
+                                : ExpressionDef.constant(false),
+                            // 9: hasEvaluatedExpressions
+                            ExpressionDef.constant(hasEvaluatedExpressions)
+            ));
+            if (declaredBeanType != null) {
+                // 10: declaredBeanType
+                precalculatedInfoValues.add(declaredBeanType);
+            }
+            statements.add(
+                beanDefinitionTypeDef.getStaticField(precalculatedInfoField)
+                    .put(
+                        precalculatedInfoType.instantiate(
+                            declaredBeanType == null ? PRECALCULATED_INFO_CONSTRUCTOR : PRECALCULATED_INFO_WITH_DECLARATION_CONSTRUCTOR,
+                            precalculatedInfoValues.toArray(ExpressionDef[]::new)
+                        )
+                    )
+            );
+            precalculatedInfoExpr = beanDefinitionTypeDef.getStaticField(precalculatedInfoField);
+        }
 
         statements.add(addInnerConfigurationMethod());
         statements.add(addGetExposedTypes());
@@ -2623,10 +2641,45 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
             annotationInjectionsFieldType,
             typeArgumentsField,
             executableMethodsField,
-            precalculatedInfoField,
+            precalculatedInfoExpr,
             preStartConditionsField,
             postStartConditionsField
         );
+    }
+
+    @Nullable
+    private static ExpressionDef findSharedPrecalculatedInfo(ClassTypeDef precalculatedInfoType,
+                                                             @Nullable String scope,
+                                                             boolean isAbstract,
+                                                             boolean isIterable,
+                                                             boolean isSingleton,
+                                                             boolean isPrimary,
+                                                             boolean isConfigurationProperties,
+                                                             boolean isContainerType,
+                                                             boolean requiresMethodProcessing,
+                                                             boolean hasEvaluatedExpressions,
+                                                             @Nullable ExpressionDef declaredBeanType) {
+        if (isAbstract || isIterable || isConfigurationProperties || isContainerType
+            || requiresMethodProcessing || hasEvaluatedExpressions || declaredBeanType != null) {
+            return null;
+        }
+        if (scope == null) {
+            return !isSingleton && !isPrimary
+                ? precalculatedInfoType.getStaticField("UNSCOPED", precalculatedInfoType)
+                : null;
+        }
+        if (AnnotationUtil.SINGLETON.equals(scope) && isSingleton) {
+            return precalculatedInfoType.getStaticField(isPrimary ? "PRIMARY_SINGLETON" : "SINGLETON", precalculatedInfoType);
+        }
+        if (!isPrimary) {
+            if (Prototype.class.getName().equals(scope) && !isSingleton) {
+                return precalculatedInfoType.getStaticField("PROTOTYPE", precalculatedInfoType);
+            }
+            if (Context.class.getName().equals(scope) && isSingleton) {
+                return precalculatedInfoType.getStaticField("CONTEXT", precalculatedInfoType);
+            }
+        }
+        return null;
     }
 
     private ExpressionDef getConstructorRef() {
@@ -4792,14 +4845,18 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                         values.add(beanDefinitionTypeDef.getStaticField(staticBlock.typeArgumentsField));
                     }
                     // 9: `PrecalculatedInfo`
-                    values.add(beanDefinitionTypeDef.getStaticField(staticBlock.precalculatedInfoField));
+                    values.add(staticBlock.precalculatedInfoExpr);
 
                     if (BEAN_DEFINITION_CLASS_CONSTRUCTOR2.isPresent()) {
                         if (staticBlock.preStartConditionsField == null) {
+                            ExpressionDef emptyConditions = TYPE_ABSTRACT_BEAN_DEFINITION_AND_REFERENCE.getStaticField(
+                                "EMPTY_CONDITIONS",
+                                ClassTypeDef.of(Condition.class).array()
+                            );
                             // 10: Pre conditions
-                            values.add(ClassTypeDef.of(Condition.class).array().instantiate());
+                            values.add(emptyConditions);
                             // 11: Post conditions
-                            values.add(ClassTypeDef.of(Condition.class).array().instantiate());
+                            values.add(emptyConditions);
                         } else {
                             // 10: Pre conditions
                             values.add(beanDefinitionTypeDef.getStaticField(staticBlock.preStartConditionsField));
@@ -5266,7 +5323,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
         FieldDef typeArgumentsField,
         @Nullable
         FieldDef executableMethodsField,
-        FieldDef precalculatedInfoField,
+        ExpressionDef precalculatedInfoExpr,
         @Nullable
         FieldDef preStartConditionsField,
         @Nullable

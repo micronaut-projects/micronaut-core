@@ -158,8 +158,12 @@ public interface TypeElementVisitor<C, E> extends Ordered, Toggleable {
      * {@link VisitorContext#registerBean(ClassElement, io.micronaut.inject.ast.Element...)} is written by every
      * compiler, javac, KSP, Groovy and Python. A source generated here is not visited anymore.</p>
      *
-     * <p>A visitor that implements this method has to return {@code true} from {@link #aggregatesCompilation()}, so
-     * that the build knows before the compilation starts that the visitor has to see every class again whenever a
+     * <p>A visitor that only learns here that every round is over, for work that follows from a single class, does
+     * that work under javac in the call of {@link #finish(VisitorContext)} that follows, and does not aggregate the
+     * compilation.</p>
+     *
+     * <p>Any other visitor that implements this method has to return {@code true} from {@link #aggregatesCompilation()},
+     * so that the build knows before the compilation starts that the visitor has to see every class again whenever a
      * class is changed, added or removed: an incremental compilation otherwise compiles the changed sources only, so
      * the visitors would see only them, here as in every other method, and a visitor that writes nothing for the
      * classes it saw would not be given the others in the next compilation. Everything written as a result of this
@@ -216,7 +220,7 @@ public interface TypeElementVisitor<C, E> extends Ordered, Toggleable {
 
     /**
      * Whether the visitor aggregates the classes of the whole compilation in
-     * {@link #finishCompilation(VisitorContext)}, which a visitor implementing that method has to declare.
+     * {@link #finishCompilation(VisitorContext)}, which a visitor aggregating them there has to declare.
      *
      * <p>It is read before any class is visited, independently of {@link #getVisitorKind()}: the visitor stays
      * isolating for what it writes for each class it visits, and can still add beans. Under javac, the annotation
@@ -263,6 +267,14 @@ public interface TypeElementVisitor<C, E> extends Ordered, Toggleable {
      * classes of a round are visited, and {@link #finishCompilation(VisitorContext)} for work that has to be done once
      * every round is over: under KSP the elements of the rounds are invalid by the time this method is called, and
      * no bean can be registered from it.</p>
+     *
+     * <p>Under javac, a bean registered here with
+     * {@link VisitorContext#registerBean(ClassElement, io.micronaut.inject.ast.Element...)} follows from its
+     * originating elements alone, in the final round too, unlike one registered from
+     * {@link #finishCompilation(VisitorContext)}, which follows from the whole compilation. The final round is the
+     * one in which {@link #finishCompilation(VisitorContext)} was called before this method. A bean that depends on
+     * what the rounds wrote, but follows from a single class, can be registered here in the final round, and keeps
+     * the incremental annotation processing of Gradle enabled.</p>
      *
      * @param visitorContext The visitor context
      */

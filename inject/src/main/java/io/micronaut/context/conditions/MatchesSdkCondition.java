@@ -95,39 +95,16 @@ public record MatchesSdkCondition(Requires.Sdk sdk, String version) implements C
     }
 
     private int resolveJavaMajorVersion(String javaVersion) {
-        int majorVersion = 0;
-        if (javaVersion.indexOf('.') > -1) {
-            String[] tokens = javaVersion.split("\\.");
-            String first = tokens[0];
-            if (first.length() == 1) {
-                majorVersion = first.charAt(0);
-                if (Character.isDigit(majorVersion)) {
-                    if (majorVersion == '1' && tokens.length > 1) {
-                        majorVersion = tokens[1].charAt(0);
-                    }
-                }
-            } else {
-                try {
-                    majorVersion = Integer.parseInt(first);
-                } catch (NumberFormatException e) {
-                    // ignore
-                }
-            }
-        } else {
-            if (javaVersion.length() == 1) {
-                char ch = javaVersion.charAt(0);
-                if (Character.isDigit(ch)) {
-                    majorVersion = ch;
-                }
-            } else {
-                try {
-                    majorVersion = Integer.parseInt(javaVersion);
-                } catch (NumberFormatException e) {
-                    // ignore
-                }
-            }
+        String[] tokens = javaVersion.split("\\.", -1);
+        String major = tokens[0];
+        if ("1".equals(major) && tokens.length > 1) {
+            major = tokens[1];
         }
-        return majorVersion;
+        try {
+            return Integer.parseInt(major);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     @Override

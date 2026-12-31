@@ -5,3 +5,10 @@ snippet::io.micronaut.docs.server.json.PersonController[tags="class,regular,endc
 The Micronaut framework only executes your method once the data has been read in a non-blocking manner.
 
 TIP: You can customize the output in various ways, such as using https://github.com/FasterXML/jackson-annotations/wiki/Jackson-Annotations[Jackson annotations].
+
+[.lang-scala]
+--
+NOTE: Jackson Databind writes a Scala case class as `{}`, because case classes have no `getX` methods. Add the Jackson module for Scala, which also reads and writes `Option` and the Scala collections:
+
+dependency:tools.jackson.module:jackson-module-scala_3[]
+--

@@ -42,6 +42,7 @@ public class BeanRegistration<T> implements Ordered, CreatedBean<T>, BeanType<T>
     final BeanIdentifier identifier;
     final BeanDefinition<T> beanDefinition;
     final T bean;
+    volatile boolean active = true;
     private final int order;
     private final @Nullable DefaultBeanDependencies dependencies;
     private final boolean ownLifecycle;
