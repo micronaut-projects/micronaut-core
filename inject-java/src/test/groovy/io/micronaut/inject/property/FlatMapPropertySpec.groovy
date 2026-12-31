@@ -18,7 +18,10 @@ package io.micronaut.inject.property
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.env.PropertySource
+import io.micronaut.core.convert.format.MapFormat
+import io.micronaut.core.naming.conventions.StringConvention
 import io.micronaut.core.type.Argument
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
 import spock.lang.Issue
 
 import java.time.Duration
@@ -213,6 +216,51 @@ class Config {
                 ['my.map.server': '${defaults}'],
                 ['my.map': [server: '${defaults}']]
         ]
+    }
+
+    void "test the property written last wins"() {
+        given:
+        ApplicationContext context = ApplicationContext.builder()
+                .propertySources(
+                        PropertySource.of('low', [defaults: [port: 8080]] + low as Map<String, Object>, 1),
+                        PropertySource.of('high', high as Map<String, Object>, 2))
+                .start()
+
+        expect: 'the same when read again'
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == expected
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        low                                | high                                 || expected
+        ['my.map': [server: '${defaults}']]| ['my.map.server.port': 9090]         || ['server.port': 9090]
+        ['my.map.server': '${defaults}']   | ['my.map.server.port': 9090]         || ['server.port': 9090]
+        ['my.map': '${defaults}']          | ['my.map.port': 9090]                || [port: 9090]
+        ['my.map.port': 9090]              | ['my.map': '${defaults}']            || [port: 8080]
+        ['my.map': [port: 1, list: [1]]]   | ['my.map.other': 2]                  || [port: 1, list: 1, other: 2]
+        ['my.map': [a: 1]]                 | ['my.map': [b: 2]]                   || [b: 2]
+    }
+
+    void "test an indexed key keeps the properties written before it"() {
+        given:
+        ApplicationContext context = ApplicationContext.builder()
+                .propertySources(
+                        PropertySource.of('low', ['my.map': [a: 1]] as Map<String, Object>, 1),
+                        PropertySource.of('middle', ['my.map.a': 2] as Map<String, Object>, 2),
+                        PropertySource.of('high', ['my.map[b]': 3] as Map<String, Object>, 3))
+                .start()
+        def metadata = new MutableAnnotationMetadata()
+        metadata.addDeclaredAnnotation(MapFormat.name, [keyFormat: StringConvention.RAW])
+        def raw = Argument.of(Map, 'map', metadata, Argument.of(String, 'K'), Argument.of(Integer, 'V'))
+
+        expect: 'the same from the catalog of generated and of raw keys'
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == [a: 2, b: 3]
+        context.getProperty('my.map', raw).get() == [a: 2, b: 3]
+
+        cleanup:
+        context.close()
     }
 
     void "test a placeholder that stands for a map replaces the map of a lower source"() {

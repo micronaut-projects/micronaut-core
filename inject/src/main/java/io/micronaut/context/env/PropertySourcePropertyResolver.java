@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -939,9 +940,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 }
                 if (value instanceof Map<?, ?> map && isMapOfSimpleValues(conversionContext.getArgument())
                     && mapTransformation(conversionContext) != MapFormat.MapTransformation.NESTED) {
-                    Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
-                    collectLeaves(currentState, name, "", map, flat, lookupRevision, new HashSet<>());
-                    value = formatKeys(flat, keyFormat(conversionContext));
+                    value = flatten(currentState, name, map, keyFormat(conversionContext), lookupRevision);
                 }
                 if (requiredType.isInstance(value) && !CollectionUtils.isIterableOrMap(requiredType)) {
                     converted = (Optional<T>) Optional.of(value);
@@ -1168,9 +1167,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         if (transformation != MapFormat.MapTransformation.NESTED && isMapOfSimpleValues(conversionContext.getArgument())) {
             Argument<?> valueType = transformation == MapFormat.MapTransformation.FLAT
                 ? conversionContext.getTypeVariable("V").orElse(Argument.OBJECT_ARGUMENT) : null;
-            Map<Object, Object> flat = resolveFlatSubMap(name, entries, keyConvention);
-            Map<String, Object> subMap = LinkedHashMap.newLinkedHashMap(flat.size());
-            flat.forEach((key, value) -> subMap.put(
+            ResolverState currentState = readState();
+            FlatMap flat = new FlatMap(currentState, name, keyConvention, currentState.revision.get());
+            flat.addEntries(entries, Long.MIN_VALUE, null);
+            Map<String, Object> subMap = LinkedHashMap.newLinkedHashMap(flat.values.size());
+            flat.values.forEach((key, value) -> subMap.put(
                 key.toString(),
                 valueType != null && value != null ? conversionService.convert(value, valueType).orElse(null) : value
             ));
@@ -1222,89 +1223,28 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * Resolves the properties below a name into a flat map, also those that a map among their values holds.
-     *
-     * @param name          The name
-     * @param entries       The entries
-     * @param keyConvention The key convention to use
-     * @return The flat map
-     */
-    private Map<Object, Object> resolveFlatSubMap(String name, Map<String, DefaultPropertyEntry> entries, @Nullable StringConvention keyConvention) {
-        ResolverState currentState = readState();
-        long lookupRevision = currentState.revision.get();
-        String prefix = name + '.';
-        Map<Object, Object> flat = new LinkedHashMap<>();
-        Set<Object> expanding = new HashSet<>();
-        for (Map.Entry<String, DefaultPropertyEntry> entry : entries.entrySet()) {
-            String property = entry.getKey();
-            if (property.length() <= prefix.length() || !property.startsWith(prefix)) {
-                continue;
-            }
-            String key = property.substring(prefix.length());
-            addLeaves(currentState, name, key, entry.getValue().value(), flat, lookupRevision, expanding);
-        }
-        // the keys are formatted last, once they are complete
-        return formatKeys(flat, keyConvention);
-    }
-
-    /**
-     * Collects the values of a map, and of the maps nested in it, under flat keys, so that
-     * {@code {foo={bar=1}}} becomes {@code {foo.bar=1}}. The generated catalog holds each of these values
-     * as a property of its own, which a later property source can have replaced, so it is read from there.
-     * Its placeholders are resolved for the name of that property, as a lookup of the property does, so that
-     * both see the same random value.
+     * Flattens a map that is the value of a property, together with the properties below it that were written later.
      *
      * @param resolverState  The state the map was read from
-     * @param name           The name of the property the keys are relative to
-     * @param path           The path of the map below the name, which is empty or ends with a dot
+     * @param name           The name of the property
      * @param map            The map
-     * @param leaves         The flat map to add to
+     * @param keyConvention  The key convention to use
      * @param lookupRevision The revision read before the catalogs
-     * @param expanding      The placeholders whose maps are being collected
+     * @return The flat map
      */
-    private void collectLeaves(ResolverState resolverState, String name, String path, Map<?, ?> map, Map<Object, Object> leaves, long lookupRevision, Set<Object> expanding) {
-        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.GENERATED);
-        map.forEach((key, value) -> {
-            // a key at the top is kept as it is, since it may not be a string
-            Object leafKey = path.isEmpty() ? key : path + key;
-            Object leaf = value;
-            // The catalog only holds the values of string keys, and none of the map a placeholder stands for:
-            // what it has under such a name can be from a map that the placeholder has replaced.
-            if (key instanceof CharSequence && expanding.isEmpty() && !(leaf instanceof Map) && entries != null) {
-                DefaultPropertyEntry entry = entries.get(name + '.' + leafKey);
-                if (entry != null) {
-                    leaf = entry.value();
-                }
-            }
-            addLeaves(resolverState, name, leafKey, leaf, leaves, lookupRevision, expanding);
-        });
-    }
-
-    /**
-     * Adds a value to a flat map, or its leaves if it is a map or a placeholder that stands for one.
-     */
-    private void addLeaves(ResolverState resolverState, String name, Object key, Object value, Map<Object, Object> leaves, long lookupRevision, Set<Object> expanding) {
-        if (value instanceof Map<?, ?> nested) {
-            collectLeaves(resolverState, name, key + ".", nested, leaves, lookupRevision, expanding);
-            return;
+    private Map<Object, Object> flatten(ResolverState resolverState, String name, Map<?, ?> map, @Nullable StringConvention keyConvention, long lookupRevision) {
+        FlatMap flat = new FlatMap(resolverState, name, keyConvention, lookupRevision);
+        flat.addMap("", map);
+        Map<String, DefaultPropertyEntry> entries = keyConvention == StringConvention.RAW
+            ? resolveEntriesForKey(resolverState, name, PropertyCatalog.RAW) : null;
+        if (entries == null || !entries.containsKey(name)) {
+            entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.GENERATED);
         }
-        Object resolved = resolvePlaceHoldersIfNecessary(resolverState, value, name + '.' + key, lookupRevision);
-        // a map can hold the placeholder that stands for it, which is not expanded again
-        if (resolved instanceof Map<?, ?> nested && expanding.add(value)) {
-            collectLeaves(resolverState, name, key + ".", nested, leaves, lookupRevision, expanding);
-            expanding.remove(value);
-        } else {
-            leaves.put(key, resolved);
+        DefaultPropertyEntry root = entries != null ? entries.get(name) : null;
+        if (root != null) {
+            flat.addEntries(entries, root.order(), root.raw());
         }
-    }
-
-    private static Map<Object, Object> formatKeys(Map<Object, Object> map, @Nullable StringConvention keyConvention) {
-        if (keyConvention == null || keyConvention == StringConvention.RAW) {
-            return map;
-        }
-        Map<Object, Object> formatted = LinkedHashMap.newLinkedHashMap(map.size());
-        map.forEach((key, value) -> formatted.put(key instanceof CharSequence ? keyConvention.format(key.toString()) : key, value));
-        return formatted;
+        return flat.values;
     }
 
     private Map<String, Object> resolveSubMap(ResolverState resolverState, String name, Map<String, DefaultPropertyEntry> entries, ArgumentConversionContext<?> conversionContext) {
@@ -1563,7 +1503,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     baseName,
                     deepCopyForRawExpansion(existing.value()),
                     existing.raw(),
-                    existing.origin()
+                    existing.origin(),
+                    // a copy, not a write: what was written after the original still counts as later
+                    existing.order()
                 ));
             }
         }
@@ -2070,6 +2012,74 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     public void close() throws Exception {
         if (propertyPlaceholderResolver instanceof AutoCloseable autoCloseable) {
             autoCloseable.close();
+        }
+    }
+
+    /**
+     * Collects the properties below a name under flat keys, so that {@code {foo={bar=1}}} becomes
+     * {@code {foo.bar=1}}. What is added later replaces what was added under the same key.
+     */
+    private final class FlatMap {
+
+        private final Map<Object, Object> values = new LinkedHashMap<>();
+        // the placeholders whose maps are being added
+        private final Set<Object> expanding = new HashSet<>();
+        private final ResolverState resolverState;
+        private final String name;
+        private final @Nullable StringConvention keyConvention;
+        private final long lookupRevision;
+
+        FlatMap(ResolverState resolverState, String name, @Nullable StringConvention keyConvention, long lookupRevision) {
+            this.resolverState = resolverState;
+            this.name = name;
+            this.keyConvention = keyConvention;
+            this.lookupRevision = lookupRevision;
+        }
+
+        /**
+         * Adds the entries below the name in the order they were written, so that the last one wins.
+         *
+         * @param entries The entries
+         * @param after   The order of the entry that those to add were written after
+         * @param exclude The raw property whose entries are left out, if any
+         */
+        void addEntries(Map<String, DefaultPropertyEntry> entries, long after, @Nullable String exclude) {
+            String prefix = name + '.';
+            List<DefaultPropertyEntry> written = new ArrayList<>();
+            for (Map.Entry<String, DefaultPropertyEntry> e : entries.entrySet()) {
+                String property = e.getKey();
+                DefaultPropertyEntry entry = e.getValue();
+                if (property.length() > prefix.length() && property.startsWith(prefix)
+                    && entry.order() > after && !entry.raw().equals(exclude)) {
+                    written.add(entry);
+                }
+            }
+            written.sort(Comparator.comparingLong(DefaultPropertyEntry::order));
+            for (DefaultPropertyEntry entry : written) {
+                add(entry.property().substring(prefix.length()), entry.value());
+            }
+        }
+
+        void addMap(String path, Map<?, ?> map) {
+            // a key at the top is kept as it is, since it may not be a string
+            map.forEach((key, value) -> add(path.isEmpty() ? key : path + key, value));
+        }
+
+        private void add(Object key, @Nullable Object value) {
+            if (value instanceof Map<?, ?> nested) {
+                addMap(key + ".", nested);
+                return;
+            }
+            // resolved for the name of the property, as a lookup of it does, so that both see the same random value
+            Object resolved = resolvePlaceHoldersIfNecessary(resolverState, value, name + '.' + key, lookupRevision);
+            // a map can hold the placeholder that stands for it, which is not expanded again
+            if (resolved instanceof Map<?, ?> nested && expanding.add(value)) {
+                addMap(key + ".", nested);
+                expanding.remove(value);
+            } else {
+                // the complete key is formatted, once
+                values.put(keyConvention != null && key instanceof CharSequence ? keyConvention.format(key.toString()) : key, resolved);
+            }
         }
     }
 
