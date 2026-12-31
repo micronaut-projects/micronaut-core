@@ -18,6 +18,7 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,11 +38,15 @@ class RetainedServerSocketsTest {
         Sockets sockets = new Sockets();
         try {
             ApplicationContext first = start(sockets, "one");
-            int port = first.getBean(EmbeddedServer.class).getPort();
+            EmbeddedServer firstServer = first.getBean(EmbeddedServer.class);
+            int port = firstServer.getPort();
             assertEquals(sockets.socket.socket().getLocalPort(), port);
+            assertEquals(Set.of(sockets.socket.getLocalAddress()), firstServer.getBoundAddresses());
             assertEquals("one", body(get(port)));
 
             first.close();
+            // the socket outlives the server, but the stopped server no longer reports it
+            assertTrue(firstServer.getBoundAddresses().isEmpty());
             // the server stopped accepting, the socket is still bound: a client connects and sends its request
             assertTrue(sockets.socket.isOpen());
             assertFalse(sockets.channels.get(0).isOpen());

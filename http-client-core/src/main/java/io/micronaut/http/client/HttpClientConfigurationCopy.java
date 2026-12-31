@@ -54,6 +54,7 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         setMaxHeaderSize(source.getMaxHeaderSize());
         setMaxInitialLineLength(source.getMaxInitialLineLength());
         setMaxChunkSize(source.getMaxChunkSize());
+        setMaxConcurrentRequests(source.getMaxConcurrentRequests());
         setFollowRedirects(source.isFollowRedirects());
         setMaxRedirects(source.getMaxRedirects());
         setRedirectAlwaysFilteredHeaders(source.getRedirectAlwaysFilteredHeaders());

@@ -33,7 +33,7 @@ NOTE: A copy keeps every setting of the configuration it was made from, includin
 
 NOTE: `copy()` is experimental and may change in a future release.
 
-The copy has its own pool, HTTP/2, WebSocket compression and TLS settings. The TLS settings include the key and store passwords, so the copy can load the same key and trust stores. The copy shares external objects such as the SSL context, hostname verifier and proxy selector. It is not bound to configuration, so later configuration changes do not reach it.
+The copy has its own pool, HTTP/2, WebSocket compression and TLS settings. The TLS settings include the key and store passwords, so the copy can load the same key and trust stores. The copy has the same `max-concurrent-requests` limit, but counts its requests separately. It shares external objects such as the SSL context, hostname verifier and proxy selector. It is not bound to configuration, so later configuration changes do not reach it.
 
 Proxy credentials you set explicitly are copied. Credentials that come from system properties are not copied: the copy reads them itself, using its own proxy type, so `http.proxyUser` and `http.proxyPassword` for an HTTP proxy, and `socks.proxyUser` and `socks.proxyPassword` for SOCKS. If you change the proxy type of the copy, different system properties apply. If you point the copy at a different proxy, set the credentials for that proxy on the copy: otherwise the copy sends the explicitly configured credentials of the original to it.
 

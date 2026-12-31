@@ -21,11 +21,14 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.micronaut.scheduling.TaskExecutors;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import jakarta.inject.Named;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.InputStream;
@@ -36,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -79,6 +83,15 @@ class StreamedByteBufDisconnectTest {
     @Controller("/streamed-bytebuf-disconnect")
     @Requires(property = "spec.name", value = SPEC_NAME)
     static class Ctrl {
+        private final Scheduler scheduler;
+
+        Ctrl(@Named(TaskExecutors.SCHEDULED) ExecutorService executor) {
+            // not Reactor's shared boundedElastic threads: one started by an earlier test class
+            // carries that class's leak detection scope, closed by now, so allocating the buffers
+            // on it fails and the response ends with an error instead of being cancelled
+            this.scheduler = Schedulers.fromExecutorService(executor);
+        }
+
         @Get(value = "/bufs", produces = MediaType.APPLICATION_OCTET_STREAM)
         Publisher<ByteBuf> bufs() {
             return Flux.range(0, 20)
@@ -88,7 +101,7 @@ class StreamedByteBufDisconnectTest {
                     ALLOCATED.add(b);
                     return b;
                 })
-                .publishOn(Schedulers.boundedElastic(), 8)
+                .publishOn(scheduler, 8)
                 .doOnCancel(() -> cancelled.countDown());
         }
     }

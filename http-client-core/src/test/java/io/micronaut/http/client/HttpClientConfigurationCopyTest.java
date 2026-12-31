@@ -60,8 +60,15 @@ class HttpClientConfigurationCopyTest {
         "getProxySslConfiguration",
         "getConnectionPoolConfiguration",
         "getHttp2Configuration",
-        "getWebSocketCompressionConfiguration"
+        "getWebSocketCompressionConfiguration",
+        // counts the requests in flight, see theCopyCountsItsConcurrentRequestsSeparately
+        "getConcurrencyLimiter"
     );
+
+    /**
+     * Fields that hold the state of the concurrency limiter, not a setting.
+     */
+    private static final Set<String> NOT_SETTINGS = Set.of("concurrencyLimitLock", "concurrencyLimitUsed");
 
     @Test
     void copyingDoesNotResolveProxyCredentials() {
@@ -336,6 +343,11 @@ class HttpClientConfigurationCopyTest {
             @Override
             public int getMaxInitialLineLength() {
                 return 14;
+            }
+
+            @Override
+            public int getMaxConcurrentRequests() {
+                return 1005;
             }
 
             @Override
@@ -684,6 +696,22 @@ class HttpClientConfigurationCopyTest {
         assertEquals(Integer.MAX_VALUE, first.getConnectionPoolConfiguration().getMaxPendingAcquires());
     }
 
+    @Test
+    void theCopyCountsItsConcurrentRequestsSeparately() {
+        var original = new DefaultHttpClientConfiguration();
+        original.setMaxConcurrentRequests(3);
+        // fixes the limit of the original
+        var limiter = original.getConcurrencyLimiter();
+
+        HttpClientConfiguration copy = original.copy();
+        assertEquals(3, copy.getMaxConcurrentRequests());
+        copy.setMaxConcurrentRequests(4);
+
+        assertNotSame(limiter, copy.getConcurrencyLimiter());
+        assertEquals(4, copy.getConcurrencyLimiter().getMaxConcurrent());
+        assertEquals(3, limiter.getMaxConcurrent());
+    }
+
     /**
      * The getter guard only sees getters: a new field without a getter would escape it.
      */
@@ -695,7 +723,7 @@ class HttpClientConfigurationCopyTest {
         }
         Set<String> withoutGetter = new TreeSet<>();
         for (Field field : HttpClientConfiguration.class.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
+            if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic() || NOT_SETTINGS.contains(field.getName())) {
                 continue;
             }
             String suffix = Character.toUpperCase(field.getName().charAt(0)) + field.getName().substring(1);
