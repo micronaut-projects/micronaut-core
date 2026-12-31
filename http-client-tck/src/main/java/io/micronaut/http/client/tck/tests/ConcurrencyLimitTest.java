@@ -634,10 +634,14 @@ class ConcurrencyLimitTest {
         CompletableFuture<String> slow();
     }
 
-    @Client(value = "${" + CustomClientConfiguration.URL_PROPERTY + "}", configuration = CustomClientConfiguration.class)
+    /**
+     * The path differs from that of {@link CustomSlowClient}, so that the registry creates another
+     * client for it: the two then share the configuration, not the client.
+     */
+    @Client(value = "${" + CustomClientConfiguration.URL_PROPERTY + "}", path = "/concurrency-limit", configuration = CustomClientConfiguration.class)
     @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
     interface CustomFastClient {
-        @Get(value = "/concurrency-limit/fast", consumes = MediaType.TEXT_PLAIN)
+        @Get(value = "/fast", consumes = MediaType.TEXT_PLAIN)
         CompletableFuture<String> fast();
     }
 

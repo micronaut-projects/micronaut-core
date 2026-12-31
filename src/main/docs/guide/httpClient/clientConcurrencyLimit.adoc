@@ -61,9 +61,14 @@ They limit connections and the requests waiting for one, but they do not bound t
 
 A request holds its permit across redirects until the response body has been consumed or the request fails.
 After a timeout or a cancellation the permit is given back once the connection has discarded the rest of the response, up to 5 seconds later.
-`read-timeout` is an idle timeout: a host that keeps sending slowly holds the permit of a buffered request for about `read-timeout` plus 6 seconds, and the permit of a streamed response (`dataStream`, `exchangeStream`, `jsonStream`, `proxy`, server-sent events) for as long as it keeps sending.
+`read-timeout` does not bound how long a host that keeps sending slowly holds a permit:
+
+* With the Netty client it is an idle timeout. A buffered request ends after `request-timeout`, which defaults to `read-timeout` plus one second, so by default the host holds its permit for up to about `read-timeout` plus 6 seconds.
+* With the JDK client it applies until the response headers arrive, and no overall timeout is derived from it. The host holds the permit of a buffered request for as long as it keeps sending, unless you set `request-timeout` and enable `micronaut.http.client.jdk.apply-request-timeout`.
+* With both clients the host holds the permit of a streamed response (`dataStream`, `exchangeStream`, `jsonStream`, `proxy`, server-sent events) for as long as it keeps sending.
+
 Such a host can use up the permits that clients of other hosts share with it.
-Give the clients of slow or untrusted hosts a configuration of their own, with a short `read-timeout`, and bound streamed responses in the caller, for example with a `timeout` on the publisher.
+Give the clients of slow or untrusted hosts a configuration of their own, with short timeouts, and bound streamed responses in the caller, for example with a `timeout` on the publisher.
 
 The permit is taken before the client filters run.
 A filter that calls out through a client of the same configuration needs a second permit; give that client a configuration or service of its own.
