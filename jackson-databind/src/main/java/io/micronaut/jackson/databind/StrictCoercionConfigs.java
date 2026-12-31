@@ -93,7 +93,7 @@ final class StrictCoercionConfigs extends CoercionConfigs {
         // into a floating-point type
         return switch (type) {
             case Enum -> input == CoercionInputShape.Integer || isEmpty(input);
-            case POJO, Map -> isEmpty(input);
+            case POJO, Map, DateTime -> isEmpty(input);
             case Collection, Array -> input == CoercionInputShape.EmptyString;
             case Textual -> input == CoercionInputShape.Integer || input == CoercionInputShape.Float
                 || input == CoercionInputShape.Boolean || input == CoercionInputShape.EmptyArray;
@@ -102,7 +102,6 @@ final class StrictCoercionConfigs extends CoercionConfigs {
             case Integer -> input == CoercionInputShape.Float || input == CoercionInputShape.Boolean
                 || input == CoercionInputShape.String || isEmpty(input);
             case Float -> input == CoercionInputShape.Boolean || input == CoercionInputShape.String || isEmpty(input);
-            case DateTime -> isEmpty(input);
             case OtherScalar -> input == CoercionInputShape.EmptyArray;
             default -> false;
         };

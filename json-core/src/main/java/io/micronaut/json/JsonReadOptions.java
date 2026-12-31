@@ -28,7 +28,7 @@ import java.util.Objects;
  *
  * <p>Experimental: this API may change in a future minor release.
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Experimental
 public final class JsonReadOptions {
@@ -185,7 +185,7 @@ public final class JsonReadOptions {
      *
      * <p>Experimental: this API may change in a future minor release.
      *
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     public enum CoercionMode {

@@ -10,7 +10,7 @@ Start it with `./gradlew mnDev` and `./gradlew mnTest` (Micronaut Gradle plugin)
 
 === Strict JSON Reads in Micronaut Framework 5.3
 
-Since Micronaut Framework 5.3.3, the experimental `JsonMapper.cloneWithReadOptions` creates a copy of a JSON mapper that reads untrusted documents strictly: it can limit the nesting depth, reject syntax extensions and values after the document, and disable implicit type conversions. Micronaut Jackson Databind supports it. Libraries that call it require Micronaut Core 5.3.3 or later. See <<strictJsonReads, Strict Reads>>.
+Since Micronaut Framework 5.3.4, the experimental `JsonMapper.cloneWithReadOptions` creates a copy of a JSON mapper that reads untrusted documents strictly: it can limit the nesting depth, reject syntax extensions and values after the document, and disable implicit type conversions. Micronaut Jackson Databind supports it. Libraries that call it require Micronaut Core 5.3.4 or later. See <<strictJsonReads, Strict Reads>>.
 
 === Client Concurrency Limit in Micronaut Framework 5.3
 
