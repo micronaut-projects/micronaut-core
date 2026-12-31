@@ -245,6 +245,19 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     }
 
     /**
+     * Whether {@link #getConstructor()} describes a constructor or a static creator the bean is instantiated
+     * through. It describes none for an interface, for an abstract class without a creator and for a type that is
+     * only built through a builder.
+     *
+     * @return True if a constructor or a static creator was selected
+     * @since 5.3.4
+     */
+    @Internal
+    public final boolean hasSelectedConstructor() {
+        return hasConstructor();
+    }
+
+    /**
      * Reflection free bean instantiation implementation for the given arguments, stating which of
      * them the caller provided: it is called when an argument is {@link BeanIntrospection#FORCE_NULL}.
      * An argument that was not provided takes the default value its constructor parameter declares,

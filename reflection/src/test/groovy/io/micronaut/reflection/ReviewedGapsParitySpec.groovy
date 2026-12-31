@@ -92,6 +92,31 @@ public abstract class Shape {
         "String name" | [String]
     }
 
+    void "a builder of an abstract class is not listed as a constructor, described either way"() {
+        given:
+        BeanIntrospection<?> generated = buildBeanIntrospection("test.Shape", HEADER + '''
+@Introspected(constructors = true, builder = @Introspected.IntrospectionBuilder(builderClass = Shape.Builder.class))
+public abstract class Shape {
+    private final String name;
+    public Shape(String name) { this.name = name; }
+    public String getName() { return name; }
+
+    public static class Builder {
+        private String name;
+        public Builder name(String name) { this.name = name; return this; }
+        public Shape build() { return new Shape(name) {}; }
+    }
+}
+''')
+        BeanIntrospection<?> reflective = reflectiveOf(generated)
+        List<BeanIntrospection<?>> all = [generated, reflective, new SupplementedBeanIntrospection<>(generated, reflective)]
+
+        expect:
+        all.every { it.isBuildable() && it.hasBuilder() }
+        all.every { it.constructor.targetConstructor == null }
+        all.every { it.constructors.collect { it.arguments*.type } == [[String]] }
+    }
+
     private static Throwable failure(Closure<?> action) {
         try {
             action()
