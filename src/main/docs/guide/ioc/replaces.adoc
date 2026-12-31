@@ -23,7 +23,7 @@ snippet::io.micronaut.docs.replaces.MockBookService[tags="class",indent=0, title
 
 A replacement also satisfies the qualifiers declared by the bean it replaces, so an injection point such as `@Named("jdbc") BookService` resolves to the replacement of a bean named `jdbc` without the replacement repeating the qualifier.
 
-This also means that `@Replaces` with only a type replaces _every_ bean of that type, including the beans that declare a qualifier such as `@Named`. To replace only some of them, limit the annotation with its `named`, `qualifier` or `factory` member. See <<replacesNamedBeans, Replacing a Bean but Keeping Named Beans>> for an example.
+This also means that a name does not protect a bean from being replaced. `@Replaces` with only a type also replaces the matching beans that declare a qualifier such as `@Named`. Which beans match a type can depend on its <<replacesDefaultImplementation, Default Implementation>>. To replace only some of the matching beans, limit the annotation with its `named`, `qualifier` or `factory` member. See <<replacesNamedBeans, Replacing a Bean but Keeping Named Beans>> for an example.
 
 A bean can replace a bean that itself replaces a wider type. If `A` declares `@Replaces(B.class)` and `B` declares `@Replaces(SomeInterface.class)` then `A` is the only remaining bean, even if `A` also implements `SomeInterface`. Beans that replace the same target remain candidates alongside each other, so use ann:context.annotation.Primary[] or ann:core.annotation.Order[] to choose between them.
 
@@ -62,8 +62,9 @@ snippet::io.micronaut.docs.replaces.named.RateLimitFactory[tags="class",indent=0
 <2> Two `RateLimit` beans remain, so ann:context.annotation.Primary[] selects the one to use for injection points without a qualifier
 <3> Only the `RateLimit` beans that `LibraryRateLimitFactory` creates are replaced
 
-NOTE: The `factory` member selects all beans of the type that the factory creates, whether they are named or not.
+NOTE: The `factory` member selects all beans of the type that the factory creates, whether they are named or not. It has no effect when `named` or `qualifier` is also set.
 
+[[replacesDefaultImplementation]]
 === Default Implementation
 
 When exposing an API, you may want to define an implementation of the interface that is used as the default when injecting a particular interface. For this you can use the ann:context.annotation.DefaultImplementation[] annotation.
