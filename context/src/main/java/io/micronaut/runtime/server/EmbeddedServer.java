@@ -74,7 +74,7 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      *
      * @return An immutable snapshot, empty before the listeners are bound, while they are being
      * bound or closed, after the server stops, or when any address is unknown
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     default Set<SocketAddress> getBoundAddresses() {
