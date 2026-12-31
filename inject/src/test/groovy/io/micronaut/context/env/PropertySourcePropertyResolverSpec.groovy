@@ -19,11 +19,15 @@ import com.github.stefanbirkner.systemlambda.SystemLambda
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextConfiguration
 import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.inject.annotation.DefaultAnnotationMetadata
 import org.jspecify.annotations.NonNull
+import io.micronaut.core.convert.ArgumentConversionContext
+import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.MutableConversionService
 import io.micronaut.core.convert.format.MapFormat
 import io.micronaut.core.naming.conventions.StringConvention
+import io.micronaut.core.type.Argument
 import io.micronaut.core.value.MapPropertyResolver
 import io.micronaut.core.value.PropertyCatalog
 import io.micronaut.core.value.PropertyResolver
@@ -1208,6 +1212,140 @@ class PropertySourcePropertyResolverSpec extends Specification {
         custom[0][0]['key2'] == 'xyz'
         micronaut['security']['intercept-url-map'][0]['access'][0] == '/some-path'
         micronaut['security']['intercept-url-map'][0]['access'][1] == '/some-path-x'
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/7290")
+    void "test RAW sub-properties are found when the parent is written as #parent"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", [
+                        (parent + '.a.b.c-d')    : 'value1',
+                        (parent + '.e.fooBarBlah'): 'value2',
+                        (parent + '.Some_Key')   : '${other.value}',
+                        'foo.config.barBlahOther.x': 'unrelated',
+                        'foo.config.fooBar'      : 'unrelated',
+                        'other.value'            : 'value3'
+                ])
+        )
+        def expected = ['a.b.c-d': 'value1', 'e.fooBarBlah': 'value2', 'Some_Key': 'value3']
+
+        expect:
+        resolver.getProperties('foo.config.bar-blah', StringConvention.RAW) == expected
+        resolver.getProperty('foo.config.bar-blah', rawContext(Map, 'FLAT')).get() == expected
+        resolver.getProperty('foo.config.bar-blah', rawContext(Properties, 'FLAT')).get() == expected
+        resolver.getProperty('foo.config.bar-blah', rawContext(Map, 'NESTED')).get() ==
+                [a: [b: ['c-d': 'value1']], e: [fooBarBlah: 'value2'], Some_Key: 'value3']
+
+        where:
+        parent << ['foo.config.bar-blah', 'foo.config.barBlah', 'foo.config.bar_blah', 'foo.config.BarBlah', 'Foo.Config.barBlah']
+    }
+
+    void "test RAW sub-properties under an index are found when the parent is in camel case"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", ['foo.myItems[0].barBlah.Some_Key': 'x', 'foo.barBlah.someList[0]': 'y'])
+        )
+
+        expect:
+        resolver.getProperty('foo.my-items[0].bar-blah', rawContext(Map, 'FLAT')).get() == [Some_Key: 'x']
+        resolver.getProperties('foo.bar-blah', StringConvention.RAW) == ['someList': ['y'], 'someList[0]': 'y']
+    }
+
+    void "test the last property source wins when RAW sub-properties have differently written parents #parents"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver()
+        parents.eachWithIndex { parent, i ->
+            resolver.addPropertySource(PropertySource.of("test$i", [(parent + '.someKey'): i, (parent + '.key' + i): i]))
+        }
+
+        when:
+        def properties = resolver.getProperties('foo.bar-blah', StringConvention.RAW)
+
+        then: "the entries of every spelling are merged"
+        properties.keySet() == ['someKey'] + (0..<parents.size()).collect { 'key' + it } as Set
+        properties.someKey == parents.size() - 1
+
+        where:
+        parents << [
+                ['foo.barBlah', 'foo.bar-blah'],
+                ['foo.bar-blah', 'foo.barBlah'],
+                ['foo.bar-blah', 'foo.barBlah', 'foo.bar-blah'],
+                ['foo.barBlah', 'foo.bar-blah', 'foo.barBlah'],
+                ['Foo.barBlah', 'foo.barBlah'],
+                ['foo.barBlah', 'Foo.barBlah']
+        ]
+    }
+
+    void "test RAW sub-properties that are only set by environment variables are normalized, with other properties #others"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", others),
+                PropertySource.of("env", ['FOO_BAR_KEY': 'x'], PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE)
+        )
+
+        expect: "the normalized keys are all there is"
+        resolver.getProperties('foo.bar', StringConvention.RAW) == [key: 'x']
+        resolver.getProperty('foo.bar', rawContext(Map, 'FLAT')).get() == [key: 'x']
+        resolver.getProperty('foo.bar', rawContext(Properties, 'FLAT')).get() == [key: 'x']
+
+        where:
+        others << [[:], ['foo.other': 'y']]
+    }
+
+    void "test RAW keys that only differ in their spelling are kept when their parents are written differently"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("low", ['Foo.barBlah.someKey': 'low']),
+                PropertySource.of("high", ['foo.bar-blah.someKey': 'high']),
+                PropertySource.of("other", ['foo.bar-blah.some-key': 'other'])
+        )
+
+        expect:
+        resolver.getProperties('foo.bar-blah', StringConvention.RAW) == ['someKey': 'high', 'some-key': 'other']
+    }
+
+    void "test indexed RAW sub-properties are merged when their parents are written differently"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver()
+        sources.eachWithIndex { source, i -> resolver.addPropertySource(PropertySource.of("test$i", source)) }
+        def context = rawContext(Argument.of(Map, Argument.of(String, 'K'), Argument.of(List, 'V', Argument.of(String, 'E'))), 'FLAT')
+
+        expect: "the same as with one spelling, and again, as a lookup changes nothing"
+        2.times {
+            assert resolver.getProperty('foo.bar-blah', context).get() == [items: expected]
+        }
+
+        where:
+        sources                                                                                                       || expected
+        [['foo.barBlah.items[0]': 'a'], ['foo.bar-blah.items[1]': 'b']]                                               || ['a', 'b']
+        [['foo.bar-blah.items[1]': 'b'], ['foo.barBlah.items[0]': 'a']]                                               || ['a', 'b']
+        [['foo.barBlah.items[0]': 'a'], ['foo.bar-blah.items[0]': 'b'], ['foo.barBlah.items[1]': 'c']]                || ['b', 'c']
+        [['foo.barBlah.items': ['a', 'b']], ['foo.bar-blah.items[1]': 'c']]                                           || ['a', 'c']
+        [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': ['a']]]                                                || ['a']
+        [['foo.barBlah.items': ['a', 'b']], ['foo.barBlah.items[0]': 'c'], ['foo.bar-blah.items[1]': 'd']]            || ['c', 'd']
+        [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': [:]], ['foo.bar-blah.items[0]': 'a']]                  || ['a']
+        [['foo.barBlah.items[1]': 'x'], ['foo.bar-blah.items': ''], ['foo.bar-blah.items[0]': 'a']]                   || ['a']
+    }
+
+    void "test a structured RAW value is not given the normalized keys of an indexed key whose parent is written differently"() {
+        given:
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("low", ['foo.barBlah.items': [[A: 1]]]),
+                PropertySource.of("high", ['foo.bar-blah.items[1].B': 2])
+        )
+
+        expect:
+        resolver.getProperties('foo.bar-blah', StringConvention.RAW).items == [[A: 1], [B: 2]]
+    }
+
+    private static ArgumentConversionContext<?> rawContext(Class<?> type, String transformation) {
+        rawContext(Argument.of(type), transformation)
+    }
+
+    private static ArgumentConversionContext<?> rawContext(Argument<?> type, String transformation) {
+        def metadata = new DefaultAnnotationMetadata([:], [:], [:],
+                [(MapFormat.name): [keyFormat: 'RAW', transformation: transformation] as Map<CharSequence, Object>], [:])
+        ConversionContext.of(Argument.of(type.type, 'test', metadata, type.typeParameters))
     }
 
     void "test indexed properties expand into the RAW catalog with the map key and base name as written"() {

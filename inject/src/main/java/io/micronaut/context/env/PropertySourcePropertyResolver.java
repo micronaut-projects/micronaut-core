@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -150,6 +151,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * refresh has just overtaken a lookup, which lets every other lookup skip the per-thread check.
      */
     private final AtomicInteger pinnedThreads = new AtomicInteger();
+    /**
+     * The number of properties written to a RAW catalog, which orders its entries, see
+     * {@link #resolveRawEntries(ResolverState, String)}. Guarded by {@link #catalogLock}.
+     */
+    private long rawWrites;
     private final EnvironmentProperties environmentProperties = EnvironmentProperties.fork(CURRENT_ENV);
 
     /**
@@ -814,7 +820,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     private Map<String, Object> resolveProperties(String name, @Nullable StringConvention keyFormat) {
-        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(name, false, keyFormat == StringConvention.RAW ? PropertyCatalog.RAW : PropertyCatalog.GENERATED);
+        Map<String, DefaultPropertyEntry> entries = keyFormat == StringConvention.RAW
+            ? resolveRawEntries(readState(), name)
+            : resolveEntriesForKey(name, false, PropertyCatalog.GENERATED);
         if (entries != null) {
             if (keyFormat == null) {
                 keyFormat = StringConvention.RAW;
@@ -1126,7 +1134,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // it the state the entries were read from.
         ResolverState currentState = readState();
         if (keyConvention == StringConvention.RAW) {
-            entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
+            Map<String, DefaultPropertyEntry> rawEntries = resolveRawEntries(currentState, name);
+            if (rawEntries != null) {
+                entries = rawEntries;
+            }
         }
         String prefix = name + '.';
         entries.entrySet().stream()
@@ -1160,7 +1171,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         AnnotationMetadata annotationMetadata = conversionContext.getAnnotationMetadata();
         StringConvention keyConvention = annotationMetadata.enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null);
         if (keyConvention == StringConvention.RAW) {
-            entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
+            Map<String, DefaultPropertyEntry> rawEntries = resolveRawEntries(readState(), name);
+            if (rawEntries != null) {
+                entries = rawEntries;
+            }
         }
         MapFormat.MapTransformation transformation = annotationMetadata.enumValue(
                 MapFormat.class,
@@ -1401,7 +1415,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 property,
                 value,
                 property,
-                origin
+                origin,
+                ++rawWrites,
+                // the GENERATED catalog expands indexed keys into the containers of the value itself
+                deepCopyForRawExpansion(value)
             ));
         }
 
@@ -1419,16 +1436,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // to target this base since then. This must happen before the GENERATED expansion for the
         // same key, which mutates its own aggregate in place and may share that very instance:
         // copied afterwards, RAW would inherit GENERATED's hyphenated spelling.
-        if (target.rawOwnedBases.add(baseName)) {
-            DefaultPropertyEntry existing = baseEntries.get(baseName);
-            if (existing != null) {
-                baseEntries.put(baseName, new DefaultPropertyEntry(
-                    baseName,
-                    deepCopyForRawExpansion(existing.value()),
-                    existing.raw(),
-                    existing.origin()
-                ));
-            }
+        DefaultPropertyEntry existing = baseEntries.get(baseName);
+        if (target.rawOwnedBases.add(baseName) && existing != null) {
+            baseEntries.put(baseName, new DefaultPropertyEntry(
+                baseName,
+                deepCopyForRawExpansion(existing.value()),
+                existing.raw(),
+                existing.origin(),
+                existing.order(),
+                existing.written()
+            ));
         }
 
         // expandProperty stores this value into the aggregate by reference, so a container that
@@ -1442,6 +1459,19 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             property,
             origin
         );
+
+        DefaultPropertyEntry expanded = baseEntries.get(baseName);
+        if (existing != null && existing.order() > 0 && expanded.order() == 0) {
+            // the expansion has replaced the value of the bare key, which was still written before it
+            baseEntries.put(baseName, new DefaultPropertyEntry(
+                baseName,
+                expanded.value(),
+                expanded.raw(),
+                expanded.origin(),
+                existing.order(),
+                existing.written()
+            ));
+        }
     }
 
     /**
@@ -1653,6 +1683,105 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             return entries;
         }
         return null;
+    }
+
+    /**
+     * Resolves the entries of the RAW catalog under the given name.
+     *
+     * <p>The RAW catalog keeps every key as written, while the name is usually in kebab case. So an
+     * entry whose parent is spelled differently, such as {@code foo.barBlah.someKey} for the name
+     * {@code foo.bar-blah}, is returned under the name that was asked for, with the rest of its key
+     * as written: {@code foo.bar-blah.someKey}.</p>
+     *
+     * @param resolverState The state to read the catalog from
+     * @param name          The name of the parent property
+     * @return The entries, or {@code null} if the RAW catalog has none under the name
+     */
+    @Nullable
+    private Map<String, DefaultPropertyEntry> resolveRawEntries(ResolverState resolverState, String name) {
+        String prefix = name + '.';
+        // the entries by their parent as written
+        Map<String, List<DefaultPropertyEntry>> spellings = new LinkedHashMap<>(2);
+        collectRawEntries(resolveEntriesForKey(resolverState, name, PropertyCatalog.RAW), prefix, spellings);
+        char firstChar = prefix.charAt(0);
+        if (firstChar >= 'a' && firstChar <= 'z') {
+            // the catalog is split by the first letter as written, which can be a capital one
+            String capital = String.valueOf(Character.toUpperCase(firstChar));
+            collectRawEntries(resolveEntriesForKey(resolverState, capital, PropertyCatalog.RAW), prefix, spellings);
+        }
+        if (spellings.isEmpty()) {
+            return null;
+        }
+        Map<String, DefaultPropertyEntry> result = new LinkedHashMap<>();
+        if (spellings.size() == 1) {
+            spellings.forEach((parent, entries) -> {
+                for (DefaultPropertyEntry entry : entries) {
+                    result.put(prefix + entry.property().substring(parent.length()), entry);
+                }
+            });
+            return result;
+        }
+        // Written again in their order, as if all had the same parent. What indexed keys have been
+        // expanded into has no order of its own, and is expanded again.
+        record Write(String key, DefaultPropertyEntry entry) {
+        }
+        List<Write> writes = new ArrayList<>();
+        spellings.forEach((parent, entries) -> {
+            for (DefaultPropertyEntry entry : entries) {
+                if (entry.order() > 0) {
+                    writes.add(new Write(prefix + entry.property().substring(parent.length()), entry));
+                }
+            }
+        });
+        writes.sort(Comparator.comparingLong(write -> write.entry().order()));
+        for (Write write : writes) {
+            String key = write.key();
+            DefaultPropertyEntry entry = write.entry();
+            // copied, as the expansion below writes into the containers
+            result.put(key, new DefaultPropertyEntry(key, deepCopyForRawExpansion(entry.written()), entry.raw(), entry.origin()));
+            int bracket = key.indexOf('[');
+            if (bracket > prefix.length()) {
+                expandIndexedProperty(result, key.substring(0, bracket), key.substring(bracket),
+                    deepCopyForRawExpansion(entry.written()), entry.raw(), entry.origin());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Collects the entries under the given prefix, however their parent is spelled.
+     *
+     * @param entries   The entries of the RAW catalog to look at
+     * @param prefix    The name of the parent property, with a dot at the end
+     * @param spellings The map to add the entries to, by their prefix as written
+     */
+    private static void collectRawEntries(
+        @Nullable Map<String, DefaultPropertyEntry> entries,
+        String prefix,
+        Map<String, List<DefaultPropertyEntry>> spellings) {
+        if (entries == null) {
+            return;
+        }
+        long depth = prefix.chars().filter(c -> c == '.').count();
+        for (DefaultPropertyEntry entry : entries.values()) {
+            String key = entry.property();
+            String parent = prefix;
+            if (!key.startsWith(prefix)) {
+                // hyphenation keeps the dots, so the parent ends at the same dot in every spelling
+                int end = 0;
+                for (int i = 0; i < depth; i++) {
+                    end = key.indexOf('.', end) + 1;
+                    if (end == 0) {
+                        break;
+                    }
+                }
+                parent = key.substring(0, end);
+                if (end == 0 || !NameUtils.hyphenate(parent, true).equals(prefix)) {
+                    continue;
+                }
+            }
+            spellings.computeIfAbsent(parent, k -> new ArrayList<>()).add(entry);
+        }
     }
 
     /**
