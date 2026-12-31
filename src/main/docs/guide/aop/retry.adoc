@@ -57,10 +57,10 @@ That exception does not carry the one that opened the circuit, because it belong
 
 |not set |a `CircuitOpenException` without the original exception
 |`true` |a `CircuitOpenException` with the original exception as its cause
-|`false` |the original exception, as before Micronaut Framework 5.4
+|`false` |the original exception, as before Micronaut Framework 5.4; a checked exception is still the cause of a `CircuitOpenException`
 |===
 
-After the `reset` period the circuit is half-open and lets one call through. The other calls fail with a `CircuitOpenException` until that call returns: a success closes the circuit, and a failure opens it again. If the call takes longer than the `reset` period, another one is let through. A call that returns a `Publisher` counts once it is subscribed.
+After the `reset` period the circuit is half-open and lets one call through, without retries. The other calls fail with a `CircuitOpenException` until that call returns: a success closes the circuit, and a failure opens it again. If the call takes longer than the `reset` period, another one is let through. A circuit with a rolling window (see below) lets `successThreshold` calls through instead. A call that returns a `Publisher` counts once it is subscribed.
 
 Every exception that is retried can open the circuit. Use `excludes` or `predicate` for those that say nothing about the health of the service, such as a `400 Bad Request` response of an HTTP client.
 
@@ -168,7 +168,7 @@ snippet::io.micronaut.docs.aop.retry.InventoryClient[tags="guard", indent=0, tit
 <2> Reports a success
 <3> Reports a failure, which may open the circuit
 
-Without further settings, as for any circuit breaker of Micronaut, the first failure that survives the retries opens the circuit, and a half-open circuit lets one call through, whose success closes it and whose failure opens it again.
+Without further settings, as for any circuit breaker of Micronaut, the first failure that survives the retries opens the circuit, and a half-open circuit lets one call through without retries, whose success closes it and whose failure opens it again.
 
 === Rolling Window
 

@@ -97,9 +97,9 @@ public @interface CircuitBreaker {
 
     /**
      * Sets the {@link java.time.Duration} of time before resetting the circuit to
-     * {@link io.micronaut.retry.CircuitState#HALF_OPEN} allowing a single call. The other
-     * calls fail with a {@link io.micronaut.retry.exception.CircuitOpenException} until that call returns, or until
-     * this time elapses again.
+     * {@link io.micronaut.retry.CircuitState#HALF_OPEN} allowing a single call, without retries.
+     * The other calls fail with a {@link io.micronaut.retry.exception.CircuitOpenException} until that call returns, or
+     * until this time elapses again. A circuit with a rolling window allows {@link #successThreshold()} calls instead.
      *
      * @return The {@link java.time.Duration} of time before reset
      */
@@ -119,7 +119,8 @@ public @interface CircuitBreaker {
      * {@link io.micronaut.retry.exception.CircuitOpenException} without the exception that opened the circuit: that
      * one belongs to another caller, and can hold its data, e.g. the body of an HTTP response. Set it to {@code true}
      * to have that exception as the cause of the {@code CircuitOpenException}, or to {@code false} to have it rethrown
-     * as it is, as Micronaut did by default before 5.4.
+     * as it is, as Micronaut did by default before 5.4. A checked exception is not rethrown, but always the cause of a
+     * {@code CircuitOpenException}.
      *
      * @return Whether to wrap the original exception in a {@link io.micronaut.retry.exception.CircuitOpenException}
      */

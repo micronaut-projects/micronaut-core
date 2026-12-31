@@ -296,7 +296,8 @@ public record CircuitBreakerPolicy(RetryPolicy retryPolicy,
         /**
          * Sets whether a call of the open circuit fails with a
          * {@link io.micronaut.retry.exception.CircuitOpenException} that has the original exception as its cause. If
-         * {@code false}, it fails with the original exception, which can hold data of the call that opened the circuit.
+         * {@code false}, it fails with the original exception, which can hold data of the call that opened the circuit,
+         * unless that is a checked exception, which is always wrapped.
          *
          * @param throwWrappedException Whether open-circuit exceptions should be wrapped, {@code true} by default since 5.4
          * @return This builder

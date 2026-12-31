@@ -33,6 +33,8 @@ import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -133,7 +135,7 @@ class CircuitBreakerTrialSpec extends Specification {
         registry.findState("trial").get() == CircuitState.CLOSED
     }
 
-    void "a trial call without an outcome is replaced after the reset timeout, and its late success still counts"() {
+    void "a trial call without an outcome is replaced after the reset timeout, and only the first outcome counts"() {
         given:
         halfOpen(caller('annotated'))
         CircuitBreakerGuard guard = registry.guard("trial")
@@ -160,8 +162,35 @@ class CircuitBreakerTrialSpec extends Specification {
         then:
         guard.state == CircuitState.CLOSED
 
-        cleanup:
-        next?.release()
+        when: "the replacement fails once the circuit is closed"
+        next.onFailure(new IllegalStateException("late"))
+
+        then:
+        guard.state == CircuitState.CLOSED
+    }
+
+    void "releasing a replaced trial call does not give the permit of its replacement away"() {
+        given:
+        halfOpen(caller('annotated'))
+        CircuitBreakerGuard guard = registry.guard("trial")
+        CircuitBreakerGuard.Permit slow = guard.acquire()
+        CircuitBreakerGuard.Permit next = null
+        conditions.eventually {
+            assert (next = guard.acquire()) != null
+        }
+
+        when:
+        slow.release()
+        guard.acquire()
+
+        then:
+        thrown(CircuitOpenException)
+
+        when:
+        next.release()
+
+        then:
+        guard.acquire() != null
     }
 
     void "a call that started before the circuit opened does not decide the half-open circuit"() {
@@ -203,12 +232,22 @@ class CircuitBreakerTrialSpec extends Specification {
             } catch (AssertionError ignored) {
             }
         }
+        'an excluded exception' | { g, s ->
+            s.failure = new UnsupportedOperationException("excluded")
+            try {
+                s.annotated()
+            } catch (UnsupportedOperationException ignored) {
+            }
+        }
+        'a cancelled publisher' | { g, s -> Mono.from(s.never()).subscribe().dispose() }
+        'a cancelled stage'     | { g, s -> s.pending().toCompletableFuture().cancel(false) }
     }
 
     void "a failed trial call opens the circuit again"() {
         given:
         halfOpen(caller('annotated'))
         service.failure = new IllegalStateException("still down")
+        service.calls.set(0)
 
         when:
         service.annotated()
@@ -217,6 +256,9 @@ class CircuitBreakerTrialSpec extends Specification {
         thrown(IllegalStateException)
         registry.findState("trial").get() == CircuitState.OPEN
         registry.findSnapshot("trial").get().openedCount() == 2
+
+        and: "without a retry"
+        service.calls.get() == 1
     }
 
     private Closure<String> caller(String kind) {
@@ -274,9 +316,19 @@ class CircuitBreakerTrialSpec extends Specification {
             return "ok"
         }
 
-        @CircuitBreaker(name = "trial", attempts = "1", delay = "1ms")
+        @CircuitBreaker(name = "trial", attempts = "1", delay = "1ms", excludes = UnsupportedOperationException)
         String annotated() {
             body()
+        }
+
+        @CircuitBreaker(name = "trial", attempts = "1", delay = "1ms")
+        Publisher<String> never() {
+            Mono.never()
+        }
+
+        @CircuitBreaker(name = "trial", attempts = "1", delay = "1ms")
+        CompletionStage<String> pending() {
+            new CompletableFuture<String>()
         }
 
         @CircuitBreaker(name = "trial", attempts = "1", delay = "1ms")

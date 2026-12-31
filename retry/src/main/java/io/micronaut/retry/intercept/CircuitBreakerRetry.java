@@ -161,7 +161,11 @@ public class CircuitBreakerRetry implements MutableRetryState {
     @Override
     public boolean canRetry(Throwable exception) {
         requireNoWindow();
-        return canRetry(directPermit, exception);
+        if (exception == null) {
+            throw new IllegalArgumentException("Exception cause cannot be null");
+        }
+        // the trial of a half-open circuit is a single attempt, whose failure opens it, see close
+        return currentState() == CircuitState.CLOSED && childState().canRetry(exception);
     }
 
     @Override
@@ -170,8 +174,27 @@ public class CircuitBreakerRetry implements MutableRetryState {
     }
 
     @Override
+    public void onCancel() {
+        cancel(directPermit);
+    }
+
+    @Override
     public void release() {
-        circuit.release(directPermit);
+        circuit.releaseTrial(directPermit);
+    }
+
+    /**
+     * End a cancelled call of a circuit without a window. A cancelled trial says nothing about
+     * the operation, so another call can be the trial.
+     *
+     * @param permit The permit of the call
+     */
+    private void cancel(long permit) {
+        if (permit == Circuit.NO_PERMIT) {
+            close(permit, null);
+        } else {
+            circuit.releaseTrial(permit);
+        }
     }
 
     /**
@@ -203,32 +226,6 @@ public class CircuitBreakerRetry implements MutableRetryState {
             publishOpened(childState(), Objects.requireNonNull(exception));
         } else if (change == Circuit.CLOSED) {
             publishClosed();
-        }
-    }
-
-    /**
-     * Whether a call of a circuit without a window can retry. The first failure of the trial call
-     * of a half-open circuit opens it again.
-     *
-     * @param permit    The permit of the call
-     * @param exception The failure of the attempt
-     * @return Whether the call can retry
-     */
-    private boolean canRetry(long permit, Throwable exception) {
-        if (exception == null) {
-            throw new IllegalArgumentException("Exception cause cannot be null");
-        }
-        CircuitState current = currentState();
-        if (current == CircuitState.OPEN || current == CircuitState.HALF_OPEN && !circuit.isCurrent(permit)) {
-            return false;
-        }
-        try {
-            return childState().canRetry(exception);
-        } finally {
-            if (circuit.failTrial(permit, exception)) {
-                this.childState.set((MutableRetryState) retryStateBuilder.build());
-                publishOpened(childState(), exception);
-            }
         }
     }
 
@@ -420,7 +417,7 @@ public class CircuitBreakerRetry implements MutableRetryState {
 
         @Override
         public boolean canRetry(Throwable exception) {
-            return owner.canRetry(permit, exception);
+            return owner.canRetry(exception);
         }
 
         @Override
@@ -434,8 +431,13 @@ public class CircuitBreakerRetry implements MutableRetryState {
         }
 
         @Override
+        public void onCancel() {
+            owner.cancel(permit);
+        }
+
+        @Override
         public void release() {
-            owner.circuit.release(permit);
+            owner.circuit.releaseTrial(permit);
         }
 
         @Override
@@ -607,7 +609,7 @@ public class CircuitBreakerRetry implements MutableRetryState {
      * breaker, see {@link io.micronaut.retry.CircuitBreakerRegistry}.
      *
      * <p>Every change of the state happens under the lock of the circuit and starts a new
-     * generation, which the permits of the calls carry.</p>
+     * generation: the outcome of a trial call of an older one never counts.</p>
      *
      * <p>Without a {@link CircuitBreakerWindow window}, the first failure opens the circuit, and
      * a half-open circuit permits one trial call, whose outcome closes or opens it. If the trial
@@ -647,6 +649,14 @@ public class CircuitBreakerRetry implements MutableRetryState {
         @Nullable
         private Throwable lastFailure;
         private long generation;
+        /**
+         * The permit of the last trial call of a circuit without a window.
+         */
+        private long trialPermit;
+        /**
+         * The last trial permit taken before the circuit last changed state.
+         */
+        private long endedTrialPermit;
         private final AtomicLong openedCount = new AtomicLong();
         private volatile long since = System.currentTimeMillis();
 
@@ -753,33 +763,23 @@ public class CircuitBreakerRetry implements MutableRetryState {
                     throw new CircuitOpenException("Circuit Half-Open: the trial call is in progress");
                 }
                 trials = 1;
+                trialPermit++;
                 // the next call is permitted if this one reports no outcome within the timeout
                 time = System.currentTimeMillis();
-                return generation;
+                return trialPermit;
             }
         }
 
         /**
-         * @param permit The permit of a call
-         * @return Whether it was taken in the current state
-         */
-        private synchronized boolean isCurrent(long permit) {
-            return permit == generation;
-        }
-
-        /**
-         * Open a half-open circuit without a window because of a failed attempt of its trial call.
+         * Return the permit of a trial call that ended without an outcome, unless another call
+         * replaced it.
          *
          * @param permit The permit of the call
-         * @param cause  The failure
-         * @return Whether it opened
          */
-        private synchronized boolean failTrial(long permit, Throwable cause) {
-            if (getState() != CircuitState.HALF_OPEN || permit != generation) {
-                return false;
+        private synchronized void releaseTrial(long permit) {
+            if (permit == trialPermit && getState() == CircuitState.HALF_OPEN) {
+                trials = 0;
             }
-            open(cause);
-            return true;
         }
 
         /**
@@ -793,7 +793,9 @@ public class CircuitBreakerRetry implements MutableRetryState {
         private synchronized int recordTrial(long permit, @Nullable Throwable cause, boolean failure) {
             CircuitState current = getState();
             boolean halfOpen = current == CircuitState.HALF_OPEN;
-            if (current == CircuitState.OPEN || halfOpen && permit != generation) {
+            // the trials of an earlier half-open state, and in a half-open one the calls that are no trial
+            boolean stale = permit == NO_PERMIT ? halfOpen : permit <= endedTrialPermit;
+            if (current == CircuitState.OPEN || stale) {
                 return IGNORED;
             }
             if (failure) {
@@ -805,7 +807,7 @@ public class CircuitBreakerRetry implements MutableRetryState {
                 return CLOSED;
             }
             // an exception that is no failure decides nothing: another call can be the trial
-            release(permit);
+            releaseTrial(permit);
             return RECORDED;
         }
 
@@ -949,6 +951,7 @@ public class CircuitBreakerRetry implements MutableRetryState {
 
         private void newGeneration() {
             generation++;
+            endedTrialPermit = trialPermit;
             since = System.currentTimeMillis();
             calls = 0;
             failures = 0;

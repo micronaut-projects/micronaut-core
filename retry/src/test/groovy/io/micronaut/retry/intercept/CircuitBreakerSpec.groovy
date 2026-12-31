@@ -99,8 +99,8 @@ class CircuitBreakerSpec extends Specification {
             circuitClosedEventListener.lastEvent != null
         }
 
-        and:"Only 1 event was fired since the circuit was half open"
-        listener.events.size() == 1
+        and:"No event was fired since the trial calls of the half open circuit are not retried"
+        listener.events.size() == 0
 
         cleanup:
         context.stop()
@@ -167,8 +167,8 @@ class CircuitBreakerSpec extends Specification {
             circuitClosedEventListener.lastEvent != null
         }
 
-        and:"Only 1 event was fired since the circuit was half open"
-        listener.events.size() == 1
+        and:"No event was fired since the trial calls of the half open circuit are not retried"
+        listener.events.size() == 0
 
         cleanup:
         context.stop()

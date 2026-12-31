@@ -13,6 +13,8 @@ Circuits created with api:retry.CircuitBreakerPolicy[], and `CircuitBreakerRegis
 
 A circuit breaker without a rolling window now lets a single call through once its `reset` period elapsed, as documented. Previously, every call went through until the first one returned. The other calls fail with a `CircuitOpenException` until that call returns, or until the `reset` period elapses again. This applies to ann:retry.annotation.CircuitBreaker[], to programmatic circuit breakers and to api:retry.CircuitBreakerGuard[]. In addition:
 
+* That call is not retried. Previously, it was retried once after its failure had opened the circuit again.
+* An exception that is not retried, such as one of the `excludes`, and a cancelled call no longer change the state of a half-open circuit.
 * The outcome of a call that started before the circuit opened no longer closes or opens a half-open circuit.
 * A method that returns a `Publisher` checks the circuit when the publisher is subscribed, not when the method is called.
 
