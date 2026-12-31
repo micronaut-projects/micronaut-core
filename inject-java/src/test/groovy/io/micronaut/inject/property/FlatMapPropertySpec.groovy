@@ -195,6 +195,29 @@ class Config {
         ]
     }
 
+    void "test a random value is the same in the map and in a lookup of the property"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(configuration as Map<String, Object>)
+        def lookup = { context.getProperty('my.map', Argument.mapOf(String, String)).get().values().first() }
+
+        when:
+        String first = lookup()
+
+        then:
+        first ==~ /[0-9a-f-]{36}/
+        lookup() == first
+        context.getProperty(property, String).get() == first
+
+        cleanup:
+        context.close()
+
+        where:
+        configuration                                    | property
+        ['my.map.id': '${random.uuid}']                  | 'my.map.id'
+        ['my.map': [id: '${random.uuid}']]               | 'my.map.id'
+        ['my.map.nested': [id: '${random.uuid}']]        | 'my.map.nested.id'
+    }
+
     void "test the keys of a map that is already flat are kept"() {
         given:
         ApplicationContext context = ApplicationContext.run(['my.map': [(TimeUnit.SECONDS): 'a', (TimeUnit.DAYS): 'b']])

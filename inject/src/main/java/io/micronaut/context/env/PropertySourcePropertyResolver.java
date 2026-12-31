@@ -941,7 +941,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 if (value instanceof Map<?, ?> map && isMapOfSimpleValues(conversionContext.getArgument())
                     && mapTransformation(conversionContext) != MapFormat.MapTransformation.NESTED) {
                     Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
-                    collectLeaves(currentState, name, "", map, flat);
+                    collectLeaves(currentState, name, "", map, flat, lookupRevision);
                     value = formatKeys(flat, conversionContext.getAnnotationMetadata()
                         .enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null));
                 }
@@ -1222,17 +1222,24 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The flat map
      */
     private Map<Object, Object> resolveFlatSubMap(String name, Map<String, DefaultPropertyEntry> entries, @Nullable StringConvention keyConvention) {
-        // the keys are formatted last, once they are complete
-        Map<String, Object> subMap = resolveSubMap(name, entries, ConversionContext.MAP, null, MapFormat.MapTransformation.FLAT);
         ResolverState currentState = readState();
-        Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(subMap.size());
-        subMap.forEach((key, value) -> {
-            if (value instanceof Map<?, ?> nested) {
-                collectLeaves(currentState, name, key + ".", nested, flat);
-            } else {
-                flat.put(key, value);
+        long lookupRevision = currentState.revision.get();
+        String prefix = name + '.';
+        Map<Object, Object> flat = new LinkedHashMap<>();
+        for (Map.Entry<String, DefaultPropertyEntry> entry : entries.entrySet()) {
+            String property = entry.getKey();
+            if (property.length() <= prefix.length() || !property.startsWith(prefix)) {
+                continue;
             }
-        });
+            String key = property.substring(prefix.length());
+            Object value = entry.getValue().value();
+            if (value instanceof Map<?, ?> nested) {
+                collectLeaves(currentState, name, key + ".", nested, flat, lookupRevision);
+            } else {
+                flat.put(key, resolvePlaceHoldersIfNecessary(currentState, value, property, lookupRevision));
+            }
+        }
+        // the keys are formatted last, once they are complete
         return formatKeys(flat, keyConvention);
     }
 
@@ -1240,29 +1247,33 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * Collects the values of a map, and of the maps nested in it, under flat keys, so that
      * {@code {foo={bar=1}}} becomes {@code {foo.bar=1}}. The generated catalog holds each of these values
      * as a property of its own, which a later property source can have replaced, so it is read from there.
+     * Its placeholders are resolved for the name of that property, as a lookup of the property does, so that
+     * both see the same random value.
      *
-     * @param resolverState The state the map was read from
-     * @param name          The name of the property the keys are relative to
-     * @param path          The path of the map below the name, which is empty or ends with a dot
-     * @param map           The map
-     * @param leaves        The flat map to add to
+     * @param resolverState  The state the map was read from
+     * @param name           The name of the property the keys are relative to
+     * @param path           The path of the map below the name, which is empty or ends with a dot
+     * @param map            The map
+     * @param leaves         The flat map to add to
+     * @param lookupRevision The revision read before the catalogs
      */
-    private void collectLeaves(ResolverState resolverState, String name, String path, Map<?, ?> map, Map<Object, Object> leaves) {
+    private void collectLeaves(ResolverState resolverState, String name, String path, Map<?, ?> map, Map<Object, Object> leaves, long lookupRevision) {
         Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.GENERATED);
         map.forEach((key, value) -> {
             // a key at the top is kept as it is, since it may not be a string
             Object leafKey = path.isEmpty() ? key : path + key;
             Object leaf = value;
+            String property = name + '.' + leafKey;
             if (!(leaf instanceof Map) && entries != null) {
-                DefaultPropertyEntry entry = entries.get(name + '.' + leafKey);
+                DefaultPropertyEntry entry = entries.get(property);
                 if (entry != null) {
                     leaf = entry.value();
                 }
             }
             if (leaf instanceof Map<?, ?> nested) {
-                collectLeaves(resolverState, name, leafKey + ".", nested, leaves);
+                collectLeaves(resolverState, name, leafKey + ".", nested, leaves, lookupRevision);
             } else {
-                leaves.put(leafKey, resolvePlaceHoldersIfNecessary(resolverState, leaf));
+                leaves.put(leafKey, resolvePlaceHoldersIfNecessary(resolverState, leaf, property, lookupRevision));
             }
         });
     }
