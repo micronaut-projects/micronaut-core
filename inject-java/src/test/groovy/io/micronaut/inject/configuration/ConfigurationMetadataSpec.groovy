@@ -856,7 +856,7 @@ class MyConfig {
     }
 
     @ConfigurationProperties("abc")
-    class Abc extends SuperAbc {
+    static class Abc extends SuperAbc {
     }
 
     static class SuperAbc {

@@ -20,6 +20,8 @@ import groovy.transform.CompileStatic
 import io.micronaut.ast.groovy.utils.AstMessageUtils
 import io.micronaut.ast.groovy.visitor.GroovyNativeElement
 import io.micronaut.ast.groovy.visitor.GroovyVisitorContext
+import io.micronaut.core.annotation.Vetoed
+import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory
 import io.micronaut.inject.processing.definition.OutputObjectDef
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory
@@ -97,11 +99,16 @@ class InjectTransform implements ASTTransformation, CompilationUnitAware {
                 .getElementAnnotationMetadataFactory()
                 .readOnly()
         for (ClassNode classNode in classes) {
-            if ((classNode instanceof InnerClassNode && !Modifier.isStatic(classNode.getModifiers()))) {
+            boolean isNonStaticInner = classNode instanceof InnerClassNode && !Modifier.isStatic(classNode.getModifiers())
+            if (isNonStaticInner && (classNode as InnerClassNode).isAnonymous()) {
                 continue
             }
             try {
                 def classElement = groovyVisitorContext.getElementFactory().newClassElement(classNode, elementAnnotationMetadataFactory)
+                if (isNonStaticInner) {
+                    validateIgnoredInnerClass(classElement)
+                    continue
+                }
                 DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(groovyVisitorContext)
                 List<OutputObjectDef> result = BeanDefinitionCreatorFactory.produce(classElement, beanDefinitionBuilderFactory, groovyVisitorContext);
                 for (OutputObjectDef outputObjectDef : result) {
@@ -113,6 +120,15 @@ class InjectTransform implements ASTTransformation, CompilationUnitAware {
         }
 
         groovyVisitorContext.finish()
+    }
+
+    /**
+     * No bean definition is written for an inner class, so report a class that is declared as a bean.
+     */
+    private static void validateIgnoredInnerClass(ClassElement classElement) {
+        if (!classElement.hasAnnotation(Vetoed)) {
+            BeanDefinitionCreatorFactory.validateNotInnerClass(classElement)
+        }
     }
 
     private static void write(OutputObjectDef outputObjectDef, SourceUnit source, VisitorContext visitorContext) {

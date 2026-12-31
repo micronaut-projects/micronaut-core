@@ -171,6 +171,10 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
      */
     protected ElementProxyBuilder<R> getAopProxyBuilder(ElementBeanDefinitionBuilder<R> targetBeanDefinitionBuilder, @Nullable MethodElement methodElement) {
         if (aopProxyBuilder == null) {
+            if (BeanDefinitionCreatorFactory.isInstantiatedInnerClass(classElement)) {
+                // A static creator method can instantiate an inner class, but not the proxy that extends it
+                throw BeanDefinitionCreatorFactory.innerClassException(classElement);
+            }
             AnnotationMetadata annotationMetadata = isAopProxy || methodElement == null ? classElement.getAnnotationMetadata() : methodElement.getAnnotationMetadata();
             aopProxyBuilder = beanDefinitionBuilderFactory.aroundProxy(classElement, annotationMetadata, targetBeanDefinitionBuilder);
         }

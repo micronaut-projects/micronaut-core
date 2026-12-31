@@ -5,6 +5,7 @@ plugins {
 micronautBuild {
     core {
         usesMicronautTest()
+        usesMicronautTestJunit()
     }
 }
 
