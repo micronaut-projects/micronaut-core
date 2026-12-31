@@ -57,15 +57,14 @@ class NamedCircuitBreakerSpec extends Specification {
         service.reserve('apple')
 
         then:
-        IllegalStateException e = thrown()
-        e.message == 'Warehouse unavailable'
+        thrown(CircuitOpenException)
         warehouse.calls == 3
 
         when: 'the registry fails fast too'
         client.stock('apple')
 
         then:
-        thrown(IllegalStateException)
+        thrown(CircuitOpenException)
         warehouse.calls == 3
     }
 
@@ -152,7 +151,7 @@ class NamedCircuitBreakerSpec extends Specification {
         service.price('apple')
 
         then:
-        thrown(IllegalStateException)
+        thrown(CircuitOpenException)
         warehouse.calls == calls
     }
 }

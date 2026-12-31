@@ -18,6 +18,7 @@ package io.micronaut.retry;
 import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.retry.intercept.CircuitBreakerRetry;
+import io.micronaut.retry.intercept.MutableRetryState;
 import io.micronaut.retry.intercept.PolicyRetryStateBuilder;
 import org.jspecify.annotations.Nullable;
 
@@ -64,25 +65,26 @@ final class DefaultCircuitBreakerGuard implements CircuitBreakerGuard {
         CircuitBreakerRetry.Circuit circuit = retryState.circuit();
         CircuitBreakerWindow window = circuit.getWindow();
         if (window == null) {
-            retryState.open();
+            MutableRetryState invocation = retryState.newInvocation();
+            invocation.open();
             return new ReportOnce() {
                 @Override
                 void success() {
-                    retryState.close(null);
+                    invocation.close(null);
                 }
 
                 @Override
                 void failure(Throwable failure) {
-                    retryState.close(failure);
+                    invocation.close(failure);
                 }
 
                 @Override
                 void released() {
-                    // a circuit without a window has no permits
+                    invocation.release();
                 }
             };
         }
-        long generation = circuit.acquire(true);
+        long generation = circuit.acquire(CircuitBreakerRetry.OpenFailure.WRAPPED);
         return new ReportOnce() {
             @Override
             void success() {

@@ -1,6 +1,23 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== An open circuit breaker throws `CircuitOpenException` (5.4)
+
+While the circuit of a ann:retry.annotation.CircuitBreaker[] is open, its calls now fail with a api:retry.exception.CircuitOpenException[]. Previously, they failed with the exception that opened the circuit, so one caller could receive the response of another, such as the body of an HTTP error. The call that opens the circuit still fails with its own exception.
+
+Code that catches the original exception type, such as `HttpClientResponseException`, to detect an open circuit has to catch `CircuitOpenException` instead. In a controller, an unhandled `CircuitOpenException` results in a `500 Internal Server Error`. The new exception does not carry the original one. Set `throwWrappedException = true` to have it as the cause, or `throwWrappedException = false` to restore the previous behaviour.
+
+Circuits created with api:retry.CircuitBreakerPolicy[], and `CircuitBreakerRegistry.circuitBreaker(name)`, also throw `CircuitOpenException` by default, with the original exception as its cause. Set `throwWrappedException(false)` on the policy, or `micronaut.retry.circuit-breakers.<name>.throw-wrapped-exception` to `false`, to restore the previous behaviour.
+
+=== A half-open circuit breaker lets one call through (5.4)
+
+A circuit breaker without a rolling window now lets a single call through once its `reset` period elapsed, as documented. Previously, every call went through until the first one returned. The other calls fail with a `CircuitOpenException` until that call returns, or until the `reset` period elapses again. This applies to ann:retry.annotation.CircuitBreaker[], to programmatic circuit breakers and to api:retry.CircuitBreakerGuard[]. In addition:
+
+* That call is not retried. Previously, it was retried once after its failure had opened the circuit again.
+* An exception that is not retried, such as one of the `excludes`, and a call cancelled before it produced a value no longer change the state of a half-open circuit.
+* The outcome of a call that started before the circuit opened no longer closes or opens a half-open circuit.
+* A method that returns a `Publisher` checks the circuit when the publisher is subscribed, not when the method is called.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

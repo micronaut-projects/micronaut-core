@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import io.micronaut.retry.annotation.CircuitBreaker
+import io.micronaut.retry.exception.CircuitOpenException
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Shared
@@ -82,8 +83,7 @@ class CircuitBreakerPerBeanSpec extends Specification {
         second.call()
 
         then:"the circuit is open and the method is not invoked"
-        e = thrown(IllegalStateException)
-        e.message == 'prototype failed'
+        thrown(CircuitOpenException)
         second.invocations == 0
     }
 

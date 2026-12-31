@@ -52,9 +52,8 @@ class NamedCircuitBreakerSpec {
 
             // the other method and the registry fail fast, without calling the warehouse
             warehouse.available = true
-            val e = assertThrows(IllegalStateException::class.java) { service.reserve("apple") }
-            assertEquals("Warehouse unavailable", e.message)
-            assertThrows(IllegalStateException::class.java) { client.stock("apple") }
+            assertThrows(CircuitOpenException::class.java) { service.reserve("apple") }
+            assertThrows(CircuitOpenException::class.java) { client.stock("apple") }
             assertEquals(3, warehouse.calls)
         }
     }
@@ -119,7 +118,7 @@ class NamedCircuitBreakerSpec {
 
             // the open circuit fails fast
             val calls = warehouse.calls
-            assertThrows(IllegalStateException::class.java) { service.price("apple") }
+            assertThrows(CircuitOpenException::class.java) { service.price("apple") }
             assertEquals(calls, warehouse.calls)
         }
     }

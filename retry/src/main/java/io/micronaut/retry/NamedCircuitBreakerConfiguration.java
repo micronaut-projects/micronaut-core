@@ -58,7 +58,7 @@ public class NamedCircuitBreakerConfiguration {
     private double multiplier = CircuitBreakerPolicy.DEFAULT_MULTIPLIER;
     private double jitter = RetryPolicy.DEFAULT_JITTER;
     private Duration reset = CircuitBreakerPolicy.DEFAULT_RESET_TIMEOUT;
-    private boolean throwWrappedException;
+    private boolean throwWrappedException = true;
     @Nullable
     private Integer requestVolumeThreshold;
     @Nullable
@@ -174,7 +174,7 @@ public class NamedCircuitBreakerConfiguration {
     }
 
     /**
-     * @param throwWrappedException Whether the error of an open circuit is wrapped, default false
+     * @param throwWrappedException Whether the error of an open circuit is wrapped, rather than rethrown, default true
      */
     public void setThrowWrappedException(boolean throwWrappedException) {
         this.throwWrappedException = throwWrappedException;

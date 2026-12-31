@@ -51,7 +51,7 @@ class ProgrammaticRetryPolicySpec extends Specification {
         policy.jitter == 0.0d
         policy.capturedException == RuntimeException
         policy.resetTimeout == Duration.ofSeconds(20)
-        !policy.throwWrappedException
+        policy.throwWrappedException
         policy.predicate instanceof DefaultRetryPredicate
     }
 

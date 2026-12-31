@@ -57,8 +57,8 @@ class CircuitBreakerRegistrySpec extends Specification {
         twice.execute { calls.incrementAndGet(); "ok" }
 
         then:
-        IllegalStateException e = thrown()
-        e.message == "down"
+        CircuitOpenException e = thrown()
+        e.cause.message == "down"
         calls.get() == 2
 
         cleanup:
@@ -132,16 +132,17 @@ class CircuitBreakerRegistrySpec extends Specification {
         service.working()
 
         then:
-        IllegalStateException e = thrown()
-        e.message == "inventory down"
+        CircuitOpenException e = thrown()
+        e.cause == null
+        !e.message.contains("inventory down")
         service.workingCalls.get() == 0
 
         when: "a programmatic user of the name fails fast too"
         registry.circuitBreaker("inventory").execute { "ok" }
 
         then:
-        IllegalStateException programmatic = thrown()
-        programmatic.message == "inventory down"
+        CircuitOpenException programmatic = thrown()
+        programmatic.cause.message == "inventory down"
 
         when: "a method without a name keeps its own circuit"
         String result = service.alone()

@@ -18,6 +18,7 @@ package io.micronaut.retry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.retry.annotation.CircuitBreaker
+import io.micronaut.retry.exception.CircuitOpenException
 import jakarta.inject.Singleton
 import spock.lang.Specification
 
@@ -58,7 +59,7 @@ class NamedCircuitBreakerResolutionSpec extends Specification {
         opened.call(false)
 
         then: "it fails fast"
-        thrown(IllegalStateException)
+        thrown(CircuitOpenException)
         opened.calls.get() == 2
 
         cleanup:

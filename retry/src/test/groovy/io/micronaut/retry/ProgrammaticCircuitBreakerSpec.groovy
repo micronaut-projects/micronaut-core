@@ -56,7 +56,7 @@ class ProgrammaticCircuitBreakerSpec extends Specification {
         }
 
         then:
-        thrown(IllegalStateException)
+        thrown(CircuitOpenException)
         counter.get() == 3
 
         cleanup:

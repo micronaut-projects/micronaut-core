@@ -48,7 +48,21 @@ The api:retry.annotation.CircuitBreaker[] annotation is a variation of the `@Ret
 
 snippet::io.micronaut.docs.aop.retry.BookService[tags="circuit", indent=0, title="Applying CircuitBreaker Advice"]
 
-The above example retries the `findBooks` method three times and then opens the circuit for 30 seconds, rethrowing the original exception and preventing potential downstream traffic such as HTTP requests and I/O operations flooding the system.
+The above example retries the `findBooks` method three times and then opens the circuit for 30 seconds, preventing potential downstream traffic such as HTTP requests and I/O operations flooding the system. The call that opens the circuit fails with its own exception. While the circuit is open, the other calls fail with a api:retry.exception.CircuitOpenException[] without calling the method.
+
+That exception does not carry the one that opened the circuit, because it belongs to another call and can hold its data, such as the body of an HTTP response. Set `throwWrappedException` to choose otherwise:
+
+|===
+|`throwWrappedException` |What a call of the open circuit fails with
+
+|not set |a `CircuitOpenException` without the original exception
+|`true` |a `CircuitOpenException` with the original exception as its cause
+|`false` |the original exception, as before Micronaut Framework 5.4; a checked exception is still the cause of a `CircuitOpenException`
+|===
+
+After the `reset` period the circuit is half-open and lets one call through, without retries. The other calls fail with a `CircuitOpenException` until that call returns: a success closes the circuit, and a failure opens it again. If the call takes longer than the `reset` period, another one is let through. A circuit with a rolling window (see below) lets `successThreshold` calls through instead. A call that returns a `Publisher` counts once it is subscribed.
+
+Every exception that is retried can open the circuit. Use `excludes` or `predicate` for those that say nothing about the health of the service, such as a `400 Bad Request` response of an HTTP client.
 
 == Programmatic Retry
 
@@ -74,7 +88,7 @@ snippet::io.micronaut.docs.aop.retry.ProgrammaticBookService[tags="programmatic-
 
 == Programmatic Circuit Breaker
 
-Programmatic circuit breakers are created in the same way, using a typed `CircuitBreakerPolicy` and an injected `CircuitBreakerOperationsFactory`. The resulting `CircuitBreakerOperations` instance owns the shared breaker state.
+Programmatic circuit breakers are created in the same way, using a typed `CircuitBreakerPolicy` and an injected `CircuitBreakerOperationsFactory`. The resulting `CircuitBreakerOperations` instance owns the shared breaker state. While the circuit is open, its operations fail with a `CircuitOpenException` that has the original exception as its cause. With `throwWrappedException(false)` on the policy, they fail with the original exception.
 
 snippet::io.micronaut.docs.aop.retry.ProgrammaticBookService[tags="programmatic-circuit", indent=0, title="Programmatic Circuit Breaker"]
 
@@ -154,7 +168,7 @@ snippet::io.micronaut.docs.aop.retry.InventoryClient[tags="guard", indent=0, tit
 <2> Reports a success
 <3> Reports a failure, which may open the circuit
 
-Without further settings, as for any circuit breaker of Micronaut, the first failure that survives the retries opens the circuit, and a half-open circuit closes on the first success and opens again on the first failure.
+Without further settings, as for any circuit breaker of Micronaut, the first failure that survives the retries opens the circuit, and a half-open circuit lets one call through without retries, whose success closes it and whose failure opens it again.
 
 === Rolling Window
 

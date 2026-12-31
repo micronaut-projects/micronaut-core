@@ -58,9 +58,8 @@ class NamedCircuitBreakerTest {
 
             // the other method and the registry fail fast, without calling the warehouse
             warehouse.setAvailable(true);
-            IllegalStateException e = assertThrows(IllegalStateException.class, () -> service.reserve("apple"));
-            assertEquals("Warehouse unavailable", e.getMessage());
-            assertThrows(IllegalStateException.class, () -> client.stock("apple"));
+            assertThrows(CircuitOpenException.class, () -> service.reserve("apple"));
+            assertThrows(CircuitOpenException.class, () -> client.stock("apple"));
             assertEquals(3, warehouse.getCalls());
         }
     }
@@ -125,7 +124,7 @@ class NamedCircuitBreakerTest {
 
             // the open circuit fails fast
             int calls = warehouse.getCalls();
-            assertThrows(IllegalStateException.class, () -> service.price("apple"));
+            assertThrows(CircuitOpenException.class, () -> service.price("apple"));
             assertEquals(calls, warehouse.getCalls());
         }
     }

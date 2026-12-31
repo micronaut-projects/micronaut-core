@@ -157,9 +157,21 @@ class AnnotationRetryStateBuilder implements RetryStateBuilder {
             .capturedException(retryPolicy.capturedException())
             .predicate(retryPolicy.predicate())
             .resetTimeout(circuitBreaker.get(RESET, Duration.class).orElse(Duration.ofSeconds(20)))
-            .throwWrappedException(circuitBreaker.booleanValue(THROW_WRAPPED_EXCEPTION).orElse(false));
+            .throwWrappedException(circuitBreaker.booleanValue(THROW_WRAPPED_EXCEPTION).orElse(true));
         retryPolicy.getMaxDelay().ifPresent(builder::maxDelay);
         return builder.build();
+    }
+
+    /**
+     * What a call of the open circuit fails with. The failure that opened it is only exposed to
+     * other callers when the annotation says so, either way.
+     *
+     * @return The failure of a call of the open circuit
+     */
+    CircuitBreakerRetry.OpenFailure openFailure() {
+        return annotationMetadata.booleanValue(CircuitBreaker.class, THROW_WRAPPED_EXCEPTION)
+            .map(wrapped -> wrapped ? CircuitBreakerRetry.OpenFailure.WRAPPED : CircuitBreakerRetry.OpenFailure.ORIGINAL)
+            .orElse(CircuitBreakerRetry.OpenFailure.OPAQUE);
     }
 
     /**
