@@ -382,4 +382,52 @@ class SampleEventListener:
         context?.close()
     }
 
+    void "test event listeners run in the order of their beans"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.runtime.event.annotation import EventListener
+import java
+
+Ordered = java.type("io.micronaut.core.order.Ordered")
+
+class TheEvent:
+    pass
+
+@Singleton
+class Log:
+    entries: str = ""
+
+@Singleton
+class Last(Ordered):
+    def __init__(self, log: Log):
+        self.log = log
+
+    def getOrder(self) -> int:
+        return 10
+
+    @EventListener
+    def on_event(self, event: TheEvent):
+        self.log.entries += "last "
+
+@Singleton
+class First:
+    def __init__(self, log: Log):
+        self.log = log
+
+    @EventListener
+    def on_event(self, event: TheEvent):
+        self.log.entries += "first "
+''')
+
+        when:
+        context.publishEvent(context.classLoader.loadClass("python.TheEvent").newInstance())
+        Value log = getBean(context, "python.Log").asPolyglotValue()
+
+        then:
+        log.getMember("entries").asString() == "first last "
+
+        cleanup:
+        context.close()
+    }
 }

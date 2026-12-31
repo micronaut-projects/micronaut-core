@@ -377,4 +377,46 @@ class EventListener {
         cleanup:
         ctx.close()
     }
+
+    void 'event listeners run in the order of their beans'() {
+        given:
+        def context = buildContext('''
+package listenerorder
+
+import io.micronaut.core.order.Ordered
+import io.micronaut.runtime.event.annotation.EventListener
+import jakarta.inject.Singleton
+
+class Ev(val log: MutableList<String>)
+
+@Singleton
+class Last : Ordered {
+    override fun getOrder(): Int = 10
+
+    @EventListener
+    fun onEvent(event: Ev) {
+        event.log.add("last")
+    }
+}
+
+@Singleton
+class First {
+    @EventListener
+    fun onEvent(event: Ev) {
+        event.log.add("first")
+    }
+}
+''')
+        def eventType = context.classLoader.loadClass('listenerorder.Ev')
+        List<String> log = []
+
+        when:
+        context.getEventPublisher(eventType).publishEvent(eventType.newInstance(log))
+
+        then:
+        log == ['first', 'last']
+
+        cleanup:
+        context.close()
+    }
 }

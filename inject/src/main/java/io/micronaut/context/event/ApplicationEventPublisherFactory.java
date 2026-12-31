@@ -24,7 +24,6 @@ import io.micronaut.context.reload.ClassChangeEvent;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Indexes;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ArgumentCoercible;
 import io.micronaut.core.util.SupplierUtil;
@@ -38,7 +37,6 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -295,10 +293,9 @@ public final class ApplicationEventPublisherFactory<T>
                             if (beans.isEmpty()) {
                                 resolved = EMPTY_LISTENERS;
                             } else {
+                                // The beans are in order already. The order cannot be read from the instances alone, since
+                                // the one declared with @Order is only known to the bean definition.
                                 resolved = beans.toArray(EMPTY_LISTENERS);
-                                if (resolved.length > 1) {
-                                    Arrays.sort(resolved, OrderUtil.COMPARATOR_ZERO);
-                                }
                             }
                             this.listeners = resolved;
                         }

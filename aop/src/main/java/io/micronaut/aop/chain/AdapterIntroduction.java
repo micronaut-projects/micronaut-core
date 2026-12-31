@@ -19,6 +19,8 @@ import io.micronaut.aop.Adapter;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanRegistration;
+import io.micronaut.context.Qualifier;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -26,6 +28,8 @@ import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.ExecutionHandle;
 import io.micronaut.inject.qualifiers.Qualifiers;
+
+import java.util.function.IntSupplier;
 
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_ARGUMENT_TYPES;
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_BEAN;
@@ -42,6 +46,11 @@ import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_QUALIFIER;
 final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
 
     private final ExecutionHandle<?, ?> executionHandle;
+    /**
+     * Reads the order of the bean if the intercepted method is {@link OrderedAdapter#getOrder()} instead of the
+     * adapted one.
+     */
+    private final @Nullable IntSupplier order;
 
     /**
      * Default constructor.
@@ -67,7 +76,8 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         String beanQualifier = adapterAnnotationValue.stringValue(ADAPTED_QUALIFIER).orElse(null);
         Class<?>[] argumentTypes = adapterAnnotationValue.classValues(ADAPTED_ARGUMENT_TYPES);
         Class<?>[] methodArgumentTypes = method.getArgumentTypes();
-        Class<?>[] arguments = argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
+        boolean isOrder = method.getDeclaringType() == OrderedAdapter.class;
+        Class<?>[] arguments = isOrder || argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
         if (StringUtils.isNotEmpty(beanQualifier)) {
             this.executionHandle = beanContext.findExecutionHandle(
                 beanType,
@@ -83,11 +93,32 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
                 arguments
             ).orElseThrow(() -> new IllegalStateException("Cannot adapt method [" + method + "]. Target method [" + beanMethod + "] not found on bean " + beanType));
         }
+        this.order = isOrder ? () -> readOrder(
+            beanContext,
+            beanType,
+            StringUtils.isNotEmpty(beanQualifier) ? Qualifiers.byName(beanQualifier) : null
+        ) : null;
     }
 
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
+        if (order != null) {
+            return order.getAsInt();
+        }
         return executionHandle.invoke(context.getParameterValues());
+    }
+
+    private static <T> int readOrder(BeanContext beanContext, Class<T> beanType, @Nullable Qualifier<T> qualifier) {
+        BeanRegistration<T> registration = beanContext.getBeanRegistration(beanContext.getBeanDefinition(beanType, qualifier));
+        try {
+            // The order that the container sorts the bean by
+            return registration.getOrder();
+        } finally {
+            if (registration.hasOwnLifecycle()) {
+                // An instance of a prototype that was created to read the order only
+                registration.close();
+            }
+        }
     }
 }

@@ -34,6 +34,7 @@ import io.micronaut.core.annotation.Indexed;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.core.annotation.Order;
+import io.micronaut.core.order.Ordered;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilder;
@@ -80,6 +81,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     private static final String ANN_VALIDATED = "io.micronaut.validation.Validated";
     private static final String ANN_REQUIRES_VALIDATION = RequiresValidation.class.getName();
 
+    private static final String ORDERED_ADAPTER = "io.micronaut.aop.chain.OrderedAdapter";
     private static final String MSG_ADAPTER_METHOD_PREFIX = "Cannot adapt method [";
     private static final String MSG_TARGET_METHOD_PREFIX = "] to target method [";
 
@@ -798,8 +800,12 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
 
         // The adapter is a bean of its own, so an @Order declared on the adapted method (which wins over one declared
         // on the class) has to be carried over for the adapter to be ordered, e.g. among event listeners
-        methodAnnotationMetadata.intValue(Order.class)
-            .ifPresent(order -> finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(order)));
+        boolean hasMethodOrder = methodAnnotationMetadata.hasStereotype(Order.class);
+        if (hasMethodOrder) {
+            // An @Order without a value has no value in the metadata
+            int methodOrder = methodAnnotationMetadata.intValue(Order.class).orElse(0);
+            finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(methodOrder));
+        }
 
         MutableAnnotationMetadata proxyAnnotationMetadata = MutableAnnotationMetadata.of(
             new AnnotationMetadataHierarchy(classElement, interfaceToAdapt)
@@ -820,6 +826,28 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         additionalBuilders.add(aopProxyWriter);
 
         aopProxyWriter.implementInterface(interfaceToAdapt);
+
+        // An @Order on the adapted method is more specific than the order of the bean
+        if (!hasMethodOrder && classElement.isAssignable(Ordered.class) && !declaresOwnGetOrder(interfaceToAdapt, targetMethod)) {
+            visitorContext.getClassElement(ORDERED_ADAPTER).ifPresent(aopProxyWriter::implementInterface);
+        }
+    }
+
+    /**
+     * Whether {@code getOrder()} of the adapted interface is a method of the application instead of the order of the
+     * adapter. The adapter cannot implement both.
+     */
+    private static boolean declaresOwnGetOrder(ClassElement interfaceToAdapt, MethodElement targetMethod) {
+        if (interfaceToAdapt.isAssignable(Ordered.class)) {
+            return isGetOrder(targetMethod);
+        }
+        // The adapter does not inherit the static and private methods of the interface
+        return interfaceToAdapt.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance()).stream()
+            .anyMatch(method -> !method.isPrivate() && isGetOrder(method));
+    }
+
+    private static boolean isGetOrder(MethodElement method) {
+        return method.getName().equals("getOrder") && !method.hasParameters();
     }
 
     /**
