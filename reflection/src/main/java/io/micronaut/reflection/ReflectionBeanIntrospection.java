@@ -671,6 +671,10 @@ public final class ReflectionBeanIntrospection<T> implements ReflectiveIntrospec
 
     @SuppressWarnings("unchecked")
     private static <T> @Nullable Constructor<T> selectConstructor(Class<T> beanType) {
+        if (Modifier.isAbstract(beanType.getModifiers())) {
+            // as in a generated introspection, only a static creator can instantiate an abstract class
+            return null;
+        }
         Constructor<?>[] declared = beanType.getDeclaredConstructors();
         if (beanType.isRecord()) {
             // the canonical constructor is the one a record is built by; another one it declares delegates to it

@@ -2138,6 +2138,70 @@ class Test: SuperClass(), IEmail
         introspection.getIndexedProperties(Constraint).size() == 1
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "an abstract class is not buildable and fails with an instantiation exception"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+abstract class Shape$declaration
+""")
+
+        expect:
+        !introspection.buildable
+        introspection.constructorArguments.length == 0
+
+        when:
+        introspection.instantiate()
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.instantiate('square')
+
+        then:
+        thrown(InstantiationException)
+
+        where:
+        declaration << [
+            '',
+            '(val name: String)',
+            '(val name: String = "none")',
+            '(val name: String) { constructor() : this("none") }'
+        ]
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "a static creator instantiates an abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', '''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+abstract class Shape {
+    abstract val name: String
+
+    companion object {
+        @Creator
+        fun of(name: String): Shape = Square(name)
+    }
+}
+
+class Square(override val name: String) : Shape()
+''')
+
+        expect:
+        introspection.buildable
+        introspection.instantiate('square').name == 'square'
+    }
+
     void "test introspection on abstract class"() {
         BeanIntrospection beanIntrospection = buildBeanIntrospection("test.Test", """
 package test

@@ -4,6 +4,7 @@ import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.beans.BeanIntrospector
+import io.micronaut.core.reflect.exception.InstantiationException
 import jakarta.inject.Singleton
 
 /**
@@ -55,6 +56,31 @@ class Made {
         reflective.instantiate("made").name == generated.instantiate("made").name
         reflective.constructor.arguments*.type == generated.constructor.arguments*.type
         reflective.builder().with(0, reflective.constructorArguments[0], "built").build().name == generated.builder().with("name", "built").build().name
+    }
+
+    void "an abstract class is not buildable, described either way"() {
+        given:
+        BeanIntrospection<?> generated = buildBeanIntrospection("test.Shape", HEADER + '''
+@Introspected
+public abstract class Shape {
+    private final String name;
+    public Shape(String name) { this.name = name; }
+    public String getName() { return name; }
+}
+''')
+        BeanIntrospection<?> reflective = reflectiveOf(generated)
+
+        expect:
+        !generated.isBuildable()
+        generated.constructorArguments.length == 0
+        reflective.isBuildable() == generated.isBuildable()
+        reflective.constructorArguments.length == generated.constructorArguments.length
+
+        when:
+        reflective.instantiate("square")
+
+        then:
+        thrown(InstantiationException)
     }
 
     void "a builder the type configures is the builder of the introspection, described either way"() {

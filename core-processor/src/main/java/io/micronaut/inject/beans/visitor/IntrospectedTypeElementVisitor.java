@@ -29,6 +29,7 @@ import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.ElementModifier;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
@@ -63,6 +64,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static io.micronaut.core.util.StringUtils.EMPTY_STRING_ARRAY;
@@ -579,13 +581,15 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
         if (members) {
             writer.describeMembers();
         }
-        Optional<MethodElement> constructorElement = ce.getPrimaryConstructor();
+        // the constructors of an abstract class can't create an instance of it, only a static creator can
+        Predicate<MethodElement> canInstantiate = method -> !ce.isAbstract() || !(method instanceof ConstructorElement);
+        Optional<MethodElement> constructorElement = ce.getPrimaryConstructor().filter(canInstantiate);
         constructorElement.ifPresent(constructorEl -> {
             if (ArrayUtils.isNotEmpty(constructorEl.getParameters())) {
                 writer.visitConstructor(constructorEl);
             }
         });
-        ce.getDefaultConstructor().ifPresent(writer::visitDefaultConstructor);
+        ce.getDefaultConstructor().filter(canInstantiate).ifPresent(writer::visitDefaultConstructor);
 
         if (!ce.isEnum()) {
             for (MethodElement declaredConstructor : ce.getEnclosedElements(ElementQuery.CONSTRUCTORS)) {

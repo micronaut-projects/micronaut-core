@@ -26,6 +26,7 @@ import io.micronaut.core.beans.EnumBeanIntrospection
 import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.TypeConverter
 import io.micronaut.core.reflect.InstantiationUtils
+import io.micronaut.core.beans.exceptions.IntrospectionException
 import io.micronaut.core.reflect.exception.InstantiationException
 import io.micronaut.core.type.Argument
 import io.micronaut.core.type.GenericPlaceholder
@@ -4956,6 +4957,123 @@ class Test {
         then:
         noExceptionThrown()
         introspection.getProperty("xForwardedFor", String).get().get(obj) == "localhost"
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "an abstract class is not buildable and fails with an instantiation exception"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test;
+
+import io.micronaut.core.annotation.Introspected;
+
+@Introspected
+public abstract class Shape {
+    private final String name;
+    private String color;
+    $constructor
+    public String getName() { return name; }
+    public String getColor() { return color; }
+    public void setColor(String color) { this.color = color; }
+}
+""")
+
+        expect:
+        !introspection.buildable
+        introspection.constructorArguments.length == 0
+        introspection.propertyNames as Set == ['name', 'color'] as Set
+
+        when:
+        introspection.instantiate()
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.instantiate('square')
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.constructor.instantiate()
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.builder()
+
+        then:
+        thrown(IntrospectionException)
+
+        where:
+        constructor << [
+            'public Shape() { this.name = "none"; }',
+            'public Shape(String name) { this.name = name; }',
+            'public Shape() { this.name = "none"; } public Shape(String name) { this.name = name; }',
+            '@io.micronaut.core.annotation.Creator protected Shape(String name) { this.name = name; }'
+        ]
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "a static creator instantiates an abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test;
+
+import io.micronaut.core.annotation.Creator;
+import io.micronaut.core.annotation.Introspected;
+
+@Introspected
+public abstract class Shape {
+    public abstract String getName();
+
+    @Creator
+    public static Shape of($parameters) {
+        return new Shape() {
+            @Override
+            public String getName() { return $name; }
+        };
+    }
+}
+""")
+
+        expect:
+        introspection.buildable
+        introspection.instantiate(*arguments).name == 'square'
+
+        where:
+        parameters    | name       | arguments
+        ''            | '"square"' | []
+        'String name' | 'name'     | ['square']
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "the constructors of an abstract class are described but can't be instantiated"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', '''
+package test;
+
+import io.micronaut.core.annotation.Introspected;
+
+@Introspected(constructors = true)
+public abstract class Shape {
+    public Shape() {}
+    public Shape(String name) {}
+}
+''')
+
+        expect:
+        !introspection.buildable
+        introspection.constructors*.arguments*.length.toSorted() == [0, 1]
+
+        when:
+        introspection.constructors.find { it.arguments.length == 1 }.instantiate('square')
+
+        then:
+        def e = thrown(InstantiationException)
+        e.message == 'Cannot instantiate abstract class: test.Shape'
     }
 
     void "test introspection on abstract class"() {

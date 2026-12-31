@@ -26,6 +26,7 @@ import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospectionReference;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
+import io.micronaut.core.reflect.exception.InstantiationException;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
@@ -1504,6 +1505,13 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 Map<ExpressionDef.Constant, StatementDef> switchCases = new LinkedHashMap<>();
                 for (int i = 0; i < orderedDeclaredConstructors.size(); i++) {
                     MethodElement declaredConstructor = orderedDeclaredConstructors.get(i);
+                    if (beanClassElement.isAbstract() && declaredConstructor instanceof ConstructorElement) {
+                        // described, but only a subclass can invoke it
+                        switchCases.put(ExpressionDef.constant(i), ClassTypeDef.of(InstantiationException.class)
+                            .instantiate(ExpressionDef.constant("Cannot instantiate abstract class: " + beanClassElement.getName()))
+                            .doThrow());
+                        continue;
+                    }
                     List<StatementDef> statements = new ArrayList<>();
                     List<ExpressionDef> values = IntStream.range(0, declaredConstructor.getParameters().length)
                         .<ExpressionDef>mapToObj(index -> methodParameters.get(1).arrayElement(index))

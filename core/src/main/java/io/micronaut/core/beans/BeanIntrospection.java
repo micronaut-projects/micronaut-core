@@ -514,6 +514,11 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * non-static inner class the first element of this list does not report the same arguments as
      * {@link #getConstructor()}.</p>
      *
+     * <p>The constructors of an abstract class are described too, but calling
+     * {@link BeanConstructor#instantiate(Object...)} on one of them throws an
+     * {@link io.micronaut.core.reflect.exception.InstantiationException}. {@link #getConstructor()} never
+     * describes one of them, because it can't instantiate the bean.</p>
+     *
      * @return Every described constructor of the type, {@link #getConstructor()} first
      * @since 5.2.0
      */
