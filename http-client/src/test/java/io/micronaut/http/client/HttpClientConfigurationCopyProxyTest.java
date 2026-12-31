@@ -25,10 +25,10 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketAddress;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -49,7 +49,7 @@ class HttpClientConfigurationCopyProxyTest {
              EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC))) {
             var proxied = new DefaultHttpClientConfiguration();
             proxied.setProxyType(Proxy.Type.HTTP);
-            proxied.setProxyAddress(new InetSocketAddress("127.0.0.1", proxy.port()));
+            proxied.setProxyAddress(proxy.address());
             HttpClientConfiguration direct = proxied.copy();
             direct.setProxyType(Proxy.Type.DIRECT);
             direct.setProxyAddress(null); // a DIRECT type with an address fails to connect
@@ -79,8 +79,8 @@ class HttpClientConfigurationCopyProxyTest {
         RejectingProxy() throws IOException {
         }
 
-        int port() {
-            return socket.getLocalPort();
+        SocketAddress address() {
+            return socket.getLocalSocketAddress();
         }
 
         int connections() {

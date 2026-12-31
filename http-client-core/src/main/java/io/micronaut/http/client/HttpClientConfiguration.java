@@ -398,8 +398,11 @@ public abstract class HttpClientConfiguration {
      * change in a future release.
      * <p>
      * The copy has its own connection pool, HTTP/2, WebSocket compression and TLS settings. It
-     * shares external objects: the SSL context, hostname verifier, proxy selector, thread factory
-     * and event loop group. The channel options map is copied, but its values are shared, so
+     * shares external objects: the SSL context, hostname verifier and proxy selector. It keeps the
+     * thread factory class and the name of the event loop group, not running threads: clients of the
+     * same application that name the same group share it, while a client created with
+     * {@link HttpClient#create(java.net.URL, HttpClientConfiguration)} starts threads of its own.
+     * The channel options map is copied, but its values are shared, so
      * mutating an option value changes both configurations. Proxy credentials are copied only when
      * set explicitly; credentials from system properties are read by the copy itself, for its own
      * proxy type.
