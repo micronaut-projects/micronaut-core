@@ -229,6 +229,24 @@ class Config {
         context.close()
     }
 
+    void "test a string key does not replace the value of another key with the same text"() {
+        given:
+        Map<Object, Object> map = [:]
+        map.put(1, 'numeric')
+        map.put('1', 'text')
+        ApplicationContext context = ApplicationContext.run(['my.map': map] as Map<String, Object>)
+
+        when:
+        Map<Object, String> result = context.getProperty('my.map', Argument.mapOf(Object, String)).get()
+
+        then:
+        result.get(1) == 'numeric'
+        result.get('1') == 'text'
+
+        cleanup:
+        context.close()
+    }
+
     void "test flat maps have the key format, also with an explicit transformation"() {
         given:
         def context = buildContext('test.Test', """

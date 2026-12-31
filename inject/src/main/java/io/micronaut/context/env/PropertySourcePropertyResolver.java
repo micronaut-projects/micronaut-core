@@ -1264,7 +1264,8 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             Object leafKey = path.isEmpty() ? key : path + key;
             Object leaf = value;
             String property = name + '.' + leafKey;
-            if (!(leaf instanceof Map) && entries != null) {
+            // the catalog only holds the values of string keys
+            if (key instanceof CharSequence && !(leaf instanceof Map) && entries != null) {
                 DefaultPropertyEntry entry = entries.get(property);
                 if (entry != null) {
                     leaf = entry.value();
