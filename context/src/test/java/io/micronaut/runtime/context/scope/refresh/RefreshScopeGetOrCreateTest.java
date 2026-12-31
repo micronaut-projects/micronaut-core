@@ -15,6 +15,7 @@
  */
 package io.micronaut.runtime.context.scope.refresh;
 
+import io.micronaut.context.BeanCreationWaitGraph;
 import io.micronaut.context.exceptions.BeanContextException;
 import io.micronaut.context.scope.BeanCreationContext;
 import io.micronaut.context.scope.CreatedBean;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -91,7 +93,8 @@ class RefreshScopeGetOrCreateTest {
 
         int threads = 16;
         var start = new CountDownLatch(1);
-        try (var executor = Executors.newFixedThreadPool(threads)) {
+        var executor = newDaemonExecutor(threads);
+        try {
             var futures = new ArrayList<Future<String>>();
             for (int i = 0; i < threads; i++) {
                 futures.add(executor.submit(() -> {
@@ -105,6 +108,8 @@ class RefreshScopeGetOrCreateTest {
                 // fails the test instead of being discarded with the Future
                 assertEquals("beanA", future.get(30, TimeUnit.SECONDS));
             }
+        } finally {
+            shutdownBounded(executor);
         }
         assertEquals(1, creations.get());
     }
@@ -135,7 +140,8 @@ class RefreshScopeGetOrCreateTest {
             }
         };
 
-        try (var executor = Executors.newFixedThreadPool(2)) {
+        var executor = newDaemonExecutor(2);
+        try {
             Future<String> futureA = executor.submit(() -> refreshScope.getOrCreate(contextA));
             Future<String> futureB = executor.submit(() -> refreshScope.getOrCreate(contextB));
             int succeeded = 0;
@@ -151,7 +157,92 @@ class RefreshScopeGetOrCreateTest {
             }
             assertEquals(1, succeeded);
             assertEquals(1, failed);
+        } finally {
+            shutdownBounded(executor);
         }
+    }
+
+    @Test
+    void crossScopeCreationCycleFailsInsteadOfDeadlocking() throws Exception {
+        // Mixed scopes: one thread creates the @Refreshable bean and then waits
+        // for a singleton another thread is initializing (the singleton scope
+        // records that wait in BeanCreationWaitGraph), while the initializing
+        // thread resolves the refreshable bean, as a singleton @PostConstruct
+        // calling the refreshable proxy would. That second wait would close a
+        // cycle across scopes and must fail instead of blocking forever.
+        var refreshScope = new RefreshScope(null);
+        var id = new StubBeanIdentifier("A", 3);
+        var singletonKey = new Object();
+        var singletonCreatorRegistered = new CountDownLatch(1);
+        var refreshCreatorWaiting = new CountDownLatch(1);
+        var releaseRefreshCreator = new CountDownLatch(1);
+        var context = new StubBeanCreationContext<>(id, "beanA") {
+            @Override
+            public CreatedBean<String> create() {
+                try {
+                    if (!singletonCreatorRegistered.await(30, TimeUnit.SECONDS)) {
+                        fail("timed out waiting for the singleton creation to start");
+                    }
+                    // as SingletonScope does before blocking on its monitor
+                    assertTrue(BeanCreationWaitGraph.registerWait(Thread.currentThread(), singletonKey));
+                    refreshCreatorWaiting.countDown();
+                    if (!releaseRefreshCreator.await(30, TimeUnit.SECONDS)) {
+                        fail("timed out waiting to finish the refreshable creation");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    fail(e);
+                } finally {
+                    BeanCreationWaitGraph.unregisterWait(Thread.currentThread());
+                }
+                return super.create();
+            }
+        };
+
+        var executor = newDaemonExecutor(2);
+        try {
+            Future<String> refreshFuture = executor.submit(() -> refreshScope.getOrCreate(context));
+            Future<String> singletonFuture = executor.submit(() -> {
+                // as SingletonScope does while holding its monitor through initialization
+                BeanCreationWaitGraph.registerCreator(singletonKey, Thread.currentThread());
+                singletonCreatorRegistered.countDown();
+                try {
+                    if (!refreshCreatorWaiting.await(30, TimeUnit.SECONDS)) {
+                        fail("timed out waiting for the refreshable creator to wait");
+                    }
+                    return refreshScope.getOrCreate(new StubBeanCreationContext<>(id, "beanA"));
+                } finally {
+                    BeanCreationWaitGraph.finishCreation(singletonKey, Thread.currentThread());
+                }
+            });
+            try {
+                singletonFuture.get(30, TimeUnit.SECONDS);
+                fail("expected the cross-scope wait to fail instead of deadlocking");
+            } catch (ExecutionException e) {
+                assertTrue(e.getCause() instanceof BeanContextException, String.valueOf(e.getCause()));
+            }
+            releaseRefreshCreator.countDown();
+            assertEquals("beanA", refreshFuture.get(30, TimeUnit.SECONDS));
+        } finally {
+            releaseRefreshCreator.countDown();
+            shutdownBounded(executor);
+        }
+    }
+
+    // Daemon workers with bounded cleanup: if a worker ever deadlocks, the
+    // timed Future.get above fails the test and neither ExecutorService.close()
+    // nor JVM shutdown waits indefinitely for the stuck workers.
+    private static ExecutorService newDaemonExecutor(int threads) {
+        return Executors.newFixedThreadPool(threads, runnable -> {
+            var thread = new Thread(runnable);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private static void shutdownBounded(ExecutorService executor) throws InterruptedException {
+        executor.shutdownNow();
+        executor.awaitTermination(5, TimeUnit.SECONDS);
     }
 
     private static void await(CountDownLatch latch) {

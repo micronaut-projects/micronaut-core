@@ -15,6 +15,7 @@
  */
 package io.micronaut.context;
 
+import io.micronaut.context.exceptions.BeanContextException;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.type.Argument;
@@ -78,21 +79,54 @@ final class SingletonScope {
         }
         Object identity = BeanDefinitionIdentity.of(definition);
         Object lock = singletonsInCreationLocks.computeIfAbsent(identity, beanDefinitionIdentity -> new Object());
-        synchronized (lock) {
-            BeanRegistration<T> existingRegistration = singletonByBeanDefinition.get(identity);
-            if (existingRegistration != null) {
-                singletonsInCreationLocks.remove(identity, lock);
-                return existingRegistration;
+        // The monitor below is held through initialization, so a thread blocked on it must be visible to the
+        // other scopes: if the thread initializing this singleton is itself waiting for a bean this thread is
+        // creating (for example a @Refreshable bean whose creation resolves this singleton, while this
+        // singleton's @PostConstruct resolves that refreshable bean), blocking here would deadlock. Record the
+        // wait in the shared graph and fail instead when it would close such a cycle. The wait is recorded even
+        // if no creator is registered yet, so a creator that starts after this check still sees the edge.
+        Object creationKey = new SingletonCreationKey(this, identity);
+        Thread current = Thread.currentThread();
+        boolean waitRecorded = false;
+        if (BeanCreationWaitGraph.creatorOf(creationKey) != current) {
+            if (!BeanCreationWaitGraph.registerWait(current, creationKey)) {
+                throw new BeanContextException(
+                    "Circular bean creation: waiting for singleton " + definition.getBeanType().getName()
+                        + " would deadlock with a concurrent creation that is waiting on this thread");
             }
-            long shutdownPhase = beanContext.shutdownPhase();
-            BeanRegistration<T> newRegistration = beanContext.createRegistration(resolutionContext, beanType, qualifier, definition, false);
-            registerSingletonBean(newRegistration, qualifier, false);
-            beanContext.singletonPublished(newRegistration, shutdownPhase);
-            // The lock is only let go of once the registration is in the map. A creation that threw keeps it,
-            // so that the threads blocked on it and the ones yet to arrive contend for the same object: were it
-            // removed, a newcomer would get a fresh lock and create the singleton alongside a waiter on the old one.
-            singletonsInCreationLocks.remove(identity, lock);
-            return newRegistration;
+            waitRecorded = true;
+        }
+        try {
+            synchronized (lock) {
+                if (waitRecorded) {
+                    // No longer blocked: nested creations on this thread record their own waits.
+                    BeanCreationWaitGraph.unregisterWait(current);
+                    waitRecorded = false;
+                }
+                BeanRegistration<T> existingRegistration = singletonByBeanDefinition.get(identity);
+                if (existingRegistration != null) {
+                    singletonsInCreationLocks.remove(identity, lock);
+                    return existingRegistration;
+                }
+                BeanCreationWaitGraph.registerCreator(creationKey, current);
+                try {
+                    long shutdownPhase = beanContext.shutdownPhase();
+                    BeanRegistration<T> newRegistration = beanContext.createRegistration(resolutionContext, beanType, qualifier, definition, false);
+                    registerSingletonBean(newRegistration, qualifier, false);
+                    beanContext.singletonPublished(newRegistration, shutdownPhase);
+                    // The lock is only let go of once the registration is in the map. A creation that threw keeps it,
+                    // so that the threads blocked on it and the ones yet to arrive contend for the same object: were it
+                    // removed, a newcomer would get a fresh lock and create the singleton alongside a waiter on the old one.
+                    singletonsInCreationLocks.remove(identity, lock);
+                    return newRegistration;
+                } finally {
+                    BeanCreationWaitGraph.finishCreation(creationKey, current);
+                }
+            }
+        } finally {
+            if (waitRecorded) {
+                BeanCreationWaitGraph.unregisterWait(current);
+            }
         }
     }
 
@@ -560,6 +594,16 @@ final class SingletonScope {
         public int hashCode() {
             return beanDefinition.getBeanDefinitionName().hashCode();
         }
+    }
+
+    /**
+     * The key identifying one singleton creation in the {@link BeanCreationWaitGraph}: the scope instance keeps
+     * creations in different contexts apart, and the identity is the one the creation lock is keyed by.
+     *
+     * @param scope    The scope creating the singleton
+     * @param identity The bean definition identity of the singleton
+     */
+    private record SingletonCreationKey(SingletonScope scope, Object identity) {
     }
 
     /**

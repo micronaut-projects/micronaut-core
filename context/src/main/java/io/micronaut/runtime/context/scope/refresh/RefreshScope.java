@@ -17,15 +17,16 @@ package io.micronaut.runtime.context.scope.refresh;
 
 import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanCreationWaitGraph;
 import io.micronaut.context.BeanRegistration;
-import io.micronaut.context.exceptions.BeanContextException;
-import io.micronaut.context.watch.ConfigurationChange;
 import io.micronaut.context.LifeCycle;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
+import io.micronaut.context.exceptions.BeanContextException;
 import io.micronaut.context.scope.BeanCreationContext;
 import io.micronaut.context.scope.CreatedBean;
 import io.micronaut.context.scope.CustomScope;
+import io.micronaut.context.watch.ConfigurationChange;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.inject.BeanDefinition;
@@ -57,12 +58,12 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
     public static final int POSITION = RefreshEventListener.DEFAULT_POSITION - 100;
 
     private final Map<BeanIdentifier, CreatedBean<?>> refreshableBeans = new ConcurrentHashMap<>(10);
-    // Guarded by creationMutex: who is creating each identifier, and which
-    // identifier each waiting thread is blocked on. Entries exist only while
-    // a creation is in flight, so neither map outlives the beans it tracks.
+    // Guarded by creationMutex: who is creating each identifier. Entries exist
+    // only while a creation is in flight, so the map does not outlive the beans
+    // it tracks. Creators and waits are also recorded in BeanCreationWaitGraph,
+    // so a wait here can be checked against waits in other scopes.
     private final Object creationMutex = new Object();
     private final Map<BeanIdentifier, Thread> creatingThreads = new HashMap<>();
-    private final Map<Thread, BeanIdentifier> waitingThreads = new HashMap<>();
     private final ConcurrentMap<Object, ReadWriteLock> locks = new ConcurrentHashMap<>();
     private final BeanContext beanContext;
     private volatile boolean stopped;
@@ -101,9 +102,14 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
         // constructor and @PostConstruct run once; a nested getOrCreate() for
         // another identifier registers separately. If the waits would form a
         // cycle (two threads each creating a bean whose initialization
-        // resolves the other's), the caller that would close the cycle fails
-        // with a bean creation error instead of deadlocking.
+        // resolves the other's, in this scope or across scopes such as a
+        // singleton whose @PostConstruct resolves this bean while this bean's
+        // creation waits for that singleton), the caller that would close the
+        // cycle fails with a bean creation error instead of deadlocking; the
+        // shared BeanCreationWaitGraph is what makes the cross-scope wait
+        // visible here.
         Thread current = Thread.currentThread();
+        Object creationKey = new RefreshCreationKey(this, id);
         synchronized (creationMutex) {
             while (true) {
                 created = refreshableBeans.get(id);
@@ -113,29 +119,22 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
                 Thread creator = creatingThreads.get(id);
                 if (creator == null) {
                     creatingThreads.put(id, current);
+                    BeanCreationWaitGraph.registerCreator(creationKey, current);
                     break;
                 }
                 if (creator == current) {
                     throw new BeanContextException("Circular @Refreshable bean creation: " + id + " is already being created by this thread");
                 }
-                // Walk the wait-for chain from the creator: if it leads back
-                // to this thread, waiting here would deadlock.
-                Thread next = creator;
-                while (next != null && next != current) {
-                    BeanIdentifier waitingFor = waitingThreads.get(next);
-                    next = waitingFor == null ? null : creatingThreads.get(waitingFor);
-                }
-                if (next == current) {
+                if (!BeanCreationWaitGraph.registerWait(current, creationKey)) {
                     throw new BeanContextException("Circular @Refreshable bean creation: creating " + id + " would deadlock with a concurrent creation that is waiting on this thread");
                 }
-                waitingThreads.put(current, id);
                 try {
                     creationMutex.wait();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new BeanContextException("Interrupted while waiting for @Refreshable bean creation: " + id, e);
                 } finally {
-                    waitingThreads.remove(current);
+                    BeanCreationWaitGraph.unregisterWait(current);
                 }
             }
         }
@@ -150,6 +149,7 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
         } finally {
             synchronized (creationMutex) {
                 creatingThreads.remove(id, current);
+                BeanCreationWaitGraph.finishCreation(creationKey, current);
                 creationMutex.notifyAll();
             }
         }
@@ -304,6 +304,16 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
      */
     public Optional<ReadWriteLock> findLock(Object object) {
         return Optional.ofNullable(locks.get(object));
+    }
+
+    /**
+     * The key identifying one refreshable creation in the {@link BeanCreationWaitGraph}: the scope instance
+     * keeps creations in different contexts apart.
+     *
+     * @param scope The scope creating the bean
+     * @param id    The identifier of the bean being created
+     */
+    private record RefreshCreationKey(RefreshScope scope, BeanIdentifier id) {
     }
 
     private void disposeOfAllBeans() {
