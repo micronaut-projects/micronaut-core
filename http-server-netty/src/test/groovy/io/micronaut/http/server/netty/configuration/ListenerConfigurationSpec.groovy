@@ -17,6 +17,8 @@ import io.netty.channel.Channel
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.channel.ChannelInitializer
+import io.netty.channel.ChannelOutboundHandlerAdapter
+import io.netty.channel.ChannelPromise
 import io.netty.channel.epoll.Epoll
 import io.netty.channel.epoll.EpollDomainSocketChannel
 import io.netty.channel.epoll.EpollEventLoopGroup
@@ -48,6 +50,7 @@ import java.net.UnixDomainSocketAddress
 import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -265,6 +268,44 @@ class ListenerConfigurationSpec extends Specification {
 
         then: 'the shutdown event fires after the listening channels are closed'
         seenAtShutdown == [Set.of()]
+
+        cleanup:
+        context.close()
+    }
+
+    def 'bound addresses are empty while the close of a listener is pending'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        Queue<Object> seenBeforeClose = new ConcurrentLinkedQueue<>()
+        server.register(new NettyServerCustomizer() {
+            @Override
+            NettyServerCustomizer specializeForChannel(Channel channel, NettyServerCustomizer.ChannelRole role) {
+                if (role == NettyServerCustomizer.ChannelRole.LISTENER) {
+                    channel.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+                        @Override
+                        void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                            seenBeforeClose.add([ctx.channel().active, server.boundAddresses])
+                            ctx.close(promise)
+                        }
+                    })
+                }
+                return this
+            }
+        })
+        server.start()
+
+        expect:
+        server.boundAddresses.size() == 1
+
+        when:
+        server.stopServerOnly()
+
+        then: 'the channel was still active when the addresses were read'
+        seenBeforeClose.toList() == [[true, Set.of()]]
 
         cleanup:
         context.close()

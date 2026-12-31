@@ -880,7 +880,9 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @Override
     public final Set<SocketAddress> getBoundAddresses() {
-        List<Listener> listeners = activeListeners();
+        RunState run = runState.get();
+        // a stopping run keeps its listeners, whose channels stay active until their event loop closes them
+        List<Listener> listeners = run == null || run.phase == RunPhase.STOPPING ? null : run.listeners;
         // startInternal publishes one Listener per configuration after each bind: a shorter list is still binding
         if (listeners == null || listeners.size() != listenerConfigurations.size()) {
             return Set.of();
