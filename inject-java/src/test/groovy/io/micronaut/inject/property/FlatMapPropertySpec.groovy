@@ -17,6 +17,7 @@ package io.micronaut.inject.property
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.env.PropertySource
 import io.micronaut.core.type.Argument
 import spock.lang.Issue
 
@@ -155,13 +156,43 @@ class Config {
 
     void "test a property set later wins over the same one in a nested map"() {
         given:
-        ApplicationContext context = ApplicationContext.run(['my.map.nested': [deep: 'a', other: 'b'], 'my.map.nested.deep': 'c'])
+        ApplicationContext context = ApplicationContext.builder()
+                .propertySources(
+                        PropertySource.of('low', low as Map<String, Object>, 1),
+                        PropertySource.of('high', high as Map<String, Object>, 2))
+                .start()
 
         expect:
         context.getProperty('my.map', Argument.mapOf(String, String)).get() == ['nested.deep': 'c', 'nested.other': 'b']
 
         cleanup:
         context.close()
+
+        where:
+        low                                             | high
+        ['my.map.nested': [deep: 'a', other: 'b']]      | ['my.map.nested.deep': 'c']
+        ['my.map': [nested: [deep: 'a', other: 'b']]]   | ['my.map.nested.deep': 'c']
+        ['my.map.nested.deep': 'a']                     | ['my.map.nested': [deep: 'c', other: 'b']]
+        ['my.map.nested.deep': 'a']                     | ['my.map': [nested: [deep: 'c', other: 'b']]]
+    }
+
+    void "test placeholders are resolved however the configuration nests them"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['the.port': 8080] + configuration as Map<String, Object>)
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == ['nested.port': 8080]
+        context.getProperty('my.map', Argument.mapOf(String, String)).get() == ['nested.port': '8080']
+
+        cleanup:
+        context.close()
+
+        where:
+        configuration << [
+                ['my.map.nested.port': '${the.port}'],
+                ['my.map.nested': [port: '${the.port}']],
+                ['my.map': [nested: [port: '${the.port}']]]
+        ]
     }
 
     void "test the keys of a map that is already flat are kept"() {
@@ -175,9 +206,9 @@ class Config {
         context.close()
     }
 
-    void "test flat maps keep the key format"() {
+    void "test flat maps have the key format, also with an explicit transformation"() {
         given:
-        def context = buildContext('test.Test', '''
+        def context = buildContext('test.Test', """
 package test;
 
 import io.micronaut.context.annotation.Property;
@@ -189,21 +220,36 @@ import java.util.Map;
 @Singleton
 class Test {
     @Property(name = "my.map")
-    @MapFormat(keyFormat = StringConvention.RAW)
+    @MapFormat($transformation keyFormat = StringConvention.RAW)
     public Map<String, String> raw;
 
     @Property(name = "my.map")
-    @MapFormat(keyFormat = StringConvention.CAMEL_CASE)
+    @MapFormat($transformation keyFormat = StringConvention.CAMEL_CASE)
     public Map<String, String> camelCase;
+
+    @Property(name = "my.map")
+    @MapFormat($transformation keyFormat = StringConvention.UNDER_SCORE_SEPARATED)
+    public Map<String, String> upperCase;
 }
-''', false, ['my.map.nested': [some_key: 'a']])
+""", false, configuration)
         def bean = getBean(context, 'test.Test')
 
         expect:
         bean.raw == ['nested.some_key': 'a']
         bean.camelCase == ['nested.someKey': 'a']
+        bean.upperCase == [NESTED_SOME_KEY: 'a']
 
         cleanup:
         context.close()
+
+        where:
+        [transformation, configuration] << [
+                ['', 'transformation = MapFormat.MapTransformation.FLAT,'],
+                [
+                        ['my.map.nested.some_key': 'a'],
+                        ['my.map.nested': [some_key: 'a']],
+                        ['my.map': [nested: [some_key: 'a']]]
+                ]
+        ].combinations()
     }
 }

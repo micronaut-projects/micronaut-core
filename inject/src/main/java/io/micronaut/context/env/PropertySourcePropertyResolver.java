@@ -940,7 +940,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 }
                 if (value instanceof Map<?, ?> map && isMapOfSimpleValues(conversionContext.getArgument())
                     && mapTransformation(conversionContext) != MapFormat.MapTransformation.NESTED) {
-                    value = flatten((Map<Object, Object>) map, null);
+                    Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
+                    collectLeaves(currentState, name, "", map, flat);
+                    value = formatKeys(flat, conversionContext.getAnnotationMetadata()
+                        .enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null));
                 }
                 if (requiredType.isInstance(value) && !CollectionUtils.isIterableOrMap(requiredType)) {
                     converted = (Optional<T>) Optional.of(value);
@@ -1167,14 +1170,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
         }
         MapFormat.MapTransformation transformation = mapTransformation(conversionContext);
-        if (transformation == null) {
-            if (isMapOfSimpleValues(conversionContext.getArgument())) {
-                // the values are converted with the map, which leaves out those that can't be
-                return flatten(
-                    resolveSubMap(name, entries, ConversionContext.MAP, keyConvention, MapFormat.MapTransformation.FLAT),
-                    keyConvention
-                );
+        if (transformation != MapFormat.MapTransformation.NESTED && isMapOfSimpleValues(conversionContext.getArgument())) {
+            Map<Object, Object> flat = resolveFlatSubMap(name, entries, keyConvention);
+            if (transformation == MapFormat.MapTransformation.FLAT) {
+                Argument<?> valueType = conversionContext.getTypeVariable("V").orElse(Argument.OBJECT_ARGUMENT);
+                flat.replaceAll((key, value) -> value != null ? conversionService.convert(value, valueType).orElse(null) : null);
             }
+            // otherwise the values are converted with the map, which leaves out those that can't be
+            return (Map<String, Object>) (Map<?, ?>) flat;
+        }
+        if (transformation == null) {
             transformation = MapFormat.MapTransformation.NESTED;
         }
         return resolveSubMap(name, entries, conversionContext, keyConvention, transformation);
@@ -1209,38 +1214,66 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     /**
-     * Replaces the maps among the values with their entries, so that {@code {foo={bar=1}}} becomes
-     * {@code {foo.bar=1}}. An entry of the map itself wins over a nested one with the same key.
+     * Resolves the properties below a name into a flat map, also those that a map among their values holds.
      *
-     * @param map           The map
-     * @param keyConvention The convention to apply to the nested keys
-     * @param <K>           The key type, {@link String} or a type that can hold one
-     * @return The flat map, which is the given one if it holds no maps
+     * @param name          The name
+     * @param entries       The entries
+     * @param keyConvention The key convention to use
+     * @return The flat map
      */
-    @SuppressWarnings("unchecked")
-    private static <K> Map<K, Object> flatten(Map<K, Object> map, @Nullable StringConvention keyConvention) {
-        boolean nestedValues = false;
-        for (Object value : map.values()) {
-            if (value instanceof Map) {
-                nestedValues = true;
-                break;
-            }
-        }
-        if (!nestedValues) {
-            return map;
-        }
-        Map<K, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
-        map.forEach((key, value) -> {
+    private Map<Object, Object> resolveFlatSubMap(String name, Map<String, DefaultPropertyEntry> entries, @Nullable StringConvention keyConvention) {
+        // the keys are formatted last, once they are complete
+        Map<String, Object> subMap = resolveSubMap(name, entries, ConversionContext.MAP, null, MapFormat.MapTransformation.FLAT);
+        ResolverState currentState = readState();
+        Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(subMap.size());
+        subMap.forEach((key, value) -> {
             if (value instanceof Map<?, ?> nested) {
-                flatten((Map<Object, Object>) nested, null).forEach((nestedKey, nestedValue) -> {
-                    String suffix = String.valueOf(nestedKey);
-                    flat.putIfAbsent((K) (key + "." + (keyConvention != null ? keyConvention.format(suffix) : suffix)), nestedValue);
-                });
+                collectLeaves(currentState, name, key + ".", nested, flat);
             } else {
                 flat.put(key, value);
             }
         });
-        return flat;
+        return formatKeys(flat, keyConvention);
+    }
+
+    /**
+     * Collects the values of a map, and of the maps nested in it, under flat keys, so that
+     * {@code {foo={bar=1}}} becomes {@code {foo.bar=1}}. The generated catalog holds each of these values
+     * as a property of its own, which a later property source can have replaced, so it is read from there.
+     *
+     * @param resolverState The state the map was read from
+     * @param name          The name of the property the keys are relative to
+     * @param path          The path of the map below the name, which is empty or ends with a dot
+     * @param map           The map
+     * @param leaves        The flat map to add to
+     */
+    private void collectLeaves(ResolverState resolverState, String name, String path, Map<?, ?> map, Map<Object, Object> leaves) {
+        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.GENERATED);
+        map.forEach((key, value) -> {
+            // a key at the top is kept as it is, since it may not be a string
+            Object leafKey = path.isEmpty() ? key : path + key;
+            Object leaf = value;
+            if (!(leaf instanceof Map) && entries != null) {
+                DefaultPropertyEntry entry = entries.get(name + '.' + leafKey);
+                if (entry != null) {
+                    leaf = entry.value();
+                }
+            }
+            if (leaf instanceof Map<?, ?> nested) {
+                collectLeaves(resolverState, name, leafKey + ".", nested, leaves);
+            } else {
+                leaves.put(leafKey, resolvePlaceHoldersIfNecessary(resolverState, leaf));
+            }
+        });
+    }
+
+    private static Map<Object, Object> formatKeys(Map<Object, Object> map, @Nullable StringConvention keyConvention) {
+        if (keyConvention == null || keyConvention == StringConvention.RAW) {
+            return map;
+        }
+        Map<Object, Object> formatted = LinkedHashMap.newLinkedHashMap(map.size());
+        map.forEach((key, value) -> formatted.put(key instanceof CharSequence ? keyConvention.format(key.toString()) : key, value));
+        return formatted;
     }
 
     private Map<String, Object> resolveSubMap(ResolverState resolverState, String name, Map<String, DefaultPropertyEntry> entries, ArgumentConversionContext<?> conversionContext) {
