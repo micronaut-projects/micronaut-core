@@ -21,7 +21,6 @@ import io.micronaut.http.ByteBodyHttpResponseWrapper;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.BodyElements;
-import io.micronaut.http.body.stream.ReleasingBodyElements;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
@@ -30,6 +29,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -174,6 +174,10 @@ final class DeferredDecoding<T> {
         return failure;
     }
 
+    private synchronized boolean isClosed() {
+        return closed;
+    }
+
     /**
      * Release the bytes, or the decoded body, when nobody takes the response.
      */
@@ -223,7 +227,7 @@ final class DeferredDecoding<T> {
 
         @Override
         public BodyElements<E> releasing(BodyElements<E> replacement, Runnable release) {
-            return ReleasingBodyElements.onClose(replacement, release);
+            return new ReplacedElements<>(replacement, release);
         }
     }
 
@@ -255,20 +259,43 @@ final class DeferredDecoding<T> {
             try {
                 elements = decoding.body();
             } catch (RuntimeException e) {
-                Throwable failure = decoding.failure();
-                if (failure instanceof CancellationException) {
-                    // closed, see BodyElements.next()
-                    throw new IllegalStateException("The elements were closed", failure);
-                }
+                checkClosed(e);
                 return CompletableFuture.failedStage(e);
             }
             return elements.next();
         }
 
         @Override
+        public CompletionStage<Void> forEach(Function<? super E, ? extends CompletionStage<?>> consumer) {
+            Objects.requireNonNull(consumer, "consumer");
+            BodyElements<E> elements;
+            try {
+                elements = decoding.body();
+            } catch (RuntimeException e) {
+                checkClosed(e);
+                close();
+                return CompletableFuture.failedStage(e);
+            }
+            return elements.forEach(consumer);
+        }
+
+        /**
+         * An operation on closed elements throws at once, also when the decoding failed before.
+         */
+        private void checkClosed(@Nullable Throwable cause) {
+            if (decoding.isClosed()) {
+                throw new IllegalStateException("The elements were closed", cause);
+            }
+        }
+
+        @Override
         public @Nullable E poll() {
             BodyElements<E> elements = decoding.decodedBody();
-            return elements == null ? null : elements.poll();
+            if (elements == null) {
+                checkClosed(null);
+                return null;
+            }
+            return elements.poll();
         }
 
         @Override
@@ -295,6 +322,177 @@ final class DeferredDecoding<T> {
         @Override
         public void close() {
             decoding.close();
+        }
+    }
+
+    /**
+     * The elements a filter replaced the deferred ones with. They release the deferred ones once
+     * they ended, failed or were closed. The replacement may wrap the deferred elements, which
+     * can't be read after that, so the end is remembered here.
+     *
+     * @param <E> The type of an element
+     */
+    private static final class ReplacedElements<E> implements BodyElements<E> {
+        private final BodyElements<E> elements;
+        private final Runnable release;
+        /**
+         * {@link State#COMPLETED} or {@link State#FAILED} once the elements ended.
+         */
+        private @Nullable State end;
+        private @Nullable Throwable failure;
+        private boolean closed;
+
+        /**
+         * @param elements The replacement
+         * @param release  Releases the deferred elements, more than one call has no effect
+         */
+        ReplacedElements(BodyElements<E> elements, Runnable release) {
+            this.elements = elements;
+            this.release = release;
+        }
+
+        @Override
+        public CompletionStage<Optional<E>> next() {
+            synchronized (this) {
+                checkClosed();
+                if (end != null) {
+                    return failure == null ? CompletableFuture.completedStage(Optional.empty()) : CompletableFuture.failedStage(failure);
+                }
+            }
+            CompletableFuture<Optional<E>> result = new CompletableFuture<>();
+            elements.next().whenComplete((element, error) -> {
+                // released before the caller sees the end
+                if (error != null) {
+                    Throwable cause = unwrap(error);
+                    ended(State.FAILED, cause);
+                    result.completeExceptionally(cause);
+                } else {
+                    // no optional is the end too
+                    Optional<E> present = Objects.requireNonNullElse(element, Optional.empty());
+                    if (present.isEmpty()) {
+                        ended(State.COMPLETED, null);
+                    }
+                    result.complete(present);
+                }
+            });
+            return result;
+        }
+
+        @Override
+        public @Nullable E poll() {
+            synchronized (this) {
+                checkClosed();
+                if (end != null) {
+                    return null;
+                }
+            }
+            E element = elements.poll();
+            // the last element may be polled, without a read of the end
+            State state = elements.state();
+            if (state == State.COMPLETED || state == State.FAILED) {
+                ended(state, elements.failure());
+            }
+            return element;
+        }
+
+        @Override
+        public CompletionStage<Void> forEach(Function<? super E, ? extends CompletionStage<?>> consumer) {
+            Objects.requireNonNull(consumer, "consumer");
+            Throwable failed;
+            synchronized (this) {
+                checkClosed();
+                if (end == State.COMPLETED) {
+                    return CompletableFuture.completedStage(null);
+                }
+                failed = failure;
+            }
+            if (failed != null) {
+                close();
+                return CompletableFuture.failedStage(failed);
+            }
+            CompletableFuture<Void> result = new CompletableFuture<>();
+            elements.forEach(consumer).whenComplete((ignored, error) -> {
+                if (error != null) {
+                    // the elements closed themselves
+                    Throwable cause = unwrap(error);
+                    synchronized (this) {
+                        closed = true;
+                    }
+                    ended(State.FAILED, cause);
+                    result.completeExceptionally(cause);
+                } else {
+                    ended(State.COMPLETED, null);
+                    result.complete(null);
+                }
+            });
+            return result;
+        }
+
+        @Override
+        public State state() {
+            synchronized (this) {
+                if (end != null) {
+                    return end;
+                }
+            }
+            return elements.state();
+        }
+
+        @Override
+        public @Nullable Throwable failure() {
+            synchronized (this) {
+                if (end != null) {
+                    return failure;
+                }
+            }
+            return elements.failure();
+        }
+
+        @Override
+        public CompletionStage<Void> closeAsync() {
+            synchronized (this) {
+                closed = true;
+            }
+            CompletionStage<Void> closing;
+            try {
+                closing = elements.closeAsync();
+            } catch (RuntimeException | Error e) {
+                release.run();
+                throw e;
+            }
+            return closing.whenComplete((ignored, error) -> release.run());
+        }
+
+        @Override
+        public void close() {
+            synchronized (this) {
+                closed = true;
+            }
+            try {
+                elements.close();
+            } finally {
+                release.run();
+            }
+        }
+
+        private void ended(State state, @Nullable Throwable cause) {
+            synchronized (this) {
+                if (end == null) {
+                    end = state;
+                    failure = cause;
+                }
+            }
+            release.run();
+        }
+
+        private void checkClosed() {
+            if (closed) {
+                throw new IllegalStateException("The elements were closed");
+            }
+        }
+
+        private static Throwable unwrap(Throwable error) {
+            return error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
         }
     }
 }

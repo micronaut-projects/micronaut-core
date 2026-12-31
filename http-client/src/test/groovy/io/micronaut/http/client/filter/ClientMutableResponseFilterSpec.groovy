@@ -132,7 +132,7 @@ class ClientMutableResponseFilterSpec extends Specification {
         elements.close()
     }
 
-    void "the only connection is released: #fix"(String fix, boolean fails) {
+    void "the only connection is released: #fix"(String fix, boolean fails, List<String> expected) {
         given:
         def ctx = ApplicationContext.run([
                 'spec.name'                                                 : SPEC,
@@ -154,7 +154,7 @@ class ClientMutableResponseFilterSpec extends Specification {
 
         then:
         (error != null) == fails
-        fails || names == ['replaced']
+        fails || names == expected
 
         and:
         single.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
@@ -172,7 +172,31 @@ class ClientMutableResponseFilterSpec extends Specification {
 
         then:
         (asyncError != null) == fails
-        fails || element.get().name == 'replaced'
+        fails || element.get().name == expected[0]
+        single.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
+
+        when: 'the elements are read to the end, and not closed'
+        def drained = fails ? null : single.toAsyncStreaming().jsonStream(request, Argument.of(Item)).toCompletableFuture().get()
+        drained?.next()?.toCompletableFuture()?.get()
+        def end = drained?.next()?.toCompletableFuture()?.get()
+
+        then:
+        fails || end.isEmpty()
+        fails || drained.state() == BodyElements.State.COMPLETED
+        single.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
+        fails || drained.next().toCompletableFuture().get().isEmpty()
+
+        when: 'the elements are consumed, and not closed'
+        def consumed = []
+        if (!fails) {
+            single.toAsyncStreaming().jsonStream(request, Argument.of(Item)).toCompletableFuture().get().forEach {
+                consumed << it.name
+                CompletableFuture.completedStage(null)
+            }.toCompletableFuture().get()
+        }
+
+        then:
+        fails || consumed == expected
         single.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
 
         cleanup:
@@ -180,9 +204,10 @@ class ClientMutableResponseFilterSpec extends Specification {
         ctx.close()
 
         where:
-        fix              | fails
-        'none'           | true
-        'replace-stream' | false
+        fix              | fails | expected
+        'none'           | true  | null
+        'replace-stream' | false | ['replaced']
+        'wrap-stream'    | false | ['a']
     }
 
     void "a filter corrects the headers and reads the first element itself"() {
@@ -214,6 +239,7 @@ class ClientMutableResponseFilterSpec extends Specification {
         filters.failedStage
         filters.state == BodyElements.State.FAILED
         filters.failure != null
+        filters.closedRead instanceof IllegalStateException
     }
 
     void "a reader sees the other headers a filter changed, also after the body was read as another type"() {
@@ -349,6 +375,7 @@ class ClientMutableResponseFilterSpec extends Specification {
         boolean failedStage
         BodyElements.State state
         Throwable failure
+        Throwable closedRead
 
         @ResponseFilter
         void argument(HttpRequest<?> request, MutableHttpResponse<?> response) {
@@ -369,21 +396,51 @@ class ClientMutableResponseFilterSpec extends Specification {
                         response.body(Flux.just(new Item(name: 'replaced')))
                     }
                     break
-                case 'events-read':
-                    fix('events', response, MediaType.TEXT_EVENT_STREAM)
-                    def first = response.body().next().toCompletableFuture().get().get()
-                    response.header('x-first', first.data.name)
-                    response.headers.set('x-added', 'events-read')
+                case 'wrap-stream':
+                    // only the first element of the received ones
+                    fix('wrap-stream', response, MediaType.APPLICATION_JSON_STREAM)
+                    def received = response.body()
+                    if (received instanceof BodyElements) {
+                        boolean read = false
+                        response.body(BodyElements.of {
+                            if (read) {
+                                return CompletableFuture.completedStage(Optional.empty())
+                            }
+                            read = true
+                            received.next()
+                        })
+                    } else {
+                        response.body(Flux.from(received).take(1))
+                    }
                     break
                 case 'read-fails':
                     failedStage = response.body().next().toCompletableFuture().isCompletedExceptionally()
                     state = response.body().state()
                     failure = response.body().failure()
+                    response.body().close()
+                    try {
+                        response.body().next()
+                    } catch (IllegalStateException e) {
+                        closedRead = e
+                    }
                     break
                 case 'replace': response.status(202).body(new Item(name: 'replaced')); break
                 case 'read-then-fix':
                     assert response.body() == null
                     fix('read-then-fix', response)
+            }
+        }
+
+        @ResponseFilter
+        CompletionStage<MutableHttpResponse<?>> readsFirst(HttpRequest<?> request, MutableHttpResponse<?> response) {
+            if (request.parameters.get('fix') != 'events-read') {
+                return CompletableFuture.completedStage(response)
+            }
+            fix('events', response, MediaType.TEXT_EVENT_STREAM)
+            response.body().next().thenApply { first ->
+                response.header('x-first', first.get().data.name)
+                response.headers.set('x-added', 'events-read')
+                response
             }
         }
 
