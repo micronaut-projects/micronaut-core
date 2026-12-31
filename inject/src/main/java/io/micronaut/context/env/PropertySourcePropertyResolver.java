@@ -2069,13 +2069,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         void addEntries(Map<String, DefaultPropertyEntry> entries, long after) {
             List<DefaultPropertyEntry> written = new ArrayList<>();
             for (DefaultPropertyEntry entry : entries.values()) {
-                if (entry.order() > after && relativeKey(entry.property()) != null) {
+                if (entry.order() > after && entry.property().startsWith(name)) {
                     written.add(entry);
                 }
             }
             written.sort(Comparator.comparingLong(DefaultPropertyEntry::order).reversed());
             for (DefaultPropertyEntry entry : written) {
-                add(Objects.requireNonNull(relativeKey(entry.property())), entry.value());
+                String key = relativeKey(entry.property());
+                if (key != null) {
+                    add(key, entry.value());
+                }
             }
         }
 
@@ -2083,21 +2086,23 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             List<Map.Entry<?, ?>> written = new ArrayList<>(map.entrySet());
             for (Map.Entry<?, ?> entry : written.reversed()) {
                 // a key at the top is kept as it is, since it may not be a string
-                add(path.isEmpty() ? entry.getKey() : path + entry.getKey(), entry.getValue());
+                Object key = entry.getKey();
+                add(path.isEmpty() ? key : path + key, entry.getValue());
             }
         }
 
         /**
-         * @param property The property
+         * @param property The property, which starts with the name
          * @return The key of the property in the flat map, or {@code null} if it has none
          */
         private @Nullable String relativeKey(String property) {
             int start = name.length();
-            if (property.length() <= start + 1 || !property.startsWith(name)) {
+            if (property.length() <= start + 1) {
                 return null;
             }
-            boolean indexed = property.charAt(start) == '[';
-            if (!indexed && property.charAt(start) != '.') {
+            char separator = property.charAt(start);
+            boolean indexed = separator == '[';
+            if (!indexed && separator != '.') {
                 return null;
             }
             // foo[bar] is the same value as foo.bar, but the index of a list stays
@@ -2111,15 +2116,15 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 }
                 String index = property.substring(open + 1, close);
                 key.append(property, from, open);
+                from = close + 1;
                 if (!StringUtils.isDigits(index)) {
                     key.append('.').append(index);
                 } else if (indexed) {
                     // an element of a list that the map holds as a whole
                     return null;
                 } else {
-                    key.append(property, open, close + 1);
+                    key.append(property, open, from);
                 }
-                from = close + 1;
             }
             return key.append(property, from, property.length()).substring(1);
         }
