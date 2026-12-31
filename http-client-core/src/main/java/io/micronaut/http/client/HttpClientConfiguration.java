@@ -1520,7 +1520,10 @@ public abstract class HttpClientConfiguration {
                 this.maxPendingAcquires = copy.getMaxPendingAcquires();
                 this.acquireTimeout = copy.getAcquireTimeout().orElse(null);
                 this.enabled = copy.isEnabled();
+                // code without null checks can still set these to null
+                //noinspection DataFlowIssue
                 this.connectionLocality = Objects.requireNonNullElse(copy.getConnectionLocality(), this.connectionLocality);
+                //noinspection DataFlowIssue
                 this.version = Objects.requireNonNullElse(copy.getVersion(), this.version);
             }
         }
