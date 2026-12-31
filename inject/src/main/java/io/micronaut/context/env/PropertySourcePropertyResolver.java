@@ -1171,13 +1171,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
         MapFormat.MapTransformation transformation = mapTransformation(conversionContext);
         if (transformation != MapFormat.MapTransformation.NESTED && isMapOfSimpleValues(conversionContext.getArgument())) {
+            Argument<?> valueType = transformation == MapFormat.MapTransformation.FLAT
+                ? conversionContext.getTypeVariable("V").orElse(Argument.OBJECT_ARGUMENT) : null;
             Map<Object, Object> flat = resolveFlatSubMap(name, entries, keyConvention);
-            if (transformation == MapFormat.MapTransformation.FLAT) {
-                Argument<?> valueType = conversionContext.getTypeVariable("V").orElse(Argument.OBJECT_ARGUMENT);
-                flat.replaceAll((key, value) -> value != null ? conversionService.convert(value, valueType).orElse(null) : null);
-            }
+            Map<String, Object> subMap = LinkedHashMap.newLinkedHashMap(flat.size());
+            flat.forEach((key, value) -> subMap.put(
+                key.toString(),
+                valueType != null && value != null ? conversionService.convert(value, valueType).orElse(null) : value
+            ));
             // otherwise the values are converted with the map, which leaves out those that can't be
-            return (Map<String, Object>) (Map<?, ?>) flat;
+            return subMap;
         }
         if (transformation == null) {
             transformation = MapFormat.MapTransformation.NESTED;
