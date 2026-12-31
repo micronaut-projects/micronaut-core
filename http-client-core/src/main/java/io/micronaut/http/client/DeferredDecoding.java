@@ -29,7 +29,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -208,7 +207,7 @@ final class DeferredDecoding<T> {
 
         /**
          * @param replacement The body a filter replaced the deferred body with
-         * @param release     Releases the deferred body
+         * @param release     Releases the deferred body, more than one call has no effect
          * @return The replacement, which releases the deferred body once it ended
          */
         T releasing(T replacement, Runnable release);
@@ -227,7 +226,32 @@ final class DeferredDecoding<T> {
 
         @Override
         public BodyElements<E> releasing(BodyElements<E> replacement, Runnable release) {
-            return new ReplacedElements<>(replacement, release);
+            // the replacement may wrap the deferred elements, which can't be read once they were
+            // released: the elements returned here remember the end, and enforce the rules
+            return BodyElements.ofAsync(() -> {
+                CompletionStage<Optional<E>> next;
+                try {
+                    next = replacement.next();
+                } catch (RuntimeException | Error e) {
+                    release.run();
+                    throw e;
+                }
+                return next.whenComplete((element, error) -> {
+                    // no optional is the end too
+                    if (error != null || Objects.requireNonNullElse(element, Optional.empty()).isEmpty()) {
+                        release.run();
+                    }
+                });
+            }, () -> {
+                CompletionStage<Void> closed;
+                try {
+                    closed = replacement.closeAsync();
+                } catch (RuntimeException | Error e) {
+                    release.run();
+                    throw e;
+                }
+                return closed.whenComplete((ignored, error) -> release.run());
+            });
         }
     }
 
@@ -322,177 +346,6 @@ final class DeferredDecoding<T> {
         @Override
         public void close() {
             decoding.close();
-        }
-    }
-
-    /**
-     * The elements a filter replaced the deferred ones with. They release the deferred ones once
-     * they ended, failed or were closed. The replacement may wrap the deferred elements, which
-     * can't be read after that, so the end is remembered here.
-     *
-     * @param <E> The type of an element
-     */
-    private static final class ReplacedElements<E> implements BodyElements<E> {
-        private final BodyElements<E> elements;
-        private final Runnable release;
-        /**
-         * {@link State#COMPLETED} or {@link State#FAILED} once the elements ended.
-         */
-        private @Nullable State end;
-        private @Nullable Throwable failure;
-        private boolean closed;
-
-        /**
-         * @param elements The replacement
-         * @param release  Releases the deferred elements, more than one call has no effect
-         */
-        ReplacedElements(BodyElements<E> elements, Runnable release) {
-            this.elements = elements;
-            this.release = release;
-        }
-
-        @Override
-        public CompletionStage<Optional<E>> next() {
-            synchronized (this) {
-                checkClosed();
-                if (end != null) {
-                    return failure == null ? CompletableFuture.completedStage(Optional.empty()) : CompletableFuture.failedStage(failure);
-                }
-            }
-            CompletableFuture<Optional<E>> result = new CompletableFuture<>();
-            elements.next().whenComplete((element, error) -> {
-                // released before the caller sees the end
-                if (error != null) {
-                    Throwable cause = unwrap(error);
-                    ended(State.FAILED, cause);
-                    result.completeExceptionally(cause);
-                } else {
-                    // no optional is the end too
-                    Optional<E> present = Objects.requireNonNullElse(element, Optional.empty());
-                    if (present.isEmpty()) {
-                        ended(State.COMPLETED, null);
-                    }
-                    result.complete(present);
-                }
-            });
-            return result;
-        }
-
-        @Override
-        public @Nullable E poll() {
-            synchronized (this) {
-                checkClosed();
-                if (end != null) {
-                    return null;
-                }
-            }
-            E element = elements.poll();
-            // the last element may be polled, without a read of the end
-            State state = elements.state();
-            if (state == State.COMPLETED || state == State.FAILED) {
-                ended(state, elements.failure());
-            }
-            return element;
-        }
-
-        @Override
-        public CompletionStage<Void> forEach(Function<? super E, ? extends CompletionStage<?>> consumer) {
-            Objects.requireNonNull(consumer, "consumer");
-            Throwable failed;
-            synchronized (this) {
-                checkClosed();
-                if (end == State.COMPLETED) {
-                    return CompletableFuture.completedStage(null);
-                }
-                failed = failure;
-            }
-            if (failed != null) {
-                close();
-                return CompletableFuture.failedStage(failed);
-            }
-            CompletableFuture<Void> result = new CompletableFuture<>();
-            elements.forEach(consumer).whenComplete((ignored, error) -> {
-                if (error != null) {
-                    // the elements closed themselves
-                    Throwable cause = unwrap(error);
-                    synchronized (this) {
-                        closed = true;
-                    }
-                    ended(State.FAILED, cause);
-                    result.completeExceptionally(cause);
-                } else {
-                    ended(State.COMPLETED, null);
-                    result.complete(null);
-                }
-            });
-            return result;
-        }
-
-        @Override
-        public State state() {
-            synchronized (this) {
-                if (end != null) {
-                    return end;
-                }
-            }
-            return elements.state();
-        }
-
-        @Override
-        public @Nullable Throwable failure() {
-            synchronized (this) {
-                if (end != null) {
-                    return failure;
-                }
-            }
-            return elements.failure();
-        }
-
-        @Override
-        public CompletionStage<Void> closeAsync() {
-            synchronized (this) {
-                closed = true;
-            }
-            CompletionStage<Void> closing;
-            try {
-                closing = elements.closeAsync();
-            } catch (RuntimeException | Error e) {
-                release.run();
-                throw e;
-            }
-            return closing.whenComplete((ignored, error) -> release.run());
-        }
-
-        @Override
-        public void close() {
-            synchronized (this) {
-                closed = true;
-            }
-            try {
-                elements.close();
-            } finally {
-                release.run();
-            }
-        }
-
-        private void ended(State state, @Nullable Throwable cause) {
-            synchronized (this) {
-                if (end == null) {
-                    end = state;
-                    failure = cause;
-                }
-            }
-            release.run();
-        }
-
-        private void checkClosed() {
-            if (closed) {
-                throw new IllegalStateException("The elements were closed");
-            }
-        }
-
-        private static Throwable unwrap(Throwable error) {
-            return error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
         }
     }
 }
