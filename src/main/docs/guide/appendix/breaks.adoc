@@ -1,6 +1,13 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Event listeners run in the order of their beans (5.4)
+
+The order of the listeners of an event is now always that of their beans, see <<contextEvents, Context Events>>. This changes the order in two cases:
+
+* A bean that implements api:core.order.Ordered[] and has ann:runtime.event.annotation.EventListener[] methods. Its order was ignored, and now applies to those listeners too, once the bean is compiled with Micronaut 5.4. The bean is also created before the first listener of the event is called. Beans can implement `Ordered` for another reason, as a `HealthIndicator` does: to give a listener method an order of its own, annotate the method with ann:core.annotation.Order[].
+* A listener that implements both api:context.event.ApplicationEventListener[] and `Ordered`. It ran before all listeners that do not implement `Ordered`, unless its order was `Ordered.LOWEST_PRECEDENCE`. Now a listener without an order counts as `0`, so one with a positive order runs after it, and an order declared with `@Order` is compared with that of `Ordered`.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

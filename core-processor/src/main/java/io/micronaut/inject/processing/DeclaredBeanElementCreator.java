@@ -34,6 +34,7 @@ import io.micronaut.core.annotation.Indexed;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.core.annotation.Order;
+import io.micronaut.core.order.Ordered;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilder;
@@ -80,6 +81,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     private static final String ANN_VALIDATED = "io.micronaut.validation.Validated";
     private static final String ANN_REQUIRES_VALIDATION = RequiresValidation.class.getName();
 
+    private static final String ORDERED_ADAPTER = "io.micronaut.aop.chain.OrderedAdapter";
     private static final String MSG_ADAPTER_METHOD_PREFIX = "Cannot adapt method [";
     private static final String MSG_TARGET_METHOD_PREFIX = "] to target method [";
 
@@ -820,6 +822,11 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         additionalBuilders.add(aopProxyWriter);
 
         aopProxyWriter.implementInterface(interfaceToAdapt);
+
+        // An @Order on the adapted method is more specific than the order of the bean
+        if (!methodAnnotationMetadata.hasAnnotation(Order.class) && classElement.isAssignable(Ordered.class)) {
+            visitorContext.getClassElement(ORDERED_ADAPTER).ifPresent(aopProxyWriter::implementInterface);
+        }
     }
 
     /**

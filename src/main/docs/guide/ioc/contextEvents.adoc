@@ -26,6 +26,10 @@ Alternatively, use the ann:runtime.event.annotation.EventListener[] annotation i
 
 snippet::io.micronaut.docs.context.events.listener.SampleEventListener[tags="imports,class",indent=0,title="Listening for Events with `@EventListener`"]
 
+Listeners of the same event run in the order of their beans, which is `0` by default. To change it, annotate the class with ann:core.annotation.Order[] or implement api:core.order.Ordered[]. A lower value runs earlier. To give one listener method an order of its own, annotate the method with ann:core.annotation.Order[], which takes precedence over the order of the bean.
+
+NOTE: A bean that implements api:core.order.Ordered[] and declares ann:runtime.event.annotation.EventListener[] methods is created as soon as the listeners of the event are resolved, since only the instance knows its order.
+
 If your listener performs work that might take a while, use the ann:scheduling.annotation.Async[] annotation to run the operation on a separate thread:
 
 snippet::io.micronaut.docs.context.events.async.SampleEventListener,io.micronaut.docs.context.events.async.SampleEventListenerSpec[tags="imports,class",indent=0,title="Asynchronously listening for Events with `@EventListener`"]

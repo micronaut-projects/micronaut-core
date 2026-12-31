@@ -21,6 +21,7 @@ import io.micronaut.aop.MethodInvocationContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.order.Ordered;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
@@ -42,6 +43,10 @@ import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_QUALIFIER;
 final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
 
     private final ExecutionHandle<?, ?> executionHandle;
+    /**
+     * Whether the intercepted method is {@link OrderedAdapter#getOrder()} instead of the adapted one.
+     */
+    private final boolean order;
 
     /**
      * Default constructor.
@@ -67,7 +72,8 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
         String beanQualifier = adapterAnnotationValue.stringValue(ADAPTED_QUALIFIER).orElse(null);
         Class<?>[] argumentTypes = adapterAnnotationValue.classValues(ADAPTED_ARGUMENT_TYPES);
         Class<?>[] methodArgumentTypes = method.getArgumentTypes();
-        Class<?>[] arguments = argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
+        this.order = method.getDeclaringType() == OrderedAdapter.class;
+        Class<?>[] arguments = order || argumentTypes.length == methodArgumentTypes.length ? argumentTypes : methodArgumentTypes;
         if (StringUtils.isNotEmpty(beanQualifier)) {
             this.executionHandle = beanContext.findExecutionHandle(
                 beanType,
@@ -88,6 +94,10 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
+        if (order) {
+            // A bean that replaces the adapted one is not necessarily ordered
+            return executionHandle.getTarget() instanceof Ordered ordered ? ordered.getOrder() : 0;
+        }
         return executionHandle.invoke(context.getParameterValues());
     }
 }

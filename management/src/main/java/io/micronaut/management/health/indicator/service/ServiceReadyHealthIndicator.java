@@ -17,6 +17,7 @@ package io.micronaut.management.health.indicator.service;
 
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.Order;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.core.util.StringUtils;
@@ -87,6 +88,7 @@ public class ServiceReadyHealthIndicator implements HealthIndicator {
      * @param event The event
      */
     @EventListener
+    @Order(0) // the order of the indicator is not that of its listeners
     void onServiceStarted(ServiceReadyEvent event) {
         serviceReady = true;
     }
@@ -97,6 +99,7 @@ public class ServiceReadyHealthIndicator implements HealthIndicator {
      * @param event The event
      */
     @EventListener
+    @Order(0) // the order of the indicator is not that of its listeners
     void onServerStarted(ServerStartupEvent event) {
         if (!isService) {
             serviceReady = true;

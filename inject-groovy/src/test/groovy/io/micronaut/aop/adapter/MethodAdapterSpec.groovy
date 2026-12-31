@@ -247,4 +247,46 @@ class MethodAdapterTest4 {
         e.message.contains "Cannot adapt method [test.MethodAdapterTest4.onStartup(..)] to target method [io.micronaut.context.event.ApplicationEventListener.onApplicationEvent(..)]. Argument lengths don't match."
 
     }
+
+    void 'event listeners run in the order of their beans'() {
+        given:
+        def context = buildContext('''
+package listenerorder
+
+import io.micronaut.core.order.Ordered
+import io.micronaut.runtime.event.annotation.EventListener
+import jakarta.inject.Singleton
+
+class Ev {
+    final List<String> log
+    Ev(List<String> log) { this.log = log }
+}
+
+@Singleton
+class Last implements Ordered {
+    @Override
+    int getOrder() { 10 }
+
+    @EventListener
+    void onEvent(Ev event) { event.log.add("last") }
+}
+
+@Singleton
+class First {
+    @EventListener
+    void onEvent(Ev event) { event.log.add("first") }
+}
+''')
+        def eventType = context.classLoader.loadClass('listenerorder.Ev')
+        List<String> log = []
+
+        when:
+        context.getEventPublisher(eventType).publishEvent(eventType.newInstance(log))
+
+        then:
+        log == ['first', 'last']
+
+        cleanup:
+        context.close()
+    }
 }
