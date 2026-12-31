@@ -60,6 +60,79 @@ class EventListenerOrderSpec extends AbstractTypeElementSpec {
         context.close()
     }
 
+    void "an order composed into an annotation of the listener method wins over that of the bean"() {
+        given:
+        ApplicationContext context = contextWith([
+            ORDERED_10,
+            '@Order(5) @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @interface Early {}',
+            '@Singleton class G implements Ordered { public int getOrder() { return 40; } @EventListener @Early void on(Ev e) { Ev.LOG.add("5"); } }'
+        ])
+
+        expect:
+        publish(context) == ['5', '10']
+
+        cleanup:
+        context.close()
+    }
+
+    void "a prototype listener is created for each event and not retained to read its order"() {
+        given:
+        ApplicationContext context = contextWith([
+            ORDERED_10,
+            '''
+@io.micronaut.context.annotation.Prototype
+class G implements Ordered {
+    static int count;
+    final int id = ++count;
+    public int getOrder() { return 5; }
+    @EventListener void on(Ev e) { Ev.LOG.add("event " + id); }
+    @jakarta.annotation.PreDestroy void close() { Ev.LOG.add("closed " + id); }
+}'''
+        ])
+
+        expect: "the instance that gives the order is destroyed at once"
+        publish(context) == ['closed 1', 'event 2', '10']
+        publish(context) == ['closed 1', 'event 2', '10', 'event 3', '10']
+
+        cleanup:
+        context.close()
+    }
+
+    void "a getOrder method of the adapted interface is not used as the order"() {
+        given:
+        ApplicationContext context = contextWith([
+            '@io.micronaut.aop.Adapter(Shop.class) @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @interface ShopMethod {}',
+            shop,
+            """@Singleton class G implements Ordered {
+                public int getOrder() { return 5; }
+                @ShopMethod $method
+            }"""
+        ])
+
+        when:
+        def adapter = context.getBean(context.classLoader.loadClass('test.Shop'))
+        def log = context.classLoader.loadClass('test.Ev').getDeclaredField('LOG')
+        log.accessible = true
+
+        then:
+        !(adapter instanceof Ordered)
+        log.get(null) == []
+
+        when:
+        def result = adapter.getOrder()
+
+        then:
+        result == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        shop                                                                          | method                                                     | expected
+        'interface Shop { int getOrder(); }'                                          | 'int placeOrder() { Ev.LOG.add("called"); return 7; }'     | 7
+        'interface Shop { void ship(); default String getOrder() { return "none"; } }' | 'void send() { Ev.LOG.add("called"); }'                    | 'none'
+    }
+
     void "the Ordered interface of the bean wins over its annotation"() {
         given:
         ApplicationContext context = contextWith([

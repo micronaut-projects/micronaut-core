@@ -65,6 +65,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -800,8 +801,8 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
 
         // The adapter is a bean of its own, so an @Order declared on the adapted method (which wins over one declared
         // on the class) has to be carried over for the adapter to be ordered, e.g. among event listeners
-        methodAnnotationMetadata.intValue(Order.class)
-            .ifPresent(order -> finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(order)));
+        OptionalInt methodOrder = methodAnnotationMetadata.intValue(Order.class);
+        methodOrder.ifPresent(order -> finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(order)));
 
         MutableAnnotationMetadata proxyAnnotationMetadata = MutableAnnotationMetadata.of(
             new AnnotationMetadataHierarchy(classElement, interfaceToAdapt)
@@ -824,9 +825,25 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         aopProxyWriter.implementInterface(interfaceToAdapt);
 
         // An @Order on the adapted method is more specific than the order of the bean
-        if (!methodAnnotationMetadata.hasAnnotation(Order.class) && classElement.isAssignable(Ordered.class)) {
+        if (methodOrder.isEmpty() && classElement.isAssignable(Ordered.class) && !declaresOwnGetOrder(interfaceToAdapt, targetMethod)) {
             visitorContext.getClassElement(ORDERED_ADAPTER).ifPresent(aopProxyWriter::implementInterface);
         }
+    }
+
+    /**
+     * Whether {@code getOrder()} of the adapted interface is a method of the application instead of the order of the
+     * adapter. The adapter cannot implement both.
+     */
+    private static boolean declaresOwnGetOrder(ClassElement interfaceToAdapt, MethodElement targetMethod) {
+        if (interfaceToAdapt.isAssignable(Ordered.class)) {
+            return isGetOrder(targetMethod);
+        }
+        return interfaceToAdapt.getEnclosedElements(ElementQuery.ALL_METHODS).stream()
+            .anyMatch(DeclaredBeanElementCreator::isGetOrder);
+    }
+
+    private static boolean isGetOrder(MethodElement method) {
+        return method.getName().equals("getOrder") && !method.hasParameters();
     }
 
     /**
