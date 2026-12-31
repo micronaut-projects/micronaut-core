@@ -38,9 +38,9 @@ record DefaultPropertyEntry(
     long order
 ) implements PropertyEntry {
 
-    private static final AtomicLong ORDER = new AtomicLong();
+    private static final AtomicLong WRITES = new AtomicLong();
 
     DefaultPropertyEntry(String property, @Nullable Object value, String raw, PropertySource.Origin origin) {
-        this(property, value, raw, origin, ORDER.incrementAndGet());
+        this(property, value, raw, origin, WRITES.incrementAndGet());
     }
 }
