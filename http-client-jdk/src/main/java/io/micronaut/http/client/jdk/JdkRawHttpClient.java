@@ -27,6 +27,7 @@ import io.micronaut.http.client.AsyncProxyHttpClient;
 import io.micronaut.http.client.ProxyHttpClient;
 import io.micronaut.http.client.ProxyRequestOptions;
 import io.micronaut.http.client.RawHttpClientSupport;
+import io.micronaut.http.client.internal.ProxyResponses;
 import io.micronaut.http.client.internal.RawHttpRequestWrapper;
 import io.micronaut.http.client.RawRequestOptions;
 import io.micronaut.http.client.internal.RawResponseFuture;
@@ -143,6 +144,11 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
             ProxyExchange exchange = proxyExchange(request, options);
             return exchangeWithOptions(exchange.request(), exchange.serverBody(), exchange.options());
         }).map(HttpResponse::toMutableResponse);
+    }
+
+    @Override
+    public void discard(HttpResponse<?> response) {
+        ProxyResponses.discard(response, log);
     }
 
     @Override

@@ -18,7 +18,9 @@ package io.micronaut.http.client;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.client.internal.ProxyResponses;
 import org.reactivestreams.Publisher;
 
 import java.net.URL;
@@ -35,8 +37,12 @@ public interface ProxyHttpClient {
      * Proxy the given request and emit the response. This method expects the full absolute URL to be included in the request.
      * If a relative URL is specified then the method will try to resolve the URI for the current server otherwise an exception will be thrown.
      *
+     * <p>The emitted response holds the body of the upstream response and, on a pooled
+     * connection, the connection. Either relay it, for example by returning it from a filter so
+     * that it is written to the client, or pass it to {@link #discard(HttpResponse)}.</p>
+     *
      * @param request The request
-     * @return A publisher that emits the response.
+     * @return A publisher that emits the response, which must be relayed or {@link #discard discarded}
      */
     Publisher<MutableHttpResponse<?>> proxy(HttpRequest<?> request);
 
@@ -44,9 +50,13 @@ public interface ProxyHttpClient {
      * Proxy the given request and emit the response. This method expects the full absolute URL to be included in the request.
      * If a relative URL is specified then the method will try to resolve the URI for the current server otherwise an exception will be thrown.
      *
+     * <p>The emitted response holds the body of the upstream response and, on a pooled
+     * connection, the connection. Either relay it, for example by returning it from a filter so
+     * that it is written to the client, or pass it to {@link #discard(HttpResponse)}.</p>
+     *
      * @param request The request
      * @param options Further options for the proxy request
-     * @return A publisher that emits the response.
+     * @return A publisher that emits the response, which must be relayed or {@link #discard discarded}
      * @since 3.5.0
      */
     default Publisher<MutableHttpResponse<?>> proxy(HttpRequest<?> request, ProxyRequestOptions options) {
@@ -69,6 +79,42 @@ public interface ProxyHttpClient {
     @Experimental
     default AsyncProxyHttpClient toAsyncProxy() {
         return new AsyncOverReactiveProxyHttpClient(this);
+    }
+
+    /**
+     * Discard a response returned by {@link #proxy} that will not be relayed, for example because
+     * a filter answers the request itself.
+     *
+     * <p>Call this method only for a response that is not returned from the filter, and not
+     * after the body was handed to something else, such as a subscriber of its bytes or code that
+     * keeps a reference-counted body: the body then belongs to that code. Discarding a response
+     * again, for example from both a {@code catch} block and a Reactor {@code doOnDiscard} hook,
+     * does nothing, since the response is marked as discarded the first time. Do not change or
+     * relay a response after discarding it.</p>
+     *
+     * <p>A proxied response holds the body of the upstream response until it is written to the
+     * client: dropping it unread leaks what it holds, and on a pooled connection can keep the
+     * connection busy. This method releases those resources: a body that is
+     * {@link io.micronaut.core.io.buffer.ReferenceCounted reference-counted} is released, any
+     * other {@link AutoCloseable} body is closed (this method takes ownership of it), and a
+     * response that {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed. The
+     * Netty client also releases a Netty reference-counted body, such as a Netty buffer that a
+     * filter set as the body of the response. It never throws, since the response is dropped
+     * anyway: a failure to release is logged at debug level by the logger of the client.</p>
+     *
+     * <p>What happens to the connection depends on the client: the Netty client drains the rest
+     * of a body that is still arriving, up to a limit, so that the connection can be reused, and
+     * closes the connection beyond that limit; the JDK client closes the connection of a response
+     * whose body was not fully read.</p>
+     *
+     * <p>This method is experimental and may change in a future release.</p>
+     *
+     * @param response The response that will not be relayed
+     * @since 5.3.3
+     */
+    @Experimental
+    default void discard(HttpResponse<?> response) {
+        ProxyResponses.discard(response);
     }
 
     /**
