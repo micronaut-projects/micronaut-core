@@ -10,7 +10,7 @@ Start it with `./gradlew mnDev` and `./gradlew mnTest` (Micronaut Gradle plugin)
 
 === Client Concurrency Limit in Micronaut Framework 5.3
 
-A service client can cap the exchanges it has in flight across all its connections and HTTP/2 streams with `max-concurrent-requests`: an exchange over the cap fails at once, before it is sent. The cap is off by default, and its state can be read through `LimiterState` for metrics. See <<clientConcurrencyLimit, Limiting Concurrent Requests>>.
+HTTP clients can limit the requests they have in flight across all their connections and HTTP/2 streams with `max-concurrent-requests`, set for all clients under `micronaut.http.client`, per service under `micronaut.http.services.<id>`, or on the configuration of a programmatically created client: a request over the limit fails at once, before it is sent. The limit is off by default, and its state can be read through `LimiterState` for metrics. See <<clientConcurrencyLimit, Limiting Concurrent Requests>>.
 
 === PROXY Protocol Support in Micronaut Framework 5.3
 
