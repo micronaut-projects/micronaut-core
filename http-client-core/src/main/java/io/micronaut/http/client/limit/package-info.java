@@ -16,7 +16,7 @@
 /**
  * Overload protection of the HTTP client: the cap of exchanges in flight of a service.
  *
- * @since 5.3.0
+ * @since 5.3.4
  */
 @NullMarked
 package io.micronaut.http.client.limit;

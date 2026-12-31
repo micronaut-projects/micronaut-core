@@ -40,7 +40,7 @@ import java.util.function.UnaryOperator;
  * balancer, or gives it back when the exchange is cancelled first.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.3.4
  */
 @Internal
 public final class PermitHandOff {

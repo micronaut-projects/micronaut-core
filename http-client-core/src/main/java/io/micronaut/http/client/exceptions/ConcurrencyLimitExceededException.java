@@ -21,7 +21,7 @@ import io.micronaut.core.annotation.Experimental;
  * Thrown before sending a request that would exceed the configured {@code max-concurrent-requests} limit.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.3.4
  */
 @Experimental
 public final class ConcurrencyLimitExceededException extends HttpClientException {

@@ -1019,7 +1019,7 @@ public abstract class HttpClientConfiguration {
      * configuration with permits of its own, and can override it; {@code 0} disables it.
      *
      * @return The maximum number of exchanges in flight, or {@code 0} (the default) for no limit
-     * @since 5.3.0
+     * @since 5.3.4
      */
     @Experimental
     public int getMaxConcurrentRequests() {
@@ -1043,7 +1043,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
      * @throws IllegalArgumentException If the limit is negative
-     * @since 5.3.0
+     * @since 5.3.4
      */
     @Experimental
     public void setMaxConcurrentRequests(int maxConcurrentRequests) {
@@ -1083,7 +1083,7 @@ public abstract class HttpClientConfiguration {
      * configurations cannot be told apart by name.</p>
      *
      * @return The limiter, or {@code null} if there is no limit
-     * @since 5.3.0
+     * @since 5.3.4
      */
     @Experimental
     public @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {

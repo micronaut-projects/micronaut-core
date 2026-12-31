@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.LongAdder;
  * <p>A permit is a {@link Runnable} that gives it back; only its first run has an effect.</p>
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.3.4
  */
 @Experimental
 public final class ClientConcurrencyLimiter implements LimiterState {

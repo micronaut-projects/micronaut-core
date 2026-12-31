@@ -555,7 +555,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
 
     /**
      * @return Whether the exchanges of this client are capped, see {@link #useConcurrencyLimiter}
-     * @since 5.3.0
+     * @since 5.3.4
      */
     protected final boolean hasConcurrencyLimit() {
         return concurrencyLimiter.get() != null;
@@ -586,7 +586,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * Cap this client with the limit of its service, e.g. with an explicit configuration.
      *
      * @param limiter The limiter of the service, or {@code null} for no cap
-     * @since 5.3.0
+     * @since 5.3.4
      */
     @Internal
     public final void useConcurrencyLimiter(@Nullable ClientConcurrencyLimiter limiter) {

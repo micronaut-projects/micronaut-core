@@ -70,7 +70,7 @@ public final class LoadBalancerSelection {
      * @param instance     The selected instance
      * @param onEnd        Run once when the exchange ends, after its outcome was reported, e.g.
      *                     to give back a permit of the concurrency limit, or {@code null}
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public LoadBalancerSelection(LoadBalancer loadBalancer, ServiceInstance instance, @Nullable Runnable onEnd) {
         this(loadBalancer, instance, onEnd, false);
@@ -91,7 +91,7 @@ public final class LoadBalancerSelection {
      * @param instance The instance the exchange goes to
      * @param onEnd    Gives the permit back
      * @return The selection
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public static LoadBalancerSelection carrier(ServiceInstance instance, Runnable onEnd) {
         return new LoadBalancerSelection(discriminator -> Publishers.empty(), instance, onEnd, true);
@@ -99,7 +99,7 @@ public final class LoadBalancerSelection {
 
     /**
      * @return Whether this selection only carries a permit, see {@link #carrier}
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public boolean isCarrier() {
         return carrier;
@@ -108,7 +108,7 @@ public final class LoadBalancerSelection {
     /**
      * @return The instance the load balancer selected, to report with a failure, or {@code null}
      * for a {@link #carrier} selection
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public @Nullable ServiceInstance reportedInstance() {
         return carrier ? null : instance;
@@ -120,7 +120,7 @@ public final class LoadBalancerSelection {
      *
      * @param onEnd The end action of the later exchange
      * @return The selection of the later exchange
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public LoadBalancerSelection withEnd(Runnable onEnd) {
         return new LoadBalancerSelection(loadBalancer, instance, onEnd, carrier);
@@ -155,7 +155,7 @@ public final class LoadBalancerSelection {
      * that is still streaming: the transport calls {@link #end()} once the body ended. Called
      * before the outcome is reported.
      *
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public void holdEnd() {
         endHeld = true;
@@ -165,7 +165,7 @@ public final class LoadBalancerSelection {
      * The exchange ended: its response body ended or failed, or it was cancelled. Only the first
      * call has an effect. Implied by reporting the outcome, unless {@link #holdEnd()} was called.
      *
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public void end() {
         if (onEnd != null && ended.compareAndSet(false, true)) {
@@ -180,7 +180,7 @@ public final class LoadBalancerSelection {
      *
      * @return The end of the later exchange, which only its first run counts, or {@code null} if
      * this selection has no end action or its exchange already ended
-     * @since 5.3.0
+     * @since 5.3.4
      */
     public @Nullable Runnable retainEnd() {
         if (onEnd == null) {
