@@ -241,23 +241,45 @@ class Config {
         ['my.map.port': 9090]              | ['my.map': '${defaults}']            || [port: 8080]
         ['my.map': [port: 1, list: [1]]]   | ['my.map.other': 2]                  || [port: 1, list: 1, other: 2]
         ['my.map': [a: 1]]                 | ['my.map': [b: 2]]                   || [b: 2]
+        ['my.map': [port: '${missing}']]   | ['my.map.port': 9090]                || [port: 9090]
+        ['my.map.port': '${missing}']      | ['my.map': [port: 9090]]             || [port: 9090]
+        ['my.map': [a: [b: 1]]]            | ['my.map[a][b]': 2]                  || ['a.b': 2]
+        ['my.map': [a: [b: 1]]]            | ['my.map.a[b]': 2]                   || ['a.b': 2]
+        ['my.map.a.b': 1]                  | ['my.map.a[b]': 2]                   || ['a.b': 2]
     }
 
-    void "test an indexed key keeps the properties written before it"() {
+    void "test an indexed key is written after the properties before it"() {
         given:
         ApplicationContext context = ApplicationContext.builder()
                 .propertySources(
-                        PropertySource.of('low', ['my.map': [a: 1]] as Map<String, Object>, 1),
-                        PropertySource.of('middle', ['my.map.a': 2] as Map<String, Object>, 2),
-                        PropertySource.of('high', ['my.map[b]': 3] as Map<String, Object>, 3))
+                        PropertySource.of('low', ['my.map': [a: 1, c: 1]] as Map<String, Object>, 1),
+                        PropertySource.of('middle', ['my.map.a': 2, 'my.map.c': 2] as Map<String, Object>, 2),
+                        PropertySource.of('high', ['my.map[some_key]': 3, 'my.map[a]': 3] as Map<String, Object>, 3))
                 .start()
         def metadata = new MutableAnnotationMetadata()
         metadata.addDeclaredAnnotation(MapFormat.name, [keyFormat: StringConvention.RAW])
         def raw = Argument.of(Map, 'map', metadata, Argument.of(String, 'K'), Argument.of(Integer, 'V'))
 
         expect: 'the same from the catalog of generated and of raw keys'
-        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == [a: 2, b: 3]
-        context.getProperty('my.map', raw).get() == [a: 2, b: 3]
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == [a: 3, c: 2, 'some-key': 3]
+        context.getProperty('my.map', raw).get() == [a: 3, c: 2, some_key: 3]
+
+        cleanup:
+        context.close()
+    }
+
+    void "test a map found under its normalized name"() {
+        given:
+        ApplicationContext context = ApplicationContext.builder()
+                .propertySources(
+                        PropertySource.of('low', ['my.map': [port: 1]] as Map<String, Object>, 1),
+                        PropertySource.of('high', ['my.map.port': 2] as Map<String, Object>, 2))
+                .start()
+
+        expect: 'the same when read again'
+        ['my-map', 'my.map', 'my-map'].every {
+            context.getProperty(it, Argument.mapOf(String, Integer)).get() == [port: 2]
+        }
 
         cleanup:
         context.close()

@@ -27,7 +27,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * @param value    The property value
  * @param raw      The raw property key that originated the property
  * @param origin   The origin of the property source
- * @param order    The position among all entries created, by which a later write is told from an earlier one
+ * @param order    The position among all properties written, by which a later write is told from an earlier one;
+ *                 the values of a map that is written have the position of the map
  */
 @Experimental
 record DefaultPropertyEntry(

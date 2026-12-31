@@ -1169,7 +1169,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 ? conversionContext.getTypeVariable("V").orElse(Argument.OBJECT_ARGUMENT) : null;
             ResolverState currentState = readState();
             FlatMap flat = new FlatMap(currentState, name, keyConvention, currentState.revision.get());
-            flat.addEntries(entries, Long.MIN_VALUE, null);
+            flat.addEntries(entries, Long.MIN_VALUE);
             Map<String, Object> subMap = LinkedHashMap.newLinkedHashMap(flat.values.size());
             flat.values.forEach((key, value) -> subMap.put(
                 key.toString(),
@@ -1233,17 +1233,37 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The flat map
      */
     private Map<Object, Object> flatten(ResolverState resolverState, String name, Map<?, ?> map, @Nullable StringConvention keyConvention, long lookupRevision) {
-        FlatMap flat = new FlatMap(resolverState, name, keyConvention, lookupRevision);
-        flat.addMap("", map);
-        Map<String, DefaultPropertyEntry> entries = keyConvention == StringConvention.RAW
-            ? resolveEntriesForKey(resolverState, name, PropertyCatalog.RAW) : null;
-        if (entries == null || !entries.containsKey(name)) {
-            entries = resolveEntriesForKey(resolverState, name, PropertyCatalog.GENERATED);
+        if (keyConvention == StringConvention.RAW) {
+            Map<Object, Object> flat = flatten(resolverState, PropertyCatalog.RAW, name, map, keyConvention, lookupRevision);
+            if (flat != null) {
+                return flat;
+            }
         }
-        DefaultPropertyEntry root = entries != null ? entries.get(name) : null;
-        if (root != null) {
-            flat.addEntries(entries, root.order(), root.raw());
+        Map<Object, Object> flat = flatten(resolverState, PropertyCatalog.GENERATED, name, map, keyConvention, lookupRevision);
+        if (flat != null) {
+            return flat;
         }
+        // not a property of its own, such as an element of a list
+        FlatMap only = new FlatMap(resolverState, name, keyConvention, lookupRevision);
+        only.addMap("", map);
+        return only.values;
+    }
+
+    private @Nullable Map<Object, Object> flatten(ResolverState resolverState, PropertyCatalog catalog, String name, Map<?, ?> map, @Nullable StringConvention keyConvention, long lookupRevision) {
+        Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolverState, name, catalog);
+        if (entries == null) {
+            return null;
+        }
+        // the name the property was found under, as in a lookup of its value
+        String property = entries.getOrDefault(name, NULL_ENTRY).value() != null ? name : normalizeName(name);
+        DefaultPropertyEntry root = entries.getOrDefault(property, NULL_ENTRY);
+        if (root.value() == null) {
+            return null;
+        }
+        FlatMap flat = new FlatMap(resolverState, property, keyConvention, lookupRevision);
+        flat.addEntries(entries, root.order());
+        // the map of the catalog has the spelling of its keys, unless the value is a placeholder
+        flat.addMap("", root.value() instanceof Map<?, ?> own ? own : map);
         return flat.values;
     }
 
@@ -1378,7 +1398,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                         DefaultPropertyEntry entry = new DefaultPropertyEntry(resolvedProperty, value, property, origin);
                         if (entries != null) {
                             if (isListOrMap) {
-                                collapseProperty(property, resolvedProperty, entries, value, origin);
+                                collapseProperty(property, resolvedProperty, entries, value, origin, entry.order());
                             }
                             entries.put(resolvedProperty, entry);
                         }
@@ -1420,7 +1440,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(target, resolvedProperty, true, PropertyCatalog.GENERATED, 5);
                     if (entries != null) {
                         if (value instanceof List || value instanceof Map) {
-                            collapseProperty(property, resolvedProperty, entries, value, origin);
+                            collapseProperty(property, resolvedProperty, entries, value, origin, entry.order());
                         }
                         entries.put(resolvedProperty, entry);
                     }
@@ -1648,25 +1668,27 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         String prefix,
         Map<String, DefaultPropertyEntry> entries,
         Object value,
-        PropertySource.Origin origin) {
+        PropertySource.Origin origin,
+        long order) {
         if (value instanceof List<?> list) {
             for (int i = 0; i < list.size(); i++) {
                 Object item = list.get(i);
                 if (item != null) {
-                    collapseProperty(originalProperty, prefix + "[" + i + "]", entries, item, origin);
+                    collapseProperty(originalProperty, prefix + "[" + i + "]", entries, item, origin, order);
                 }
             }
             entries.put(prefix, new DefaultPropertyEntry(
                 prefix,
                 value,
                 originalProperty,
-                origin
+                origin,
+                order
             ));
         } else if (value instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry: map.entrySet()) {
                 Object key = entry.getKey();
                 if (key instanceof CharSequence charSequence) {
-                    collapseProperty(originalProperty, prefix + "." + charSequence, entries, entry.getValue(), origin);
+                    collapseProperty(originalProperty, prefix + "." + charSequence, entries, entry.getValue(), origin, order);
                 }
             }
         } else {
@@ -1674,7 +1696,8 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 prefix,
                 value,
                 originalProperty,
-                origin
+                origin,
+                order
             ));
         }
     }
@@ -2017,11 +2040,12 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
 
     /**
      * Collects the properties below a name under flat keys, so that {@code {foo={bar=1}}} becomes
-     * {@code {foo.bar=1}}. What is added later replaces what was added under the same key.
+     * {@code {foo.bar=1}}. The last one written is added first and is not replaced, so that a value it
+     * overrides is not resolved: that value can hold a placeholder that has no value.
      */
     private final class FlatMap {
 
-        private final Map<Object, Object> values = new LinkedHashMap<>();
+        private final LinkedHashMap<Object, Object> values = new LinkedHashMap<>();
         // the placeholders whose maps are being added
         private final Set<Object> expanding = new HashSet<>();
         private final ResolverState resolverState;
@@ -2037,37 +2061,77 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
 
         /**
-         * Adds the entries below the name in the order they were written, so that the last one wins.
+         * Adds the entries below the name, the last one written first.
          *
          * @param entries The entries
          * @param after   The order of the entry that those to add were written after
-         * @param exclude The raw property whose entries are left out, if any
          */
-        void addEntries(Map<String, DefaultPropertyEntry> entries, long after, @Nullable String exclude) {
-            String prefix = name + '.';
+        void addEntries(Map<String, DefaultPropertyEntry> entries, long after) {
             List<DefaultPropertyEntry> written = new ArrayList<>();
-            for (Map.Entry<String, DefaultPropertyEntry> e : entries.entrySet()) {
-                String property = e.getKey();
-                DefaultPropertyEntry entry = e.getValue();
-                if (property.length() > prefix.length() && property.startsWith(prefix)
-                    && entry.order() > after && !entry.raw().equals(exclude)) {
+            for (DefaultPropertyEntry entry : entries.values()) {
+                if (entry.order() > after && relativeKey(entry.property()) != null) {
                     written.add(entry);
                 }
             }
-            written.sort(Comparator.comparingLong(DefaultPropertyEntry::order));
+            written.sort(Comparator.comparingLong(DefaultPropertyEntry::order).reversed());
             for (DefaultPropertyEntry entry : written) {
-                add(entry.property().substring(prefix.length()), entry.value());
+                add(Objects.requireNonNull(relativeKey(entry.property())), entry.value());
             }
         }
 
         void addMap(String path, Map<?, ?> map) {
-            // a key at the top is kept as it is, since it may not be a string
-            map.forEach((key, value) -> add(path.isEmpty() ? key : path + key, value));
+            List<Map.Entry<?, ?>> written = new ArrayList<>(map.entrySet());
+            for (Map.Entry<?, ?> entry : written.reversed()) {
+                // a key at the top is kept as it is, since it may not be a string
+                add(path.isEmpty() ? entry.getKey() : path + entry.getKey(), entry.getValue());
+            }
+        }
+
+        /**
+         * @param property The property
+         * @return The key of the property in the flat map, or {@code null} if it has none
+         */
+        private @Nullable String relativeKey(String property) {
+            int start = name.length();
+            if (property.length() <= start + 1 || !property.startsWith(name)) {
+                return null;
+            }
+            boolean indexed = property.charAt(start) == '[';
+            if (!indexed && property.charAt(start) != '.') {
+                return null;
+            }
+            // foo[bar] is the same value as foo.bar, but the index of a list stays
+            StringBuilder key = new StringBuilder(property.length() - start);
+            int from = start;
+            int open;
+            while ((open = property.indexOf('[', from)) > -1) {
+                int close = property.indexOf(']', open);
+                if (close == -1) {
+                    break;
+                }
+                String index = property.substring(open + 1, close);
+                key.append(property, from, open);
+                if (!StringUtils.isDigits(index)) {
+                    key.append('.').append(index);
+                } else if (indexed) {
+                    // an element of a list that the map holds as a whole
+                    return null;
+                } else {
+                    key.append(property, open, close + 1);
+                }
+                from = close + 1;
+            }
+            return key.append(property, from, property.length()).substring(1);
         }
 
         private void add(Object key, @Nullable Object value) {
             if (value instanceof Map<?, ?> nested) {
                 addMap(key + ".", nested);
+                return;
+            }
+            // the complete key is formatted, once
+            Object formatted = keyConvention != null && key instanceof CharSequence ? keyConvention.format(key.toString()) : key;
+            if (values.containsKey(formatted)) {
                 return;
             }
             // resolved for the name of the property, as a lookup of it does, so that both see the same random value
@@ -2077,8 +2141,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 addMap(key + ".", nested);
                 expanding.remove(value);
             } else {
-                // the complete key is formatted, once
-                values.put(keyConvention != null && key instanceof CharSequence ? keyConvention.format(key.toString()) : key, resolved);
+                values.putFirst(formatted, resolved);
             }
         }
     }
