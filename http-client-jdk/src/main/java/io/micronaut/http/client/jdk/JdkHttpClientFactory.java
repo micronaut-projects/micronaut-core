@@ -91,7 +91,6 @@ public class JdkHttpClientFactory extends AbstractHttpClientFactory<DefaultJdkHt
             MediaTypeCodecRegistry.of(), ISOLATED_HANDLER_REGISTRY.get(), ConversionService.SHARED);
     }
 
-
     public static MessageBodyHandlerRegistry createDefaultMessageBodyHandlerRegistry() {
         return createDefaultMessageBodyHandlerRegistry(JsonMapper.createDefault());
     }

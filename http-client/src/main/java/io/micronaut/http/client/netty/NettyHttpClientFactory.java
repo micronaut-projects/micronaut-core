@@ -142,7 +142,8 @@ public class NettyHttpClientFactory implements
     }
 
     @Override
-    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
+    // the codec registry, which an isolated client leaves empty, and the client, which the caller closes
+    @SuppressWarnings({"deprecation", "resource"})
     public HttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
         String resolverGroupName = isolated.getAddressResolverGroupName();
@@ -167,11 +168,11 @@ public class NettyHttpClientFactory implements
      * @return A group that resolves off the event loops, or {@code null} for the NOOP mode, which
      * leaves the resolution to the transport
      */
+    @SuppressWarnings("resource") // all isolated clients share the groups, which are never closed
     static @Nullable AddressResolverGroup<?> isolatedResolverGroup(HttpClientConfiguration.DnsResolutionMode mode) {
         return mode == HttpClientConfiguration.DnsResolutionMode.NOOP ? null : ISOLATED_RESOLVER_GROUPS.computeIfAbsent(mode,
             m -> new OffloadedAddressResolverGroup(m == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN));
     }
-
 
     private DefaultHttpClient createNettyClient(@Nullable URL url) {
         try {

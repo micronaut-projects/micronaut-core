@@ -207,6 +207,19 @@ class IsolatedHttpClientTest {
         }
     }
 
+    /**
+     * @param server A server bound to the loopback address
+     * @return Its root URL, with an IPv6 address in brackets when the JVM prefers IPv6
+     */
+    private static String urlOf(HttpServer server) {
+        InetSocketAddress address = server.getAddress();
+        try {
+            return new URI("http", null, address.getAddress().getHostAddress(), address.getPort(), "/", null, null).toString();
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @ClientFilter("/**")
     @Requires(property = "spec.name", value = SPEC + "-client")
     static class PropagationFilter {
@@ -281,19 +294,6 @@ class IsolatedHttpClientTest {
         @Get("/isolated/redirect")
         HttpResponse<?> redirect() {
             return HttpResponse.seeOther(URI.create(PATH));
-        }
-    }
-
-    /**
-     * @param server A server bound to the loopback address
-     * @return Its root URL, with an IPv6 address in brackets when the JVM prefers IPv6
-     */
-    private static String urlOf(HttpServer server) {
-        InetSocketAddress address = server.getAddress();
-        try {
-            return new URI("http", null, address.getAddress().getHostAddress(), address.getPort(), "/", null, null).toString();
-        } catch (URISyntaxException e) {
-            throw new IllegalStateException(e);
         }
     }
 }

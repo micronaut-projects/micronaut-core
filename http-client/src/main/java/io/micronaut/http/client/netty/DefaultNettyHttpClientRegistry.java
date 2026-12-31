@@ -278,7 +278,8 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     }
 
     @Override
-    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
+    // the codec registry, which an isolated client leaves empty, and the client, which the caller closes
+    @SuppressWarnings({"deprecation", "resource"})
     public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
         // Share the transport infrastructure only. The regular builder installs application
@@ -304,6 +305,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
      * @return The named resolver group bean, else a group that resolves off the event loop, or
      * {@code null} for the NOOP mode, which leaves the resolution to the transport
      */
+    @SuppressWarnings("resource") // the registry closes its groups, the application its beans
     private @Nullable AddressResolverGroup<?> isolatedResolverGroup(HttpClientConfiguration configuration) {
         String name = configuration.getAddressResolverGroupName();
         if (name == null) {
