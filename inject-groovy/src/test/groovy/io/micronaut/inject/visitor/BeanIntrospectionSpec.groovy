@@ -2391,6 +2391,76 @@ class Test {
         property.get(instance) == threeDimensions
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "an abstract class is not buildable and fails with an instantiation exception"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+abstract class Shape {
+    String name
+    $constructor
+}
+""")
+
+        expect:
+        !introspection.buildable
+        introspection.constructorArguments.length == 0
+
+        when:
+        introspection.instantiate()
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.instantiate('square')
+
+        then:
+        thrown(InstantiationException)
+
+        where:
+        constructor << [
+            '',
+            'Shape() {}',
+            'Shape(String name) { this.name = name }',
+            'Shape(String name = "none") { this.name = name }'
+        ]
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "a static creator instantiates an abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', '''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+abstract class Shape {
+    abstract String getName()
+
+    @Creator
+    static Shape of(String name) { new Square(name) }
+}
+
+class Square extends Shape {
+    private final String value
+    Square(String value) { this.value = value }
+    @Override
+    String getName() { value }
+}
+''')
+
+        expect:
+        introspection.buildable
+        introspection.instantiate('square').name == 'square'
+    }
+
     void "test introspection on abstract class"() {
         BeanIntrospection beanIntrospection = buildBeanIntrospection("test.Test", """
 package test

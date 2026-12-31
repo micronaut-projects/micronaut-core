@@ -17,6 +17,8 @@ import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.TypeConverter
 import io.micronaut.core.reflect.InstantiationUtils
 import io.micronaut.core.reflect.exception.InstantiationException
+import io.micronaut.reflection.ReflectionBeanIntrospection
+import io.micronaut.reflection.SupplementedBeanIntrospection
 import io.micronaut.core.type.Argument
 import io.micronaut.core.type.GenericPlaceholder
 import io.micronaut.inject.ExecutableMethod
@@ -2136,6 +2138,175 @@ class Test: SuperClass(), IEmail
         introspection != null
         introspection.getProperty("email").isPresent()
         introspection.getIndexedProperties(Constraint).size() == 1
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "an abstract class is not buildable and fails with an instantiation exception"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+abstract class Shape$declaration
+""")
+
+        expect:
+        !introspection.buildable
+        introspection.constructorArguments.length == 0
+
+        when:
+        introspection.instantiate()
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.instantiate('square')
+
+        then:
+        thrown(InstantiationException)
+
+        where:
+        declaration << [
+            '',
+            '(val name: String)',
+            '(val name: String = "none")',
+            '(val name: String) { constructor() : this("none") }'
+        ]
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "a static creator instantiates an abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', '''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+abstract class Shape {
+    abstract val name: String
+
+    companion object {
+        @Creator
+        fun of(name: String): Shape = Square(name)
+    }
+}
+
+class Square(override val name: String) : Shape()
+''')
+
+        expect:
+        introspection.buildable
+        introspection.instantiate('square').name == 'square'
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "the constructor of an abstract inner class is described but can't be instantiated"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Outer$Shape', '''
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+class Outer {
+    @Introspected(constructors = true)
+    abstract inner class Shape(val name: String)
+}
+''')
+        def outer = introspection.beanType.enclosingClass.getDeclaredConstructor().newInstance()
+
+        expect:
+        introspection.constructors*.arguments*.length == [2]
+
+        when:
+        introspection.constructors[0].instantiate(outer, 'square')
+
+        then:
+        def e = thrown(InstantiationException)
+        e.message == 'Cannot instantiate abstract class: test.Outer$Shape'
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "a companion creator stays usable among the described constructors of an abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', '''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected(constructors = true)
+abstract class Shape {
+    abstract val name: String
+
+    companion object {
+        @Creator
+        fun of(name: String): Shape = Square(name)
+    }
+}
+
+class Square(override val name: String) : Shape()
+''')
+
+        expect:
+        introspection.constructors*.arguments*.length == [1, 0]
+        introspection.constructors[0].instantiate('square').name == 'square'
+
+        and: 'an introspection supplemented by reflection, which does not see the companion creator, keeps it'
+        def supplemented = new SupplementedBeanIntrospection(introspection, ReflectionBeanIntrospection.of(introspection.beanType))
+        supplemented.constructors*.arguments*.length == [1, 0]
+        supplemented.constructors[0].instantiate('square').name == 'square'
+
+        when:
+        introspection.constructors[1].instantiate()
+
+        then:
+        thrown(InstantiationException)
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "reflection supplements a companion creator with every constructor of the abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected(constructors = true$builder)
+abstract class Shape(val name: String) {
+    companion object {
+        @Creator
+        fun of($parameters): Shape = object : Shape($value) {}
+    }
+
+    class Builder {
+        private var name: String = "built"
+        fun name(name: String): Builder { this.name = name; return this }
+        fun build(): Shape = object : Shape(name) {}
+    }
+}
+
+""")
+        def supplemented = new SupplementedBeanIntrospection(introspection, ReflectionBeanIntrospection.of(introspection.beanType))
+
+        expect:
+        [introspection, supplemented].every { i ->
+            i.constructors*.arguments*.length == [arguments.size(), 1] &&
+                i.constructors[0].instantiate(*arguments).name == 'square' &&
+                i.constructors[0].targetConstructor == null &&
+                i.constructors[1].targetConstructor != null
+        }
+
+        where:
+        parameters     | value      | arguments  | builder
+        'name: String' | 'name'     | ['square'] | ''
+        ''             | '"square"' | []         | ''
+        ''             | '"square"' | []         | ', builder = Introspected.IntrospectionBuilder(builderClass = Shape.Builder::class)'
     }
 
     void "test introspection on abstract class"() {

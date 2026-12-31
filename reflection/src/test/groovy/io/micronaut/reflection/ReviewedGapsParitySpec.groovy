@@ -4,6 +4,8 @@ import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.beans.BeanIntrospector
+import io.micronaut.core.beans.exceptions.IntrospectionException
+import io.micronaut.core.reflect.exception.InstantiationException
 import jakarta.inject.Singleton
 
 /**
@@ -55,6 +57,73 @@ class Made {
         reflective.instantiate("made").name == generated.instantiate("made").name
         reflective.constructor.arguments*.type == generated.constructor.arguments*.type
         reflective.builder().with(0, reflective.constructorArguments[0], "built").build().name == generated.builder().with("name", "built").build().name
+    }
+
+    void "an abstract class is not buildable, described either way"() {
+        given:
+        BeanIntrospection<?> generated = buildBeanIntrospection("test.Shape", HEADER + """
+@Introspected(constructors = true)
+public abstract class Shape {
+    private final String name;
+    public Shape($parameters) { this.name = "none"; }
+    public Shape(String name, int size) { this.name = name; }
+    public String getName() { return name; }
+}
+""")
+        BeanIntrospection<?> reflective = reflectiveOf(generated)
+        BeanIntrospection<?> supplemented = new SupplementedBeanIntrospection<>(generated, reflective)
+        List<BeanIntrospection<?>> all = [generated, reflective, supplemented]
+
+        expect: "nothing instantiates the class, and only its own constructors are listed"
+        all.every { !it.isBuildable() }
+        all.every { it.constructorArguments.length == 0 }
+        all.every { it.constructor.targetConstructor == null }
+        all.every { it.constructors.collect { it.arguments*.type }.toSorted { it.size() } == [types, [String, int]] }
+        all.every { it.constructors*.targetConstructor.every { it != null } }
+
+        and:
+        all.every { i -> failure { i.instantiate("square") } instanceof InstantiationException }
+        all.every { i -> failure { i.constructors.find { it.arguments.length < 2 }.instantiate(*(types.collect { "square" })) } instanceof InstantiationException }
+        all.every { i -> failure { i.builder() } instanceof IntrospectionException }
+
+        where:
+        parameters    | types
+        ""            | []
+        "String name" | [String]
+    }
+
+    void "a builder of an abstract class is not listed as a constructor, described either way"() {
+        given:
+        BeanIntrospection<?> generated = buildBeanIntrospection("test.Shape", HEADER + '''
+@Introspected(constructors = true, builder = @Introspected.IntrospectionBuilder(builderClass = Shape.Builder.class))
+public abstract class Shape {
+    private final String name;
+    public Shape(String name) { this.name = name; }
+    public String getName() { return name; }
+
+    public static class Builder {
+        private String name;
+        public Builder name(String name) { this.name = name; return this; }
+        public Shape build() { return new Shape(name) {}; }
+    }
+}
+''')
+        BeanIntrospection<?> reflective = reflectiveOf(generated)
+        List<BeanIntrospection<?>> all = [generated, reflective, new SupplementedBeanIntrospection<>(generated, reflective)]
+
+        expect:
+        all.every { it.isBuildable() && it.hasBuilder() }
+        all.every { it.constructor.targetConstructor == null }
+        all.every { it.constructors.collect { it.arguments*.type } == [[String]] }
+    }
+
+    private static Throwable failure(Closure<?> action) {
+        try {
+            action()
+            return null
+        } catch (Throwable e) {
+            return e
+        }
     }
 
     void "a builder the type configures is the builder of the introspection, described either way"() {

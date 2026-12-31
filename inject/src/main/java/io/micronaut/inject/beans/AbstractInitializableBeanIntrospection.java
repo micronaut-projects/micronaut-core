@@ -54,6 +54,7 @@ import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata;
 import java.lang.annotation.Annotation;
 import java.lang.annotation.ElementType;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Method;
 import java.util.AbstractCollection;
 import java.util.ArrayList;
@@ -228,12 +229,32 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     }
 
     /**
+     * @return Whether the bean type is abstract and has no static creator, so that no constructor instantiates it
+     */
+    private boolean isAbstractWithoutCreator() {
+        return Modifier.isAbstract(beanType.getModifiers()) && !hasConstructor();
+    }
+
+    /**
      * Whether an accessible constructor exists.
      * @return True if a default constructor exists
      * @since 4.7.11
      */
     protected boolean hasConstructor() {
         return false;
+    }
+
+    /**
+     * Whether {@link #getConstructor()} describes a constructor or a static creator the bean is instantiated
+     * through. It describes none for an interface, for an abstract class without a creator and for a type that is
+     * only built through a builder.
+     *
+     * @return True if a constructor or a static creator was selected
+     * @since 5.3.4
+     */
+    @Internal
+    public final boolean hasSelectedConstructor() {
+        return hasConstructor();
     }
 
     /**
@@ -993,7 +1014,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
                 @Override
                 public @Nullable Constructor<B> getTargetConstructor() {
-                    return targetConstructor.get(() -> isStaticCreator() ? null : TargetConstructorCache.resolve(this));
+                    return targetConstructor.get(() -> isStaticCreator() || isAbstractWithoutCreator() ? null : TargetConstructorCache.resolve(this));
                 }
 
                 @Override

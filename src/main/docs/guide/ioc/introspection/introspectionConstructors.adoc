@@ -13,7 +13,9 @@ snippet::io.micronaut.docs.ioc.beans.IntrospectionSpec[tags="constructors", inde
 
 <1> `getConstructors` returns every described constructor, the one returned by `getConstructor` first
 <2> Constructors are told apart by their arguments
-<3> Any described constructor can instantiate the type
+<3> Any described constructor can instantiate the type, unless the type is abstract
+
+NOTE: The constructors of an abstract class are described, but instantiating through one of them throws an api:core.reflect.exception.InstantiationException[]. Only a static ann:core.annotation.Creator[] method or a configured builder can create an instance of an abstract class. With neither, `isBuildable` returns `false`. Without a creator, `getConstructors` lists only the declared constructors.
 
 To describe one particular constructor rather than all of them, annotate that constructor with ann:context.annotation.Executable[]:
 
