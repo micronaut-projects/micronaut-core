@@ -72,9 +72,8 @@ class CircuitBreakerSpec extends Specification {
         PollingConditions pollingConditions = new PollingConditions()
         counterService.getCount()
 
-        then:"The exception is rethrown but the original logic is never invoked"
-        e = thrown(IllegalStateException)
-        e.message == "Bad count"
+        then:"The call is rejected and the original logic is never invoked"
+        thrown(CircuitOpenException)
         listener.events.size() == 5
         counterService.countValue == 6
         circuitOpenEventListener.lastEvent == null
@@ -87,9 +86,8 @@ class CircuitBreakerSpec extends Specification {
         println "counterService.countThreshold = $counterService.countThreshold"
         counterService.getCount()
 
-        then:"The exception continues to thrown until the timeout is reached"
-        e = thrown(IllegalStateException)
-        e.message == "Bad count"
+        then:"The calls are rejected until the timeout is reached"
+        thrown(CircuitOpenException)
 
         and:
         circuitOpenEventListener.lastEvent == null
@@ -143,9 +141,8 @@ class CircuitBreakerSpec extends Specification {
         PollingConditions pollingConditions = new PollingConditions()
         Mono.from(counterService.getCountSingle()).block()
 
-        then:"The exception is rethrown but the original logic is never invoked"
-        e = thrown(IllegalStateException)
-        e.message == "Bad count"
+        then:"The call is rejected and the original logic is never invoked"
+        thrown(CircuitOpenException)
         listener.events.size() == 5
         counterService.countRx == 6
         circuitOpenEventListener.lastEvent == null
@@ -157,9 +154,8 @@ class CircuitBreakerSpec extends Specification {
         counterService.countRx = 0
         Mono.from(counterService.getCountSingle()).block()
 
-        then:"The exception continues to thrown until the timeout is reached"
-        e = thrown(IllegalStateException)
-        e.message == "Bad count"
+        then:"The calls are rejected until the timeout is reached"
+        thrown(CircuitOpenException)
 
         and:
         circuitOpenEventListener.lastEvent == null

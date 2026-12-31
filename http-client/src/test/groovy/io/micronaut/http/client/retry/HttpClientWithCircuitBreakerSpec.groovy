@@ -26,6 +26,7 @@ import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.retry.annotation.CircuitBreaker
+import io.micronaut.retry.exception.CircuitOpenException
 import io.micronaut.runtime.server.EmbeddedServer
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Mono
@@ -78,9 +79,10 @@ class HttpClientWithCircuitBreakerSpec extends Specification {
         when:"the method is called again"
         countClient.getCount()
 
-        then:"The value is not incremented because the circuit is open"
-        e = thrown(HttpClientResponseException)
-        e.response.getBody(Map).get()._embedded.errors[0].message == "Internal Server Error: Bad count"
+        then:"The value is not incremented because the circuit is open, and the response of the earlier call is not exposed"
+        CircuitOpenException open = thrown()
+        open.cause == null
+        !open.message.contains("Bad count")
         controller.countValue == 4
         countFilter.requests.size() == 4
     }
@@ -118,9 +120,10 @@ class HttpClientWithCircuitBreakerSpec extends Specification {
         single = countClient.getCountSingle()
         Mono.from(single).block()
 
-        then:"The value is not incremented because the circuit is open"
-        e = thrown()
-        e.response.getBody(Map).get()._embedded.errors[0].message == "Internal Server Error: Bad count"
+        then:"The value is not incremented because the circuit is open, and the response of the earlier call is not exposed"
+        CircuitOpenException open = thrown()
+        open.cause == null
+        !open.message.contains("Bad count")
         controller.countRx == 4
         countFilter.requests.size() == 4
     }

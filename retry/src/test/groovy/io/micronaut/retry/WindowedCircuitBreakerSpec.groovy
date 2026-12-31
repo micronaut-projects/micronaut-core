@@ -314,7 +314,8 @@ class WindowedCircuitBreakerSpec extends Specification {
         service.call(false)
 
         then:
-        thrown(IllegalStateException)
+        CircuitOpenException open = thrown()
+        open.cause == null
         registry.findState("annotated").get() == CircuitState.OPEN
     }
 

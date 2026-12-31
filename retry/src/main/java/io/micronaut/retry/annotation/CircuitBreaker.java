@@ -97,7 +97,9 @@ public @interface CircuitBreaker {
 
     /**
      * Sets the {@link java.time.Duration} of time before resetting the circuit to
-     * {@link io.micronaut.retry.CircuitState#HALF_OPEN} allowing a single retry.
+     * {@link io.micronaut.retry.CircuitState#HALF_OPEN} allowing a single call. The other
+     * calls fail with a {@link io.micronaut.retry.exception.CircuitOpenException} until that call returns, or until
+     * this time elapses again.
      *
      * @return The {@link java.time.Duration} of time before reset
      */
@@ -113,12 +115,15 @@ public @interface CircuitBreaker {
     Class<? extends RetryPredicate> predicate() default DefaultRetryPredicate.class;
 
     /**
-     * If {@code true} and the circuit is opened, it throws the original exception wrapped.
-     * in a {@link io.micronaut.retry.exception.CircuitOpenException}
+     * What a call of the open circuit fails with. By default, when this member is not set, it is a
+     * {@link io.micronaut.retry.exception.CircuitOpenException} without the exception that opened the circuit: that
+     * one belongs to another caller, and can hold its data, e.g. the body of an HTTP response. Set it to {@code true}
+     * to have that exception as the cause of the {@code CircuitOpenException}, or to {@code false} to have it rethrown
+     * as it is, as Micronaut did by default before 5.4.
      *
      * @return Whether to wrap the original exception in a {@link io.micronaut.retry.exception.CircuitOpenException}
      */
-    boolean throwWrappedException() default false;
+    boolean throwWrappedException() default true;
 
     /**
      * The name of a circuit breaker of the {@link io.micronaut.retry.CircuitBreakerRegistry}

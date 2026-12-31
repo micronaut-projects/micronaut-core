@@ -200,24 +200,20 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
             }
         }
 
-        // a circuit with a rolling window takes the permit of a publisher when it is subscribed
-        CircuitBreakerRetry windowedCircuit = null;
+        // a circuit takes the permit of a publisher when it is subscribed
+        CircuitBreakerRetry circuit = null;
         if (isCircuitBreaker) {
             RetryPolicy retryPolicy = namedPolicy;
             AnnotationValue<CircuitBreaker> circuitBreaker = plan.circuitBreaker();
-            CircuitBreakerRetry circuitBreakerRetry;
             try {
-                circuitBreakerRetry = circuitContexts.computeIfAbsent(
+                circuit = circuitContexts.computeIfAbsent(
                     new CircuitKey(context.getTarget().getClass(), context.getExecutableMethod(), retry, circuitBreaker),
                     key -> circuitBreakerRetry(context, annotationRetryStateBuilder, retryPolicy, circuitBreaker)
                 );
             } catch (RuntimeException e) {
                 return interceptedMethod.handleException(e);
             }
-            retryState = circuitBreakerRetry.newInvocation();
-            if (circuitBreakerRetry.circuit().getWindow() != null) {
-                windowedCircuit = circuitBreakerRetry;
-            }
+            retryState = circuit.newInvocation();
         } else if (plan.policy() != null) {
             retryState = (MutableRetryState) new PolicyRetryStateBuilder(plan.policy()).build();
         } else if (namedPolicy == null) {
@@ -227,7 +223,7 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
         }
 
         try {
-            if (windowedCircuit == null || interceptedMethod.resultType() != InterceptedMethod.ResultType.PUBLISHER) {
+            if (circuit == null || interceptedMethod.resultType() != InterceptedMethod.ResultType.PUBLISHER) {
                 retryState.open();
             }
             switch (interceptedMethod.resultType()) {
@@ -235,12 +231,12 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
                     Supplier<Publisher<Object>> supplier = () -> (Publisher<Object>) interceptedMethod.interceptResult(this);
                     RetryEventEmitter retryEventEmitter = (state, exception) -> publishRetryEvent(context, state, exception);
                     Publisher<Object> publisher;
-                    if (windowedCircuit == null) {
+                    if (circuit == null) {
                         publisher = retryRunner.executePublisher(supplier, retryState, context, retryEventEmitter);
                     } else {
-                        CircuitBreakerRetry circuit = windowedCircuit;
+                        CircuitBreakerRetry subscribedCircuit = circuit;
                         publisher = Flux.defer(() -> {
-                            MutableRetryState invocation = circuit.newInvocation();
+                            MutableRetryState invocation = subscribedCircuit.newInvocation();
                             invocation.open();
                             return retryRunner.executePublisher(supplier, invocation, context, retryEventEmitter);
                         });
@@ -311,7 +307,7 @@ public class DefaultRetryInterceptor implements MethodInterceptor<Object, Object
             new PolicyRetryStateBuilder(circuitBreakerPolicy.asRetryPolicy()),
             context,
             eventPublisher,
-            circuitBreakerPolicy.isThrowWrappedException()
+            annotationRetryStateBuilder.openFailure()
         );
     }
 

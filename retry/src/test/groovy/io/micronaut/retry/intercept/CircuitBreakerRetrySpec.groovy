@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.retry.CircuitState
 import io.micronaut.retry.annotation.CircuitBreaker
 import io.micronaut.retry.annotation.RetryPredicate
+import io.micronaut.retry.exception.CircuitOpenException
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Mono
@@ -181,8 +182,8 @@ class CircuitBreakerRetrySpec extends Specification {
         counterService.countThreshold = 3
         counterService.getCountIncludes(true)
 
-        then: "the circuit is open so the original exception is thrown"
-        thrown(MyCustomException)
+        then: "the circuit is open"
+        thrown(CircuitOpenException)
         counterService.countIncludes == 0
 
         cleanup:
@@ -223,8 +224,8 @@ class CircuitBreakerRetrySpec extends Specification {
         counterService.countThreshold = 3
         counterService.getCountExcludes(true)
 
-        then: "the circuit is open so the original exception is thrown"
-        thrown(IllegalStateException)
+        then: "the circuit is open"
+        thrown(CircuitOpenException)
         counterService.countExcludes == 0
 
         cleanup:
@@ -281,8 +282,8 @@ class CircuitBreakerRetrySpec extends Specification {
         counterService.countThreshold = 3
         counterService.getCountPredicate(true)
 
-        then: "the circuit is open so the original exception is thrown"
-        thrown(MyCustomException)
+        then: "the circuit is open"
+        thrown(CircuitOpenException)
         counterService.countPredicate == 0
 
         cleanup:

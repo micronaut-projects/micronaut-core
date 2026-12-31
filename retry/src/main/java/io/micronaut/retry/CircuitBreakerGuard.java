@@ -56,11 +56,10 @@ public interface CircuitBreakerGuard {
     CircuitState getState();
 
     /**
-     * Acquire the circuit for an operation: fail fast while it is open. Without a rolling window,
-     * a half-open circuit lets every operation through and the first outcome closes or opens it
-     * again; with one, it permits its trial operations only, see
-     * {@link CircuitBreakerWindow}. Report the outcome of the operation with the permit,
-     * or release it when there is none.
+     * Acquire the circuit for an operation: fail fast while it is open. A half-open circuit
+     * permits its trial operations only: one without a rolling window, whose outcome closes or
+     * opens it again, and otherwise those of the {@link CircuitBreakerWindow}. Report the outcome
+     * of the operation with the permit, or release it when there is none.
      *
      * @return The permit of the operation
      * @throws CircuitOpenException while the circuit is open, with the failure that opened it

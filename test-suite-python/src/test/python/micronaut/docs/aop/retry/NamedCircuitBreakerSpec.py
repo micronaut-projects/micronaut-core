@@ -55,13 +55,8 @@ class NamedCircuitBreakerSpec:
 
         # the other method and the registry fail fast, without calling the warehouse
         warehouse.available = True
-        try:
-            service.reserve("apple")
-        except IllegalStateException as e:
-            assert e.getMessage() == "Warehouse unavailable"
-        else:
-            assert False, "IllegalStateException expected"
-        raises(IllegalStateException, lambda: self.inventory_client.stock("apple"))
+        raises(CircuitOpenException, lambda: service.reserve("apple"))
+        raises(CircuitOpenException, lambda: self.inventory_client.stock("apple"))
         assert warehouse.calls == 3
 
     @Test
@@ -120,5 +115,5 @@ class NamedCircuitBreakerSpec:
 
         # the open circuit fails fast
         calls = warehouse.calls
-        raises(IllegalStateException, lambda: service.price("apple"))
+        raises(CircuitOpenException, lambda: service.price("apple"))
         assert warehouse.calls == calls
