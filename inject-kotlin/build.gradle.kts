@@ -35,6 +35,7 @@ dependencies {
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(projects.micronautInjectKotlinTest)
     testImplementation(projects.micronautHttpValidation)
+    testImplementation(projects.micronautReflection)
     testImplementation(projects.micronautRouter)
     testImplementation(projects.micronautHttpServer)
     testImplementation(libs.managed.kotlin.stdlib)

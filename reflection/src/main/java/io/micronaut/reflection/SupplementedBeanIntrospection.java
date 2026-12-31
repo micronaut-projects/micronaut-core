@@ -179,11 +179,16 @@ public final class SupplementedBeanIntrospection<T> implements ReflectiveIntrosp
     }
 
     /**
-     * Whether the type is an abstract class the generated introspection does not instantiate. One compiled by an
-     * earlier version still selects a constructor of the class.
+     * Whether the type is an abstract class the generated introspection instantiates through neither a constructor
+     * nor a creator. One compiled by an earlier version still selects a constructor of the class, and the creator
+     * of a Kotlin companion object is one that only the generated introspection knows.
      */
     private boolean instantiatesThroughNoConstructor() {
-        return reflected.isAbstractClassWithoutCreator() && generated.getConstructor().getTargetConstructor() == null;
+        BeanConstructor<T> constructor = generated.getConstructor();
+        return reflected.isAbstractClassWithoutCreator()
+            && constructor.getTargetConstructor() == null
+            && constructor.getArguments().length == 0
+            && (generated.hasBuilder() || !generated.isBuildable());
     }
 
     @Override

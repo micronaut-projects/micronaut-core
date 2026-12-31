@@ -17,6 +17,8 @@ import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.TypeConverter
 import io.micronaut.core.reflect.InstantiationUtils
 import io.micronaut.core.reflect.exception.InstantiationException
+import io.micronaut.reflection.ReflectionBeanIntrospection
+import io.micronaut.reflection.SupplementedBeanIntrospection
 import io.micronaut.core.type.Argument
 import io.micronaut.core.type.GenericPlaceholder
 import io.micronaut.inject.ExecutableMethod
@@ -2253,6 +2255,11 @@ class Square(override val name: String) : Shape()
         expect:
         introspection.constructors*.arguments*.length == [1, 0]
         introspection.constructors[0].instantiate('square').name == 'square'
+
+        and: 'an introspection supplemented by reflection, which does not see the companion creator, keeps it'
+        def supplemented = new SupplementedBeanIntrospection(introspection, ReflectionBeanIntrospection.of(introspection.beanType))
+        supplemented.constructors*.arguments*.length == [1, 0]
+        supplemented.constructors[0].instantiate('square').name == 'square'
 
         when:
         introspection.constructors[1].instantiate()
