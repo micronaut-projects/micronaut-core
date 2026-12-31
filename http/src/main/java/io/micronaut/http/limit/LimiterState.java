@@ -22,7 +22,7 @@ import io.micronaut.core.annotation.Experimental;
  * for a metrics module to read. All methods are safe to call concurrently and do not block.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.3.4
  */
 @Experimental
 public interface LimiterState {
