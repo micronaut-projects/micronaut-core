@@ -268,6 +268,44 @@ class Config {
         context.close()
     }
 
+    void "test an element of a list written with #first and then with #second"() {
+        given:
+        ApplicationContext context = ApplicationContext.builder()
+                .propertySources(
+                        PropertySource.of('low', ['my.map': [a: [1]]] as Map<String, Object>, 1),
+                        PropertySource.of('middle', [(first): 2] as Map<String, Object>, 2),
+                        PropertySource.of('high', [(second): 3] as Map<String, Object>, 3))
+                .start()
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == [a: 3, 'a[0]': 3]
+
+        cleanup:
+        context.close()
+
+        where:
+        first          | second
+        'my.map.a[0]'  | 'my.map[a][0]'
+        'my.map[a][0]' | 'my.map.a[0]'
+    }
+
+    void "test the brackets in a key of a map are not an index"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(configuration)
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, String)).get() == ['section.a[b]': 'v']
+
+        cleanup:
+        context.close()
+
+        where:
+        configuration << [
+                ['my.map.section': ['a[b]': 'v']],
+                ['my.map': [section: ['a[b]': 'v']]]
+        ]
+    }
+
     void "test a map found under its normalized name"() {
         given:
         ApplicationContext context = ApplicationContext.builder()

@@ -2069,7 +2069,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             }
             written.sort(Comparator.comparingLong(DefaultPropertyEntry::order).reversed());
             for (DefaultPropertyEntry entry : written) {
-                String key = relativeKey(entry.property());
+                String key = relativeKey(entry);
                 if (key != null) {
                     add(key, entry.value());
                 }
@@ -2086,18 +2086,23 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
 
         /**
-         * @param property The property, which starts with the name
+         * @param entry The entry of a property that starts with the name
          * @return The key of the property in the flat map, or {@code null} if it has none
          */
-        private @Nullable String relativeKey(String property) {
+        private @Nullable String relativeKey(DefaultPropertyEntry entry) {
+            String property = entry.property();
             int start = name.length();
             if (property.length() <= start + 1) {
                 return null;
             }
+            // the brackets are an index if the property was written with one, else they are from a key of a map
+            boolean indexed = entry.raw().indexOf('[') > -1;
             char separator = property.charAt(start);
-            boolean indexed = separator == '[';
-            if (!indexed && separator != '.') {
+            if (separator != '.' && (separator != '[' || !indexed)) {
                 return null;
+            }
+            if (!indexed) {
+                return property.substring(start + 1);
             }
             // foo[bar] is the same value as foo.bar, but the index of a list stays
             StringBuilder key = new StringBuilder(property.length() - start);
@@ -2113,8 +2118,8 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 from = close + 1;
                 if (!StringUtils.isDigits(index)) {
                     key.append('.').append(index);
-                } else if (indexed) {
-                    // an element of a list that the map holds as a whole
+                } else if (open == start) {
+                    // an element of the property itself, which is a list
                     return null;
                 } else {
                     key.append(property, open, from);
