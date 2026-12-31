@@ -25,7 +25,7 @@ import java.util.ServiceLoader;
 /**
  * What the factories of isolated clients created outside an application share.
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Internal
 public final class IsolatedClientSupport {
@@ -41,6 +41,7 @@ public final class IsolatedClientSupport {
     public static @Nullable JsonMapper defaultJsonMapper() {
         // createDefault throws the same exception without a mapper and when the mapper fails:
         // only the absence of one means no JSON
+        //noinspection Java9UndeclaredServiceUsage
         if (ServiceLoader.load(JsonMapperSupplier.class).stream().findAny().isEmpty()) {
             return null;
         }

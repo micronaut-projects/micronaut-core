@@ -161,6 +161,7 @@ public class JdkBlockingHttpClient extends AbstractJdkHttpClient implements Bloc
     }
 
     @Override
+    @SuppressWarnings("resource") // stop() returns this client
     public void close() {
         stop();
     }

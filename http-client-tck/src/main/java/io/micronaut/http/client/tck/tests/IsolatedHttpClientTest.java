@@ -124,7 +124,7 @@ class IsolatedHttpClientTest {
             Assertions.assertEquals(new Payload("read doc"), registry.getDefaultClient().toBlocking().retrieve(url, Payload.class));
             try (HttpClient isolated = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
                 var e = Assertions.assertThrows(HttpClientResponseException.class, () -> isolated.toBlocking().retrieve(url, Payload.class));
-                Assertions.assertTrue(e.getMessage().contains(PAYLOAD_TYPE), e.getMessage());
+                Assertions.assertTrue(String.valueOf(e.getMessage()).contains(PAYLOAD_TYPE), e::getMessage);
                 Assertions.assertEquals("doc", isolated.toBlocking().retrieve(url), "the body is readable as text");
             }
         }

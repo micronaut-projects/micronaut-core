@@ -84,6 +84,7 @@ public class JdkHttpClientFactory extends AbstractHttpClientFactory<DefaultJdkHt
     }
 
     @Override
+    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
     public HttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         // as DefaultJdkHttpClientRegistry#createIsolatedClient, without the application's JSON mapper
         return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),

@@ -488,6 +488,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
     }
 
     @Override
+    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
     public DefaultJdkHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         // Use the built-in body handlers, not the application's handler and codec beans. The SSL
         // builder this constructor creates is never used: AbstractJdkHttpClient#configureIsolated

@@ -278,6 +278,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     }
 
     @Override
+    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
     public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
         // Share the transport infrastructure only. The regular builder installs application

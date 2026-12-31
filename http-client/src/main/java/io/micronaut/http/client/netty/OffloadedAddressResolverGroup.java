@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * untrusted URL can choose, stalls neither the event loops nor more than these threads: a lookup
  * that finds no thread free fails at once.
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Internal
 final class OffloadedAddressResolverGroup extends AddressResolverGroup<InetSocketAddress> {
@@ -87,6 +87,7 @@ final class OffloadedAddressResolverGroup extends AddressResolverGroup<InetSocke
     }
 
     @Override
+    @SuppressWarnings("resource") // the address resolver that is returned closes the name resolvers it wraps
     protected AddressResolver<InetSocketAddress> newResolver(EventExecutor eventLoop) {
         var names = new OffloadedNameResolver(eventLoop);
         return roundRobin ? new RoundRobinInetAddressResolver(eventLoop, names).asAddressResolver() : names.asAddressResolver();

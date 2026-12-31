@@ -46,7 +46,7 @@ import java.util.concurrent.ThreadFactory;
  * collection getters return read-only views, so that changing what a getter returns has no
  * effect on the client.
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Internal
 public final class IsolatedHttpClientConfiguration extends HttpClientConfiguration {
@@ -359,6 +359,11 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setProxyPassword(String proxyPassword) {
+        throw rejected();
+    }
+
+    @Override
+    public void setProxyMode(HttpProxyMode proxyMode) {
         throw rejected();
     }
 

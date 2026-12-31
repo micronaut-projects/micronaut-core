@@ -61,7 +61,7 @@ public interface HttpClientFactory {
      *                      {@link HttpClientRegistry#createIsolatedClient(HttpClientConfiguration)}
      * @return A new client with its own connections, which the caller closes
      * @throws UnsupportedOperationException If this implementation does not support isolated clients
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     default HttpClient createIsolatedClient(HttpClientConfiguration configuration) {

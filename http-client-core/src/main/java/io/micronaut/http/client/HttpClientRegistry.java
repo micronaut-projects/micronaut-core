@@ -65,7 +65,7 @@ public interface HttpClientRegistry<T extends HttpClient> {
      *                      the trust store.
      * @return A new client with its own connections
      * @throws UnsupportedOperationException If this implementation does not support isolated clients
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     default T createIsolatedClient(HttpClientConfiguration configuration) {

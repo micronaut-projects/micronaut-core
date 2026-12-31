@@ -32,7 +32,7 @@ import java.util.Optional;
  * one registry get this view, so that code holding one client cannot cast the registry it returns
  * back to a mutable type and add a handler that every other client would then use.
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Internal
 public final class ReadOnlyMessageBodyHandlerRegistry implements MessageBodyHandlerRegistry {

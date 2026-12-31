@@ -1,3 +1,5 @@
+@file:Suppress("UnstableApiUsage") // the JVM test suites are incubating
+
 plugins {
     id("io.micronaut.build.internal.convention-core-library")
 }

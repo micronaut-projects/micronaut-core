@@ -292,7 +292,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @return A new client with its own connections
      * @throws UnsupportedOperationException If the client implementation on the classpath does not
      *                                       support isolated clients
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     static HttpClient createIsolated(HttpClientConfiguration configuration) {

@@ -142,6 +142,7 @@ public class NettyHttpClientFactory implements
     }
 
     @Override
+    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
     public HttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
         String resolverGroupName = isolated.getAddressResolverGroupName();
