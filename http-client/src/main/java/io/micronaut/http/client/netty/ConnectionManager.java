@@ -365,7 +365,6 @@ public class ConnectionManager {
         this.shutdownGroup = from.shutdownGroup;
         this.addressPolicy = from.addressPolicy;
         // the policy group of the copy runs its lookups on the executor of the copy
-        //noinspection resource
         this.resolverGroup = from.resolverGroup instanceof PolicyAddressResolverGroup guarded
             ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), this::lookupExecutor, guarded.maxQueueWait())
             : from.resolverGroup;
@@ -812,7 +811,6 @@ public class ConnectionManager {
             AddressResolverGroup<?> delegate = resolverGroup;
             if (resolverGroup instanceof PolicyAddressResolverGroup guarded) {
                 guarded.close();
-                //noinspection resource
                 delegate = guarded.delegate();
             }
             if (resolverGroupMode == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN) {

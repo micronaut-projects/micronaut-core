@@ -49,6 +49,7 @@ class HttpClientAddressPolicyTest {
 
     @Test
     @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.NETTY)
+    @SuppressWarnings("resource") // creating the client fails
     void rejectsUnsupportedTransport() {
         var settings = new DefaultHttpClientConfiguration();
         settings.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
@@ -130,6 +131,7 @@ class HttpClientAddressPolicyTest {
         assertRefused(settings -> settings.setProxySelector(ProxySelector.getDefault()));
     }
 
+    @SuppressWarnings("resource") // creating the client fails
     private static void assertRefused(Consumer<DefaultHttpClientConfiguration> unsupported) {
         var settings = new DefaultHttpClientConfiguration();
         settings.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
