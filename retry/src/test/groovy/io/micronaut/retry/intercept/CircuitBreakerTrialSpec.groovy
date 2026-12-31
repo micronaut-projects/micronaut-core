@@ -169,6 +169,37 @@ class CircuitBreakerTrialSpec extends Specification {
         guard.state == CircuitState.CLOSED
     }
 
+    void "a slow trial call is not retried after its replacement closed the circuit"() {
+        given:
+        halfOpen(caller('annotated'))
+        CircuitBreakerGuard guard = registry.guard("trial")
+        service.release = new CountDownLatch(1)
+        service.failure = new IllegalStateException("slow")
+        service.calls.set(0)
+
+        when:
+        Future<String> slow = executor.submit({ service.annotated() } as Callable<String>)
+        conditions.eventually {
+            assert service.calls.get() == 1
+        }
+        conditions.eventually {
+            guard.acquire().onSuccess()
+        }
+
+        then:
+        guard.state == CircuitState.CLOSED
+
+        when:
+        service.release.countDown()
+        slow.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.message == "slow"
+        service.calls.get() == 1
+        guard.state == CircuitState.CLOSED
+    }
+
     void "releasing a replaced trial call does not give the permit of its replacement away"() {
         given:
         halfOpen(caller('annotated'))

@@ -417,7 +417,8 @@ public class CircuitBreakerRetry implements MutableRetryState {
 
         @Override
         public boolean canRetry(Throwable exception) {
-            return owner.canRetry(exception);
+            // a trial is a single attempt, also once its replacement closed the circuit
+            return permit == Circuit.NO_PERMIT && owner.canRetry(exception);
         }
 
         @Override

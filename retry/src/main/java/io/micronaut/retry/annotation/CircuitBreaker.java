@@ -119,8 +119,8 @@ public @interface CircuitBreaker {
      * {@link io.micronaut.retry.exception.CircuitOpenException} without the exception that opened the circuit: that
      * one belongs to another caller, and can hold its data, e.g. the body of an HTTP response. Set it to {@code true}
      * to have that exception as the cause of the {@code CircuitOpenException}, or to {@code false} to have it rethrown
-     * as it is, as Micronaut did by default before 5.4. A checked exception is not rethrown, but always the cause of a
-     * {@code CircuitOpenException}.
+     * as it is, as Micronaut did by default before 5.4. With {@code false}, a checked exception is not rethrown but is
+     * the cause of a {@code CircuitOpenException}.
      *
      * @return Whether to wrap the original exception in a {@link io.micronaut.retry.exception.CircuitOpenException}
      */
