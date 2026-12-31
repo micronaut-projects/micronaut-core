@@ -105,15 +105,23 @@ jpa:
         show_sql: true
 ----
 
-To resolve a flattened map containing only the properties starting with `hibernate`, use `@Property`, for example:
+To resolve a flattened map containing only the properties below `jpa.default.properties`, use `@Property` together with ann:io.micronaut.core.convert.format.MapFormat[], for example:
 
-.Using `@Property`
+.Using `@Property` with `@MapFormat`
 [source,java]
 ----
 @Property(name = "jpa.default.properties")
+@MapFormat(
+    transformation = MapFormat.MapTransformation.FLAT, // <1>
+    keyFormat = StringConvention.RAW // <2>
+)
 Map<String, String> jpaProperties;
 ----
+<1> Use flat keys such as `hibernate.hbm2ddl.auto`
+<2> Keep the keys as they are written in the configuration
 
-The injected map will contain the keys `hibernate.hbm2ddl.auto` and `hibernate.show_sql` and their values.
+The injected map will contain the keys `hibernate.hbm2ddl.auto` and `hibernate.show_sql` and their values. Without `keyFormat` the keys are in kebab case, so the second one would be `hibernate.show-sql`.
 
-TIP: The ann:io.micronaut.core.convert.format.MapFormat[] annotation can be used to customize the injected map depending on whether you want nested keys or flat keys, and it allows customization of the key style via the api:io.micronaut.core.naming.conventions.StringConvention[] enum.
+WARNING: Without `transformation = MapFormat.MapTransformation.FLAT` the map is nested: a `Map<String, Object>` contains the key `hibernate` with a map of its properties. A `Map<String, String>` can't hold that nested map, so the properties below `hibernate` are lost, and the injected map is typically empty.
+
+TIP: You can also inject the properties as `java.util.Properties`, which always has flat keys. The `keyFormat` applies to it too, see the api:io.micronaut.core.naming.conventions.StringConvention[] enum for the available key styles.
