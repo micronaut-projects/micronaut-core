@@ -16,8 +16,8 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * The drive-by-localhost guard must recognise every loopback spelling of the Host header and must not
- * be switched off by forwarding headers that any client can send.
+ * The drive-by-localhost guard must recognise every loopback spelling of the Host header, and must not let a page
+ * send the forwarding headers that name another host.
  */
 class CorsLocalhostHostFormsSpec extends Specification {
 
@@ -65,9 +65,19 @@ class CorsLocalhostHostFormsSpec extends Specification {
         "LOCALHOST:PORT"                      | [:]
         "localhost.:PORT"                     | [:]
         "0.0.0.0:PORT"                        | [:]
-        "localhost:PORT"                      | ['X-Forwarded-Host': 'public.example.com']
-        "localhost:PORT"                      | ['Forwarded': 'host=public.example.com;proto=https']
-        "[::1]:PORT"                          | ['X-Forwarded-Host': 'public.example.com']
+    }
+
+    void "a preflight for #header is denied for loopback Host #host"(String host, String header) {
+        expect: 'a page can send a forwarding header only after a preflight'
+        send(server, 'OPTIONS', host, 'http://evil.example',
+                ['Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': header]).contains(' 403 ')
+
+        where:
+        [host, header] << [
+                ["localhost:PORT", "127.0.0.1:PORT", "[::1]:PORT", "[0:0:0:0:0:0:0:1]:PORT", "[::ffff:127.0.0.1]:PORT",
+                 "evil.localhost:PORT", "LOCALHOST:PORT", "localhost.:PORT", "0.0.0.0:PORT"],
+                ['x-forwarded-host', 'forwarded'],
+        ].combinations()
     }
 
     void "a request from a loopback origin is still allowed for Host #host"(String host, String origin) {
@@ -116,9 +126,13 @@ class CorsLocalhostHostFormsSpec extends Specification {
     }
 
     private static String post(EmbeddedServer server, String host, String origin, Map<String, String> extraHeaders) {
+        return send(server, 'POST', host, origin, extraHeaders)
+    }
+
+    private static String send(EmbeddedServer server, String method, String host, String origin, Map<String, String> extraHeaders) {
         String body = 'x'
         StringBuilder request = new StringBuilder()
-        request.append("POST /cors-host-forms/state HTTP/1.1\r\n")
+        request.append(method).append(" /cors-host-forms/state HTTP/1.1\r\n")
         request.append("Host: ").append(host.replace('PORT', String.valueOf(server.port))).append("\r\n")
         request.append("Origin: ").append(origin).append("\r\n")
         extraHeaders.each { k, v -> request.append(k).append(": ").append(v).append("\r\n") }

@@ -85,20 +85,28 @@ class RawRouteValuesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"a%2Fb", "a+b", "x!y", "%C3%A9t%C3%A9", "~'()"})
+    @ValueSource(strings = {"a%25b", "a+b", "x!y", "%C3%A9t%C3%A9", "~'()"})
     void aControllerReadsTheRawPathVariable(String raw) throws Exception {
         assertEquals(raw + "|" + raw, get("/raw/controller/" + raw));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"a%2Fb", "a+b", "x!y", "%C3%A9t%C3%A9"})
+    @ValueSource(strings = {"a%25b", "a+b", "x!y", "%C3%A9t%C3%A9"})
     void aHandlerFunctionReadsTheRawPathVariable(String raw) throws Exception {
         assertEquals(raw, get("/raw/fn/" + raw));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/raw/controller/a%2Fb", "/raw/fn/a%2Fb", "/raw/decoded/a%2fb", "/raw/twice/a%2Fb", "/raw/optional/a%2Fb"})
+    void anEncodedSlashIsNotPartOfASingleSegmentVariable(String path) throws Exception {
+        // the decoded value must still be a single segment
+        assertEquals(404, client.send(java.net.http.HttpRequest.newBuilder(URI.create("http://localhost:" + server.getPort() + path)).build(),
+            BodyHandlers.ofString()).statusCode());
+    }
+
     @Test
     void theDecodedValueIsStillDecoded() throws Exception {
-        assertEquals("a/b été", get("/raw/decoded/a%2Fb%20%C3%A9t%C3%A9"));
+        assertEquals("a%b été", get("/raw/decoded/a%25b%20%C3%A9t%C3%A9"));
     }
 
     @ParameterizedTest
@@ -132,12 +140,12 @@ class RawRouteValuesTest {
 
     @Test
     void aLocatedRouteReadsTheRawValuesOfThePrefixAndOfTheRoute() throws Exception {
-        assertEquals("p%2Fq!|a+b%C3%A9|p/q!", get("/raw/located/p%2Fq!/items/a+b%C3%A9"));
+        assertEquals("p%25q!|a+b%C3%A9|p%q!", get("/raw/located/p%25q!/items/a+b%C3%A9"));
     }
 
     @Test
     void theRawValuesOfTheRawValuesAreThemselves() throws Exception {
-        assertEquals("a%2Fb", get("/raw/twice/a%2Fb"));
+        assertEquals("a%25b", get("/raw/twice/a%25b"));
     }
 
     @Test
@@ -348,7 +356,7 @@ class RawRouteValuesTest {
     @Test
     void anAbsentOptionalVariableHasNoRawValue() throws Exception {
         assertEquals("false|[]", get("/raw/optional"));
-        assertEquals("true|a%2Fb", get("/raw/optional/a%2Fb"));
+        assertEquals("true|a%25b", get("/raw/optional/a%25b"));
     }
 
     private static String get(String path) throws Exception {

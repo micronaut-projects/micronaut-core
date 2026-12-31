@@ -54,6 +54,11 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
      */
     private static final Matcher NO_REGEXP_MATCH = Pattern.compile("").matcher("");
 
+    /**
+     * The bounds of the values of the variables after the second, until a third is reached.
+     */
+    private static final int[] NO_BOUNDS = new int[0];
+
     private final String templateString;
     private final List<UriTemplateParser.Part> parts;
     private final List<UriMatchVariable> variables;
@@ -373,67 +378,14 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
     }
 
     private @Nullable Map<String, Object> matchPathVariables(String uri, String[] names) {
-        int length = uri.length();
         int pos = 0;
-        if (names.length == 1) {
-            int s0 = -1;
-            int e0 = -1;
-            for (int i = 0; i < segments.length; i++) {
-                Segment segment = segments[i];
-                if (segment.type == SegmentType.LITERAL) {
-                    if (!uri.startsWith(segment.value, pos)) {
-                        return null;
-                    }
-                    pos += segment.value.length();
-                } else {
-                    int end = readText(uri, pos, i + 1 != segments.length);
-                    if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
-                        return null;
-                    }
-                    s0 = pos;
-                    e0 = end;
-                    pos = end;
-                }
-            }
-            if (pos != length || s0 < 0) {
-                return null;
-            }
-            return Collections.singletonMap(names[0], uri.substring(s0, e0));
-        }
-        if (names.length == 2) {
-            int s0 = -1;
-            int e0 = -1;
-            int s1 = -1;
-            int e1 = -1;
-            for (int i = 0; i < segments.length; i++) {
-                Segment segment = segments[i];
-                if (segment.type == SegmentType.LITERAL) {
-                    if (!uri.startsWith(segment.value, pos)) {
-                        return null;
-                    }
-                    pos += segment.value.length();
-                } else {
-                    int end = readText(uri, pos, i + 1 != segments.length);
-                    if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
-                        return null;
-                    }
-                    if (s0 < 0) {
-                        s0 = pos;
-                        e0 = end;
-                    } else {
-                        s1 = pos;
-                        e1 = end;
-                    }
-                    pos = end;
-                }
-            }
-            if (pos != length || s1 < 0) {
-                return null;
-            }
-            return new TwoVariableMap(names[0], uri.substring(s0, e0), names[1], uri.substring(s1, e1));
-        }
-        // allocated once a variable is reached, so that a miss on the leading literal allocates nothing
-        int[] bounds = null;
+        // the bounds of the first two variables are kept in locals, so that a template with one or
+        // two variables allocates nothing for them; the others are allocated once they are reached
+        int s0 = -1;
+        int e0 = -1;
+        int s1 = -1;
+        int e1 = -1;
+        int[] bounds = NO_BOUNDS;
         int vi = 0;
         for (int i = 0; i < segments.length; i++) {
             Segment segment = segments[i];
@@ -442,25 +394,42 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     return null;
                 }
                 pos += segment.value.length();
-            } else {
-                int end = readText(uri, pos, i + 1 != segments.length);
-                if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
-                    return null;
-                }
-                if (bounds == null) {
-                    bounds = new int[names.length * 2];
-                }
-                bounds[vi++] = pos;
-                bounds[vi++] = end;
-                pos = end;
+                continue;
             }
+            int end = readText(uri, pos, i + 1 != segments.length);
+            if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
+                return null;
+            }
+            if (vi == 0) {
+                s0 = pos;
+                e0 = end;
+            } else if (vi == 1) {
+                s1 = pos;
+                e1 = end;
+            } else if (vi < names.length) {
+                if (bounds == NO_BOUNDS) {
+                    bounds = new int[(names.length - 2) * 2];
+                }
+                bounds[(vi - 2) * 2] = pos;
+                bounds[(vi - 2) * 2 + 1] = end;
+            }
+            vi++;
+            pos = end;
         }
-        if (pos != length || bounds == null || vi != bounds.length) {
+        if (pos != uri.length() || vi != names.length) {
             return null;
         }
+        if (names.length == 1) {
+            return Collections.singletonMap(names[0], uri.substring(s0, e0));
+        }
+        if (names.length == 2) {
+            return new TwoVariableMap(names[0], uri.substring(s0, e0), names[1], uri.substring(s1, e1));
+        }
         Object[] values = new Object[names.length];
-        for (int i = 0; i < names.length; i++) {
-            values[i] = uri.substring(bounds[i * 2], bounds[i * 2 + 1]);
+        values[0] = uri.substring(s0, e0);
+        values[1] = uri.substring(s1, e1);
+        for (int i = 2; i < names.length; i++) {
+            values[i] = uri.substring(bounds[(i - 2) * 2], bounds[(i - 2) * 2 + 1]);
         }
         return new ArrayVariableMap(names, values);
     }
@@ -504,9 +473,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     boolean requiresSlash = i + 1 != segments.length;
                     int end = readText(uri, pos, requiresSlash);
                     if (end > pos) { // Deny empty path
-                        if (decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
-                            // the handler receives the decoded value, an encoded separator may be part of it
-                            // (see the raw values of a route), but never to climb out of the segment
+                        if (rejectsSegmentValue(uri, pos, end)) {
                             return null;
                         }
                         pos = end;
@@ -520,12 +487,9 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     if (!matcher.matches()) {
                         return null;
                     }
-                    if (uri.indexOf('%', pos) != -1
-                        && (!matchesDecoded(segment, uri.substring(pos), matcher)
-                            || needsSeparatorCheck(segment, uri, pos, length, matcher) && !matchesWithSeparators(segment, uri.substring(pos), matcher))) {
-                        // the handler receives the decoded values: an encoded backslash must still satisfy
-                        // the template, and an encoded slash may be part of them (see the raw values of a
-                        // route), but never to climb out of a template that does not take a slash itself
+                    if (uri.indexOf('%', pos) != -1 && !matchesDecoded(segment, uri, pos, matcher)) {
+                        // the handler receives the decoded values, which must still satisfy the template:
+                        // an encoded separator is only accepted by a variable that takes a separator itself
                         return null;
                     }
                     return matcher;
@@ -560,11 +524,29 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         }
     }
 
-    private static boolean decodesToDotSegment(String uri, int from, int to) {
+    /**
+     * Whether the raw value of a single-segment variable must not match: the handler receives the
+     * decoded value, which must still be one segment, so an encoded slash is refused, as are a
+     * dot segment and an absolute path spelled with an encoded backslash.
+     */
+    private static boolean rejectsSegmentValue(String uri, int from, int to) {
         int percent = uri.indexOf('%', from);
         if (percent == -1 || percent >= to) {
             return false;
         }
+        return decodesToSlash(uri, percent, to) || startsWithEncodedSeparator(uri, from) || decodesToDotSegment(uri, from, to);
+    }
+
+    private static boolean decodesToSlash(String uri, int from, int to) {
+        for (int i = uri.indexOf('%', from); i != -1 && i + 3 <= to; i = uri.indexOf('%', i + 1)) {
+            if (uri.regionMatches(true, i, "%2F", 0, 3)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean decodesToDotSegment(String uri, int from, int to) {
         String raw = uri.substring(from, to);
         String decoded = decodeSeparators(raw);
         if (decoded.length() == raw.length()) {
@@ -585,53 +567,34 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         return uri.regionMatches(true, pos, "%2F", 0, 3) || uri.regionMatches(true, pos, "%5C", 0, 3);
     }
 
-    private static boolean needsSeparatorCheck(Segment segment, String uri, int pos, int length, Matcher rawMatcher) {
-        if (decodesToDotSegment(uri, pos, length)) {
-            return true;
-        }
+    /**
+     * Whether the template still matches the request path with the separators decoded in the
+     * values of its variables, binding each variable to its decoded raw value. The literal text of
+     * the template is kept as it is in the path, so an encoded separator of the template matches.
+     */
+    private static boolean matchesDecoded(Segment segment, String uri, int pos, Matcher rawMatcher) {
+        StringBuilder decodedUri = new StringBuilder(uri.length() - pos);
+        int last = pos;
         int groupInx = 2;
         for (int i = 0; i < segment.regexpVariables.length; i++) {
             int start = rawMatcher.start(groupInx);
-            if (start != -1 && startsWithEncodedSeparator(uri, start)) {
-                return true;
+            if (start >= last) {
+                int end = rawMatcher.end(groupInx);
+                decodedUri.append(uri, last, start).append(decodeSeparators(uri.substring(start, end)));
+                last = end;
             }
             groupInx += 2;
         }
-        return false;
-    }
-
-    /**
-     * Whether the template matches the value with its separators decoded, binding each variable
-     * to its decoded raw value: a dot segment or an absolute path must not span the variables.
-     */
-    private static boolean matchesWithSeparators(Segment segment, String uri, Matcher rawMatcher) {
-        Matcher decodedMatcher = segment.pattern.matcher(decodeSeparators(uri));
-        if (!decodedMatcher.matches()) {
-            return false;
-        }
-        int groupInx = 2;
-        for (int i = 0; i < segment.regexpVariables.length; i++) {
-            String rawGroup = rawMatcher.group(groupInx);
-            String decodedGroup = decodedMatcher.group(groupInx);
-            if (rawGroup == null ? decodedGroup != null : !Objects.equals(decodeSeparators(rawGroup), decodedGroup)) {
-                return false;
-            }
-            groupInx += 2;
-        }
-        return true;
-    }
-
-    private static boolean matchesDecoded(Segment segment, String uri, Matcher rawMatcher) {
-        String decodedUri = decodeBackslashes(uri);
+        decodedUri.append(uri, last, uri.length());
         Matcher decodedMatcher = segment.pattern.matcher(decodedUri);
         if (!decodedMatcher.matches()) {
             return false;
         }
-        int groupInx = 2;
+        groupInx = 2;
         for (int i = 0; i < segment.regexpVariables.length; i++) {
             String rawGroup = rawMatcher.group(groupInx);
             String decodedGroup = decodedMatcher.group(groupInx);
-            if (rawGroup == null ? decodedGroup != null : !Objects.equals(decodeBackslashes(rawGroup), decodedGroup)) {
+            if (rawGroup == null ? decodedGroup != null : !Objects.equals(decodeSeparators(rawGroup), decodedGroup)) {
                 return false;
             }
             groupInx += 2;
@@ -648,14 +611,6 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
      */
     private static String decodeSeparators(String value) {
         return value.replace("%2F", "/").replace("%2f", "/").replace("%5C", "\\").replace("%5c", "\\");
-    }
-
-    /**
-     * @param value The raw value
-     * @return The value with {@code %5C} decoded
-     */
-    private static String decodeBackslashes(String value) {
-        return value.replace("%5C", "\\").replace("%5c", "\\");
     }
 
     private static int readText(String input, int from, boolean requiresSlash) {

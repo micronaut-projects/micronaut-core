@@ -305,7 +305,12 @@ public class NettyWebSocketClientHandler<T> extends AbstractNettyWebSocketHandle
                 ctx.channel().config().setAutoRead(true);
                 ctx.read();
             } else {
+                // the upgrade request could not be built or written, and nothing else closes the
+                // channel once the connect has failed. It says nothing about the instance: settle
+                // that first, the close would report a reset
+                settleHandshakeOutcome(null);
                 completion.tryCompleteExceptionally(future.cause());
+                ctx.close();
             }
         });
     }
@@ -453,6 +458,12 @@ public class NettyWebSocketClientHandler<T> extends AbstractNettyWebSocketHandle
             }
         }
         completion.tryCompleteExceptionally(cause);
+        if (clientSession == null) {
+            // there is no session to pass to @OnError yet: the connect reports the error, only
+            // close the channel
+            ctx.close();
+            return;
+        }
         super.exceptionCaught(ctx, cause);
     }
 

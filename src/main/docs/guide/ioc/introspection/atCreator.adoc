@@ -1,4 +1,4 @@
-[.lang-java.lang-groovy.lang-kotlin]
+[.lang-java.lang-groovy.lang-kotlin.lang-scala]
 --
 For classes with multiple constructors, apply the ann:core.annotation.Creator[] annotation to the constructor to use.
 

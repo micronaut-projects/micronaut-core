@@ -208,12 +208,12 @@ class BeanDefinitionPrefetchTest {
         ClassLoader own = thread.getContextClassLoader();
         assertNotSame(captured, own);
 
-        BeanDefinitionPrefetch task = new BeanDefinitionPrefetch(captured, loader(FIRST));
+        BeanDefinitionPrefetch task = new BeanDefinitionPrefetch(captured, loader(FIRST), new DefaultBeanDefinitionsProvider());
         task.invoke();
         assertSame(own, thread.getContextClassLoader());
 
         URLClassLoader failing = loader(FAILS_AT_RUNTIME);
-        BeanDefinitionPrefetch failed = new BeanDefinitionPrefetch(captured, failing);
+        BeanDefinitionPrefetch failed = new BeanDefinitionPrefetch(captured, failing, new DefaultBeanDefinitionsProvider());
         failed.invoke();
         assertSame(own, thread.getContextClassLoader());
         assertThrows(RuntimeException.class, () -> failed.provide(failing));
@@ -271,7 +271,7 @@ class BeanDefinitionPrefetchTest {
      * Submits a task to the common pool and returns without waiting for it.
      */
     private static BeanDefinitionPrefetch launch(ClassLoader contextClassLoader, ClassLoader classLoader) {
-        BeanDefinitionPrefetch task = new BeanDefinitionPrefetch(contextClassLoader, classLoader);
+        BeanDefinitionPrefetch task = new BeanDefinitionPrefetch(contextClassLoader, classLoader, new DefaultBeanDefinitionsProvider());
         ForkJoinPool.commonPool().execute(task);
         return task;
     }

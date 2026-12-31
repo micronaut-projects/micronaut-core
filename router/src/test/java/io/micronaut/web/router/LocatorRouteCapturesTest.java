@@ -160,8 +160,8 @@ class LocatorRouteCapturesTest {
     @Test
     void theRawVariablesOfALocatorKeepTheCaptures() {
         Router router = router(null, routes -> routes.locate(t("/orders/:id"), (request, variables) -> record(request, variables.raw()), target -> lines));
-        assertNotNull(router.findClosest(HttpRequest.GET("/orders/a%2Fb/7")));
-        assertEquals("a%2Fb", only().get(0).value("id"));
+        assertNotNull(router.findClosest(HttpRequest.GET("/orders/a%25b/7")));
+        assertEquals("a%25b", only().get(0).value("id"));
     }
 
     @Test

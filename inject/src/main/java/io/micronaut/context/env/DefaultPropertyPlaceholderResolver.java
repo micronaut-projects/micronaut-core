@@ -111,8 +111,11 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
 
     @Override
     public Optional<String> resolvePlaceholders(String str) {
+        if (str.indexOf(PREFIX) == -1) {
+            return Optional.of(str);
+        }
         List<Segment> segments = buildSegments(str, false);
-        StringBuilder value = new StringBuilder();
+        StringBuilder value = new StringBuilder(str.length());
         for (Segment segment: segments) {
             Optional<String> resolved = segment.findValue(String.class);
             if (resolved.isPresent()) {
@@ -126,12 +129,18 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
 
     @Override
     public String resolveRequiredPlaceholders(String str) throws ConfigurationException {
+        if (str.indexOf(PREFIX) == -1) {
+            return str;
+        }
         List<Segment> segments = buildSegments(str);
         return resolveRequiredPlaceholdersString(segments);
     }
 
     @Override
     public Object resolveRequiredPlaceholdersObject(String str) throws ConfigurationException {
+        if (str.indexOf(PREFIX) == -1) {
+            return str;
+        }
         List<Segment> segments = buildSegments(str);
         return resolveRequiredPlaceholdersObject(segments);
     }
@@ -147,6 +156,9 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
      * @throws ConfigurationException If the placeholders cannot be resolved
      */
     Object resolveRequiredPlaceholdersObject(String str, PlaceholderMemory memory) throws ConfigurationException {
+        if (str.indexOf(PREFIX) == -1) {
+            return str;
+        }
         List<Segment> segments = buildSegments(str, true, memory);
         return resolveRequiredPlaceholdersObject(segments);
     }
@@ -218,31 +230,33 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
      * @return The list of segments
      */
     private List<Segment> buildSegments(String str, boolean failOnIncomplete, @Nullable PlaceholderMemory memory) {
-        List<Segment> segments = new ArrayList<>();
-        String value = str;
-        int i = value.indexOf(PREFIX);
+        int i = str.indexOf(PREFIX);
+        if (i == -1) {
+            return str.isEmpty() ? List.of() : List.of(new RawSegment(str));
+        }
+        List<Segment> segments = new ArrayList<>(4);
+        int pos = 0;
+        int len = str.length();
         while (i > -1) {
-            //the text before the prefix
-            if (i > 0) {
-                String rawSegment = value.substring(0, i);
-                segments.add(new RawSegment(rawSegment));
+            // the text before the prefix
+            if (i > pos) {
+                segments.add(new RawSegment(str.substring(pos, i)));
             }
-            //everything after the prefix
-            value = value.substring(i + PREFIX.length());
-            int suffixIdx = value.indexOf(SUFFIX);
+            int exprStart = i + PREFIX.length();
+            int suffixIdx = str.indexOf(SUFFIX, exprStart);
             if (suffixIdx > -1) {
-                String expr = value.substring(0, suffixIdx).trim();
+                String expr = str.substring(exprStart, suffixIdx).trim();
                 segments.add(new PlaceholderSegment(expr, memory, segments.size()));
-                value = value.substring(suffixIdx + SUFFIX.length());
+                pos = suffixIdx + SUFFIX.length();
             } else if (failOnIncomplete) {
                 throw new ConfigurationException("Incomplete placeholder definitions detected: " + str);
             } else {
                 return List.of();
             }
-            i = value.indexOf(PREFIX);
+            i = str.indexOf(PREFIX, pos);
         }
-        if (!value.isEmpty()) {
-            segments.add(new RawSegment(value));
+        if (pos < len) {
+            segments.add(new RawSegment(str.substring(pos)));
         }
         return segments;
     }
@@ -520,13 +534,22 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
         private void findExpressions(String placeholder) {
             String defaultValue = null;
             String expression;
-            Matcher matcher = ESCAPE_SEQUENCE.matcher(placeholder);
-
             boolean escaped = false;
-            if (matcher.find()) {
-                defaultValue = matcher.group(2);
-                expression = matcher.group(1);
-                escaped = true;
+            if (placeholder.indexOf(":`") > -1) {
+                Matcher matcher = ESCAPE_SEQUENCE.matcher(placeholder);
+                if (matcher.find()) {
+                    defaultValue = matcher.group(2);
+                    expression = matcher.group(1);
+                    escaped = true;
+                } else {
+                    int j = placeholder.indexOf(COLON);
+                    if (j > -1) {
+                        defaultValue = placeholder.substring(j + 1);
+                        expression = placeholder.substring(0, j);
+                    } else {
+                        expression = placeholder;
+                    }
+                }
             } else {
                 int j = placeholder.indexOf(COLON);
                 if (j > -1) {
@@ -540,7 +563,7 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
             expressions.add(expression);
 
             if (defaultValue != null) {
-                if (!escaped && (ESCAPE_SEQUENCE.matcher(defaultValue).find() || defaultValue.indexOf(COLON) > -1)) {
+                if (!escaped && (defaultValue.indexOf(COLON) > -1 || (defaultValue.indexOf(":`") > -1 && ESCAPE_SEQUENCE.matcher(defaultValue).find()))) {
                     findExpressions(defaultValue);
                 } else {
                     this.defaultValue = defaultValue;

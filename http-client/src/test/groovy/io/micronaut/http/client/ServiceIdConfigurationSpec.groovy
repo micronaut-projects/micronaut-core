@@ -1,0 +1,160 @@
+package io.micronaut.http.client
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Requires
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Get
+import io.micronaut.http.client.DefaultHttpClientConfiguration
+import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.HttpClientConfiguration
+import io.micronaut.http.client.HttpClientRegistry
+import io.micronaut.http.client.HttpVersionSelection
+import io.micronaut.http.client.annotation.Client
+import io.micronaut.http.client.exceptions.HttpClientException
+import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Inject
+import jakarta.inject.Named
+import jakarta.inject.Singleton
+import spock.lang.AutoCleanup
+import spock.lang.Shared
+import spock.lang.Specification
+
+import java.time.Duration
+
+class ServiceIdConfigurationSpec extends Specification {
+
+    @Shared
+    @AutoCleanup
+    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+            'spec.name'                         : 'ServiceIdConfigurationSpec.server',
+            'micronaut.server.ssl.enabled'      : true,
+            'micronaut.server.ssl.build-self-signed': true,
+            'micronaut.server.ssl.port'         : -1,
+    ])
+
+    void "the ssl configuration of service #service applies to the client id #clientId"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                ('micronaut.http.services.' + service + '.url')                                : server.URI.toString(),
+                ('micronaut.http.services.' + service + '.ssl.insecure-trust-all-certificates'): true,
+        ])
+
+        expect:
+        client(ctx, clientId).toBlocking().retrieve('/service-id-configuration') == 'ok'
+
+        cleanup:
+        ctx.close()
+
+        where:
+        service   | clientId
+        'foo-bar' | 'foo-bar'
+        'foo-bar' | 'fooBar'
+        'foo-bar' | 'foo_bar'
+        'fooBar'  | 'fooBar'
+        'fooBar'  | 'foo-bar'
+    }
+
+    void "the global ssl configuration does not replace the one of service #service for the client id #clientId"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                ('micronaut.http.services.' + service + '.url')            : server.URI.toString(),
+                ('micronaut.http.services.' + service + '.ssl.enabled')    : true,
+        ])
+
+        when:
+        client(ctx, clientId).toBlocking().retrieve('/service-id-configuration')
+
+        then:
+        thrown(HttpClientException)
+
+        cleanup:
+        ctx.close()
+
+        where:
+        service   | clientId
+        'foo-bar' | 'foo-bar'
+        'foo-bar' | 'fooBar'
+        'foo-bar' | 'foo_bar'
+    }
+
+    void "an injected client with a camel case id uses the configuration of the service"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'spec.name'                                                          : 'ServiceIdConfigurationSpec.injected',
+                'micronaut.http.services.foo-bar.url'                                : server.URI.toString(),
+                'micronaut.http.services.foo-bar.ssl.insecure-trust-all-certificates': true,
+        ])
+
+        expect:
+        ctx.getBean(InjectedClient).client.toBlocking().retrieve('/service-id-configuration') == 'ok'
+
+        cleanup:
+        ctx.close()
+    }
+
+    void "a configuration bean with the exact name of the client id wins over the converted service id"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'spec.name'                                 : 'ServiceIdConfigurationSpec.named',
+                'micronaut.http.services.foo-bar.url'         : server.URI.toString(),
+                'micronaut.http.services.foo-bar.read-timeout': '7s',
+        ])
+
+        expect:
+        client(ctx, 'fooBar').configuration.readTimeout.get() == Duration.ofSeconds(3)
+        client(ctx, 'foo-bar').configuration.readTimeout.get() == Duration.ofSeconds(7)
+
+        cleanup:
+        ctx.close()
+    }
+
+    void "an id without a service configuration uses the default configuration"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(['micronaut.http.client.read-timeout': '4s'])
+
+        expect:
+        client(ctx, clientId).configuration.readTimeout.get() == Duration.ofSeconds(4)
+
+        cleanup:
+        ctx.close()
+
+        where:
+        clientId << ['http://localhost:1/fooBar', 'default', 'otherService']
+    }
+
+    private static HttpClient client(ApplicationContext ctx, String clientId) {
+        return ctx.getBean(HttpClientRegistry).getClient(HttpVersionSelection.forLegacyVersion(io.micronaut.http.HttpVersion.HTTP_1_1), clientId, null)
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'ServiceIdConfigurationSpec.injected')
+    static class InjectedClient {
+        @Inject
+        @Client('fooBar')
+        HttpClient client
+    }
+
+    @Singleton
+    @Named('fooBar')
+    @Requires(property = 'spec.name', value = 'ServiceIdConfigurationSpec.named')
+    static class NamedConfiguration extends HttpClientConfiguration {
+        NamedConfiguration() {
+            readTimeout = Duration.ofSeconds(3)
+        }
+
+        @Override
+        HttpClientConfiguration.ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+            return new DefaultHttpClientConfiguration.DefaultConnectionPoolConfiguration()
+        }
+    }
+
+    @Controller('/service-id-configuration')
+    @Requires(property = 'spec.name', value = 'ServiceIdConfigurationSpec.server')
+    static class TestController {
+        @Get
+        String get() {
+            return 'ok'
+        }
+    }
+}

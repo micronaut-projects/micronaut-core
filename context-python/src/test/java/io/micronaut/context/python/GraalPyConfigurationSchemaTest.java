@@ -36,6 +36,8 @@ final class GraalPyConfigurationSchemaTest {
         JsonNode engine = schema("io.micronaut.context.python.GraalPyEngineFactory$GraalPyEngineConfiguration");
 
         assertEquals("object", engine.at("/properties/options/type").asString(), engine.toString());
+        // its option names contain dots, as engine.CompilerThreads does, so each must be accepted as a string value
+        assertEquals("string", engine.at("/properties/options/additionalProperties/type").asString(), engine.toString());
     }
 
     private static JsonNode schema(String configurationClass) throws IOException {

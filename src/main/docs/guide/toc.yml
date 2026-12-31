@@ -433,7 +433,9 @@ languageSupport:
     kotlinretainparamnames: Kotlin and Retaining Parameter Names
     coroutines: Coroutines Support
     coroutineTracingContextPropagation: Coroutine Tracing Context Propagation
+    coroutineBuilderContextPropagation: Request Context in Coroutine Builders
     kotlinContextPropagation: Reactive Context Propagation
+  scala: Micronaut for Scala
   graal:
     title: Micronaut for GraalVM
     graalServices: Microservices as GraalVM native images

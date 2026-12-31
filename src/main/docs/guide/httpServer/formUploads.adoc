@@ -32,6 +32,11 @@ snippet::io.micronaut.docs.server.formdata.ProfileController[tags="arguments", i
 <4> Every file sent in the `documents` field
 <5> `transferTo` writes the file to a new file, and the method returns the stage
 
+[.lang-scala]
+--
+NOTE: In Scala, declare an optional file as `java.util.Optional` and several files as `java.util.List`. `Option` and the Scala collections are not supported for uploaded files.
+--
+
 The arguments share one form: a api:http.form.FormData[] argument, the api:http.form.FileUpload[] arguments and the text field arguments of a method are all read from the same form, and `form.getFile("avatar")` returns the same api:http.form.FileUpload[] as an `avatar` argument. A required file or field that is missing is answered with `400 Bad Request`.
 
 == Consuming an Upload

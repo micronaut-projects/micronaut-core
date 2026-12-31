@@ -53,8 +53,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static java.time.temporal.ChronoField.DAY_OF_MONTH;
 import static java.time.temporal.ChronoField.MONTH_OF_YEAR;
@@ -88,10 +86,6 @@ import static java.time.temporal.ChronoField.YEAR;
 )
 @Internal
 public class TimeConverterRegistrar implements TypeConverterRegistrar {
-
-    private static final Pattern PERIOD_MATCHER = Pattern.compile("^(-?\\d+)([unywmMdD])(s?)$");
-    private static final Pattern DURATION_MATCHER = Pattern.compile("^(-?\\d+)([unsmhd])(s?)$");
-    private static final int MILLIS = 3;
 
     /**
      * Copy of java.time.Year.PARSER DateTimeFormatter.
@@ -332,55 +326,61 @@ public class TimeConverterRegistrar implements TypeConverterRegistrar {
                     context.reject(value, e);
                     return Optional.empty();
                 }
-            } else {
-                Matcher matcher = DURATION_MATCHER.matcher(value);
-                if (matcher.find()) {
-                    String amount = matcher.group(1);
-                    final String g2 = matcher.group(2);
-                    char type = g2.charAt(0);
+            }
+            int len = value.length();
+            if (len >= 2) {
+                int unitStart = len - 1;
+                char last = value.charAt(unitStart);
+                boolean trailingS = false;
+                if (last == 's' && len >= 3) {
+                    char prev = value.charAt(len - 2);
+                    if (prev == 'm' || prev == 'n' || prev == 'u' || prev == 's' || prev == 'h' || prev == 'd') {
+                        unitStart = len - 2;
+                        last = prev;
+                        trailingS = true;
+                    }
+                }
+                if ((last == 'u' || last == 'n' || last == 's' || last == 'm' || last == 'h' || last == 'd')
+                    && isSignedDigits(value, 0, unitStart)) {
                     try {
-                        switch (type) {
+                        int amount = Integer.parseInt(value, 0, unitStart, 10);
+                        switch (last) {
                             case 's' -> {
-                                return Optional.of(Duration.ofSeconds(Integer.parseInt(amount)));
+                                return Optional.of(Duration.ofSeconds(amount));
                             }
                             case 'm' -> {
-                                String ms = matcher.group(MILLIS);
-                                if (StringUtils.hasText(ms)) {
-                                    return Optional.of(Duration.ofMillis(Integer.parseInt(amount)));
-                                } else {
-                                    return Optional.of(Duration.ofMinutes(Integer.parseInt(amount)));
-                                }
+                                return Optional.of(trailingS ? Duration.ofMillis(amount) : Duration.ofMinutes(amount));
                             }
                             case 'h' -> {
-                                return Optional.of(Duration.ofHours(Integer.parseInt(amount)));
+                                return Optional.of(Duration.ofHours(amount));
                             }
                             case 'd' -> {
-                                return Optional.of(Duration.ofDays(Integer.parseInt(amount)));
+                                return Optional.of(Duration.ofDays(amount));
+                            }
+                            case 'n' -> {
+                                if (trailingS) {
+                                    return Optional.of(Duration.ofNanos(amount));
+                                }
+                            }
+                            case 'u' -> {
+                                if (trailingS) {
+                                    return Optional.of(Duration.ofNanos(amount * 1000L));
+                                }
                             }
                             default -> {
-                                final String seq = g2 + matcher.group(3);
-                                if (seq.equals("ns")) {
-                                    return Optional.of(Duration.ofNanos(Integer.parseInt(amount)));
-                                } else if (seq.equals("us")) {
-                                    return Optional.of(Duration.ofNanos(Integer.parseInt(amount) * 1000L));
-                                }
-                                context.reject(
-                                    value,
-                                    new DateTimeParseException("Unparseable date format (" + value + "). Should either be a ISO-8601 duration or a round number followed by the unit type", value, 0)
-                                );
-                                return Optional.empty();
+                                // fall through to reject
                             }
                         }
                     } catch (NumberFormatException e) {
                         context.reject(value, e);
+                        return Optional.empty();
                     }
-                } else {
-                    context.reject(
-                        value,
-                        new DateTimeParseException("Unparseable date format (" + value + "). Should either be a ISO-8601 duration or a round number followed by the unit type", value, 0)
-                    );
                 }
             }
+            context.reject(
+                value,
+                new DateTimeParseException("Unparseable date format (" + value + "). Should either be a ISO-8601 duration or a round number followed by the unit type", value, 0)
+            );
             return Optional.empty();
         };
     }
@@ -395,46 +395,71 @@ public class TimeConverterRegistrar implements TypeConverterRegistrar {
                     context.reject(value, e);
                     return Optional.empty();
                 }
-            } else {
-                Matcher matcher = PERIOD_MATCHER.matcher(value);
-                if (matcher.find()) {
-                    String amount = matcher.group(1);
-                    final String g2 = matcher.group(2);
-                    char type = g2.charAt(0);
+            }
+            int len = value.length();
+            if (len >= 2) {
+                int unitStart = len - 1;
+                char last = value.charAt(unitStart);
+                if (last == 's' && len >= 3) {
+                    char prev = value.charAt(len - 2);
+                    if (prev == 'u' || prev == 'n' || prev == 'y' || prev == 'w' || prev == 'm' || prev == 'M' || prev == 'd' || prev == 'D') {
+                        unitStart = len - 2;
+                        last = prev;
+                    }
+                }
+                if ((last == 'y' || last == 'm' || last == 'M' || last == 'w' || last == 'd' || last == 'D' || last == 'u' || last == 'n')
+                    && isSignedDigits(value, 0, unitStart)) {
                     try {
-                        switch (type) {
+                        int amount = Integer.parseInt(value, 0, unitStart, 10);
+                        switch (last) {
                             case 'y' -> {
-                                return Optional.of(Period.ofYears(Integer.parseInt(amount)));
+                                return Optional.of(Period.ofYears(amount));
                             }
                             case 'm', 'M' -> {
-                                return Optional.of(Period.ofMonths(Integer.parseInt(amount)));
+                                return Optional.of(Period.ofMonths(amount));
                             }
                             case 'w' -> {
-                                return Optional.of(Period.ofWeeks(Integer.parseInt(amount)));
+                                return Optional.of(Period.ofWeeks(amount));
                             }
                             case 'd', 'D' -> {
-                                return Optional.of(Period.ofDays(Integer.parseInt(amount)));
+                                return Optional.of(Period.ofDays(amount));
                             }
                             default -> {
-                                context.reject(
-                                    value,
-                                    new DateTimeParseException("Unparseable date format (" + value + "). Should either be a ISO-8601 duration or a round number followed by the unit type", value, 0)
-                                );
-                                return Optional.empty();
+                                // fall through to reject
                             }
                         }
                     } catch (NumberFormatException e) {
                         context.reject(value, e);
+                        return Optional.empty();
                     }
-                } else {
-                    context.reject(
-                        value,
-                        new DateTimeParseException("Unparseable date format (" + value + "). Should either be a ISO-8601 duration or a round number followed by the unit type", value, 0)
-                    );
                 }
             }
+            context.reject(
+                value,
+                new DateTimeParseException("Unparseable date format (" + value + "). Should either be a ISO-8601 duration or a round number followed by the unit type", value, 0)
+            );
             return Optional.empty();
         };
+    }
+
+    private static boolean isSignedDigits(String s, int start, int end) {
+        if (start >= end) {
+            return false;
+        }
+        int i = start;
+        if (s.charAt(i) == '-') {
+            i++;
+            if (i >= end) {
+                return false;
+            }
+        }
+        for (; i < end; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private DateTimeFormatter getFormatter(String pattern, ConversionContext context) {
