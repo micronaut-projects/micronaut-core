@@ -41,7 +41,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@SuppressWarnings("resource") // creating the client fails
 class IsolatedClientBrokenJsonMapperTest {
     /**
      * The factories keep the handlers of their isolated clients in static fields: load them in a

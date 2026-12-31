@@ -40,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@SuppressWarnings("resource") // a client is used after it is closed
 class IsolatedClientWithoutJsonTest {
     @Test
     void bothClientsCanFetchBytesWithoutJsonAndCloseIndependently() throws Exception {

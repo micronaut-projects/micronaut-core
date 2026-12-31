@@ -66,7 +66,8 @@ import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.Map;
 
-@SuppressWarnings("java:S5960")
+// the registry closes its default client
+@SuppressWarnings({"java:S5960", "resource"})
 class IsolatedHttpClientTest {
     private static final String SPEC = "IsolatedHttpClientTest";
     private static final String PATH = "/isolated/headers";
