@@ -203,6 +203,11 @@ NOTE: An advised Python bean is proxied at run time, by a ann:aop.runtime.Runtim
 interceptors it was created with, so a non-singleton interceptor is one instance per proxy.
 --
 
+[.lang-scala]
+--
+NOTE: Micronaut Scala 1.0.0-M4 does not support `lazyInterceptorsPerTarget` yet, nor injecting the target into the interceptors of such a proxy, which the next section describes.
+--
+
 [[interceptionTarget]]
 === Knowing the Target
 

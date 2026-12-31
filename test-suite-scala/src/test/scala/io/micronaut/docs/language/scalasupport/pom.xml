@@ -1,0 +1,56 @@
+<!-- tag::maven[] -->
+<project>
+  <properties>
+    <scala.version>3.9.0</scala.version>
+    <micronaut.version>5.3.0</micronaut.version>
+    <micronaut.scala.version>1.0.0-M4</micronaut.scala.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.scala-lang</groupId>
+      <artifactId>scala3-library_3</artifactId>
+      <version>${scala.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.micronaut</groupId>
+      <artifactId>micronaut-runtime</artifactId>
+      <version>${micronaut.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.micronaut.scala</groupId>
+      <artifactId>micronaut-runtime-scala</artifactId>
+      <version>${micronaut.scala.version}</version>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>net.alchim31.maven</groupId>
+        <artifactId>scala-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <goals>
+              <goal>compile</goal>
+              <goal>testCompile</goal>
+            </goals>
+          </execution>
+        </executions>
+        <configuration>
+          <compilerPlugins>
+            <compilerPlugin>
+              <groupId>io.micronaut.scala</groupId>
+              <artifactId>micronaut-inject-scala_${scala.version}</artifactId>
+              <version>${micronaut.scala.version}</version>
+            </compilerPlugin>
+          </compilerPlugins>
+          <args>
+            <arg>-release:25</arg>
+            <arg>-J--add-modules=java.compiler</arg>
+          </args>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+<!-- end::maven[] -->

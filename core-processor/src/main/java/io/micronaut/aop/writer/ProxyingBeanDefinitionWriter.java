@@ -41,13 +41,11 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * An abstract class for writing proxy bean definitions.
@@ -74,6 +72,10 @@ public abstract class ProxyingBeanDefinitionWriter implements ElementProxyBuilde
 
     protected final OriginatingElements originatingElements;
     protected final ExecutableMethodsDefinitionWriter executableMethodsDefinitionWriter;
+    @Nullable
+    private ClassElement cachedOwningType;
+    @Nullable
+    private Map<String, List<MethodElement>> instanceMethodsByName;
 
     /**
      * <p>Constructs a new {@link ProxyingBeanDefinitionWriter} for the given parent {@link BeanDefinitionWriter} and starting interceptors types.</p>
@@ -356,7 +358,16 @@ public abstract class ProxyingBeanDefinitionWriter implements ElementProxyBuilde
     protected static String toTypeString(ClassElement p) {
         String name = p.getName();
         if (p.isArray()) {
-            return name + IntStream.range(0, p.getArrayDimensions()).mapToObj(ignore -> "[]").collect(Collectors.joining());
+            int dimensions = p.getArrayDimensions();
+            if (dimensions == 1) {
+                return name + "[]";
+            }
+            StringBuilder sb = new StringBuilder(name.length() + dimensions * 2);
+            sb.append(name);
+            for (int i = 0; i < dimensions; i++) {
+                sb.append("[]");
+            }
+            return sb.toString();
         }
         return name;
     }
@@ -369,29 +380,57 @@ public abstract class ProxyingBeanDefinitionWriter implements ElementProxyBuilde
      */
     @Nullable
     protected final MethodElement findOverriddenBy(MethodElement methodElement) {
-        final Optional<MethodElement> overridden = methodElement.getOwningType()
-            .getEnclosedElement(ElementQuery.ALL_METHODS
-                .onlyInstance()
-                .filter(el -> el.getName().equals(methodElement.getName()) && el.overrides(methodElement)));
-
-        if (overridden.isPresent()) {
-            MethodElement overriddenBy = overridden.get();
-
-            String methodElementKey = methodElement.getName() +
-                Arrays.stream(methodElement.getSuspendParameters())
-                    .map(p -> toTypeString(p.getType()))
-                    .collect(Collectors.joining(","));
-
-            String overriddenByKey = overriddenBy.getName() +
-                Arrays.stream(methodElement.getSuspendParameters())
-                    .map(p -> toTypeString(p.getGenericType()))
-                    .collect(Collectors.joining(","));
+        ClassElement owningType = methodElement.getOwningType();
+        Map<String, List<MethodElement>> methodsByName = getInstanceMethodsByName(owningType);
+        List<MethodElement> sameNameMethods = methodsByName.get(methodElement.getName());
+        if (sameNameMethods == null || sameNameMethods.isEmpty()) {
+            return null;
+        }
+        MethodElement overriddenBy = null;
+        for (MethodElement candidate : sameNameMethods) {
+            if (candidate.overrides(methodElement)) {
+                overriddenBy = candidate;
+                break;
+            }
+        }
+        if (overriddenBy != null) {
+            String methodElementKey = buildSignatureKey(methodElement.getName(), methodElement, false);
+            String overriddenByKey = buildSignatureKey(overriddenBy.getName(), methodElement, true);
             if (!methodElementKey.equals(overriddenByKey)) {
                 return overriddenBy;
             }
         }
 
         return null;
+    }
+
+    private Map<String, List<MethodElement>> getInstanceMethodsByName(ClassElement owningType) {
+        if (instanceMethodsByName == null || !owningType.equals(cachedOwningType)) {
+            List<MethodElement> allInstanceMethods = owningType.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance());
+            Map<String, List<MethodElement>> byName = new HashMap<>(Math.max(16, allInstanceMethods.size()));
+            for (MethodElement method : allInstanceMethods) {
+                byName.computeIfAbsent(method.getName(), k -> new ArrayList<>(2)).add(method);
+            }
+            this.cachedOwningType = owningType;
+            this.instanceMethodsByName = byName;
+        }
+        return instanceMethodsByName;
+    }
+
+    private static String buildSignatureKey(String methodName, MethodElement methodElement, boolean generic) {
+        var params = methodElement.getSuspendParameters();
+        if (params.length == 0) {
+            return methodName;
+        }
+        StringBuilder sb = new StringBuilder(methodName.length() + params.length * 24);
+        sb.append(methodName);
+        for (int i = 0; i < params.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(toTypeString(generic ? params[i].getGenericType() : params[i].getType()));
+        }
+        return sb.toString();
     }
 
     @Override

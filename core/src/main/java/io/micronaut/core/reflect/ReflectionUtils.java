@@ -28,11 +28,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -54,38 +51,6 @@ public class ReflectionUtils {
      */
     @UsedByGeneratedCode
     public static final Class<?>[] EMPTY_CLASS_ARRAY = new Class<?>[0];
-
-    private static final Map<Class<?>, Class<?>> PRIMITIVES_TO_WRAPPERS;
-
-    static {
-        LinkedHashMap<Class<?>, Class<?>> m = new LinkedHashMap<>();
-        m.put(boolean.class, Boolean.class);
-        m.put(byte.class, Byte.class);
-        m.put(char.class, Character.class);
-        m.put(double.class, Double.class);
-        m.put(float.class, Float.class);
-        m.put(int.class, Integer.class);
-        m.put(long.class, Long.class);
-        m.put(short.class, Short.class);
-        m.put(void.class, Void.class);
-        PRIMITIVES_TO_WRAPPERS = Collections.unmodifiableMap(m);
-    }
-
-    private static final Map<Class<?>, Class<?>> WRAPPER_TO_PRIMITIVE;
-
-    static {
-        LinkedHashMap<Class<?>, Class<?>> m = new LinkedHashMap<>();
-        m.put(Boolean.class, boolean.class);
-        m.put(Byte.class, byte.class);
-        m.put(Character.class, char.class);
-        m.put(Double.class, double.class);
-        m.put(Float.class, float.class);
-        m.put(Integer.class, int.class);
-        m.put(Long.class, long.class);
-        m.put(Short.class, short.class);
-        m.put(Void.class, void.class);
-        WRAPPER_TO_PRIMITIVE = Collections.unmodifiableMap(m);
-    }
 
     /**
      * Retrieves all classes, interfaces, and superclasses in the hierarchy of the given class.
@@ -140,8 +105,35 @@ public class ReflectionUtils {
      * @return The wrapper type
      */
     public static Class<?> getWrapperType(Class<?> primitiveType) {
-        if (primitiveType.isPrimitive()) {
-            return PRIMITIVES_TO_WRAPPERS.getOrDefault(primitiveType, primitiveType);
+        if (!primitiveType.isPrimitive()) {
+            return primitiveType;
+        }
+        if (primitiveType == int.class) {
+            return Integer.class;
+        }
+        if (primitiveType == boolean.class) {
+            return Boolean.class;
+        }
+        if (primitiveType == long.class) {
+            return Long.class;
+        }
+        if (primitiveType == double.class) {
+            return Double.class;
+        }
+        if (primitiveType == float.class) {
+            return Float.class;
+        }
+        if (primitiveType == byte.class) {
+            return Byte.class;
+        }
+        if (primitiveType == short.class) {
+            return Short.class;
+        }
+        if (primitiveType == char.class) {
+            return Character.class;
+        }
+        if (primitiveType == void.class) {
+            return Void.class;
         }
         return primitiveType;
     }
@@ -153,9 +145,32 @@ public class ReflectionUtils {
      * @return The wrapper type
      */
     public static Class<?> getPrimitiveType(Class<?> wrapperType) {
-        Class<?> wrapper = WRAPPER_TO_PRIMITIVE.get(wrapperType);
-        if (wrapper != null) {
-            return wrapper;
+        if (wrapperType == Integer.class) {
+            return int.class;
+        }
+        if (wrapperType == Boolean.class) {
+            return boolean.class;
+        }
+        if (wrapperType == Long.class) {
+            return long.class;
+        }
+        if (wrapperType == Double.class) {
+            return double.class;
+        }
+        if (wrapperType == Float.class) {
+            return float.class;
+        }
+        if (wrapperType == Byte.class) {
+            return byte.class;
+        }
+        if (wrapperType == Short.class) {
+            return short.class;
+        }
+        if (wrapperType == Character.class) {
+            return char.class;
+        }
+        if (wrapperType == Void.class) {
+            return void.class;
         }
         return wrapperType;
     }

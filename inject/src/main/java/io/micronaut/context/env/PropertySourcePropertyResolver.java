@@ -231,11 +231,15 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The state to read the catalogs and the caches from
      */
     private ResolverState readState() {
-        Thread current = Thread.currentThread();
-        if (refreshingThread == current) {
-            // Only the refreshing thread takes this branch, and it holds `catalogLock` for the
-            // whole rebuild, so it reads a field that no other thread can be writing.
-            return writeState;
+        Thread rt = refreshingThread;
+        Thread current = null;
+        if (rt != null) {
+            current = Thread.currentThread();
+            if (rt == current) {
+                // Only the refreshing thread takes this branch, and it holds `catalogLock` for the
+                // whole rebuild, so it reads a field that no other thread can be writing.
+                return writeState;
+            }
         }
         // A plain read: only a thread that has counted itself in has to see the count, and a thread
         // sees what it has written. A stale count on any other thread only decides whether it makes
@@ -248,10 +252,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         }
         // A plain read, a hint: a stale value only leads to the checks below. A start notes its thread
         // before it keeps its copy in the volatile field, so the second check rules out another's.
-        if (startingThread == current) {
-            ResolverState copy = startCopy;
-            if (copy != null && startingThread == current) {
-                return copy;
+        Thread st = startingThread;
+        if (st != null) {
+            if (current == null) {
+                current = Thread.currentThread();
+            }
+            if (st == current) {
+                ResolverState copy = startCopy;
+                if (copy != null && startingThread == current) {
+                    return copy;
+                }
             }
         }
         return state;
@@ -684,23 +694,37 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         if (StringUtils.isEmpty(name)) {
             return false;
         }
+        ResolverState currentState = readState();
+        long lookupRevision = currentState.revision.get();
+        Boolean cachedResult = (Boolean) cached(currentState.containsPropertiesCache, name, lookupRevision);
+        if (cachedResult != null) {
+            return cachedResult;
+        }
+        boolean found = false;
+        int nameLen = name.length();
         for (PropertyCatalog propertyCatalog : CONVENTIONS) {
-            Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(name, false, propertyCatalog);
+            Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(currentState, name, false, propertyCatalog);
             if (entries != null) {
                 if (entries.containsKey(name)) {
-                    return true;
-                } else {
-                    String finalName = name + ".";
-                    String indexedName = name + "[";
-                    for (String key : entries.keySet()) {
-                        if (key.startsWith(finalName) || key.startsWith(indexedName)) {
-                            return true;
+                    found = true;
+                    break;
+                }
+                for (String key : entries.keySet()) {
+                    if (key.length() > nameLen) {
+                        char sep = key.charAt(nameLen);
+                        if ((sep == '.' || sep == '[') && key.startsWith(name)) {
+                            found = true;
+                            break;
                         }
                     }
                 }
+                if (found) {
+                    break;
+                }
             }
         }
-        return false;
+        cache(currentState.containsPropertiesCache, name, found, lookupRevision);
+        return found;
     }
 
     @Override
@@ -717,23 +741,24 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         if (entries == null) {
             return Collections.emptySet();
         }
-        String prefix = name + '.';
-        Set<String> strings = entries.keySet();
-        Set<String> result = CollectionUtils.newHashSet(strings.size());
-        for (String k : strings) {
-            if (k.startsWith(prefix)) {
-                String withoutPrefix = k.substring(prefix.length());
-                int i = withoutPrefix.indexOf('.');
-                String s;
-                if (i > -1) {
-                    s = withoutPrefix.substring(0, i);
-                } else {
-                    s = withoutPrefix;
+        return collectPropertyEntries(entries, name);
+    }
+
+    private static Collection<String> collectPropertyEntries(Map<String, DefaultPropertyEntry> entries, String name) {
+        int nameLen = name.length();
+        int prefixLen = nameLen + 1;
+        Set<String> result = null;
+        for (String k : entries.keySet()) {
+            if (k.length() > prefixLen && k.charAt(nameLen) == '.' && k.startsWith(name)) {
+                int i = k.indexOf('.', prefixLen);
+                String s = i > -1 ? k.substring(prefixLen, i) : k.substring(prefixLen);
+                if (result == null) {
+                    result = new HashSet<>();
                 }
                 result.add(s);
             }
         }
-        return result;
+        return result != null ? result : Collections.emptySet();
     }
 
     @Override
@@ -755,13 +780,15 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             resolvedPattern += "\\S*";
         }
         Pattern pattern = Pattern.compile(resolvedPattern);
-        Set<String> keys = entries.keySet();
-        Set<List<String>> results = CollectionUtils.newHashSet(keys.size());
-        for (String key : keys) {
+        Set<List<String>> results = null;
+        for (String key : entries.keySet()) {
             Matcher matcher = pattern.matcher(key);
             if (matcher.matches()) {
                 int i = matcher.groupCount();
                 if (i > 0) {
+                    if (results == null) {
+                        results = new HashSet<>();
+                    }
                     if (i == 1) {
                         results.add(Collections.singletonList(matcher.group(1)));
                     } else {
@@ -774,7 +801,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 }
             }
         }
-        return Collections.unmodifiableSet(results);
+        return results != null ? Collections.unmodifiableSet(results) : Collections.emptySet();
     }
 
     @Override
@@ -825,41 +852,53 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         Objects.requireNonNull(conversionContext, "Conversion context should not be null");
         Class<T> requiredType = conversionContext.getArgument().getType();
         boolean cacheableType = ClassUtils.isJavaLangType(requiredType);
-        ConversionCacheKey cacheKey = new ConversionCacheKey(name, requiredType);
         // A single read of the state, so the catalogs and the caches this lookup consults cannot be
         // replaced underneath it by a concurrent refresh.
         ResolverState currentState = readState();
         long lookupRevision = currentState.revision.get();
-        Object cached = cacheableType ? cached(currentState.resolvedValueCache, cacheKey, lookupRevision) : null;
-        if (cached != null) {
-            return cached == NO_VALUE ? Optional.empty() : Optional.of((T) cached);
+        ConversionCacheKey cacheKey = null;
+        if (cacheableType && (lookupRevision & 1) == 0) {
+            cacheKey = new ConversionCacheKey(name, requiredType);
+            Object cached = cached(currentState.resolvedValueCache, cacheKey, lookupRevision);
+            if (cached != null) {
+                return cached == NO_VALUE ? Optional.empty() : Optional.of((T) cached);
+            }
         }
         @Nullable Object value = cached(currentState.placeholderResolutionCache, name, lookupRevision);
         // entries map to get the value from, only populated if there's a cache miss with placeholderResolutionCache
         Map<String, DefaultPropertyEntry> entries = null;
+        boolean isRaw = false;
         if (value == null) {
             entries = resolveEntriesForKey(currentState, name, PropertyCatalog.GENERATED);
             if (entries == null) {
                 entries = resolveEntriesForKey(currentState, name, PropertyCatalog.RAW);
+                isRaw = true;
             }
         }
         if (entries != null || value != null) {
             if (value == null) {
                 value = entries.getOrDefault(name, NULL_ENTRY).value();
             }
+            int bracketIdx = -2;
             if (value == null) {
-                value = entries.getOrDefault(normalizeName(name), NULL_ENTRY).value();
-                if (value == null && name.indexOf('[') == -1) {
-                    // last chance lookup the raw value
-                    Map<String, DefaultPropertyEntry> rawEntries = resolveEntriesForKey(currentState, name, PropertyCatalog.RAW);
-                    value = rawEntries != null ? rawEntries.getOrDefault(name, NULL_ENTRY).value() : null;
-                    if (value != null) {
-                        entries = rawEntries;
+                String normalized = normalizeName(name);
+                if (!normalized.equals(name)) {
+                    value = entries.getOrDefault(normalized, NULL_ENTRY).value();
+                }
+                if (value == null && !isRaw) {
+                    bracketIdx = name.indexOf('[');
+                    if (bracketIdx == -1) {
+                        // last chance lookup the raw value
+                        Map<String, DefaultPropertyEntry> rawEntries = resolveEntriesForKey(currentState, name, PropertyCatalog.RAW);
+                        value = rawEntries != null ? rawEntries.getOrDefault(name, NULL_ENTRY).value() : null;
+                        if (value != null) {
+                            entries = rawEntries;
+                        }
                     }
                 }
             }
             if (value == null) {
-                int i = name.indexOf('[');
+                int i = bracketIdx == -2 ? name.indexOf('[') : bracketIdx;
                 if (i > -1 && name.endsWith("]") && name.indexOf('[', i + 1) == -1) {
                     String newKey = name.substring(0, i);
                     value = entries.getOrDefault(newKey, NULL_ENTRY).value();
@@ -913,12 +952,14 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     }
                 }
 
-                if (cacheableType) {
+                if (cacheKey != null) {
                     cache(currentState.resolvedValueCache, cacheKey, converted.orElse((T) NO_VALUE), lookupRevision);
                 }
                 return converted;
             } else if (cacheableType) {
-                cache(currentState.resolvedValueCache, cacheKey, NO_VALUE, lookupRevision);
+                if (cacheKey != null) {
+                    cache(currentState.resolvedValueCache, cacheKey, NO_VALUE, lookupRevision);
+                }
                 return Optional.empty();
             } else if (Properties.class.isAssignableFrom(requiredType)) {
                 Properties properties = resolveSubProperties(currentState, name, entries, conversionContext);
@@ -1152,39 +1193,45 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             MapFormat.MapTransformation transformation) {
         final Argument<?> valueType = conversionContext.getTypeVariable("V").orElse(Argument.OBJECT_ARGUMENT);
         boolean valueTypeIsList = List.class.isAssignableFrom(valueType.getType());
-        Map<String, Object> subMap = CollectionUtils.newLinkedHashMap(entries.size());
+        boolean convertValue = valueType != Argument.OBJECT_ARGUMENT;
+        Map<String, Object> subMap = null;
         // The state of this thread. A lookup of this class comes here through onState, which makes
         // it the state the entries were read from.
         ResolverState currentState = readState();
 
-        String prefix = name + '.';
+        int nameLen = name.length();
+        int prefixLen = nameLen + 1;
         for (Map.Entry<String, DefaultPropertyEntry> entry : entries.entrySet()) {
             final String key = entry.getKey();
-
-            if (valueTypeIsList && key.contains("[") && key.endsWith("]")) {
+            if (key.length() <= prefixLen || key.charAt(nameLen) != '.' || !key.startsWith(name)) {
                 continue;
             }
+            if (valueTypeIsList && key.endsWith("]") && key.indexOf('[', prefixLen) > -1) {
+                continue;
+            }
+            if (subMap == null) {
+                subMap = new LinkedHashMap<>();
+            }
+            String subMapKey = key.substring(prefixLen);
 
-            if (key.startsWith(prefix)) {
-                String subMapKey = key.substring(prefix.length());
+            Object value = resolvePlaceHoldersIfNecessary(currentState, entry.getValue().value());
 
-                Object value = resolvePlaceHoldersIfNecessary(currentState, entry.getValue().value());
-
-                if (transformation == MapFormat.MapTransformation.FLAT) {
-                    subMapKey = keyConvention != null ? keyConvention.format(subMapKey) : subMapKey;
+            if (transformation == MapFormat.MapTransformation.FLAT) {
+                subMapKey = keyConvention != null ? keyConvention.format(subMapKey) : subMapKey;
+                if (convertValue && value != null) {
                     value = conversionService.convert(value, valueType).orElse(null);
-                    subMap.put(subMapKey, value);
-                } else {
-                    processSubmapKey(
-                            subMap,
-                            subMapKey,
-                            value,
-                            keyConvention
-                    );
                 }
+                subMap.put(subMapKey, value);
+            } else {
+                processSubmapKey(
+                        subMap,
+                        subMapKey,
+                        value,
+                        keyConvention
+                );
             }
         }
-        return subMap;
+        return subMap != null ? subMap : Collections.emptyMap();
     }
 
     /**
@@ -1212,81 +1259,108 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     }
 
     private void processProperties(PropertySource properties, PropertySource.PropertyConvention convention) {
+        PropertySource.Origin origin = properties.getOrigin();
+        boolean isEnv = convention == PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE;
+        boolean trace = log.isTraceEnabled();
         for (String property : properties) {
+            if (property.isEmpty()) {
+                continue;
+            }
+            char firstChar = property.charAt(0);
+            if (firstChar < 128 && !isAsciiLetter(firstChar)) {
+                continue;
+            }
 
-            log.trace("Processing property key {}", property);
+            if (trace) {
+                log.trace("Processing property key {}", property);
+            }
 
             Object value = properties.get(property);
+            // Re-read writeState after properties.get(): a property source may re-entrantly stop or refresh the resolver.
+            ResolverState target = writeState;
 
-            populateRawCatalog(property, value, convention, properties.getOrigin());
-
-            List<String> resolvedProperties = resolvePropertiesForConvention(property, convention);
-            boolean first = true;
-            for (String resolvedProperty : resolvedProperties) {
+            if (isEnv) {
+                populateRawCatalog(target, property, value, convention, origin);
+                List<String> resolvedProperties = environmentProperties.findPropertyNamesForEnvironmentVariable(property);
+                int count = resolvedProperties.size();
+                if (count == 0) {
+                    continue;
+                }
+                String firstResolved = resolvedProperties.get(0);
+                int initialCapacity = Math.max(5, count);
+                Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(target, firstResolved, true, PropertyCatalog.GENERATED, initialCapacity);
+                Map<String, DefaultPropertyEntry> normalized = resolveEntriesForKey(target, firstResolved, true, PropertyCatalog.NORMALIZED, 5);
+                if (entries == null && normalized == null) {
+                    continue;
+                }
+                boolean hasBracket = property.indexOf('[') > -1;
+                boolean isListOrMap = value instanceof List || value instanceof Map;
+                if (!hasBracket) {
+                    for (int idx = 0; idx < count; idx++) {
+                        String resolvedProperty = resolvedProperties.get(idx);
+                        DefaultPropertyEntry entry = new DefaultPropertyEntry(resolvedProperty, value, property, origin);
+                        if (entries != null) {
+                            if (isListOrMap) {
+                                collapseProperty(property, resolvedProperty, entries, value, origin);
+                            }
+                            entries.put(resolvedProperty, entry);
+                        }
+                        if (idx == 0 && normalized != null) {
+                            normalized.put(resolvedProperty, entry);
+                        }
+                    }
+                } else {
+                    for (int idx = 0; idx < count; idx++) {
+                        String resolvedProperty = resolvedProperties.get(idx);
+                        int i = resolvedProperty.indexOf('[');
+                        String propertyName = resolvedProperty.substring(0, i);
+                        if (entries != null) {
+                            entries.put(resolvedProperty, new DefaultPropertyEntry(resolvedProperty, value, property, origin));
+                            expandIndexedProperty(entries, propertyName, resolvedProperty.substring(i), value, property, origin);
+                        }
+                        if (idx == 0 && normalized != null) {
+                            normalized.put(propertyName, new DefaultPropertyEntry(propertyName, value, property, origin));
+                        }
+                    }
+                }
+            } else {
+                populateRawCatalog(target, property, value, convention, origin);
+                String resolvedProperty = NameUtils.hyphenate(property, true);
                 int i = resolvedProperty.indexOf('[');
                 if (i > -1) {
                     String propertyName = resolvedProperty.substring(0, i);
-                    Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(propertyName, true, PropertyCatalog.GENERATED);
+                    Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(target, propertyName, true, PropertyCatalog.GENERATED, 5);
                     if (entries != null) {
-                        entries.put(resolvedProperty, new DefaultPropertyEntry(
-                            resolvedProperty,
-                            value,
-                            property,
-                            properties.getOrigin()
-                        ));
-                        expandIndexedProperty(
-                            entries,
-                            propertyName,
-                            resolvedProperty.substring(i),
-                            value,
-                            property,
-                            properties.getOrigin()
-                        );
+                        entries.put(resolvedProperty, new DefaultPropertyEntry(resolvedProperty, value, property, origin));
+                        expandIndexedProperty(entries, propertyName, resolvedProperty.substring(i), value, property, origin);
                     }
-                    if (first) {
-                        Map<String, DefaultPropertyEntry> normalized = resolveEntriesForKey(resolvedProperty, true, PropertyCatalog.NORMALIZED);
-                        if (normalized != null) {
-                            normalized.put(propertyName, new DefaultPropertyEntry(
-                                propertyName,
-                                value,
-                                property,
-                                properties.getOrigin()
-                            ));
-                        }
-                        first = false;
+                    Map<String, DefaultPropertyEntry> normalized = resolveEntriesForKey(target, resolvedProperty, true, PropertyCatalog.NORMALIZED, 5);
+                    if (normalized != null) {
+                        normalized.put(propertyName, new DefaultPropertyEntry(propertyName, value, property, origin));
                     }
                 } else {
-                    Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(resolvedProperty, true, PropertyCatalog.GENERATED);
+                    DefaultPropertyEntry entry = new DefaultPropertyEntry(resolvedProperty, value, property, origin);
+                    Map<String, DefaultPropertyEntry> entries = resolveEntriesForKey(target, resolvedProperty, true, PropertyCatalog.GENERATED, 5);
                     if (entries != null) {
                         if (value instanceof List || value instanceof Map) {
-                            collapseProperty(property, resolvedProperty, entries, value, properties.getOrigin());
+                            collapseProperty(property, resolvedProperty, entries, value, origin);
                         }
-                        entries.put(resolvedProperty, new DefaultPropertyEntry(
-                            resolvedProperty,
-                            value,
-                            property,
-                            properties.getOrigin()
-                        ));
+                        entries.put(resolvedProperty, entry);
                     }
-                    if (first) {
-                        Map<String, DefaultPropertyEntry> normalized = resolveEntriesForKey(resolvedProperty, true, PropertyCatalog.NORMALIZED);
-                        if (normalized != null) {
-                            normalized.put(resolvedProperty, new DefaultPropertyEntry(
-                                resolvedProperty,
-                                value,
-                                property,
-                                properties.getOrigin()
-                            ));
-                        }
-                        first = false;
+                    Map<String, DefaultPropertyEntry> normalized = resolveEntriesForKey(target, resolvedProperty, true, PropertyCatalog.NORMALIZED, 5);
+                    if (normalized != null) {
+                        normalized.put(resolvedProperty, entry);
                     }
                 }
             }
-
         }
         // A lookup can cache a miss between reset() and catalog reinitialization.
         // Clear those entries after the rebuilt catalog becomes visible.
         resetCaches();
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
     /**
@@ -1307,6 +1381,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @param origin The origin of the property source
      */
     private void populateRawCatalog(
+        ResolverState target,
         String property,
         Object value,
         PropertySource.PropertyConvention convention,
@@ -1314,13 +1389,13 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
 
         int bracket = property.indexOf('[');
 
-        Map<String, DefaultPropertyEntry> rawEntries = resolveEntriesForKey(property, true, PropertyCatalog.RAW);
+        Map<String, DefaultPropertyEntry> rawEntries = resolveEntriesForKey(target, property, true, PropertyCatalog.RAW, 5);
         if (rawEntries != null) {
             if (bracket < 0) {
                 // Only a key without an index can be an aggregate base. The value goes in by
                 // reference, so RAW no longer owns whatever it held under this name; the next
                 // indexed key targeting it takes its own copy below.
-                writeState.rawOwnedBases.remove(property);
+                target.rawOwnedBases.remove(property);
             }
             rawEntries.put(property, new DefaultPropertyEntry(
                 property,
@@ -1334,7 +1409,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             return;
         }
         String baseName = property.substring(0, bracket);
-        Map<String, DefaultPropertyEntry> baseEntries = resolveEntriesForKey(baseName, true, PropertyCatalog.RAW);
+        Map<String, DefaultPropertyEntry> baseEntries = resolveEntriesForKey(target, baseName, true, PropertyCatalog.RAW, 5);
         if (baseEntries == null) {
             return;
         }
@@ -1344,7 +1419,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // to target this base since then. This must happen before the GENERATED expansion for the
         // same key, which mutates its own aggregate in place and may share that very instance:
         // copied afterwards, RAW would inherit GENERATED's hyphenated spelling.
-        if (writeState.rawOwnedBases.add(baseName)) {
+        if (target.rawOwnedBases.add(baseName)) {
             DefaultPropertyEntry existing = baseEntries.get(baseName);
             if (existing != null) {
                 baseEntries.put(baseName, new DefaultPropertyEntry(
@@ -1552,26 +1627,30 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     @SuppressWarnings("MagicNumber")
     @Nullable
     private Map<String, DefaultPropertyEntry> resolveEntriesForKey(ResolverState resolverState, String name, boolean allowCreate, @Nullable PropertyCatalog propertyCatalog) {
+        return resolveEntriesForKey(resolverState, name, allowCreate, propertyCatalog, 5);
+    }
+
+    @SuppressWarnings("MagicNumber")
+    @Nullable
+    private Map<String, DefaultPropertyEntry> resolveEntriesForKey(ResolverState resolverState, String name, boolean allowCreate, @Nullable PropertyCatalog propertyCatalog, int initialCapacity) {
         if (name.isEmpty()) {
             return null;
         }
         char firstChar = name.charAt(0);
-        if (Character.isLetter(firstChar)) {
+        if (isAsciiLetter(firstChar)) {
             final Map<String, DefaultPropertyEntry>[] catalog = getCatalog(resolverState, propertyCatalog);
             int index = firstChar - 65;
-            if (index < catalog.length && index >= 0) {
-                Map<String, DefaultPropertyEntry> entries = catalog[index];
-                if (allowCreate && entries == null) {
-                    entries = new LinkedHashMap<>(5);
-                    catalog[index] = entries;
-                } else if (allowCreate && resolverState.sharedMaps != null && !resolverState.sharedMaps.isEmpty() && resolverState.sharedMaps.remove(entries)) {
-                    // A map that a copy shares with the published state is copied before the copy writes into it. A start's
-                    // copy usually shares none, as it starts from nothing, and skips the lookup for each of its writes.
-                    entries = new LinkedHashMap<>(entries);
-                    catalog[index] = entries;
-                }
-                return entries;
+            Map<String, DefaultPropertyEntry> entries = catalog[index];
+            if (allowCreate && entries == null) {
+                entries = LinkedHashMap.newLinkedHashMap(initialCapacity);
+                catalog[index] = entries;
+            } else if (allowCreate && resolverState.sharedMaps != null && !resolverState.sharedMaps.isEmpty() && resolverState.sharedMaps.remove(entries)) {
+                // A map that a copy shares with the published state is copied before the copy writes into it. A start's
+                // copy usually shares none, as it starts from nothing, and skips the lookup for each of its writes.
+                entries = new LinkedHashMap<>(entries);
+                catalog[index] = entries;
             }
+            return entries;
         }
         return null;
     }
@@ -1614,9 +1693,18 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         ResolverState currentState = readState();
         // the values cached before, and the ones a lookup that read the catalogs before caches after, are not used
         currentState.revision.addAndGet(2);
-        currentState.containsCache.clear();
-        currentState.resolvedValueCache.clear();
-        currentState.placeholderResolutionCache.clear();
+        if (!currentState.containsCache.isEmpty()) {
+            currentState.containsCache.clear();
+        }
+        if (!currentState.containsPropertiesCache.isEmpty()) {
+            currentState.containsPropertiesCache.clear();
+        }
+        if (!currentState.resolvedValueCache.isEmpty()) {
+            currentState.resolvedValueCache.clear();
+        }
+        if (!currentState.placeholderResolutionCache.isEmpty()) {
+            currentState.placeholderResolutionCache.clear();
+        }
         if (refreshingThread == null) {
             // the caches of a replacement being refreshed are not the published ones
             revision.incrementAndGet();
@@ -1833,15 +1921,6 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         return value;
     }
 
-    private List<String> resolvePropertiesForConvention(String property, PropertySource.PropertyConvention convention) {
-        if (convention == PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE) {
-            return environmentProperties.findPropertyNamesForEnvironmentVariable(property);
-        }
-        return Collections.singletonList(
-                NameUtils.hyphenate(property, true)
-        );
-    }
-
     private void fill(List list, int toIndex, @Nullable Object value) {
         if (toIndex >= list.size()) {
             for (int i = list.size(); i <= toIndex; i++) {
@@ -1896,6 +1975,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         private final @Nullable Set<Map<String, DefaultPropertyEntry>> sharedMaps;
 
         private final Map<String, CachedValue> containsCache = new ConcurrentHashMap<>(20);
+        private final Map<String, CachedValue> containsPropertiesCache = new ConcurrentHashMap<>(20);
         /**
          * Cache for values <i>before</i> conversion. This avoids recomputing placeholders. What
          * expressions such as {@code ${random.port}} resolve to is kept in
@@ -2032,12 +2112,12 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             if (!(o instanceof ConversionCacheKey that)) {
                 return false;
             }
-            return Objects.equals(name, that.name) && Objects.equals(requiredType, that.requiredType);
+            return requiredType == that.requiredType && Objects.equals(name, that.name);
         }
 
         @Override
         public int hashCode() {
-            return name.hashCode();
+            return 31 * name.hashCode() + System.identityHashCode(requiredType);
         }
     }
 }

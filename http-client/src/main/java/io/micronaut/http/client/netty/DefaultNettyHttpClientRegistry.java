@@ -32,6 +32,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.SupplierUtil;
@@ -656,10 +657,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             if (configurationClass != null) {
                 configuration = (HttpClientConfiguration) this.beanContext.getBean(configurationClass);
             } else if (clientId != null) {
-                configuration = this.beanContext.findBean(
-                        HttpClientConfiguration.class,
-                        Qualifiers.byName(clientId)
-                ).orElse(defaultHttpClientConfiguration);
+                // the load balancer converts the id to kebab case too
+                configuration = this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
+                    .orElse(defaultHttpClientConfiguration);
             } else {
                 configuration = defaultHttpClientConfiguration;
             }
@@ -729,7 +730,14 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
                     }
                 });
             }
-            return builder.build();
+            DefaultHttpClient client = builder.build();
+            if (clientId != null) {
+                // the cap of a service is shared by all its clients, whatever their configuration
+                beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
+                    .ifPresent(client::useConcurrencyLimiter);
+            }
+            return client;
         });
     }
 

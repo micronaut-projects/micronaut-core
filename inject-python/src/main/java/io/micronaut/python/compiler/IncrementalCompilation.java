@@ -1360,6 +1360,10 @@ final class IncrementalCompilation {
         for (String type : types) {
             int separator = type.lastIndexOf('.');
             String simpleName = separator == -1 ? type : type.substring(separator + 1);
+            if (simpleName.isEmpty()) {
+                // an empty name is found at every index, so the search below would never end
+                continue;
+            }
             int index = fileName.indexOf(simpleName);
             while (index >= 0) {
                 boolean before = index == 0 || isTypeBoundary(fileName.charAt(index - 1));

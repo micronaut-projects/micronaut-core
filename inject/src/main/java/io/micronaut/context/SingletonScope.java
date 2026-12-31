@@ -41,6 +41,12 @@ import java.util.concurrent.ConcurrentHashMap;
 final class SingletonScope {
 
     /**
+     * Sentinel returned by {@link #findLookedUpBeanOrMissing(Class, long)} when a lookup confirmed
+     * no bean exists for the requested type in the current epoch.
+     */
+    static final Object MISSING_SINGLETON = new Object();
+
+    /**
      * The locks used to prevent re-creating of the same singleton. A lock stays until the singleton is registered,
      * across any creation of it that failed.
      */
@@ -66,6 +72,12 @@ final class SingletonScope {
      * Kept apart from {@link #singletonByArgumentAndQualifier} as it is dropped whenever the candidates may change.
      */
     private final Map<DefaultBeanContext.BeanKey<?>, LookedUp> singletonByLookup = new ConcurrentHashMap<>(64);
+
+    /**
+     * Plain unqualified, non-generic singletons resolved by exact {@link Class} key, avoiding {@link Argument} and
+     * {@link DefaultBeanContext.BeanKey} allocation on {@code getBean(Class)} / {@code findBean(Class)}.
+     */
+    private final Map<Class<?>, LookedUp> singletonByClass = new ConcurrentHashMap<>(64);
 
     <T> BeanRegistration<T> getOrCreate(DefaultBeanContext beanContext,
                                         @Nullable BeanResolutionContext resolutionContext,
@@ -114,7 +126,11 @@ final class SingletonScope {
 
         BeanDefinition<T> beanDefinition = registration.beanDefinition;
         Object identity = BeanDefinitionIdentity.of(beanDefinition);
-        singletonByBeanDefinition.put(identity, registration);
+        registration.active = true;
+        BeanRegistration<?> previous = singletonByBeanDefinition.put(identity, registration);
+        if (previous != null && previous != registration) {
+            previous.active = false;
+        }
         if (explicit) {
             explicitByBeanDefinition.put(identity, registration);
         } else {
@@ -124,6 +140,7 @@ final class SingletonScope {
             // In some cases you can register an instance of non-singleton bean and expect it act as a singleton
             // Current test `RegisterSingletonSpec "test register singleton method"` does it because of the present @Inject annotation
             // This might be something to remove in 4.0
+            //noinspection unchecked
             DefaultBeanContext.BeanKey<T> beanKey = new DefaultBeanContext.BeanKey<>(beanDefinition, qualifier);
             singletonByArgumentAndQualifier.put(beanKey, registration);
         }
@@ -189,15 +206,85 @@ final class SingletonScope {
             return null;
         }
         BeanRegistration<T> registration = (BeanRegistration<T>) lookedUp.registration();
-        // only an entry of the current epoch: one written by a lookup that raced a registration is rejected even
-        // before that lookup removes it, as a registration moves the epoch before it purges
-        if (lookedUp.epoch() != epoch
-            // and only while it is the registration its definition holds: one destroyed, adopted or replaced is not
-            || singletonByBeanDefinition.get(BeanDefinitionIdentity.of(registration.beanDefinition)) != registration) {
+        // only an entry of the current epoch and still active: one destroyed, adopted or replaced has active == false
+        if (registration == null || lookedUp.epoch() != epoch || !registration.active) {
             singletonByLookup.remove(beanKey, lookedUp);
             return null;
         }
         return registration;
+    }
+
+    /**
+     * The plain singleton a full unqualified, non-generic lookup of the class resolved, while the bean definitions
+     * did not change since.
+     *
+     * @param beanType The lookup class
+     * @param epoch    The current bean definitions epoch
+     * @param <T>      The type
+     * @return The registration or null
+     */
+    @SuppressWarnings("unchecked")
+    @Nullable
+    <T> BeanRegistration<T> findLookedUpSingleton(Class<T> beanType, long epoch) {
+        LookedUp lookedUp = singletonByClass.get(beanType);
+        if (lookedUp == null) {
+            return null;
+        }
+        BeanRegistration<T> registration = (BeanRegistration<T>) lookedUp.registration();
+        if (registration == null) {
+            if (lookedUp.epoch() != epoch) {
+                singletonByClass.remove(beanType, lookedUp);
+            }
+            return null;
+        }
+        if (lookedUp.epoch() != epoch || !registration.active) {
+            singletonByClass.remove(beanType, lookedUp);
+            return null;
+        }
+        return registration;
+    }
+
+    /**
+     * The plain singleton or {@link #MISSING_SINGLETON} sentinel a full unqualified, non-generic lookup of the class
+     * resolved, while the bean definitions did not change since.
+     *
+     * @param beanType The lookup class
+     * @param epoch    The current bean definitions epoch
+     * @return The singleton bean, {@link #MISSING_SINGLETON} for a cached miss, or {@code null} when not cached
+     */
+    @Nullable
+    Object findLookedUpBeanOrMissing(Class<?> beanType, long epoch) {
+        LookedUp lookedUp = singletonByClass.get(beanType);
+        if (lookedUp == null) {
+            return null;
+        }
+        if (lookedUp.epoch() != epoch) {
+            singletonByClass.remove(beanType, lookedUp);
+            return null;
+        }
+        //noinspection resource
+        BeanRegistration<?> registration = lookedUp.registration();
+        if (registration == null) {
+            return MISSING_SINGLETON;
+        }
+        if (!registration.active) {
+            singletonByClass.remove(beanType, lookedUp);
+            return null;
+        }
+        return registration.bean;
+    }
+
+    /**
+     * Records a missing unqualified, non-generic class lookup for the given epoch.
+     *
+     * @param beanType   The lookup class
+     * @param epoch      The bean definitions epoch the lookup began at
+     * @param maxEntries The most entries the index takes
+     */
+    void indexMissing(Class<?> beanType, long epoch, int maxEntries) {
+        if (singletonByClass.size() < maxEntries) {
+            singletonByClass.putIfAbsent(beanType, new LookedUp(null, epoch));
+        }
     }
 
     /**
@@ -216,9 +303,18 @@ final class SingletonScope {
         Object identity = BeanDefinitionIdentity.of(registration.beanDefinition);
         LookedUp lookedUp = new LookedUp(registration, epoch);
         singletonByLookup.put(beanKey, lookedUp);
+        boolean plainClassKey = beanKey.qualifier == null
+            && beanKey.beanType.getTypeParameters().length == 0
+            && beanKey.beanType.getAnnotationMetadata().isEmpty();
+        if (plainClassKey && singletonByClass.size() < maxEntries) {
+            singletonByClass.put(beanKey.beanType.getType(), lookedUp);
+        }
         if (singletonByBeanDefinition.get(identity) != registration) {
             // destroyed meanwhile: the purge may have run before the put
             singletonByLookup.remove(beanKey, lookedUp);
+            if (plainClassKey) {
+                singletonByClass.remove(beanKey.beanType.getType(), lookedUp);
+            }
         }
     }
 
@@ -227,6 +323,7 @@ final class SingletonScope {
      */
     void clearLookups() {
         singletonByLookup.clear();
+        singletonByClass.clear();
     }
 
     /**
@@ -447,25 +544,36 @@ final class SingletonScope {
      * @param bean           The bean
      * @param <T>            The bean type
      */
-    @SuppressWarnings("ReferenceEquality") // A detached instance must not evict a scoped instance of the same definition.
+    @SuppressWarnings({"ReferenceEquality", "resource"}) // A detached instance must not evict a scoped instance of the same definition.
     synchronized <T> void purgeCacheForBeanInstance(BeanDefinition<T> beanDefinition, T bean) {
         // only the registration of this instance: another instance registered under the same definition
         // (one adopted from a previous context displacing a retained one, or the reverse) stays
         Object definitionIdentity = BeanDefinitionIdentity.of(beanDefinition);
-        singletonByBeanDefinition.computeIfPresent(definitionIdentity, (identity, registration) -> registration.bean == bean ? null : registration);
+        singletonByBeanDefinition.computeIfPresent(definitionIdentity, (identity, registration) -> {
+            if (registration.bean == bean) {
+                registration.active = false;
+                return null;
+            }
+            return registration;
+        });
         explicitByBeanDefinition.computeIfPresent(definitionIdentity, (identity, registration) -> registration.bean == bean ? null : registration);
         singletonByArgumentAndQualifier.entrySet().removeIf(entry -> entry.getKey().beanType.isInstance(bean) && entry.getValue().bean == bean);
-        singletonByLookup.values().removeIf(lookedUp -> lookedUp.registration().bean == bean);
+        singletonByLookup.values().removeIf(lookedUp -> lookedUp.registration() != null && lookedUp.registration().bean == bean);
+        singletonByClass.values().removeIf(lookedUp -> lookedUp.registration() != null && lookedUp.registration().bean == bean);
     }
 
     /**
      * Cleanup the scope.
      */
     void clear() {
+        for (BeanRegistration<?> registration : singletonByBeanDefinition.values()) {
+            registration.active = false;
+        }
         singletonByBeanDefinition.clear();
         singletonByArgumentAndQualifier.clear();
         explicitByBeanDefinition.clear();
         singletonByLookup.clear();
+        singletonByClass.clear();
         singletonsInCreationLocks.clear();
     }
 
@@ -486,7 +594,12 @@ final class SingletonScope {
          */
         static Object of(BeanDefinition<?> beanDefinition) {
             if (beanDefinition instanceof BeanDefinitionDelegate<?> definitionDelegate) {
-                return new BeanDefinitionDelegatedIdentity(definitionDelegate);
+                Object identity = definitionDelegate.singletonIdentity;
+                if (identity == null) {
+                    identity = new BeanDefinitionDelegatedIdentity(definitionDelegate);
+                    definitionDelegate.singletonIdentity = identity;
+                }
+                return identity;
             } else if (beanDefinition instanceof RuntimeBeanDefinition<?> runtimeBeanDefinition) {
                 return new RuntimeBeanDefinitionIdentity(runtimeBeanDefinition);
             }
@@ -568,6 +681,6 @@ final class SingletonScope {
      * @param registration The registration
      * @param epoch        The epoch
      */
-    private record LookedUp(BeanRegistration<?> registration, long epoch) {
+    private record LookedUp(@Nullable BeanRegistration<?> registration, long epoch) {
     }
 }

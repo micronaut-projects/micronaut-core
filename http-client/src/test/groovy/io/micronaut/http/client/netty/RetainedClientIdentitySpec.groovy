@@ -72,6 +72,8 @@ class RetainedClientIdentitySpec extends Specification {
         lax.sslConfiguration = new ClientSslConfiguration(insecureTrustAllCertificates: true)
         def noHostnameCheck = new DefaultHttpClientConfiguration()
         ((ClientSslConfiguration) noHostnameCheck.sslConfiguration).endpointIdentification = false
+        def noCloseNotify = new DefaultHttpClientConfiguration()
+        ((ClientSslConfiguration) noCloseNotify.sslConfiguration).allowMissingCloseNotify = true
         def protocols = new DefaultHttpClientConfiguration()
         protocols.sslConfiguration.protocols = ['TLSv1.3'] as String[]
         def roundRobin = new DefaultHttpClientConfiguration()
@@ -82,7 +84,7 @@ class RetainedClientIdentitySpec extends Specification {
 
         then:
         identity(new DefaultHttpClientConfiguration()) == strict
-        [identity(lax), identity(noHostnameCheck), identity(protocols), identity(roundRobin)].every { it != strict }
+        [identity(lax), identity(noHostnameCheck), identity(noCloseNotify), identity(protocols), identity(roundRobin)].every { it != strict }
 
         when: 'another instance, with a key of its own'
         retained = new RecordingConnections()

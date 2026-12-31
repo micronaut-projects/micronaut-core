@@ -124,7 +124,7 @@ public class CollectionUtils {
      * @since 4.0.0
      */
     public static <E> HashSet<E> newHashSet(int size) {
-        return new HashSet<>(calculateHashSetSize(size));
+        return HashSet.newHashSet(size);
     }
 
     /**
@@ -135,7 +135,7 @@ public class CollectionUtils {
      * @since 4.0.0
      */
     public static <E> LinkedHashSet<E> newLinkedHashSet(int size) {
-        return new LinkedHashSet<>(calculateHashSetSize(size));
+        return LinkedHashSet.newLinkedHashSet(size);
     }
 
     /**
@@ -147,7 +147,7 @@ public class CollectionUtils {
      * @since 4.0.0
      */
     public static <K, V> HashMap<K, V> newHashMap(int size) {
-        return new HashMap<>(calculateHashSetSize(size));
+        return HashMap.newHashMap(size);
     }
 
     /**
@@ -159,7 +159,7 @@ public class CollectionUtils {
      * @since 4.0.0
      */
     public static <K, V> LinkedHashMap<K, V> newLinkedHashMap(int size) {
-        return new LinkedHashMap<>(calculateHashSetSize(size));
+        return LinkedHashMap.newLinkedHashMap(size);
     }
 
     /**
@@ -322,7 +322,7 @@ public class CollectionUtils {
             throw new IllegalArgumentException("Number of arguments should be an even number representing the keys and values");
         }
 
-        Map answer = new LinkedHashMap(len / 2);
+        Map answer = LinkedHashMap.newLinkedHashMap(len / 2);
         int i = 0;
         while (i < values.length - 1) {
             answer.put(values[i++], values[i++]);

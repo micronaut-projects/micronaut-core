@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
+import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.ArgumentUtils;
@@ -529,11 +530,28 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
     @SuppressWarnings("unchecked")
     @Override
     public <T> Class<T>[] classValues(String annotation, String member) {
-        List<Class<T>> list = new ArrayList<>();
+        Class<T>[] single = null;
+        List<Class<T>> list = null;
         for (AnnotationMetadata am : hierarchy) {
-            list.addAll(Arrays.asList(am.classValues(annotation, member)));
+            Class<T>[] values = am.classValues(annotation, member);
+            if (values.length == 0) {
+                continue;
+            }
+            if (list != null) {
+                Collections.addAll(list, values);
+            } else if (single == null) {
+                single = values;
+            } else {
+                list = new ArrayList<>(single.length + values.length);
+                Collections.addAll(list, single);
+                Collections.addAll(list, values);
+                single = null;
+            }
         }
-        return list.toArray(new Class[0]);
+        if (list != null) {
+            return list.toArray(new Class[0]);
+        }
+        return single != null ? single : (Class<T>[]) ReflectionUtils.EMPTY_CLASS_ARRAY;
     }
 
     @Override
@@ -552,29 +570,105 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
         if (!delegateDeclaredToAllElements) {
             return hierarchy[0].getDeclaredAnnotationNamesByStereotype(stereotype);
         }
-        UniqueValues<String> merged = new UniqueValues<>();
+        List<String> single = null;
+        boolean singleIsDefault = false;
+        UniqueValues<String> merged = null;
         for (AnnotationMetadata am : hierarchy) {
-            merged.addAll(am.getDeclaredAnnotationNamesByStereotype(stereotype));
+            List<String> names = am.getDeclaredAnnotationNamesByStereotype(stereotype);
+            if (names.isEmpty()) {
+                continue;
+            }
+            if (merged == null) {
+                if (single == null) {
+                    single = names;
+                    singleIsDefault = am.getClass() == DefaultAnnotationMetadata.class;
+                    continue;
+                }
+                merged = new UniqueValues<>();
+                merged.addAll(single);
+            }
+            merged.addAll(names);
         }
-        return merged.list();
+        if (merged != null) {
+            return merged.list();
+        }
+        if (single == null) {
+            return List.of();
+        }
+        if (single.size() == 1 || singleIsDefault) {
+            return single;
+        }
+        UniqueValues<String> dedup = new UniqueValues<>();
+        dedup.addAll(single);
+        return dedup.list();
     }
 
     @Override
     public List<String> getAnnotationNamesByStereotype(@Nullable String stereotype) {
-        UniqueValues<String> merged = new UniqueValues<>();
+        List<String> single = null;
+        boolean singleIsDefault = false;
+        UniqueValues<String> merged = null;
         for (AnnotationMetadata am : hierarchy) {
-            merged.addAll(am.getAnnotationNamesByStereotype(stereotype));
+            List<String> names = am.getAnnotationNamesByStereotype(stereotype);
+            if (names.isEmpty()) {
+                continue;
+            }
+            if (merged == null) {
+                if (single == null) {
+                    single = names;
+                    singleIsDefault = am.getClass() == DefaultAnnotationMetadata.class;
+                    continue;
+                }
+                merged = new UniqueValues<>();
+                merged.addAll(single);
+            }
+            merged.addAll(names);
         }
-        return merged.list();
+        if (merged != null) {
+            return merged.list();
+        }
+        if (single == null) {
+            return List.of();
+        }
+        if (single.size() == 1 || singleIsDefault) {
+            return single;
+        }
+        UniqueValues<String> dedup = new UniqueValues<>();
+        dedup.addAll(single);
+        return dedup.list();
     }
 
     @Override
     public <T extends Annotation> List<AnnotationValue<T>> getAnnotationValuesByStereotype(@Nullable String stereotype) {
-        UniqueValues<AnnotationValue<T>> merged = new UniqueValues<>();
+        List<AnnotationValue<T>> single = null;
+        UniqueValues<AnnotationValue<T>> merged = null;
         for (AnnotationMetadata am : hierarchy) {
-            merged.addAll(am.getAnnotationValuesByStereotype(stereotype));
+            List<AnnotationValue<T>> values = am.getAnnotationValuesByStereotype(stereotype);
+            if (values.isEmpty()) {
+                continue;
+            }
+            if (merged == null) {
+                if (single == null) {
+                    single = values;
+                    continue;
+                }
+                merged = new UniqueValues<>();
+                merged.addAll(single);
+            }
+            merged.addAll(values);
         }
-        return merged.list();
+        if (merged != null) {
+            return merged.list();
+        }
+        if (single == null) {
+            return List.of();
+        }
+        if (single.size() == 1) {
+            return single;
+        }
+        UniqueValues<AnnotationValue<T>> dedup = new UniqueValues<>();
+        dedup.addAll(single);
+        return dedup.list();
     }
 
     @Override
@@ -643,11 +737,35 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
 
     @Override
     public <T extends Annotation> List<AnnotationValue<T>> getAnnotationValuesByType(Class<T> annotationType) {
-        UniqueValues<AnnotationValue<T>> merged = new UniqueValues<>();
+        List<AnnotationValue<T>> single = null;
+        UniqueValues<AnnotationValue<T>> merged = null;
         for (AnnotationMetadata am : hierarchy) {
-            merged.addAll(am.getAnnotationValuesByType(annotationType));
+            List<AnnotationValue<T>> values = am.getAnnotationValuesByType(annotationType);
+            if (values.isEmpty()) {
+                continue;
+            }
+            if (merged == null) {
+                if (single == null) {
+                    single = values;
+                    continue;
+                }
+                merged = new UniqueValues<>();
+                merged.addAll(single);
+            }
+            merged.addAll(values);
         }
-        return merged.list();
+        if (merged != null) {
+            return merged.list();
+        }
+        if (single == null) {
+            return List.of();
+        }
+        if (single.size() == 1) {
+            return single;
+        }
+        UniqueValues<AnnotationValue<T>> dedup = new UniqueValues<>();
+        dedup.addAll(single);
+        return dedup.list();
     }
 
     @Override
@@ -660,11 +778,35 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
 
     private <T extends Annotation, V> List<AnnotationValue<T>> mergeAnnotationValues(V annotationType,
                                                                                      BiFunction<AnnotationMetadata, V, List<AnnotationValue<T>>> fn) {
-        UniqueValues<AnnotationValue<T>> merged = new UniqueValues<>();
+        List<AnnotationValue<T>> single = null;
+        UniqueValues<AnnotationValue<T>> merged = null;
         for (AnnotationMetadata am : hierarchy) {
-            merged.addAll(fn.apply(am, annotationType));
+            List<AnnotationValue<T>> values = fn.apply(am, annotationType);
+            if (values.isEmpty()) {
+                continue;
+            }
+            if (merged == null) {
+                if (single == null) {
+                    single = values;
+                    continue;
+                }
+                merged = new UniqueValues<>();
+                merged.addAll(single);
+            }
+            merged.addAll(values);
         }
-        return merged.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(merged.list());
+        if (merged != null) {
+            return Collections.unmodifiableList(merged.list());
+        }
+        if (single == null) {
+            return Collections.emptyList();
+        }
+        if (single.size() == 1) {
+            return Collections.unmodifiableList(single);
+        }
+        UniqueValues<AnnotationValue<T>> dedup = new UniqueValues<>();
+        dedup.addAll(single);
+        return Collections.unmodifiableList(dedup.list());
     }
 
 
@@ -1131,9 +1273,29 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
 
     @Override
     public boolean hasAnnotation(@Nullable Class<? extends Annotation> annotation) {
+        if (annotation == null) {
+            return false;
+        }
+        String name = annotation.getName();
+        boolean anyDefault = false;
         for (AnnotationMetadata metadata : hierarchy) {
-            if (metadata.hasAnnotation(annotation)) {
+            if (metadata.getClass() == DefaultAnnotationMetadata.class) {
+                anyDefault = true;
+                if (metadata.hasAnnotation(name)) {
+                    return true;
+                }
+            } else if (metadata.hasAnnotation(annotation)) {
                 return true;
+            }
+        }
+        if (anyDefault) {
+            String container = AnnotationMetadataSupport.getRepeatableAnnotation(name);
+            if (container != null) {
+                for (AnnotationMetadata metadata : hierarchy) {
+                    if (metadata.getClass() == DefaultAnnotationMetadata.class && metadata.hasAnnotation(container)) {
+                        return true;
+                    }
+                }
             }
         }
         return false;
@@ -1141,9 +1303,29 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
 
     @Override
     public boolean hasStereotype(@Nullable Class<? extends Annotation> annotation) {
+        if (annotation == null) {
+            return false;
+        }
+        String name = annotation.getName();
+        boolean anyDefault = false;
         for (AnnotationMetadata metadata : hierarchy) {
-            if (metadata.hasStereotype(annotation)) {
+            if (metadata.getClass() == DefaultAnnotationMetadata.class) {
+                anyDefault = true;
+                if (metadata.hasStereotype(name)) {
+                    return true;
+                }
+            } else if (metadata.hasStereotype(annotation)) {
                 return true;
+            }
+        }
+        if (anyDefault) {
+            String container = AnnotationMetadataSupport.getRepeatableAnnotation(name);
+            if (container != null) {
+                for (AnnotationMetadata metadata : hierarchy) {
+                    if (metadata.getClass() == DefaultAnnotationMetadata.class && metadata.hasStereotype(container)) {
+                        return true;
+                    }
+                }
             }
         }
         return false;
@@ -1355,7 +1537,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
         }
 
         List<E> list() {
-            return list != null ? list : new ArrayList<>();
+            return list != null ? list : List.of();
         }
     }
 }

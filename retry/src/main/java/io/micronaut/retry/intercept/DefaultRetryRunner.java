@@ -276,7 +276,7 @@ public final class DefaultRetryRunner {
         return capturedException == null || capturedException.isAssignableFrom(exception.getClass());
     }
 
-    private static Throwable unwrapCompletionException(Throwable exception) {
+    static Throwable unwrapCompletionException(Throwable exception) {
         if (exception instanceof CompletionException || exception instanceof ExecutionException) {
             Throwable cause = exception.getCause();
             if (cause != null) {
