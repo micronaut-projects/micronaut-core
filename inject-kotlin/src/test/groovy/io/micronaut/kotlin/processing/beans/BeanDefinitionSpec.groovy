@@ -1169,9 +1169,9 @@ class TestBean {
         definition != null
     }
 
-    void "test a bean definition is not created for inner class"() {
+    void "test an inner class declared as a bean is an error"() {
         when:
-        def definition = buildBeanDefinition('test.TestBean$TestBeanInner', '''
+        buildBeanDefinition('test.TestBean$TestBeanInner', '''
 package test
 
 class TestBean {
@@ -1183,8 +1183,8 @@ class TestBean {
 }
 ''')
         then:
-        noExceptionThrown()
-        definition == null
+        def e = thrown(RuntimeException)
+        e.message.contains('Class [test.TestBean$TestBeanInner] cannot be a bean because it is a non-static inner class')
     }
 
     void "test nullable constructor arg"() {

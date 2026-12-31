@@ -25,9 +25,11 @@ import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilderFactory;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.utils.BeanInjectionUtils;
 import io.micronaut.inject.visitor.VisitorContext;
 
@@ -40,6 +42,15 @@ import java.util.List;
  * @since 4.0.0
  */
 public abstract class BeanDefinitionCreatorFactory {
+
+    /**
+     * The annotations of the test classes that may be inner classes, because JUnit instantiates them with the instance
+     * of the enclosing test. {@code @MicronautTest} is itself annotated with {@link Factory}.
+     */
+    private static final List<String> TEST_CLASS_ANNOTATIONS = List.of(
+        "org.junit.jupiter.api.Nested",
+        "io.micronaut.test.extensions.junit5.annotation.MicronautTest"
+    );
 
     public static <R> List<R> produce(ClassElement classElement,
                                       ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder,
@@ -69,9 +80,57 @@ public abstract class BeanDefinitionCreatorFactory {
         return selectCreator(classElement) != Creator.NONE;
     }
 
+    /**
+     * Validates that a class declared as a bean is not a non-static inner class, which the bean context cannot
+     * instantiate because it has no enclosing instance to pass to the constructor.
+     *
+     * <p>{@link #produce(ClassElement, ElementBeanDefinitionBuilderFactory, VisitorContext)} does this validation
+     * itself. A language processor calls this method for the inner classes it does not pass to {@code produce}.</p>
+     *
+     * <p>Classes that are not instantiated by the bean context are accepted: a class that is only a bean because of
+     * its injected members, whose instances can be injected with
+     * {@link io.micronaut.context.BeanContext#inject(Object)}, and a test class, which the test framework
+     * instantiates. A class with a static {@link io.micronaut.core.annotation.Creator} method is accepted too.</p>
+     *
+     * @param classElement The class element
+     * @throws ProcessingException if the class is a bean that cannot be instantiated
+     * @since 5.4.0
+     */
+    @Internal
+    public static void validateNotInnerClass(ClassElement classElement) {
+        if (isNonStaticInnerClass(classElement)) {
+            validateNotInnerClass(classElement, selectCreator(classElement));
+        }
+    }
+
+    private static void validateNotInnerClass(ClassElement classElement, Creator creator) {
+        if (!isNonStaticInnerClass(classElement)) {
+            return;
+        }
+        boolean isInstantiated = switch (creator) {
+            case NONE, CONFIGURATION_INTERFACE, INTRODUCTION_INTERFACE -> false;
+            // The generated proxy of an introduction is instantiated even if the class is abstract
+            case INTRODUCTION, AOP_PROXY_INTRODUCTION -> true;
+            case CONFIGURATION, FACTORY, AOP_PROXY -> !classElement.isAbstract();
+            case DECLARED -> !classElement.isAbstract() && isDeclaredBean(classElement);
+        };
+        if (!isInstantiated
+            || TEST_CLASS_ANNOTATIONS.stream().anyMatch(classElement::hasStereotype)
+            || BeanInjectionUtils.findBeanConstructor(classElement).filter(MethodElement::isStatic).isPresent()) {
+            return;
+        }
+        throw new ProcessingException(classElement, "Class [" + classElement.getName() + "] cannot be a bean because it is a non-static inner class, which cannot be instantiated without an instance of its enclosing class. Make it a static nested class (in Kotlin, remove the 'inner' modifier) or a top-level class.");
+    }
+
+    private static boolean isNonStaticInnerClass(ClassElement classElement) {
+        return classElement.isInner() && !classElement.isStatic() && !classElement.isInterface();
+    }
+
     private static <R> List<R> produceInternal(ClassElement classElement, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder, VisitorContext visitorContext) {
         BeanInjectionUtils.validateBeanConstructor(classElement);
-        return switch (selectCreator(classElement)) {
+        Creator creator = selectCreator(classElement);
+        validateNotInnerClass(classElement, creator);
+        return switch (creator) {
             case CONFIGURATION_INTERFACE, INTRODUCTION_INTERFACE ->
                 new IntroductionInterfaceBeanElementCreator<>(classElement, visitorContext, beanDefinitionBuilder).build();
             case CONFIGURATION ->

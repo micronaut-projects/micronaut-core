@@ -1,6 +1,18 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Non-static inner classes can no longer be declared as beans (5.4)
+
+A non-static inner class that is declared as a bean, for example with a scope annotation, `@Factory` or `@ConfigurationProperties`, is now a compilation error. The bean context cannot instantiate such a class, because its constructor needs an instance of the enclosing class. Previously, the class compiled, and using the bean failed at runtime.
+
+Make the class a static nested class or a top-level class. In Kotlin, remove the `inner` modifier. If the class is not meant to be a bean, remove the bean annotation or add ann:core.annotation.Vetoed[].
+
+The following inner classes still compile:
+
+* A class that only has injected members, such as `@Inject` fields. It can be injected with `BeanContext.inject(..)`.
+* A test class annotated with `@MicronautTest` or JUnit's `@Nested`.
+* A Java class with a static ann:core.annotation.Creator[] method.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

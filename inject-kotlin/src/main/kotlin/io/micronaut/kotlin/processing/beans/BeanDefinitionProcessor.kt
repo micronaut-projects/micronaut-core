@@ -68,17 +68,17 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
             if (classDeclaration.classKind != ClassKind.ANNOTATION_CLASS) {
                 val classElement =
                     visitorContext.elementFactory.newClassElement(classDeclaration) as KotlinClassElement
-                val innerClasses =
+                val (innerClasses, ignoredInnerClasses) =
                     classDeclaration.declarations
                         .filter { it is KSClassDeclaration }
                         .map { it as KSClassDeclaration }
                         .filterNot { declaration: KSClassDeclaration ->
                             declaration.hasAnnotation(AnnotationNames.VETOED)
                         }
-                        .filter { declaration ->
+                        .partition { declaration ->
                             declaration.isInterface() || declaration.isOuterType() || declaration.isJUnitNestedType()
                         }
-                        .toList()
+                validateIgnoredInnerClasses(ignoredInnerClasses, visitorContext)
                 if (innerClasses.isNotEmpty()) {
                     processClassDeclarations(innerClasses, visitorContext)
                 }
@@ -94,6 +94,30 @@ internal class BeanDefinitionProcessor(private val environment: SymbolProcessorE
                     handleProcessingException(environment, e)
                 }
             }
+        }
+    }
+
+    /**
+     * No bean definition is written for an inner class, so report the ones that are declared as beans.
+     *
+     * @param declarations The inner classes that are not processed
+     * @param visitorContext The visitor context
+     */
+    private fun validateIgnoredInnerClasses(
+        declarations: List<KSClassDeclaration>,
+        visitorContext: KotlinVisitorContext
+    ) {
+        for (declaration in declarations) {
+            try {
+                BeanDefinitionCreatorFactory.validateNotInnerClass(visitorContext.elementFactory.newClassElement(declaration))
+            } catch (e: ProcessingException) {
+                handleProcessingException(environment, e)
+            }
+            val innerClasses = declaration.declarations
+                .filterIsInstance<KSClassDeclaration>()
+                .filterNot { it.hasAnnotation(AnnotationNames.VETOED) }
+                .toList()
+            validateIgnoredInnerClasses(innerClasses, visitorContext)
         }
     }
 
