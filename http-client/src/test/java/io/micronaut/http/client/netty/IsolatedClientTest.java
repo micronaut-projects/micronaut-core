@@ -222,10 +222,10 @@ class IsolatedClientTest {
         try (ApplicationContext context = ApplicationContext.run()) {
             var registry = context.getBean(HttpClientRegistry.class);
             try (var isolated = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
-                assertEquals(List.of(true, true), fetchAroundARefresh(context, isolated, url, clientPorts), "the isolated client reuses its connection");
+                assertTrue(reusesAConnectionAfterARefresh(context, isolated, url, clientPorts), "the isolated client reuses its connection");
             }
             try (var regular = context.createBean(HttpClient.class, url)) {
-                assertEquals(List.of(true, false), fetchAroundARefresh(context, regular, url, clientPorts), "a regular client opens a new connection");
+                assertFalse(reusesAConnectionAfterARefresh(context, regular, url, clientPorts), "a regular client opens a new connection");
             }
         } finally {
             server.stop(0);
@@ -233,15 +233,20 @@ class IsolatedClientTest {
     }
 
     /**
-     * @return Whether the second request reused the connection of the first, before and after a refresh
+     * A response can reach the caller just before its connection is back in the pool. The next request
+     * then opens another connection, so this looks at several requests.
+     *
+     * @return Whether a request after a refresh used a connection opened before it
      */
-    private static List<Boolean> fetchAroundARefresh(ApplicationContext context, HttpClient client, String url, List<Integer> clientPorts) {
+    private static boolean reusesAConnectionAfterARefresh(ApplicationContext context, HttpClient client, String url, List<Integer> clientPorts) {
         clientPorts.clear();
         client.toBlocking().retrieve(url);
-        client.toBlocking().retrieve(url);
+        List<Integer> before = List.copyOf(clientPorts);
         context.publishEvent(new RefreshEvent());
-        client.toBlocking().retrieve(url);
-        return List.of(clientPorts.get(0).equals(clientPorts.get(1)), clientPorts.get(1).equals(clientPorts.get(2)));
+        for (int i = 0; i < 5; i++) {
+            client.toBlocking().retrieve(url);
+        }
+        return clientPorts.stream().skip(before.size()).anyMatch(before::contains);
     }
 
     @Test
