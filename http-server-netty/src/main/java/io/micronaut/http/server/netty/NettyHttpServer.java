@@ -879,6 +879,39 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     }
 
     @Override
+    public final Set<SocketAddress> getBoundAddresses() {
+        RunState run = runState.get();
+        // a stopping run keeps its listeners, whose channels stay active until their event loop closes them
+        List<Listener> listeners = run == null || run.phase == RunPhase.STOPPING ? null : run.listeners;
+        // startInternal publishes one Listener per configuration after each bind: a shorter list is still binding
+        if (listeners == null || listeners.size() != listenerConfigurations.size()) {
+            return Set.of();
+        }
+        Set<SocketAddress> addresses = new LinkedHashSet<>();
+        for (Listener listener : listeners) {
+            SocketAddress address = listeningAddress(listener);
+            if (address == null) {
+                return Set.of();
+            }
+            addresses.add(address);
+        }
+        return Collections.unmodifiableSet(addresses);
+    }
+
+    // Only a bound listening channel has its listener's address: a server socket, or the QUIC datagram channel,
+    // bound whatever the server-socket flag says. A never-bound inherited fd is active on port 0. A TCP or UNIX
+    // listener with accepted-fd also serves a connection from a socket of unknown address (QUIC ignores accepted-fd).
+    private static @Nullable SocketAddress listeningAddress(Listener listener) {
+        Channel channel = listener.serverChannel;
+        if ((listener instanceof UdpListener || listener.config.getAcceptedFd() == null)
+            && (channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
+            SocketAddress address = channel.localAddress();
+            return address instanceof InetSocketAddress inet && inet.getPort() == 0 ? null : address;
+        }
+        return null;
+    }
+
+    @Override
     public final Set<Integer> getBoundPorts() {
         List<Listener> listeners = activeListeners();
         if (listeners == null) {

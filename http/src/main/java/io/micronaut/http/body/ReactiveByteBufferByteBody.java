@@ -92,7 +92,8 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
         BaseSharedBuffer.logClaim();
         upstream.start();
         upstream.onBytesConsumed(Long.MAX_VALUE);
-        return sharedBuffer.subscribeFull(upstream).map(AvailableByteArrayBody::create);
+        // the trailers are complete once the body is: keep them on the buffered body
+        return sharedBuffer.subscribeFull(upstream).map(rb -> AvailableByteArrayBody.withTrailers(AvailableByteArrayBody.create(rb), trailers()));
     }
 
     @Override

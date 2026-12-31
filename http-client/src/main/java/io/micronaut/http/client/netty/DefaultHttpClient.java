@@ -280,9 +280,9 @@ public class DefaultHttpClient implements
      * Cap this client with the limit of its service, see
      * {@link NettyHttpClient#useConcurrencyLimiter}.
      *
-     * @param limiter The limiter of the service
+     * @param limiter The limiter of the service, or {@code null} for no limit
      */
-    void useConcurrencyLimiter(ClientConcurrencyLimiter limiter) {
+    void useConcurrencyLimiter(@Nullable ClientConcurrencyLimiter limiter) {
         nettyHttpClient.useConcurrencyLimiter(limiter);
     }
 

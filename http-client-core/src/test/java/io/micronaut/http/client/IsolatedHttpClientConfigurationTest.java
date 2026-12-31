@@ -71,6 +71,7 @@ class IsolatedHttpClientConfigurationTest {
         source.setMaxHeaderSize(1002);
         source.setMaxInitialLineLength(1003);
         source.setMaxChunkSize(1004);
+        source.setMaxConcurrentRequests(1005);
         source.setDecompressionEnabled(false);
         source.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN);
         source.setAddressResolverGroupName("checked");
@@ -91,6 +92,10 @@ class IsolatedHttpClientConfigurationTest {
         assertEquals(1002, copy.getMaxHeaderSize(), "max header size");
         assertEquals(1003, copy.getMaxInitialLineLength(), "max initial line length");
         assertEquals(1004, copy.getMaxChunkSize(), "max chunk size");
+        assertEquals(1005, copy.getMaxConcurrentRequests(), "max concurrent requests");
+        assertNotNull(copy.getConcurrencyLimiter(), "concurrency limiter");
+        assertEquals(1005, copy.getConcurrencyLimiter().getMaxConcurrent(), "limit of the limiter");
+        assertNotSame(source.getConcurrencyLimiter(), copy.getConcurrencyLimiter(), "permits of its own");
         assertFalse(copy.isDecompressionEnabled(), "decompression");
         assertEquals(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN, copy.getDnsResolutionMode(), "DNS resolution mode");
         assertEquals("checked", copy.getAddressResolverGroupName(), "address resolver group");

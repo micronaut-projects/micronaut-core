@@ -16,7 +16,7 @@
 /**
  * Read-only views of the overload protection limits, for metrics.
  *
- * @since 5.3.0
+ * @since 5.3.4
  */
 @NullMarked
 package io.micronaut.http.limit;

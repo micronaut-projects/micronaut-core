@@ -17,6 +17,7 @@ import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.RawRequestOptions;
@@ -92,6 +93,27 @@ public class Http2TrailersTest {
         }
     }
 
+    /**
+     * A buffered body keeps its trailers: the client sends them after the bytes of a buffered
+     * request body, and the route responds with the buffered request body, whose trailers then
+     * end the response stream.
+     */
+    @Test
+    void trailersEndBufferedBodies() throws Exception {
+        ByteBodyFactory factory = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
+        CloseableAvailableByteBody body = factory.withTrailers(factory.copyOf("hello", StandardCharsets.UTF_8), CompletableFuture.completedFuture(headers("x-checksum", "abc")))
+            .buffer().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        HttpRequest<?> request = HttpRequest.POST(embeddedServer.getURI().resolve("/h2-trailers/buffered-echo"), null)
+            .contentType("application/grpc")
+            .header(HttpHeaders.TE, "trailers");
+        try (ByteBodyHttpResponse<?> response = (ByteBodyHttpResponse<?>) Mono.from(client.exchange(request, body, null, RawRequestOptions.proxy())).toFuture().get(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            Assertions.assertEquals(200, response.code());
+            CompletableFuture<HttpHeaders> trailers = response.byteBody().trailers().toCompletableFuture();
+            Assertions.assertEquals("hello", response.byteBody().buffer().get(TIMEOUT_SECONDS, TimeUnit.SECONDS).toString(StandardCharsets.UTF_8));
+            Assertions.assertEquals("abc", trailers.get(TIMEOUT_SECONDS, TimeUnit.SECONDS).get("x-checksum"));
+        }
+    }
+
     private void exchange(String data) throws Exception {
         ByteBodyFactory factory = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
         CloseableByteBody body = factory.withTrailers(
@@ -138,6 +160,14 @@ public class Http2TrailersTest {
                         HttpResponse.ok().contentType("application/grpc"),
                         BODY_FACTORY.withTrailers(BODY_FACTORY.copyOf(text, StandardCharsets.UTF_8), CompletableFuture.completedFuture(trailers)));
                 });
+        }
+
+        @Post("/buffered-echo")
+        @Consumes(MediaType.ALL)
+        @Produces(MediaType.ALL)
+        Mono<HttpResponse<?>> bufferedEcho(ServerHttpRequest<?> request) {
+            return Mono.fromFuture(request.byteBody().buffer())
+                .map(body -> ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok().contentType("application/grpc"), body));
         }
 
         @Post("/echo")

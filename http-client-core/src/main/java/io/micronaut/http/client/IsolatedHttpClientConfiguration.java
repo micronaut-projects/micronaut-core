@@ -80,6 +80,8 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         setMaxHeaderSize(source.getMaxHeaderSize());
         setMaxInitialLineLength(source.getMaxInitialLineLength());
         setMaxChunkSize(source.getMaxChunkSize());
+        // the same limit with permits of its own: the client is not one of those that share the limiter of the source
+        setMaxConcurrentRequests(source.getMaxConcurrentRequests());
         setDecompressionEnabled(source.isDecompressionEnabled());
         // Netty transport settings: a resolver group bean can resolve without blocking the event
         // loop and check the addresses before the client connects
@@ -340,6 +342,12 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     public void setMaxChunkSize(int maxChunkSize) {
         checkNotFrozen();
         super.setMaxChunkSize(maxChunkSize);
+    }
+
+    @Override
+    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
+        checkNotFrozen();
+        super.setMaxConcurrentRequests(maxConcurrentRequests);
     }
 
     @Override
