@@ -124,6 +124,10 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
     @Nullable
     private Replay replay;
     /**
+     * The trailers sent after the bytes of an available request body, empty if it carries none.
+     */
+    private HttpHeaders bufferedTrailers = EmptyHttpHeaders.INSTANCE;
+    /**
      * Set when the connection failed before the response and the request is sent again once the
      * dead connection is released, in {@link #finish}.
      */
@@ -183,7 +187,14 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                 if (plan.retryEligible()) {
                     // copy of the request body, kept so that the request can be sent again if the
                     // reused connection turns out to be closed already. An empty body needs no copy
-                    replay = new Replay(available.length() != 0 ? available.split() : null);
+                    replay = new Replay(available.length() != 0 || NettyByteBodyFactory.hasTrailers(available) ? available.split() : null);
+                }
+                // the trailers of a buffered body, e.g. one a relay buffered, are sent after its
+                // bytes; the plan made the request chunked for them. Read before the bytes are
+                // claimed, so that invalid trailers fail before there is a buffer to release
+                HttpHeaders trailers = NettyByteBodyFactory.trailersToSend(available);
+                if (trailers != null) {
+                    bufferedTrailers = trailers;
                 }
                 body = new OutgoingBody.Buffered(NettyByteBodyFactory.toByteBuf(available));
             } else {
@@ -356,7 +367,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                     nettyRequest.uri(),
                     buffered.buf(),
                     nettyRequest.headers(),
-                    EmptyHttpHeaders.INSTANCE
+                    bufferedTrailers
                 ), whenSent(requestWritePromise(channel, writeTracker, writeMark), uploadListener == null ? null : uploadListener.uploaded()));
             } else {
                 channel.writeAndFlush(nettyRequest, requestWritePromise(channel, writeTracker, writeMark));
@@ -429,9 +440,9 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                 uploadStarted(uploadListener);
                 Channel channel = poolHandle.channel();
                 if (uploadListener == null) {
-                    channel.writeAndFlush(new DefaultLastHttpContent(buffered.buf()), channel.voidPromise());
+                    channel.writeAndFlush(new DefaultLastHttpContent(buffered.buf(), bufferedTrailers), channel.voidPromise());
                 } else {
-                    channel.writeAndFlush(new DefaultLastHttpContent(buffered.buf())).addListener((ChannelFutureListener) future -> {
+                    channel.writeAndFlush(new DefaultLastHttpContent(buffered.buf(), bufferedTrailers)).addListener((ChannelFutureListener) future -> {
                         if (future.isSuccess()) {
                             uploadListener.uploaded().run();
                         } else {
