@@ -20,6 +20,8 @@ import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.ConversionServiceProvider;
+import io.micronaut.core.convert.TypeConverter;
+import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.reflect.GenericTypeUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.value.ValueResolver;
@@ -46,7 +48,79 @@ import java.util.stream.Collectors;
  */
 public interface ConvertibleValues<V> extends ValueResolver<CharSequence>, Iterable<Map.Entry<String, V>>, ConversionServiceProvider {
 
-    ConvertibleValues EMPTY = new ConvertibleValuesMap<>(Collections.emptyMap());
+    /**
+     * The empty values. They are equal to an empty {@link ConvertibleValuesMap}, but are not one: use
+     * {@link ConvertibleValuesMap#empty()} for an empty map.
+     */
+    // Not a ConvertibleValuesMap: initializing one initializes this interface, so a thread initializing a map class
+    // while another initializes this interface would deadlock. Only this interface's initialization reaches this class.
+    ConvertibleValues EMPTY = new ConvertibleValues<Object>() {
+        @Override
+        public Set<String> names() {
+            return Collections.emptySet();
+        }
+
+        @Override
+        public Collection<Object> values() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public <T> Optional<T> get(CharSequence name, ArgumentConversionContext<T> conversionContext) {
+            return Optional.empty();
+        }
+
+        @Override
+        public <T> Optional<T> get(CharSequence name, Class<T> requiredType) {
+            return Optional.empty();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return true;
+        }
+
+        @Override
+        public boolean contains(String name) {
+            return false;
+        }
+
+        @Override
+        public @Nullable Object getValue(CharSequence name) {
+            return null;
+        }
+
+        @Override
+        public Class<Object> getValueType() {
+            return Object.class;
+        }
+
+        @Override
+        public void forEach(BiConsumer<String, Object> action) {
+            // No values. A null action is not rejected, as the ConvertibleValuesMap this replaced did not reject one
+        }
+
+        @Override
+        public Iterator<Map.Entry<String, Object>> iterator() {
+            return Collections.emptyIterator();
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            // Equal to an empty ConvertibleValuesMap, as when EMPTY was one
+            return o == this || o != null && o.getClass() == ConvertibleValuesMap.class && ((ConvertibleValuesMap<?>) o).map.isEmpty();
+        }
+
+        @Override
+        public int hashCode() {
+            return ConvertibleValuesMap.EMPTY_HASH_CODE;
+        }
+
+        @Override
+        public String toString() {
+            return "ConvertibleValues.EMPTY";
+        }
+    };
 
     /**
      * @return The names of the values
@@ -283,6 +357,25 @@ public interface ConvertibleValues<V> extends ValueResolver<CharSequence>, Itera
     @SuppressWarnings("unchecked")
     static <V> ConvertibleValues<V> empty() {
         return ConvertibleValues.EMPTY;
+    }
+
+    /**
+     * Gets the value of the name converted to the argument of the context, as
+     * {@link #get(CharSequence, ArgumentConversionContext)} does. The converter is one
+     * {@link #getConversionService()} resolved for strings and the argument of the context, with
+     * {@link ConversionService#resolveConverter(Class, Argument)}: values that convert a single string
+     * value with their conversion service can convert it with the converter instead.
+     *
+     * @param name              The name
+     * @param conversionContext The conversion context
+     * @param converter         The converter of a string value to the argument of the context
+     * @param <T>               The target type
+     * @return The converted value
+     * @since 5.3.0
+     */
+    @Experimental
+    default <T> Optional<T> get(CharSequence name, ArgumentConversionContext<T> conversionContext, TypeConverter<String, T> converter) {
+        return get(name, conversionContext);
     }
 
     @Override

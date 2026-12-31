@@ -152,7 +152,7 @@ public final class PythonPropertyElement extends AbstractPythonElement implement
 
     @Override
     public AnnotationMetadata getAnnotationMetadata() {
-        return this.annotationMetadata;
+        return presetAnnotationMetadata != null ? presetAnnotationMetadata : this.annotationMetadata;
     }
 
     private boolean requiresValidation() {

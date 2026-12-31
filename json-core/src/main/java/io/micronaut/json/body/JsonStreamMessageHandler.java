@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ByteBufferFactory;
 import io.micronaut.core.io.buffer.ReadBuffer;
+import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.Headers;
 import io.micronaut.core.type.MutableHeaders;
@@ -41,6 +42,9 @@ import io.micronaut.http.body.stream.ForeignBufferReleaser;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.json.JsonFeatures;
 import io.micronaut.json.JsonMapper;
+import io.micronaut.json.JsonSyntaxException;
+import io.micronaut.json.JsonValueBatchReader;
+import io.micronaut.json.tree.JsonNode;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
@@ -108,6 +112,16 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
         }
         @SuppressWarnings("unchecked")
         Argument<T> elementType = (Argument<T>) type.getFirstTypeVariable().orElse(type);
+        JsonMapper mapper = jsonMessageHandler.getJsonMapper();
+        if (mapper.supportsBatchReading() && !isArrayLike(elementType)) {
+            return readBatch(elementType, mapper, byteBuffer);
+        }
+        // Like the other readers, the input is released on success only, the caller releases it
+        // on failure: the processor takes over, and releases, a reference of its own
+        ReferenceCounted counted = byteBuffer instanceof ReferenceCounted rc ? rc : null;
+        if (counted != null) {
+            counted.retain();
+        }
         // the values of the whole stream, without Reactive Streams
         List<ReadBuffer> values = new ArrayList<>();
         JsonChunkedProcessor processor = new JsonChunkedProcessor();
@@ -117,6 +131,9 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
         } catch (IOException e) {
             values.forEach(ReadBuffer::close);
             throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            values.forEach(ReadBuffer::close);
+            throw e;
         } finally {
             processor.discard();
         }
@@ -137,8 +154,75 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
                 value.close();
             }
         }
+        if (counted != null) {
+            counted.release();
+        }
         //noinspection unchecked
         return (T) elements;
+    }
+
+    @SuppressWarnings("unchecked")
+    private T readBatch(Argument<T> elementType, JsonMapper mapper, ByteBuffer<?> byteBuffer) throws CodecException {
+        byte[] bytes;
+        int offset;
+        int length;
+        java.nio.ByteBuffer nio = null;
+        try {
+            nio = byteBuffer.asNioBuffer();
+        } catch (UnsupportedOperationException ignored) {
+            // fall through to toByteArray()
+        }
+        if (nio != null && nio.hasArray()) {
+            bytes = nio.array();
+            offset = nio.arrayOffset() + nio.position();
+            length = nio.remaining();
+        } else {
+            bytes = byteBuffer.toByteArray();
+            offset = 0;
+            length = bytes.length;
+        }
+        List<Object> elements = new ArrayList<>();
+        if (length > 0) {
+            // the range of a batch starts at its first value and ends with its last
+            int start = offset;
+            int end = offset + length;
+            while (start < end && JsonCounter.ws(bytes[start])) {
+                start++;
+            }
+            while (end > start && JsonCounter.ws(bytes[end - 1])) {
+                end--;
+            }
+            try {
+                // the input checks of the piecewise path, which scans the input with a JsonCounter:
+                // of the start of the input, and of the first value, where the parser given the
+                // range detects the charset
+                JsonCounter.checkInputStart(bytes, offset, offset + length);
+                JsonCounter.checkInputStart(bytes, start, end);
+            } catch (JsonSyntaxException e) {
+                throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
+            }
+            if (start < end) {
+                readValues(elementType, mapper, bytes, start, end - start, elements);
+            }
+        }
+        if (byteBuffer instanceof ReferenceCounted counted) {
+            counted.release();
+        }
+        return (T) elements;
+    }
+
+    private static <T> void readValues(Argument<T> elementType, JsonMapper mapper, byte[] bytes, int offset, int length, List<Object> elements) throws CodecException {
+        try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, false, elementType)) {
+            while (reader.hasNext()) {
+                T element = reader.next();
+                if (element == null) {
+                    throw new CodecException("A JSON null is not an element of a JSON array or stream");
+                }
+                elements.add(element);
+            }
+        } catch (IOException e) {
+            throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
+        }
     }
 
     @Override
@@ -159,7 +243,25 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
 
     @Override
     public PieceReader<T> openPieceReader(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, long maxElementSize) {
-        return new JsonPieceReader<>(new JsonChunkedProcessor(maxElementSize), value -> jsonMessageHandler.readValue(type, value));
+        // the mapper this handler was specialized with for the type of the route, if it is the type
+        JsonMapper specific = jsonMessageHandler.specificMapper(type);
+        return new JsonPieceReader<>(
+            new JsonChunkedProcessor(maxElementSize),
+            value -> {
+                try {
+                    return specific.readValue(value, type);
+                } catch (IOException e) {
+                    throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: " + e.getMessage(), e);
+                }
+            },
+            specific.supportsBatchReading() && !isArrayLike(type) ? specific : null,
+            type
+        );
+    }
+
+    private static boolean isArrayLike(Argument<?> type) {
+        Class<?> raw = type.getType();
+        return raw == Object.class || raw.isArray() || Iterable.class.isAssignableFrom(raw) || JsonNode.class.isAssignableFrom(raw);
     }
 
     @Override

@@ -2,6 +2,7 @@ package io.micronaut.kotlin.processing.visitor
 
 import io.micronaut.annotation.processing.test.AbstractKotlinCompilerSpec
 import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.beans.exceptions.IntrospectionException
 import io.micronaut.core.reflect.exception.InstantiationException
 
 class ObjectIntrospectionSpec extends AbstractKotlinCompilerSpec {
@@ -30,6 +31,46 @@ $declaration Test {
         kind          | declaration
         "object"      | "object"
         "data object" | "data object"
+    }
+
+    void "test the builder of an object without writable properties returns the singleton"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection("test.Test", """
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+object Test {
+    val name = "a"
+}
+""")
+
+        expect:
+        introspection.isBuildable()
+        introspection.builder().build().is(introspection.instantiate())
+    }
+
+    void "test an object with a writable property has no builder"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection("test.Test", """
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+object Test {
+    var name = "a"
+}
+""")
+
+        when:
+        introspection.builder()
+
+        then:
+        !introspection.isBuildable()
+        thrown(IntrospectionException)
+        introspection.instantiate().name == "a"
     }
 
     void "test nested data object introspection instantiates the singleton"() {

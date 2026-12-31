@@ -10,7 +10,7 @@ micronautBuild {
         usesMicronautTest()
     }
     binaryCompatibility {
-        enabledAfter("5.2.0")
+        enabledAfter("5.3.0")
     }
 }
 
@@ -40,10 +40,18 @@ dependencies {
     // Mono/Flux return types of bridged methods; only used when Reactor is present at runtime
     compileOnly(libs.managed.reactor)
     compileOnly(libs.jetbrains.annotations)
+    // test beans: an io executor that injects the primary GraalPy context
+    testAnnotationProcessor(projects.micronautInjectJava)
     testImplementation(projects.micronautAop)
     testImplementation(projects.micronautHttp)
     testImplementation(libs.managed.reactor)
+    // captures the startup warnings of the pool
+    testImplementation(libs.logback.classic)
     testImplementation("com.graphql-java:java-dataloader:6.0.0")
+    // reads the generated configuration schemas
+    testImplementation(libs.managed.jackson.databind)
+    // the Truffle debugger API, to set breakpoints the way a debug adapter does; GraalPy brings it at run time
+    testCompileOnly("org.graalvm.truffle:truffle-api:${libs.versions.managed.graalpy.get()}")
 }
 
 val pyronautBytecodeCompiler = configurations.create("pyronautBytecodeCompiler")
@@ -78,6 +86,7 @@ noReflection {
     allowIn("io.micronaut.context.python.GraalPyContextCustomizers", "SERVICE_LOADING")
     allowIn("io.micronaut.context.python.GraalPyContextFactory", "SERVICE_LOADING")
     allowIn("io.micronaut.context.python.GraalPyExceptionHandler", "CLASS_LOADING", "CLASS_MEMBERS", "REFLECTIVE_ACCESS")
+    allowIn("io.micronaut.context.python.GraalPyWarmEngine", "CLASS_MEMBERS")
     allowIn("io.micronaut.context.python.GraalPyHostAccessFactory", "ANNOTATIONS", "CLASS_LOADING", "CLASS_NAMES", "SERVICE_LOADING")
     allowIn("io.micronaut.context.python.PythonCallables", "CLASS_LOADING", "CLASS_MEMBERS", "PROXY")
     allowIn("io.micronaut.context.python.PythonCoercion", "ANNOTATIONS", "INTERFACES", "REFLECTIVE_ACCESS")

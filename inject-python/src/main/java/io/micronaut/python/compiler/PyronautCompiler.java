@@ -21,6 +21,8 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.python.processing.PythonProcessingSession;
 import io.micronaut.python.processing.PythonSourceVisitor;
 import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
+import io.micronaut.python.processing.staticcompile.StaticCompilationDecision;
+import io.micronaut.python.processing.staticcompile.StaticCompilationMode;
 import io.micronaut.python.processing.typecheck.TypeCheckMode;
 
 import javax.tools.JavaFileObject;
@@ -40,7 +42,9 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.Processor;
 import java.util.StringTokenizer;
@@ -84,6 +88,7 @@ public final class PyronautCompiler {
     private final ClassLoader parentClassLoader;
     private final Consumer<ClassElement> classElementCallback;
     private final Consumer<PythonDiagnostic> pythonDiagnosticCallback;
+    private final Consumer<StaticCompilationDecision> staticCompilationDecisionCallback;
     private final List<String> compilerOptions;
     private final boolean verboseErrors;
     private final boolean compilePythonBytecode;
@@ -112,7 +117,8 @@ public final class PyronautCompiler {
         this.parentClassLoader = builder.parentClassLoader != null ? builder.parentClassLoader : PyronautCompiler.class.getClassLoader();
         this.classElementCallback = builder.classElementCallback;
         this.pythonDiagnosticCallback = builder.pythonDiagnosticCallback;
-        this.compilerOptions = compilerOptions(builder.compilerOptions, builder.typeCheckMode);
+        this.staticCompilationDecisionCallback = builder.staticCompilationDecisionCallback;
+        this.compilerOptions = compilerOptions(builder.compilerOptions, builder.typeCheckMode, builder.staticCompilationMode, builder.staticCompilationReport);
         this.verboseErrors = builder.verboseErrors;
         this.compilePythonBytecode = builder.compilePythonBytecode;
         this.errorDumpDirectory = builder.errorDumpDirectory;
@@ -166,7 +172,13 @@ public final class PyronautCompiler {
         try (var _ = CompilationProfiler.span(profiler, "compiler.build-class-loader")) {
             JavaFileObject[] sources = createJavaSources();
             Iterable<JavaFileObject> compiledClasses = compiler.compileInMemory(sources, classpath, bootclasspath, annotationProcessorPath, compilerOptions);
-            return new JavaFileObjectClassLoader(compiledClasses, createRuntimeClassLoader());
+            // a runtime class loader created here is closed with the class loader returned
+            URLClassLoader runtimeClassLoader = createRuntimeClassLoader();
+            return new JavaFileObjectClassLoader(
+                compiledClasses,
+                runtimeClassLoader != null ? runtimeClassLoader : parentClassLoader,
+                runtimeClassLoader
+            );
         } catch (RuntimeException | Error e) {
             compilationFailure = e;
             throw e;
@@ -175,10 +187,14 @@ public final class PyronautCompiler {
         }
     }
 
-    private ClassLoader createRuntimeClassLoader() {
+    /**
+     * The class loader of the runtime classpath, or {@code null} when there is none and the parent class loader
+     * serves the compiled classes.
+     */
+    private @Nullable URLClassLoader createRuntimeClassLoader() {
         List<File> effectiveRuntimeClasspath = runtimeClasspath != null ? runtimeClasspath : classpath;
         if (effectiveRuntimeClasspath == null || effectiveRuntimeClasspath.isEmpty()) {
-            return parentClassLoader;
+            return null;
         }
         URL[] urls = effectiveRuntimeClasspath.stream()
             .map(PyronautCompiler::toUrl)
@@ -187,19 +203,33 @@ public final class PyronautCompiler {
     }
 
     /**
-     * The compiler options with the type-check mode passed to the annotation processor as its option.
+     * The compiler options with the type-check mode, the static compilation mode and the report
+     * directory passed to the annotation processor as its options.
      */
-    private static List<String> compilerOptions(List<String> options, TypeCheckMode typeCheckMode) {
-        if (typeCheckMode == null) {
+    private static List<String> compilerOptions(List<String> options,
+                                                TypeCheckMode typeCheckMode,
+                                                StaticCompilationMode staticCompilationMode,
+                                                File staticCompilationReport) {
+        if (typeCheckMode == null && staticCompilationMode == null && staticCompilationReport == null) {
             return options != null ? List.copyOf(options) : null;
+        }
+        Map<String, String> set = new LinkedHashMap<>();
+        if (typeCheckMode != null) {
+            set.put(TypeCheckMode.OPTION, typeCheckMode.optionValue());
+        }
+        if (staticCompilationMode != null) {
+            set.put(StaticCompilationMode.OPTION, staticCompilationMode.optionValue());
+        }
+        if (staticCompilationReport != null) {
+            set.put(StaticCompilationMode.REPORT_OPTION, staticCompilationReport.getAbsolutePath());
         }
         List<String> result = new ArrayList<>();
         if (options != null) {
             options.stream()
-                .filter(option -> !option.startsWith("-A" + TypeCheckMode.OPTION + "="))
+                .filter(option -> set.keySet().stream().noneMatch(name -> option.startsWith("-A" + name + "=")))
                 .forEach(result::add);
         }
-        result.add("-A" + TypeCheckMode.OPTION + "=" + typeCheckMode.optionValue());
+        set.forEach((name, value) -> result.add("-A" + name + "=" + value));
         return List.copyOf(result);
     }
 
@@ -267,6 +297,7 @@ public final class PyronautCompiler {
         IncrementalCompilation.Plan plan = incrementalCompilation.plan();
         if (!plan.upToDate()) {
             aggregatingSources = compiler.aggregatingSources(
+                targetDir,
                 classpath,
                 annotationProcessorPath,
                 javaSrc,
@@ -478,9 +509,11 @@ public final class PyronautCompiler {
             compiler.setErrorDumpDirectory(errorDumpDirectory);
         }
         compiler.setProfiler(profiler);
-        try (var _ = CompilationProfiler.span(profiler, "compiler.source-snapshots")) {
-            compiler.setSourceSnapshots(createSourceSnapshots());
-        }
+        compiler.setSourceSnapshotSupplier(() -> {
+            try (var _ = CompilationProfiler.span(profiler, "compiler.source-snapshots")) {
+                return createSourceSnapshots();
+            }
+        });
         compiler.setCompilePythonBytecode(compilePythonBytecode);
         compiler.setAnnotationProcessors(annotationProcessors);
         compiler.setPythonSourceVisitors(pythonSourceVisitors);
@@ -491,6 +524,9 @@ public final class PyronautCompiler {
         if (pythonDiagnosticCallback != null) {
             compiler.setPythonDiagnosticCallback(pythonDiagnosticCallback);
         }
+        if (staticCompilationDecisionCallback != null) {
+            compiler.setStaticCompilationDecisionCallback(staticCompilationDecisionCallback);
+        }
         return compiler;
     }
 
@@ -498,6 +534,11 @@ public final class PyronautCompiler {
         // Validate package name
         if (packageName != null && !JAVA_PACKAGE_PATTERN.matcher(packageName).matches()) {
             throw new IllegalArgumentException("Invalid package name: " + packageName);
+        }
+        if (packageName != null && !DEFAULT_PACKAGE_NAME.equals(packageName)) {
+            // the runtime and dev mode look the generated main class up in the fixed package
+            throw new IllegalArgumentException("Unsupported package name: " + packageName
+                + ". The generated application class is always in the package " + DEFAULT_PACKAGE_NAME);
         }
 
         // Validate that at least one source language is specified
@@ -718,6 +759,9 @@ public final class PyronautCompiler {
         private Consumer<ClassElement> classElementCallback;
         private Consumer<PythonDiagnostic> pythonDiagnosticCallback;
         private TypeCheckMode typeCheckMode;
+        private StaticCompilationMode staticCompilationMode;
+        private File staticCompilationReport;
+        private Consumer<StaticCompilationDecision> staticCompilationDecisionCallback;
         private boolean verboseErrors;
         private boolean compilePythonBytecode;
         private File errorDumpDirectory;
@@ -736,11 +780,15 @@ public final class PyronautCompiler {
 
         /**
          * Set the package name for the generated application class.
-         * Must be a valid Java package name. Defaults to "pyronaut_application".
+         * <p>
+         * The class is always generated in {@code pyronaut_application}, where the runtime and dev mode
+         * look it up, so any other package name is refused when the compiler is built.
          *
-         * @param packageName The package name
+         * @param packageName The package name, {@code pyronaut_application}
          * @return This builder
+         * @deprecated The package of the generated application class is fixed
          */
+        @Deprecated(since = "5.3.0", forRemoval = true)
         public Builder packageName(String packageName) {
             this.packageName = packageName;
             return this;
@@ -896,6 +944,46 @@ public final class PyronautCompiler {
          */
         public Builder typeCheck(TypeCheckMode typeCheckMode) {
             this.typeCheckMode = typeCheckMode;
+            return this;
+        }
+
+        /**
+         * Set how much of the Python code is compiled to Java in the generated stubs. The mode is
+         * passed to the annotation processor as the {@code micronaut.python.compile.static} option;
+         * when unset, the option given through {@link #options(List)}, if any, applies. Static
+         * compilation is experimental: a compilation that uses it prints one note saying so.
+         *
+         * @param staticCompilationMode The mode
+         * @return This builder
+         * @since 5.3.0
+         */
+        public Builder staticCompilation(StaticCompilationMode staticCompilationMode) {
+            this.staticCompilationMode = staticCompilationMode;
+            return this;
+        }
+
+        /**
+         * Set the directory the static compilation report ({@code decisions.jsonl} and
+         * {@code summary.txt}) is written to.
+         *
+         * @param directory The directory
+         * @return This builder
+         * @since 5.3.0
+         */
+        public Builder staticCompilationReport(File directory) {
+            this.staticCompilationReport = directory;
+            return this;
+        }
+
+        /**
+         * Set a callback to be invoked for each static compilation decision, before the report is written.
+         *
+         * @param callback The callback function
+         * @return This builder
+         * @since 5.3.0
+         */
+        public Builder staticCompilationDecisionCallback(Consumer<StaticCompilationDecision> callback) {
+            this.staticCompilationDecisionCallback = callback;
             return this;
         }
 

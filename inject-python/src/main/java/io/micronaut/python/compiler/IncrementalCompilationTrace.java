@@ -32,6 +32,8 @@ import java.util.Set;
  * @param pythonProcessorOutputs The outputs created by Python processing
  * @param contractViolatingOutputs The outputs with invalid isolating origins
  * @param processorCompatible Whether every processor supports incremental processing
+ * @param pythonTypeSources The path of the Python source each Java type Python processing generates is built
+ *                          from, keyed by the qualified name of the type
  */
 record IncrementalCompilationTrace(Set<String> analyzedSources,
                                    Map<String, Set<String>> dependencies,
@@ -41,11 +43,12 @@ record IncrementalCompilationTrace(Set<String> analyzedSources,
                                    Set<String> aggregatingOutputs,
                                    Set<String> pythonProcessorOutputs,
                                    Set<String> contractViolatingOutputs,
-                                   boolean processorCompatible) {
+                                   boolean processorCompatible,
+                                   Map<String, String> pythonTypeSources) {
 
     private static final IncrementalCompilationTrace EMPTY =
         new IncrementalCompilationTrace(
-            Set.of(), Map.of(), Map.of(), Map.of(), Set.of(), Set.of(), Set.of(), Set.of(), true
+            Set.of(), Map.of(), Map.of(), Map.of(), Set.of(), Set.of(), Set.of(), Set.of(), true, Map.of()
         );
 
     IncrementalCompilationTrace {
@@ -57,6 +60,7 @@ record IncrementalCompilationTrace(Set<String> analyzedSources,
         aggregatingOutputs = Set.copyOf(aggregatingOutputs);
         pythonProcessorOutputs = Set.copyOf(pythonProcessorOutputs);
         contractViolatingOutputs = Set.copyOf(contractViolatingOutputs);
+        pythonTypeSources = Map.copyOf(pythonTypeSources);
     }
 
     static IncrementalCompilationTrace empty() {

@@ -67,4 +67,15 @@ final class PythonPoolConfigurationTest {
             assertEquals(Duration.ZERO, context.getBean(PythonPoolConfiguration.class).warnWait());
         }
     }
+
+    @Test
+    void maxWaitIsUnsetByDefaultAndBindsDuration() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            assertNull(context.getBean(PythonPoolConfiguration.class).maxWait());
+        }
+        try (ApplicationContext context = ApplicationContext.run(Map.of(PythonPoolConfiguration.PREFIX + ".max-wait", "250ms"))) {
+            assertEquals(Duration.ofMillis(250), context.getBean(PythonPoolConfiguration.class).maxWait());
+        }
+        assertNull(new PythonPoolConfiguration(true, 1, Duration.ofSeconds(1), 0, List.of(), 0).maxWait());
+    }
 }

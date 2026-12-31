@@ -42,6 +42,7 @@ import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.ast.PropertyElement
 import io.micronaut.inject.processing.ProcessingException
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory
+import io.micronaut.inject.processing.definition.OutputObjectDef
 import io.micronaut.inject.visitor.TypeElementQuery
 import io.micronaut.inject.visitor.TypeElementVisitor
 import io.micronaut.inject.visitor.VisitorContext
@@ -56,6 +57,10 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
     private var typeElementVisitors: Collection<TypeElementVisitor<*, *>>? = null
     private lateinit var visitorContext: KotlinVisitorContext
     private val processed: MutableSet<String> = mutableSetOf()
+    /**
+     * The highest number of bean definitions written for each name in a round.
+     */
+    private val beanNameCounts: MutableMap<String, Int> = HashMap()
 
     companion object {
         private val SERVICE_LOADER =
@@ -173,7 +178,13 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         visitorContext.aggregating = false
         try {
             val beanDefinitionBuilderFactory = DefaultElementBeanDefinitionBuilderFactory(visitorContext)
-            for (outputObjectDef in AbstractBeanDefinitionBuilder.build(beanDefinitionBuilders, beanDefinitionBuilderFactory)) {
+            // the beans of a round are numbered in the round, and the beans of the compilation after every round
+            val outputObjectDefs: List<OutputObjectDef> = if (visitorContext.finishingCompilation) {
+                AbstractBeanDefinitionBuilder.build(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)
+            } else {
+                AbstractBeanDefinitionBuilder.buildRound(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)
+            }
+            for (outputObjectDef in outputObjectDefs) {
                 BeanDefinitionProcessor.write(outputObjectDef, visitorContext, environment)
             }
         } catch (e: ProcessingException) {
@@ -195,6 +206,8 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         declarations: MutableSet<KSClassDeclaration>
     ) {
         if (declarations.add(declaration)) {
+            // the round's symbols are valid here: record the file, for outputs written in a later round
+            declaration.containingFile?.let { visitorContext.recordSourceFile(declaration, it) }
             declaration.declarations
                 .filterIsInstance<KSClassDeclaration>()
                 .forEach { collectClassDeclarations(it, declarations) }
@@ -202,8 +215,29 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
     }
 
     override fun finish() {
-        visitorContext.finishing = true
         try {
+            if (!::visitorContext.isInitialized) {
+                // no round was processed
+                return
+            }
+            // every round is over, but the classes can still be looked up by name, anew: the beans registered now are
+            // written before the visitors finish, as aggregating outputs of their originating files
+            visitorContext.clearSymbolCaches()
+            visitorContext.finishingCompilation = true
+            for (loadedVisitor in loadedVisitors) {
+                visitorContext.aggregating = loadedVisitor.visitor.visitorKind == TypeElementVisitor.VisitorKind.AGGREGATING
+                try {
+                    loadedVisitor.visitor.finishCompilation(visitorContext)
+                } catch (e: ProcessingException) {
+                    BeanDefinitionProcessor.handleProcessingException(environment, e)
+                } catch (e: Exception) {
+                    environment.logger.error("Error finishing the compilation of type visitor [${loadedVisitor.visitor}]: ${e.message}")
+                    environment.logger.exception(e)
+                }
+            }
+            writeBeanElementBuilders()
+            visitorContext.finishingCompilation = false
+            visitorContext.finishing = true
             for (loadedVisitor in loadedVisitors) {
                 visitorContext.aggregating = loadedVisitor.visitor.visitorKind == TypeElementVisitor.VisitorKind.AGGREGATING
                 try {
@@ -290,6 +324,9 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         return typeElementVisitors.values
     }
 
+    // the no-argument KSTopDownVisitor constructor is deprecated in favor of one taking the processor's API
+    // features, which change what KSP reports (backing fields, context parameters): moving to it is a change of its own
+    @Suppress("DEPRECATION")
     private inner class ElementVisitor(
         private val loadedVisitor: LoadedVisitor,
         private val classDeclaration: KSClassDeclaration,
@@ -344,7 +381,8 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
             } catch (e: Exception) {
                 throw ProcessingException(classElement, e.message, e)
             }
-            if (query.includesConstructors()) {
+            // the constructor of an object is private in bytecode, although KSP reports it as public
+            if (query.includesConstructors() && classElement.declaration.classKind != ClassKind.OBJECT) {
                 classElement.declaration.getAllFunctions()
                     .filter { it.isConstructor() && !it.isInternal() }
                     .forEach {

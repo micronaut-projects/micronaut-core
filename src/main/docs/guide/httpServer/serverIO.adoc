@@ -76,6 +76,8 @@ snippet::io.micronaut.docs.respondingnotfound.BooksController[tags="clazz", inde
 <1> Returning `null` triggers a 404 (Not Found) response.
 <2> Returning an empty `Mono` triggers a 404 (Not Found) response.
 
+Returning an empty `java.util.Optional` triggers a 404 (Not Found) response too, and a present one is answered with its value. A Python route that returns the `Optional` of a Java method, such as a repository's `findById`, is answered the same way when its hint is a class the compiler generates, such as the entity `Book`, whether it is hinted `-> Book | None`, `-> Optional[Book]` or not hinted at all. A route hinted with a scalar type, such as `-> str | None`, converts what it returns to that type and does not read an `Optional`: return `found.orElse(None)` from it instead.
+
 NOTE: Responding with an empty `Publisher` or `Flux` is a streaming response, which results in an empty array being returned if the content type is JSON. Annotate the method with api:core.async.annotation.SingleResult[] to disable streaming.
 
 To disable 404 on a null body or an empty publisher set `micronaut.server.not-found-on-missing-body` to `false`.

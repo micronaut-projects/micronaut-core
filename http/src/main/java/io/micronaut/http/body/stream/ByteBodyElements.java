@@ -55,6 +55,11 @@ public final class ByteBodyElements<T> extends PulledBodyElements<T> implements 
     private final CloseableByteBody body;
     private final PieceReader<T> reader;
     private final Function<Throwable, Throwable> wrap;
+    /**
+     * Maps a failure of the reader, e.g. to decode an element, before {@link #wrap}: not a
+     * failure of the body.
+     */
+    private final Function<Throwable, Throwable> wrapReaderFailure;
     private final boolean limited;
 
     private final ConcurrentLinkedQueue<ReadBuffer> incoming = new ConcurrentLinkedQueue<>();
@@ -96,9 +101,27 @@ public final class ByteBodyElements<T> extends PulledBodyElements<T> implements 
      *                the body, for a reader that decodes a whole piece into elements it keeps
      */
     public ByteBodyElements(CloseableByteBody body, PieceReader<T> reader, Function<Throwable, Throwable> wrap, boolean limited) {
+        this(body, reader, wrap, Function.identity(), limited);
+    }
+
+    /**
+     * @param body              The body, which the elements take over
+     * @param reader            The reader of the pieces of the body, which the elements take over
+     * @param wrap              The failure of the elements, from a failure to read the body or an
+     *                          element
+     * @param wrapReaderFailure Maps a failure of the reader, e.g. to decode an element, before
+     *                          {@code wrap}; a failure of the body is not mapped
+     * @param limited           Whether the bytes received but not read yet are held to the buffer
+     *                          limit of the body, for a reader that decodes a whole piece into
+     *                          elements it keeps
+     * @since 5.3.1
+     */
+    public ByteBodyElements(CloseableByteBody body, PieceReader<T> reader, Function<Throwable, Throwable> wrap,
+                            Function<Throwable, Throwable> wrapReaderFailure, boolean limited) {
         this.body = body;
         this.reader = reader;
         this.wrap = wrap;
+        this.wrapReaderFailure = wrapReaderFailure;
         this.limited = limited;
     }
 
@@ -149,7 +172,7 @@ public final class ByteBodyElements<T> extends PulledBodyElements<T> implements 
             done = true;
         }
         Publisher<T> elements = PieceReaders.publisher(InternalByteBody.toUnbufferedReadBufferPublisher(body), reader);
-        return Flux.from(elements).onErrorMap(wrap::apply);
+        return Flux.from(PieceReaders.mapReaderFailures(elements, wrapReaderFailure)).onErrorMap(wrap::apply);
     }
 
     @Override
@@ -184,14 +207,14 @@ public final class ByteBodyElements<T> extends PulledBodyElements<T> implements 
             if (s != null) {
                 s.cancel();
             }
-            fail(wrap.apply(e));
+            fail(readerFailure(e));
             return null;
         }
         if (element == null && inputEnded) {
             done = true;
             reader.close();
             if (inputFailure != null) {
-                fail(wrap.apply(inputFailure));
+                fail(readerFailure(inputFailure));
             } else {
                 end();
             }
@@ -276,7 +299,7 @@ public final class ByteBodyElements<T> extends PulledBodyElements<T> implements 
             if (s != null) {
                 s.cancel();
             }
-            fail(wrap.apply(failure));
+            fail(readerFailure(failure));
         } else if (element != null) {
             Objects.requireNonNull(read).complete(Optional.of(element));
             if (ahead != null) {
@@ -291,6 +314,15 @@ public final class ByteBodyElements<T> extends PulledBodyElements<T> implements 
         } else if (s != null) {
             s.request(1);
         }
+    }
+
+    /**
+     * @param failure A failure of the reader: to read or complete the pieces, or to decode an
+     *                element, see {@link #inputFailure}
+     * @return The failure of the elements
+     */
+    private Throwable readerFailure(Throwable failure) {
+        return wrap.apply(wrapReaderFailure.apply(failure));
     }
 
     @Override

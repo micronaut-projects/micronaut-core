@@ -24,15 +24,19 @@ import io.micronaut.inject.ast.annotation.AbstractElementAnnotationMetadataFacto
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
+import io.micronaut.python.processing.model.ArgumentDef;
+import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.ElementDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.element.PythonMethodElement;
 import io.micronaut.python.processing.element.PythonScriptElement;
 import io.micronaut.python.processing.model.ScriptDef;
+import io.micronaut.python.processing.model.SourceSpan;
 import io.micronaut.python.processing.model.TypeRef;
 
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -123,7 +127,11 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
             if (typeAnnotationsKey != null) {
                 if (typeAnnotationsKey instanceof FunctionDef functionDef) {
                     return metadataBuilder.lookupOrBuild(
-                        new FunctionTypeAnnotationKey(classElement.getNativeType(), functionDef.name()),
+                        new FunctionTypeAnnotationKey(
+                            classElement.getNativeType(),
+                            declaringScope(functionDef),
+                            methodMetadataKey(functionDef).name()
+                        ),
                         functionDef.returnType()
                     );
                 }
@@ -151,10 +159,12 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForParameter(ParameterElement parameterElement) {
         if (parameterElement.getMethodElement() instanceof PythonMethodElement pythonMethodElement) {
+            // keyed by the method as its metadata is: a parameter is equal to the parameter of the same name of
+            // another function of the same name, so the overloads of a function would share its metadata
             return metadataBuilder.lookupOrBuildForParameter(
                 getNativeElement(pythonMethodElement.getOwningType()),
                 getNativeElement(pythonMethodElement.getDeclaringType()),
-                getNativeElement(pythonMethodElement),
+                methodMetadataKey(pythonMethodElement.getNativeType()),
                 getNativeElement(parameterElement)
             );
         }
@@ -163,15 +173,31 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
 
     /**
      * The key the annotation metadata of a method is cached under, for the method's owning type: the function
-     * named with its arity, so that overloads of the same Python name are told apart.
+     * named with its arity and parameter types, so that overloads of the same Python name are told apart.
      *
      * @param functionDef The function
      * @return The key
      */
     static FunctionDef methodMetadataKey(FunctionDef functionDef) {
-        int arity = functionDef.arguments().arguments().size();
+        List<ArgumentDef> arguments = functionDef.arguments().arguments();
+        int arity = arguments.size();
+        StringBuilder key = new StringBuilder(functionDef.name())
+            .append('/')
+            .append(arity)
+            .append('(');
+        for (int i = 0; i < arguments.size(); i++) {
+            if (i > 0) {
+                key.append(',');
+            }
+            ArgumentDef argument = arguments.get(i);
+            if (argument.variadic()) {
+                key.append('*');
+            }
+            key.append(formatParameterType(argument));
+        }
+        key.append(')');
         return new FunctionDef(
-            functionDef.name() + "/" + arity,
+            key.toString(),
             functionDef.arguments(),
             functionDef.decorators(),
             functionDef.returnType(),
@@ -187,6 +213,42 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
             null,
             functionDef.isGenerator()
         );
+    }
+
+    /**
+     * The scope declaring a function: the qualified name of its class, or the source of a module-level
+     * function, so that the functions of the same name of two modules are told apart.
+     */
+    private static String declaringScope(FunctionDef functionDef) {
+        ClassDef declaringClass = functionDef.declaringClass();
+        if (declaringClass != null) {
+            return declaringClass.qualifiedName();
+        }
+        SourceSpan span = functionDef.span();
+        return span != null ? span.path() : "";
+    }
+
+    private static String formatParameterType(ArgumentDef argument) {
+        TypeRef typeRef = argument.typeAnnotation();
+        if (typeRef != null) {
+            return formatTypeRef(typeRef);
+        }
+        return argument.annotation() != null ? argument.annotation() : "";
+    }
+
+    private static String formatTypeRef(TypeRef typeRef) {
+        List<TypeRef> args = typeRef.typeArguments();
+        if (args.isEmpty()) {
+            return typeRef.name();
+        }
+        StringBuilder sb = new StringBuilder(typeRef.name()).append('[');
+        for (int i = 0; i < args.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(formatTypeRef(args.get(i)));
+        }
+        return sb.append(']').toString();
     }
 
     private record TypeAnnotationKey(Object nativeType, Object typeAnnotationsKey) {
@@ -215,6 +277,6 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
         }
     }
 
-    private record FunctionTypeAnnotationKey(Object nativeType, String functionName) {
+    private record FunctionTypeAnnotationKey(Object nativeType, String declaringScope, String methodKey) {
     }
 }

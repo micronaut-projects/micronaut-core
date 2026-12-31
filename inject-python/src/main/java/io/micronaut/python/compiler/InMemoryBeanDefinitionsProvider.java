@@ -75,7 +75,7 @@ public final class InMemoryBeanDefinitionsProvider implements BeanDefinitionsPro
             // No bean definitions found, continue
         }
 
-        var allReferences = new DefaultBeanDefinitionsProvider().provide(InMemoryBeanDefinitionsProvider.class.getClassLoader());
+        var allReferences = new DefaultBeanDefinitionsProvider().provide(classLoader);
         List<BeanDefinitionReference<?>> builtInBeanReferences = getBuiltInBeanReferences();
         List<BeanDefinitionReference<?>> finalList;
         if (includeAllBeans) {

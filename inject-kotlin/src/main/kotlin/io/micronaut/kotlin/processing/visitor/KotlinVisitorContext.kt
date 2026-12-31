@@ -26,6 +26,7 @@ import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSNode
 import com.google.devtools.ksp.symbol.KSPropertyAccessor
@@ -90,10 +91,26 @@ internal class KotlinVisitorContext(
     var aggregating: Boolean = false
 
     /**
-     * Whether the visitors are finishing: every round is over, and KSP has invalidated the elements of the rounds.
+     * Whether the visitors are finishing: every round is over, the beans added from
+     * [io.micronaut.inject.visitor.TypeElementVisitor.finishCompilation] are written, and no bean can be added anymore.
      */
     var finishing: Boolean = false
+
+    /**
+     * Whether the compilation is finishing: every round is over, and what is written now, from
+     * [io.micronaut.inject.visitor.TypeElementVisitor.finishCompilation], follows from every class of the
+     * compilation. It is written as an aggregating output of its originating files, so that KSP regenerates it, with
+     * those files, whenever a source of the compilation changes.
+     */
+    var finishingCompilation: Boolean = false
     private val beanDefinitionBuilders: MutableList<AbstractBeanDefinitionBuilder> = ArrayList()
+
+    /**
+     * The source file of each class a round processed, by binary name. It outlives the round: an aggregating
+     * visitor often writes its outputs in a later round or once every round is over, when KSP2 may have invalidated
+     * the symbols of the round the class came from, and so its containing file can no longer be read from them.
+     */
+    private val sourceFiles: MutableMap<String, KSFile> = HashMap()
 
     /*
      * Memos for the three call sites that between them drive 91% of all KSP type resolutions.
@@ -176,6 +193,26 @@ internal class KotlinVisitorContext(
 
         return requireNotNull(binaryName) { "A JVM name for the property [$property] cannot be resolved." }
     }
+
+    /**
+     * Records the source file of a class of the round, so that outputs written later can name it as an originating
+     * file.
+     *
+     * @param declaration a class of the round's sources
+     * @param file the file that declares it
+     */
+    fun recordSourceFile(declaration: KSClassDeclaration, file: KSFile) {
+        // KSP reads the path of an originating file when it associates the file with an output: read it while the
+        // round's symbols are valid, since KSP2 computes it lazily
+        file.filePath
+        sourceFiles[getBinaryName(declaration)] = file
+    }
+
+    /**
+     * @param className the binary name of a class
+     * @return the source file of the class, if a round processed it
+     */
+    fun getSourceFile(className: String): KSFile? = sourceFiles[className]
 
     fun getBinaryName(declaration: KSDeclaration) =
         binaryNameCache.getOrPut(declaration) { computeBinaryName(declaration) }
@@ -408,6 +445,20 @@ internal class KotlinVisitorContext(
         allOpenAnnotations.split(",", "|").toTypedArray()
     }
 
+    /**
+     * Forgets the symbols remembered for the current round, so that they are looked up again: with a new resolver,
+     * and once every round is over, before the visitors finish the compilation and look the classes up by name.
+     */
+    fun clearSymbolCaches() {
+        binaryNameCache.clear()
+        annotationTypeCache.clear()
+        repeatableContainerCache.clear()
+        jvmNameCache.clear()
+        classByNameCache.clear()
+        annotationMetadataBuilder.clearProcessedAnnotationTypes()
+        nativeElementsHelper.clearCaches()
+    }
+
     fun updateResolver(resolver: Resolver) {
         // A new resolver means a new round and a new Analysis API session, and this context is
         // reused across that boundary rather than rebuilt. Every memo below holds symbols from the
@@ -416,12 +467,7 @@ internal class KotlinVisitorContext(
         // node-keyed memos would merely miss, since the nodes are new objects, but classByNameCache
         // and the builder's remembered annotation types are keyed on a String and would hit and hand
         // back a dead declaration.
-        binaryNameCache.clear()
-        annotationTypeCache.clear()
-        repeatableContainerCache.clear()
-        jvmNameCache.clear()
-        classByNameCache.clear()
-        annotationMetadataBuilder.clearProcessedAnnotationTypes()
+        clearSymbolCaches()
         this.resolver = resolver
         annotationMetadataBuilder.resolver = resolver
         nativeElementsHelper.resolver = resolver
@@ -524,6 +570,13 @@ internal class KotlinVisitorContext(
         originatingElement: Element
     ) {
         outputVisitor.visitServiceDescriptor(type, classname, originatingElement)
+    }
+
+    /**
+     * Writes the service entry of a generated class, see [KotlinOutputVisitor.visitServiceEntry].
+     */
+    fun visitServiceEntry(type: String, classname: String, originatingElements: Array<out Element>) {
+        outputVisitor.visitServiceEntry(type, classname, originatingElements)
     }
 
     override fun visitMetaInfFile(

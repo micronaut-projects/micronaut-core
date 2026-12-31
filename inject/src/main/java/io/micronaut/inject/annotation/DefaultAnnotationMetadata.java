@@ -35,7 +35,6 @@ import io.micronaut.core.value.OptionalValues;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
-import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -53,7 +52,6 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * Default implementation of {@link AnnotationMetadata}.
@@ -85,15 +83,15 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     Map<String, List<String>> annotationsByStereotype;
 
     /**
-     * The shared cache of the metadata that has not cached values by type yet: never written to, and of the same type
-     * as the caches so that reading them stays monomorphic.
+     * The shared empty snapshot of metadata that has not cached values by type yet: never written to.
      */
-    private static final ConcurrentHashMap<String, List> NO_CACHED_VALUES = new ConcurrentHashMap<>(1);
+    private static final CachedAnnotationValues NO_CACHED_VALUES = new CachedAnnotationValues(-1, new ConcurrentHashMap<>(1));
 
-    // Created on the first cached lookup: most metadata never resolves values by type. The field is only replaced
-    // by a new ConcurrentHashMap, volatile publishes it
-    @SuppressWarnings("java:S3077")
-    private volatile ConcurrentHashMap<String, List> annotationValuesByType = NO_CACHED_VALUES;
+    // Created on the first cached lookup: most metadata never resolves values by type.
+    // The snapshot pairs the cache map with the repeatable-annotations version it was built for,
+    // so readers always validate the version against the same map they query.
+    @SuppressWarnings("java:S3077") // the snapshot is replaced, its version never changes: volatile only publishes it
+    private volatile CachedAnnotationValues annotationValuesByType = NO_CACHED_VALUES;
 
     private final boolean hasPropertyExpressions;
     private final boolean hasEvaluatedExpressions;
@@ -179,9 +177,40 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         this.hasEvaluatedExpressions = hasEvaluatedExpressions;
     }
 
+    /**
+     * Creates the metadata of an element that declares everything it has: the declared annotations and stereotypes are
+     * all of them, and are shared rather than stored twice.
+     *
+     * @param declaredAnnotations     The declared annotations, which are all the annotations
+     * @param declaredStereotypes     The declared stereotypes, which are all the stereotypes
+     * @param annotationsByStereotype The annotations by stereotype
+     * @param hasPropertyExpressions  Whether property expressions exist in the metadata
+     * @param hasEvaluatedExpressions Whether evaluated expressions exist in the metadata
+     * @return The metadata
+     * @since 5.3.0
+     */
+    @Internal
+    @UsedByGeneratedCode
+    public static DefaultAnnotationMetadata ofDeclared(
+            @Nullable Map<String, Map<CharSequence, Object>> declaredAnnotations,
+            @Nullable Map<String, Map<CharSequence, Object>> declaredStereotypes,
+            @Nullable Map<String, List<String>> annotationsByStereotype,
+            boolean hasPropertyExpressions,
+            boolean hasEvaluatedExpressions) {
+        return new DefaultAnnotationMetadata(
+            declaredAnnotations,
+            declaredStereotypes,
+            declaredStereotypes,
+            declaredAnnotations,
+            annotationsByStereotype,
+            hasPropertyExpressions,
+            hasEvaluatedExpressions
+        );
+    }
+
     @Override
     public AnnotationMetadata getDeclaredMetadata() {
-        if (isDeclaredOnly()) {
+        if (isDeclaredOnly() && stereotypesOnlyListDeclaredAnnotations()) {
             return this;
         }
         return new DefaultAnnotationMetadata(
@@ -200,6 +229,26 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
      */
     private boolean isDeclaredOnly() {
         return declaredAnnotations == allAnnotations && declaredStereotypes == allStereotypes;
+    }
+
+    /**
+     * @return True if every annotation {@link #annotationsByStereotype} lists is declared, so that
+     * {@link #declaredAnnotationsByStereotype()} would not narrow it. The compiler removes the annotations that are
+     * not retained at runtime, but not their names from the stereotype lists.
+     */
+    private boolean stereotypesOnlyListDeclaredAnnotations() {
+        if (annotationsByStereotype == null) {
+            return true;
+        }
+        for (List<String> annotations : annotationsByStereotype.values()) {
+            for (String annotation : annotations) {
+                if ((declaredAnnotations == null || !declaredAnnotations.containsKey(annotation))
+                        && (declaredStereotypes == null || !declaredStereotypes.containsKey(annotation))) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -301,7 +350,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public <E extends Enum<E>> Optional<E> enumValue(Class<? extends Annotation> annotation, String member, Class<E> enumType, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -337,7 +386,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public <E extends Enum<E>> E[] enumValues(Class<? extends Annotation> annotation, String member, Class<E> enumType, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("enumType", enumType);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawValue(repeatableTypeName, member);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -409,7 +458,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public <T> Class<T>[] classValues(Class<? extends Annotation> annotation, String member) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, member, null);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -440,7 +489,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public Optional<Class> classValue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, member, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -507,7 +556,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public OptionalInt intValue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -544,7 +593,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public Optional<Boolean> booleanValue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, null);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -601,7 +650,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public OptionalLong longValue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -685,7 +734,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Override
     public Optional<String> stringValue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -718,7 +767,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Override
     public String[] stringValues(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawValue(repeatableTypeName, member);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -797,7 +846,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public boolean isTrue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -867,7 +916,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     public OptionalDouble doubleValue(Class<? extends Annotation> annotation, String member, @Nullable Function<Object, Object> valueMapper) {
         ArgumentUtils.requireNonNull("annotation", annotation);
         ArgumentUtils.requireNonNull("member", member);
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             Object v = getRawSingleValue(repeatableTypeName, VALUE_MEMBER, valueMapper);
             if (v instanceof AnnotationValue<?> annotationValue) {
@@ -914,7 +963,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         ArgumentUtils.requireNonNull("member", member);
         ArgumentUtils.requireNonNull("requiredType", requiredType);
 
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation.getName());
+        String repeatableTypeName = findRepeatableAnnotationContainerForLookup(annotation.getName());
         if (repeatableTypeName != null) {
             List<? extends AnnotationValue<? extends Annotation>> values = getAnnotationValuesByType(annotation);
             if (!values.isEmpty()) {
@@ -948,9 +997,14 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         ArgumentUtils.requireNonNull("member", member);
         ArgumentUtils.requireNonNull("requiredType", requiredType);
         Optional<T> resolved = Optional.empty();
-        if (allAnnotations != null && StringUtils.isNotEmpty(annotation)) {
-            Map<CharSequence, Object> values = allAnnotations.get(annotation);
+        boolean found = false;
+        if (StringUtils.isNotEmpty(annotation)) {
+            Map<CharSequence, Object> values = allAnnotations != null ? allAnnotations.get(annotation) : null;
+            if (values == null && allStereotypes != null) {
+                values = allStereotypes.get(annotation);
+            }
             if (values != null) {
+                found = true;
                 Object rawValue = values.get(member);
                 if (rawValue != null) {
                     if (valueMapper != null) {
@@ -958,20 +1012,10 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
                     }
                     resolved = ConversionService.SHARED.convert(rawValue, requiredType);
                 }
-            } else if (allStereotypes != null) {
-                values = allStereotypes.get(annotation);
-                if (values != null) {
-                    Object rawValue = values.get(member);
-                    if (rawValue != null) {
-                        if (valueMapper != null) {
-                            rawValue = valueMapper.apply(rawValue);
-                        }
-                        resolved = ConversionService.SHARED.convert(rawValue, requiredType);
-                    }
-                }
             }
         }
-        if (resolved.isEmpty() && hasStereotype(annotation)) {
+        if (resolved.isEmpty() && (found || (getClass() != DefaultAnnotationMetadata.class && hasStereotype(annotation))
+            || (declaredAnnotations != allAnnotations && hasDeclaredAnnotation(annotation)))) {
             return getDefaultValue(annotation, member, requiredType);
         }
         return resolved;
@@ -1000,30 +1044,44 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         if (annotationType == null) {
             return List.of();
         }
+        if (allAnnotations == null && allStereotypes == null && getClass() == DefaultAnnotationMetadata.class) {
+            return List.of();
+        }
         final String annotationTypeName = annotationType.getName();
-        List<AnnotationValue<T>> results = annotationValuesByType.get(annotationTypeName);
-        if (results == null) {
-            results = resolveAnnotationValuesByType(annotationType, allAnnotations, allStereotypes);
-            if (results != null) {
-                return results;
-            } else if (allAnnotations != null) {
-                final Map<CharSequence, Object> values = allAnnotations.get(annotationTypeName);
-                if (values != null) {
-                    results = List.of(newAnnotationValue(annotationTypeName, values));
+        int version = AnnotationMetadataSupport.getRepeatableAnnotationsVersion();
+        CachedAnnotationValues cache = annotationValuesByType;
+        if (cache != NO_CACHED_VALUES) {
+            if (cache.version() != version) {
+                // a name registered as repeatable since, by a class initialized after the lookup, can now have occurrences
+                annotationValuesByType = NO_CACHED_VALUES;
+                cache = NO_CACHED_VALUES;
+            } else {
+                List<AnnotationValue<T>> cached = cache.values().get(annotationTypeName);
+                if (cached != null) {
+                    return cached;
                 }
             }
-            if (results == null) {
-                results = List.of();
-            }
-            ConcurrentHashMap<String, List> cache = annotationValuesByType;
+        }
+        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotationTypeName);
+        List<AnnotationValue<T>> results = resolveAnnotationValuesByName(annotationTypeName, repeatableTypeName, allAnnotations, allStereotypes, true);
+        if (repeatableTypeName != null && getClass() != DefaultAnnotationMetadata.class) {
+            return results;
+        }
+        List<AnnotationValue<T>> toCache = results.isEmpty() ? List.of() : List.copyOf(results);
+        if (AnnotationMetadataSupport.getRepeatableAnnotationsVersion() == version) {
             if (cache == NO_CACHED_VALUES) {
-                // A concurrent first lookup can replace the map and drop this entry, which is then resolved again
-                cache = new ConcurrentHashMap<>(2);
+                cache = new CachedAnnotationValues(version, new ConcurrentHashMap<>(2));
                 annotationValuesByType = cache;
             }
-            cache.put(annotationTypeName, results);
+            cache.values().put(annotationTypeName, toCache);
         }
-        return results;
+        return toCache;
+    }
+
+    record CachedAnnotationValues(int version, ConcurrentHashMap<String, List> values) {
+        boolean isEmpty() {
+            return values.isEmpty();
+        }
     }
 
     @Override
@@ -1031,7 +1089,10 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         if (annotationType == null) {
             return List.of();
         }
-        return resolveAnnotationValuesByName(annotationType, allAnnotations, allStereotypes);
+        if (allAnnotations == null && allStereotypes == null && getClass() == DefaultAnnotationMetadata.class) {
+            return List.of();
+        }
+        return resolveAnnotationValuesByName(annotationType, findRepeatableAnnotationContainerInternal(annotationType), allAnnotations, allStereotypes, false);
     }
 
     protected <T extends Annotation> AnnotationValue<T> newAnnotationValue(String annotationType, Map<CharSequence, Object> values) {
@@ -1043,11 +1104,12 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         if (annotationType == null) {
             return List.of();
         }
-        List<AnnotationValue<T>> results = resolveAnnotationValuesByType(annotationType, declaredAnnotations, declaredStereotypes);
-        if (results != null) {
-            return results;
+        String annotationTypeName = annotationType.getName();
+        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotationTypeName);
+        if (repeatableTypeName == null) {
+            return List.of();
         }
-        return List.of();
+        return resolveAnnotationValuesByName(annotationTypeName, repeatableTypeName, declaredAnnotations, declaredStereotypes, true);
     }
 
     @Override
@@ -1055,36 +1117,48 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         if (annotationType == null) {
             return List.of();
         }
-        return resolveAnnotationValuesByName(annotationType, declaredAnnotations, declaredStereotypes);
+        return resolveAnnotationValuesByName(annotationType, findRepeatableAnnotationContainerInternal(annotationType), declaredAnnotations, declaredStereotypes, false);
     }
 
     /**
      * The values of an annotation looked up by name: the occurrences of a repeatable annotation, read from its
      * container, or the single value of a non-repeatable one.
      *
-     * @param annotationType    The annotation type name
-     * @param sourceAnnotations The annotations to read, either all of them or only the declared ones
-     * @param sourceStereotypes The stereotypes the container of a repeatable annotation may be among
-     * @param <T>               The annotation type
+     * @param annotationType     The annotation type name
+     * @param repeatableTypeName The resolved repeatable container name, or {@code null}
+     * @param sourceAnnotations  The annotations to read, either all of them or only the declared ones
+     * @param sourceStereotypes  The stereotypes the container of a repeatable annotation may be among
+     * @param stereotypesFirst   Whether occurrences from stereotypes come first, as a lookup by type orders them; a lookup by name lists the declared ones first
+     * @param <T>                The annotation type
      * @return The values, empty when the annotation is not present
      */
     private <T extends Annotation> List<AnnotationValue<T>> resolveAnnotationValuesByName(String annotationType,
+                                                                                          @Nullable String repeatableTypeName,
                                                                                           @Nullable Map<String, Map<CharSequence, Object>> sourceAnnotations,
-                                                                                          @Nullable Map<String, Map<CharSequence, Object>> sourceStereotypes) {
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotationType);
+                                                                                          @Nullable Map<String, Map<CharSequence, Object>> sourceStereotypes,
+                                                                                          boolean stereotypesFirst) {
+        List<AnnotationValue<T>> results = null;
+        boolean directFirst = true;
         if (repeatableTypeName != null) {
-            List<AnnotationValue<T>> results = resolveRepeatableAnnotations(repeatableTypeName, sourceAnnotations, sourceStereotypes);
-            if (results != null) {
-                return results;
-            }
+            // the first map gives the leading occurrences
+            Map<String, Map<CharSequence, Object>> leading = stereotypesFirst ? sourceStereotypes : sourceAnnotations;
+            Map<String, Map<CharSequence, Object>> trailing = stereotypesFirst ? sourceAnnotations : sourceStereotypes;
+            results = resolveRepeatableAnnotations(repeatableTypeName, leading, trailing);
+            directFirst = directLeads(annotationType, repeatableTypeName);
         }
-        if (sourceAnnotations != null) {
-            Map<CharSequence, Object> values = sourceAnnotations.get(annotationType);
-            if (values != null) {
-                return List.of(newAnnotationValue(annotationType, values));
-            }
+        // Metadata compiled without a container declaration can store an occurrence alongside a newer container.
+        Map<CharSequence, Object> direct = sourceAnnotations == null ? null : sourceAnnotations.get(annotationType);
+        if (direct == null && repeatableTypeName != null && sourceStereotypes != null) {
+            direct = sourceStereotypes.get(annotationType);
         }
-        return List.of();
+        if (direct != null) {
+            List<AnnotationValue<T>> values = List.of(newAnnotationValue(annotationType, direct));
+            if (results == null || results.isEmpty()) {
+                return values;
+            }
+            return directFirst ? CollectionUtils.concat(values, results) : CollectionUtils.concat(results, values);
+        }
+        return results == null ? List.of() : results;
     }
 
     @SuppressWarnings("unchecked")
@@ -1137,11 +1211,14 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Override
     public boolean hasStereotype(@Nullable Class<? extends Annotation> annotation) {
         if (annotation != null) {
+            if (hasStereotype(annotation.getName())) {
+                return true;
+            }
             String repeatableAnnotationContainer = findRepeatableAnnotationContainerInternal(annotation.getName());
             if (repeatableAnnotationContainer != null) {
                 return hasStereotype(repeatableAnnotationContainer);
             }
-            return hasStereotype(annotation.getName());
+            return false;
         }
         return false;
     }
@@ -1154,11 +1231,14 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Override
     public boolean hasAnnotation(@Nullable Class<? extends Annotation> annotation) {
         if (annotation != null) {
+            if (hasAnnotation(annotation.getName())) {
+                return true;
+            }
             String repeatableAnnotationContainer = findRepeatableAnnotationContainerInternal(annotation.getName());
             if (repeatableAnnotationContainer != null) {
                 return hasAnnotation(repeatableAnnotationContainer);
             }
-            return hasAnnotation(annotation.getName());
+            return false;
         }
         return false;
     }
@@ -1166,11 +1246,14 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Override
     public boolean hasDeclaredStereotype(@Nullable Class<? extends Annotation> stereotype) {
         if (stereotype != null) {
+            if (hasDeclaredStereotype(stereotype.getName())) {
+                return true;
+            }
             String repeatableAnnotationContainer = findRepeatableAnnotationContainerInternal(stereotype.getName());
             if (repeatableAnnotationContainer != null) {
                 return hasDeclaredStereotype(repeatableAnnotationContainer);
             }
-            return hasDeclaredStereotype(stereotype.getName());
+            return false;
         }
         return false;
     }
@@ -1178,11 +1261,14 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Override
     public boolean hasDeclaredAnnotation(@Nullable Class<? extends Annotation> annotation) {
         if (annotation != null) {
+            if (hasDeclaredAnnotation(annotation.getName())) {
+                return true;
+            }
             String repeatableAnnotationContainer = findRepeatableAnnotationContainerInternal(annotation.getName());
             if (repeatableAnnotationContainer != null) {
                 return hasDeclaredAnnotation(repeatableAnnotationContainer);
             }
-            return hasDeclaredAnnotation(annotation.getName());
+            return false;
         }
         return false;
     }
@@ -1266,14 +1352,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
                 for (String annotation : annotations) {
                     String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotation);
                     if (repeatableTypeName != null) {
-                        List<AnnotationValue<T>> results =
-                                resolveRepeatableAnnotations(repeatableTypeName,
-                                        allAnnotations,
-                                        allStereotypes
-                                );
-                        if (results != null) {
-                            result.addAll(results);
-                        }
+                        result.addAll(this.<T>getAnnotationValuesByName(annotation));
                     } else {
                         result.add(getAnnotation(annotation));
                     }
@@ -1414,7 +1493,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
             List<AnnotationValue<T>> values = getAnnotationValuesByType(annotationClass);
             return values.isEmpty() ? null : values.get(0);
         }
-        return getAnnotation(annotationClass.getName());
+        return getNonRepeatableAnnotation(annotationClass.getName());
     }
 
     @SuppressWarnings("Duplicates")
@@ -1545,31 +1624,32 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     }
 
     protected final <X, Y, K> Map<K, Map<X, Y>> cloneMapOfMapValue(Map<K, Map<X, Y>> toClone) {
-        return toClone.entrySet().stream()
-                .map(e -> new AbstractMap.SimpleEntry<>(e.getKey(), cloneMap(e.getValue())))
-                .collect(Collectors.toMap(AbstractMap.SimpleEntry::getKey, AbstractMap.SimpleEntry::getValue, (a, b) -> a, LinkedHashMap::new));
+        Map<K, Map<X, Y>> result = LinkedHashMap.newLinkedHashMap(toClone.size());
+        for (Map.Entry<K, Map<X, Y>> entry : toClone.entrySet()) {
+            result.put(entry.getKey(), cloneMap(entry.getValue()));
+        }
+        return result;
     }
 
     protected final <K, V> Map<K, List<V>> cloneMapOfListValue(Map<K, List<V>> toClone) {
-        return toClone.entrySet().stream()
-                .map(e -> new AbstractMap.SimpleEntry<>(e.getKey(), new ArrayList<>(e.getValue())))
-                .collect(Collectors.toMap(AbstractMap.SimpleEntry::getKey, AbstractMap.SimpleEntry::getValue, (a, b) -> a, LinkedHashMap::new));
+        Map<K, List<V>> result = LinkedHashMap.newLinkedHashMap(toClone.size());
+        for (Map.Entry<K, List<V>> entry : toClone.entrySet()) {
+            result.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
+        return result;
     }
 
+    @SuppressWarnings("unchecked")
     protected final <K, V> Map<K, V> cloneMap(Map<K, V> map) {
-        Map<K, V> newMap;
-        if (map instanceof LinkedHashMap<K, V> linkedHashMap) {
-            newMap = (Map<K, V>) linkedHashMap.clone();
-        } else {
-            newMap = new LinkedHashMap<>(map);
-        }
-        for (Map.Entry<K, V> entry : newMap.entrySet()) {
-            if (entry.getValue() instanceof Set) {
-                LinkedHashSet<Object> newValue = new LinkedHashSet<>((Collection) entry.getValue());
-                entry.setValue((V) newValue);
+        Map<K, V> result = HashMap.newHashMap(map.size());
+        for (Map.Entry<K, V> entry : map.entrySet()) {
+            V val = entry.getValue();
+            if (val instanceof Set<?> set) {
+                val = (V) new LinkedHashSet<>(set);
             }
+            result.put(entry.getKey(), val);
         }
-        return new HashMap<>(newMap);
+        return result;
     }
 
     /**
@@ -1633,22 +1713,6 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         System.out.println("allAnnotations = " + allAnnotations);
         System.out.println("allStereotypes = " + allStereotypes);
         System.out.println("annotationsByStereotype = " + annotationsByStereotype);
-    }
-
-    @Nullable
-    private <T extends Annotation> List<io.micronaut.core.annotation.AnnotationValue<T>> resolveAnnotationValuesByType(Class<T> annotationType,
-                                                                                                                       @Nullable
-                                                                                                                       Map<String, Map<CharSequence, Object>> sourceAnnotations,
-                                                                                                                       @Nullable
-                                                                                                                       Map<String, Map<CharSequence, Object>> sourceStereotypes) {
-        String repeatableTypeName = findRepeatableAnnotationContainerInternal(annotationType.getName());
-        if (repeatableTypeName != null) {
-            return resolveRepeatableAnnotations(repeatableTypeName,
-                    sourceStereotypes,
-                    sourceAnnotations
-            );
-        }
-        return null;
     }
 
     @Nullable
@@ -1729,6 +1793,37 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     @Nullable
     protected String findRepeatableAnnotationContainerInternal(String annotation) {
         return AnnotationMetadataSupport.getRepeatableAnnotation(annotation);
+    }
+
+    @Nullable
+    private String findRepeatableAnnotationContainerForLookup(String annotation) {
+        String container = findRepeatableAnnotationContainerInternal(annotation);
+        if (container == null) {
+            return null;
+        }
+        if (((allAnnotations != null && allAnnotations.containsKey(annotation))
+            || (allStereotypes != null && allStereotypes.containsKey(annotation)))
+            && directLeads(annotation, container)) {
+            return null;
+        }
+        return container;
+    }
+
+    /**
+     * Whether an occurrence stored directly comes before the occurrences of its container: it does unless the
+     * container is declared here and the direct occurrence is only inherited.
+     *
+     * @param annotation The annotation stored directly
+     * @param container  Its container
+     * @return True if the direct occurrence leads
+     */
+    final boolean directLeads(String annotation, String container) {
+        if ((declaredAnnotations != null && declaredAnnotations.containsKey(annotation))
+            || (declaredStereotypes != null && declaredStereotypes.containsKey(annotation))) {
+            return true;
+        }
+        return !((declaredAnnotations != null && declaredAnnotations.containsKey(container))
+            || (declaredStereotypes != null && declaredStereotypes.containsKey(container)));
     }
 
     /**

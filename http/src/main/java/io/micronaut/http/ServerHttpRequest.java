@@ -21,6 +21,7 @@ import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import org.jspecify.annotations.Nullable;
 
+import java.net.SocketAddress;
 import java.util.function.Consumer;
 
 /**
@@ -111,6 +112,21 @@ public interface ServerHttpRequest<B> extends HttpRequest<B> {
      */
     @Experimental
     default @Nullable Runnable whenAbandoned(Runnable callback) {
+        return null;
+    }
+
+    /**
+     * The address the listener that accepted the connection of this request is bound to, such as
+     * {@code 127.0.0.1:8080} for a listener on the loopback interface, or the wildcard address
+     * {@code 0.0.0.0:8080} for one on every interface. Unlike {@link #getServerAddress()}, which is
+     * the address the connection arrived at, it tells whether the server can be reached from other
+     * machines through this listener.
+     *
+     * @return The address, or {@code null} if the server does not tell
+     * @since 5.3.0
+     */
+    @Experimental
+    default @Nullable SocketAddress getListenerAddress() {
         return null;
     }
 }

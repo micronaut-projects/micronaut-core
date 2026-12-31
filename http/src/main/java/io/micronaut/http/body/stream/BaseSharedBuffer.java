@@ -20,6 +20,7 @@ import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
+import io.micronaut.core.util.ExceptionUtils;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.body.ByteBody;
 import org.jspecify.annotations.Nullable;
@@ -53,18 +54,12 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      */
     private final BufferConsumer.Upstream rootUpstream;
     /**
-     * Whether the input is complete.
+     * How far the input has come: open, over the buffer limit, complete or failed. Written
+     * non-concurrently like the rest of this buffer, and volatile for {@link #isFailed()} and
+     * {@link #isBufferLimitExceeded()} from any thread.
      */
-    private boolean complete;
-    /**
-     * Any stream error.
-     */
-    @Nullable
-    private Throwable error;
-    /**
-     * Whether {@link #error} is set, for {@link #isFailed()} from any thread.
-     */
-    private volatile boolean failed;
+    @SuppressWarnings("java:S3077") // the states are immutable
+    private volatile Terminal terminal = Open.INSTANCE;
     /**
      * Number of reserved subscriber spots. A new subscription MUST be preceded by a
      * reservation, and every reservation MUST have a subscription.
@@ -101,18 +96,17 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      */
     @Nullable
     private List<ReadBuffer> buffer;
-    @Nullable
-    private Exception bufferSizeExceeded = null;
-    /**
-     * Whether {@link #bufferSizeExceeded} is set, for {@link #isBufferLimitExceeded()} from any
-     * thread.
-     */
-    private volatile boolean bufferLimitExceeded;
     /**
      * The trailers of the body, see {@link ByteBody#trailers()}. Completed before the
      * subscribers are, so that a subscriber finds them in its {@link BufferConsumer#complete()}.
      */
     private final CompletableFuture<HttpHeaders> trailers = new CompletableFuture<>();
+    /**
+     * A callback failure of the {@link #add0} part of {@link #addAndComplete}, rethrown once the
+     * streaming readers have been completed.
+     */
+    @Nullable
+    private Throwable deferredCallbackFailure;
     /**
      * If not negative, each {@link AsPublisher} reader is charged for the bytes it has not delivered
      * yet against its own limit of this size, instead of against the buffered size of this
@@ -188,7 +182,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      * @since 5.3.0
      */
     public final boolean isBufferLimitExceeded() {
-        return bufferLimitExceeded;
+        return terminal.overflow() != null;
     }
 
     /**
@@ -196,7 +190,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      * @since 5.3.0
      */
     public final boolean isFailed() {
-        return failed;
+        return terminal instanceof Failed;
     }
 
     /**
@@ -369,26 +363,33 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
         boolean discard = false;
         if (initialBytesOverLimit != null && subscriber != null && subscriber.isUnbuffered()) {
             initial = subscribeKeeping(subscriber, last);
-            failure = error;
+            failure = terminal instanceof Failed f ? f.cause : null;
         } else {
             dropInitialBytes();
             // the buffered bytes are kept for the subscribers that wait for the full body, which
             // hold no reservation: they are given them when the body completes
             initial = takeInitialBuffer(subscriber, last && fullSubscribers == null);
             if (subscriber != null) {
-                if (subscribers == null) {
-                    subscribers = new ArrayList<>(1);
+                Terminal current = terminal;
+                if (current instanceof Failed f) {
+                    failure = f.cause;
+                } else {
+                    failure = current.overflow();
+                    discard = failure != null;
                 }
-                subscribers.add(subscriber);
-                if (error != null) {
-                    failure = error;
-                } else if (bufferSizeExceeded != null) {
-                    failure = bufferSizeExceeded;
-                    discard = true;
+                if (failure == null) {
+                    // only a reader that can still be given bytes or a terminal signal: one that
+                    // is refused here must not see the chunks or the completion that follow
+                    if (subscribers == null) {
+                        subscribers = new ArrayList<>(1);
+                    }
+                    subscribers.add(subscriber);
                 }
             }
         }
-        boolean completed = complete;
+        // a body that failed after it completed is failed for the readers that subscribe now,
+        // and a reader that is refused for the buffer limit is not completed after its failure
+        boolean completed = failure == null && terminal instanceof Complete;
         // the subscriber is called once this buffer is done working: it can subscribe another
         // split reentrantly, e.g. the reader of a copy of the body whose completion runs the
         // reader of the body, which then finds the bytes buffered for it
@@ -450,9 +451,9 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             }
             buffer = null;
         }
-        if (bufferSizeExceeded == null) {
-            bufferSizeExceeded = exceeded;
-            bufferLimitExceeded = true;
+        Terminal current = terminal;
+        if (current.overflow() == null) {
+            terminal = current.withOverflow(exceeded);
         }
     }
 
@@ -464,7 +465,8 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      * this method will SOMETIMES return an immediate ExecutionFlow instead as an optimization.
      *
      * @param targetFlow The delayed flow to use if {@code canReturnImmediate} is false and/or
-     *                   we have to wait for the result
+     *                   we have to wait for the result. Its subclass registers
+     *                   {@link #cancelFull0} to run when it is cancelled
      * @param specificUpstream The upstream for the subscriber. This is used to call allowDiscard if there was an error
      * @param canReturnImmediate Whether we can return an immediate ExecutionFlow instead of
      *                  {@code targetFlow}, when appropriate
@@ -482,16 +484,22 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
         // another operation on this buffer, e.g. a reader that closes the other reservation
         Throwable failTarget = null;
         ReadBuffer completeTarget = null;
+        boolean cancelled = false;
 
         working = true;
         boolean last = --reserved == 0;
         subscribed = true;
         // a reader that buffers the body is held to the limit
         dropInitialBytes();
-        Throwable error = this.error;
-        if (error == null && bufferSizeExceeded != null) {
-            error = bufferSizeExceeded;
-            specificUpstream.allowDiscard();
+        Terminal current = terminal;
+        Throwable error;
+        if (current instanceof Failed f) {
+            error = f.cause;
+        } else {
+            error = current.overflow();
+            if (error != null) {
+                specificUpstream.allowDiscard();
+            }
         }
         if (error != null) {
             if (canReturnImmediate) {
@@ -499,7 +507,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             } else {
                 failTarget = error;
             }
-        } else if (complete) {
+        } else if (current instanceof Complete) {
             ReadBuffer buf = getBufferedData(last);
             if (canReturnImmediate) {
                 ret = ExecutionFlow.just(buf);
@@ -511,9 +519,14 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 fullSubscribers = new ArrayList<>(1);
             }
             fullSubscribers.add(targetFlow);
+            // cancelFull0 can have run before a subscribe that was delayed
+            cancelled = targetFlow.isCancelled();
         }
         afterSubscribe(last);
         working = false;
+        if (cancelled) {
+            cancelFull0(targetFlow, specificUpstream);
+        }
 
         if (failTarget != null) {
             targetFlow.completeExceptionally(failTarget);
@@ -521,6 +534,32 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             targetFlow.complete(completeTarget);
         }
         return ret;
+    }
+
+    /**
+     * Remove a subscriber of {@link #subscribeFull0} whose flow was cancelled before the input
+     * completed, e.g. by a request timeout while the body is still read. Like a cancelled
+     * {@link AsFlux} reader, it takes nothing anymore: the bytes buffered for it are dropped
+     * unless another reader still needs them, and its upstream does not have to send the rest.
+     * The flow never completes.
+     * <br>Not thread safe, caller must handle concurrency.
+     *
+     * @param targetFlow       The flow passed to {@link #subscribeFull0}
+     * @param specificUpstream The upstream for the subscriber
+     */
+    protected final void cancelFull0(DelayedExecutionFlow<ReadBuffer> targetFlow, BufferConsumer.Upstream specificUpstream) {
+        if (fullSubscribers == null || !fullSubscribers.remove(targetFlow)) {
+            // not subscribed yet, or already completed
+            return;
+        }
+        if (fullSubscribers.isEmpty()) {
+            fullSubscribers = null;
+            if (reserved == 0) {
+                discardBuffer();
+            }
+        }
+        specificUpstream.allowDiscard();
+        specificUpstream.disregardBackpressure();
     }
 
     /**
@@ -567,6 +606,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      * Not thread safe, caller must handle concurrency.
      */
     @Override
+    @SuppressWarnings("java:S1181") // every reader is completed before the collected failure is rethrown
     public void addAndComplete(ReadBuffer rb) {
         // The final bytes are stored and this buffer is marked complete before any streaming
         // subscriber learns of the completion. A subscriber may consume a reserved split from
@@ -574,15 +614,35 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
         // to find the final bytes in the buffer and a completed state, or it would miss them and
         // then wait for a completion that is never delivered.
         List<ReadBuffer> deferred = addGuarded(rb, true);
+        Throwable callbackFailure = deferredCallbackFailure;
+        deferredCallbackFailure = null;
         if (deferred == null) {
-            complete0(true);
+            try {
+                complete0(true);
+            } catch (Throwable e) {
+                callbackFailure = addCallbackFailure(callbackFailure, e);
+            }
+            if (callbackFailure != null) {
+                ExceptionUtils.sneakyThrow(callbackFailure);
+            }
             return;
         }
-        // the copies not yet delivered are closed if complete0 or a delivery throws, so that a
-        // caller with an expected length, or a subscriber callback that fails, cannot leak them
+        // the copies not yet delivered are closed if the completion or a delivery throws, so
+        // that a caller with an expected length, or a subscriber callback that fails, cannot
+        // leak them
         int delivered = 0;
         try {
-            complete0(false);
+            if (!commitCompletion()) {
+                // the body ended before this call completed it, e.g. a trailers callback failed
+                // it: the streaming readers were told then, and get no bytes after that
+                if (callbackFailure != null) {
+                    ExceptionUtils.sneakyThrow(callbackFailure);
+                }
+                return;
+            }
+            // decided by this call, before any callback runs: a buffering reader that fails the
+            // body from its completion does not take the final delivery from the streaming ones
+            callbackFailure = notifyCompletion(false, callbackFailure);
             // only the subscribers deferred was built for: complete0 above may have run a
             // buffering subscriber's callback which subscribed another split reentrantly. That
             // subscriber has already received the buffered bytes and its completion from
@@ -591,12 +651,20 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             for (BufferConsumer target : targets) {
                 // ownership of the copy passes to the consumer with the call, even if it throws
                 ReadBuffer copy = deferred.get(delivered++);
-                target.addAndComplete(copy);
+                try {
+                    target.addAndComplete(copy);
+                } catch (Throwable e) {
+                    // the subscribers after this one are still completed
+                    callbackFailure = addCallbackFailure(callbackFailure, e);
+                }
             }
         } finally {
             for (int i = delivered; i < deferred.size(); i++) {
                 deferred.get(i).close();
             }
+        }
+        if (callbackFailure != null) {
+            ExceptionUtils.sneakyThrow(callbackFailure);
         }
     }
 
@@ -617,9 +685,11 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
     }
 
     @Nullable
+    @SuppressWarnings("java:S1181") // every reader is served before the collected failure is rethrown
     private List<ReadBuffer> add0(ReadBuffer rb, boolean completeAfter) {
         List<ReadBuffer> deferred = null;
         List<DelayedExecutionFlow<ReadBuffer>> failedFullSubscribers = null;
+        Exception overflow = null;
         try (rb) {
             assert !working;
 
@@ -632,7 +702,8 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             lengthSoFar = newLength;
 
             // drop messages if we're done with all subscribers
-            if (complete || error != null) {
+            Terminal current = terminal;
+            if (current instanceof Complete || current instanceof Failed) {
                 return null;
             }
             if (expectedLength == -1) {
@@ -653,15 +724,22 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             int n = targets == null ? 0 : targets.size();
             ReadBuffer single = null;
             List<ReadBuffer> copies = null;
+            // with a single subscriber and nothing that buffers the bytes, the subscriber is the
+            // only reader of rb: it takes rb over instead of a retained duplicate of it
+            boolean moveToSingle = n == 1 && initialBytesOverLimit == null && reserved <= 0 && fullSubscribers == null;
             if (n > 0) {
                 if (completeAfter) {
                     // delivered by addAndComplete
                     deferred = new ArrayList<>(n);
-                    for (int i = 0; i < n; i++) {
-                        deferred.add(rb.duplicate());
+                    if (moveToSingle) {
+                        deferred.add(rb.move());
+                    } else {
+                        for (int i = 0; i < n; i++) {
+                            deferred.add(rb.duplicate());
+                        }
                     }
                 } else if (n == 1) {
-                    single = rb.duplicate();
+                    single = moveToSingle ? rb.move() : rb.duplicate();
                 } else {
                     copies = new ArrayList<>(n);
                     for (int i = 0; i < n; i++) {
@@ -676,6 +754,8 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 }
                 buffer.add(rb.move());
             } else if (reserved > 0 || fullSubscribers != null) {
+                // the total size check above can only have failed the body, which returns
+                Exception bufferSizeExceeded = current.overflow();
                 if (bufferSizeExceeded == null) {
                     bufferSizeExceeded = sizeLimitTrackers.bufferedSize().add(rb.readable());
                     if (bufferSizeExceeded != null && keepInitialBytes && !subscribed && fullSubscribers == null) {
@@ -687,7 +767,8 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                         releaseBufferCharge();
                     }
                     if (bufferSizeExceeded != null) {
-                        bufferLimitExceeded = true;
+                        overflow = bufferSizeExceeded;
+                        terminal = current.withOverflow(bufferSizeExceeded);
                         discardBuffer();
                         // new subscribers will recognize that the limit has been exceeded. Streaming
                         // subscribers can proceed normally. Need to notify buffering subscribers
@@ -695,25 +776,60 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                         // subscriber can close the body reentrantly, which subscribes a split
                         failedFullSubscribers = fullSubscribers;
                         fullSubscribers = null;
+                        if (subscribers == null && reserved <= 0) {
+                            // nobody can use the body anymore, let the upstream drop the rest
+                            // instead of reading it
+                            rootUpstream.allowDiscard();
+                        }
                     }
                 }
                 if (bufferSizeExceeded == null) {
                     if (buffer == null) {
                         buffer = new ArrayList<>();
                     }
-                    buffer.add(rb.move());
+                    ReadBufferCoalescing.add(buffer, rb.move(), readBufferFactory);
                 }
             }
             working = false;
+            Throwable callbackFailure = null;
             if (failedFullSubscribers != null) {
-                for (DelayedExecutionFlow<?> fullSubscriber : failedFullSubscribers) {
-                    fullSubscriber.completeExceptionally(Objects.requireNonNull(bufferSizeExceeded));
+                // every buffering reader is failed, and the streaming ones still get their copy,
+                // even if the callback of one throws
+                for (DelayedExecutionFlow<ReadBuffer> fullSubscriber : failedFullSubscribers) {
+                    callbackFailure = failFullSubscriber(fullSubscriber, Objects.requireNonNull(overflow), callbackFailure);
                 }
             }
-            if (single != null) {
-                Objects.requireNonNull(targets).get(0).add(single);
-            } else if (copies != null) {
-                deliver(Objects.requireNonNull(targets), copies);
+            Terminal afterCallbacks = terminal;
+            if (afterCallbacks instanceof Failed || afterCallbacks instanceof Complete) {
+                // an overflow callback ended the body, which told the streaming readers: they
+                // get no bytes after that
+                if (single != null) {
+                    single.close();
+                } else if (copies != null) {
+                    for (ReadBuffer copy : copies) {
+                        copy.close();
+                    }
+                }
+                single = null;
+                copies = null;
+            }
+            try {
+                if (single != null) {
+                    // ownership of the copy passes to the consumer with the call, even if it throws
+                    Objects.requireNonNull(targets).get(0).add(single);
+                } else if (copies != null) {
+                    deliver(Objects.requireNonNull(targets), copies);
+                }
+            } catch (Throwable e) {
+                callbackFailure = addCallbackFailure(callbackFailure, e);
+            }
+            if (callbackFailure != null) {
+                if (!completeAfter) {
+                    ExceptionUtils.sneakyThrow(callbackFailure);
+                }
+                // addAndComplete still completes the streaming readers with the copies, then
+                // rethrows it
+                deferredCallbackFailure = callbackFailure;
             }
         }
         return deferred;
@@ -774,7 +890,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             return;
         }
         future.whenComplete((headers, failure) -> submitDeferred(() -> {
-            if (error != null) {
+            if (terminal instanceof Failed) {
                 return;
             }
             if (failure == null) {
@@ -794,46 +910,148 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
     protected abstract void submitDeferred(Runnable task);
 
     private void complete0(boolean notifySubscribers) {
+        if (commitCompletion()) {
+            Throwable callbackFailure = notifyCompletion(notifySubscribers, null);
+            if (callbackFailure != null) {
+                ExceptionUtils.sneakyThrow(callbackFailure);
+            }
+        }
+    }
+
+    /**
+     * Mark this buffer complete, if it has not ended yet.
+     *
+     * @return {@code true} iff this call completed the buffer. {@code false} if it had ended
+     * already, also by a failure that a trailers callback run here caused
+     */
+    private boolean commitCompletion() {
         if (expectedLength > lengthSoFar) {
             throw new IncorrectContentLengthException("Received fewer bytes than specified by Content-Length");
         }
-        // no-op if the trailers are known
+        // no-op if the trailers are known. Its callbacks can fail this buffer reentrantly
         trailers.complete(NoTrailers.HEADERS);
-        complete = true;
         expectedLength = lengthSoFar;
-        if (notifySubscribers && subscribers != null) {
-            // by index, only the subscribers there are now: the completion of one can subscribe
-            // another split reentrantly, which subscribe0 completes itself
-            List<BufferConsumer> current = subscribers;
-            for (int i = 0, n = current.size(); i < n; i++) {
-                current.get(i).complete();
+        Terminal current = terminal;
+        if (current instanceof Complete || current instanceof Failed) {
+            // the readers were told when the body ended
+            return false;
+        }
+        Exception overflow = current.overflow();
+        terminal = overflow == null ? Complete.WITHIN_LIMIT : new Complete(overflow);
+        return true;
+    }
+
+    /**
+     * Tell the readers that this buffer completed, see {@link #commitCompletion()}.
+     *
+     * @param notifySubscribers Whether to complete the streaming readers too
+     * @param callbackFailure   The failure of an earlier callback, or {@code null}
+     * @return The first callback failure, with the others suppressed, or {@code null}
+     */
+    @SuppressWarnings("java:S1181") // every reader is terminated before the collected failure is rethrown
+    private @Nullable Throwable notifyCompletion(boolean notifySubscribers, @Nullable Throwable callbackFailure) {
+        try {
+            if (notifySubscribers && subscribers != null) {
+                callbackFailure = addNullableCallbackFailure(callbackFailure, terminateSubscribers(subscribers, null));
+            }
+        } finally {
+            // the completion of a streaming reader can cancel a buffering one, which is then gone
+            List<DelayedExecutionFlow<ReadBuffer>> full = fullSubscribers;
+            if (full != null) {
+                fullSubscribers = null;
+                callbackFailure = completeFullSubscribers(full, callbackFailure);
             }
         }
-        List<DelayedExecutionFlow<ReadBuffer>> full = fullSubscribers;
-        if (full != null && bufferSizeExceeded == null) {
-            fullSubscribers = null;
-            // the body of every subscriber is taken before the first one is completed: its
-            // completion can run another operation on this buffer, e.g. a reader that closes the
-            // last reservation, which discards the buffered bytes the others are still to be given
-            boolean last = reserved <= 0;
-            int n = full.size();
-            List<ReadBuffer> bodies = new ArrayList<>(n);
+        return callbackFailure;
+    }
+
+    private static @Nullable Throwable addNullableCallbackFailure(@Nullable Throwable first, @Nullable Throwable next) {
+        return next == null ? first : addCallbackFailure(first, next);
+    }
+
+    /**
+     * Give each buffering subscriber the body. The body of every subscriber is taken before the
+     * first one is completed: its completion can run another operation on this buffer, e.g. a
+     * reader that closes the last reservation, which discards the buffered bytes the others are
+     * still to be given. Every subscriber is completed, even if the completion of another throws.
+     *
+     * @param full            The subscribers
+     * @param callbackFailure The failure of an earlier callback, or {@code null}
+     * @return The first callback failure, with the others suppressed, or {@code null}
+     */
+    @SuppressWarnings("java:S1181") // every reader is terminated before the collected failure is rethrown
+    private @Nullable Throwable completeFullSubscribers(List<DelayedExecutionFlow<ReadBuffer>> full, @Nullable Throwable callbackFailure) {
+        boolean last = reserved <= 0;
+        int n = full.size();
+        List<ReadBuffer> bodies = new ArrayList<>(n);
+        try {
             for (int i = 0; i < n; i++) {
                 bodies.add(getBufferedData(last && i == n - 1));
             }
-            int completed = 0;
+        } catch (Throwable e) {
+            for (ReadBuffer body : bodies) {
+                body.close();
+            }
+            for (int i = 0; i < n; i++) {
+                callbackFailure = failFullSubscriber(full.get(i), e, callbackFailure);
+            }
+            return addCallbackFailure(callbackFailure, e);
+        }
+        for (int i = 0; i < n; i++) {
             try {
-                while (completed < n) {
-                    // ownership of the body passes to the subscriber with the call
-                    ReadBuffer body = bodies.get(completed);
-                    full.get(completed++).complete(body);
-                }
-            } finally {
-                for (int i = completed; i < n; i++) {
-                    bodies.get(i).close();
-                }
+                // ownership of the body passes to the subscriber with the call
+                full.get(i).complete(bodies.get(i));
+            } catch (Throwable e) {
+                callbackFailure = addCallbackFailure(callbackFailure, e);
             }
         }
+        return callbackFailure;
+    }
+
+    @SuppressWarnings("java:S1181") // every reader is terminated before the collected failure is rethrown
+    private static @Nullable Throwable failFullSubscriber(DelayedExecutionFlow<ReadBuffer> subscriber, Throwable failure, @Nullable Throwable callbackFailure) {
+        try {
+            subscriber.completeExceptionally(failure);
+        } catch (Throwable e) {
+            callbackFailure = addCallbackFailure(callbackFailure, e);
+        }
+        return callbackFailure;
+    }
+
+    /**
+     * Complete or fail the streaming subscribers there are now, by index: the callback of one can
+     * subscribe another split reentrantly, which {@link #subscribe0} terminates itself. Every
+     * subscriber is told, even if the callback of another throws.
+     *
+     * @param current The subscribers
+     * @param failure The failure, or {@code null} to complete them
+     * @return The first callback failure, with the others suppressed, or {@code null}
+     */
+    @SuppressWarnings("java:S1181") // every reader is terminated before the collected failure is rethrown
+    private static @Nullable Throwable terminateSubscribers(List<BufferConsumer> current, @Nullable Throwable failure) {
+        Throwable callbackFailure = null;
+        for (int i = 0, n = current.size(); i < n; i++) {
+            try {
+                if (failure == null) {
+                    current.get(i).complete();
+                } else {
+                    current.get(i).error(failure);
+                }
+            } catch (Throwable e) {
+                callbackFailure = addCallbackFailure(callbackFailure, e);
+            }
+        }
+        return callbackFailure;
+    }
+
+    private static Throwable addCallbackFailure(@Nullable Throwable first, Throwable next) {
+        if (first == null) {
+            return next;
+        }
+        if (first != next) {
+            first.addSuppressed(next);
+        }
+        return first;
     }
 
     /**
@@ -844,31 +1062,110 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      */
     @Override
     public void error(Throwable e) {
-        if (error != null) {
-            if (error != e) {
-                error.addSuppressed(e);
-            }
+        Terminal current = terminal;
+        if (current instanceof Failed) {
+            // keep the first failure as is: it is not owned by this buffer and may be shared
             return;
         }
 
-        error = e;
-        failed = true;
+        terminal = new Failed(e, current.overflow());
         trailers.completeExceptionally(e);
         dropInitialBytes();
+        // also the bytes a completed body keeps for its reserved readers
         discardBuffer();
-        if (subscribers != null) {
-            // by index, only the subscribers there are now: the error of one can subscribe
-            // another split reentrantly, which subscribe0 fails itself
-            List<BufferConsumer> current = subscribers;
-            for (int i = 0, n = current.size(); i < n; i++) {
-                current.get(i).error(e);
+        Throwable callbackFailure = null;
+        try {
+            if (subscribers != null && !(current instanceof Complete)) {
+                // the readers of a completed body were told that it completed
+                callbackFailure = terminateSubscribers(subscribers, e);
+            }
+        } finally {
+            List<DelayedExecutionFlow<ReadBuffer>> full = fullSubscribers;
+            if (full != null) {
+                // first: the failure of one can cancel another reentrantly
+                fullSubscribers = null;
+                for (DelayedExecutionFlow<ReadBuffer> fullSubscriber : full) {
+                    callbackFailure = failFullSubscriber(fullSubscriber, e, callbackFailure);
+                }
             }
         }
-        if (fullSubscribers != null && bufferSizeExceeded == null) {
-            for (DelayedExecutionFlow<?> fullSubscriber : fullSubscribers) {
-                fullSubscriber.completeExceptionally(e);
-            }
-            fullSubscribers = null;
+        if (callbackFailure != null) {
+            ExceptionUtils.sneakyThrow(callbackFailure);
+        }
+    }
+
+    /**
+     * How far the input of the buffer has come. A body over the buffer limit still streams to the
+     * readers it has, so that state is kept with the completion or the failure that follows it.
+     */
+    private sealed interface Terminal {
+        /**
+         * @return The buffer limit failure of the readers that subscribe from now on, or
+         * {@code null} if the bytes are within the limit
+         */
+        @Nullable Exception overflow();
+
+        /**
+         * @param exceeded The buffer limit failure
+         * @return This state for a body that is over the buffer limit
+         */
+        Terminal withOverflow(Exception exceeded);
+    }
+
+    private enum Open implements Terminal {
+        INSTANCE;
+
+        @Override
+        public @Nullable Exception overflow() {
+            return null;
+        }
+
+        @Override
+        public Terminal withOverflow(Exception exceeded) {
+            return new Overflow(exceeded);
+        }
+    }
+
+    /**
+     * The body is over the buffer limit: nothing is buffered anymore and the buffering readers
+     * failed, the streaming readers there are go on.
+     *
+     * @param overflow The buffer limit failure
+     */
+    private record Overflow(Exception overflow) implements Terminal {
+        @Override
+        public Terminal withOverflow(Exception exceeded) {
+            return this;
+        }
+    }
+
+    /**
+     * The input completed.
+     *
+     * @param overflow The buffer limit failure, or {@code null}
+     */
+    private record Complete(@Nullable Exception overflow) implements Terminal {
+        /**
+         * The completion of a body within the buffer limit, which carries nothing.
+         */
+        static final Complete WITHIN_LIMIT = new Complete(null);
+
+        @Override
+        public Terminal withOverflow(Exception exceeded) {
+            return overflow == null ? new Complete(exceeded) : this;
+        }
+    }
+
+    /**
+     * The input failed. The first failure is kept.
+     *
+     * @param cause    The failure
+     * @param overflow The buffer limit failure, or {@code null}
+     */
+    private record Failed(Throwable cause, @Nullable Exception overflow) implements Terminal {
+        @Override
+        public Terminal withOverflow(Exception exceeded) {
+            return overflow == null ? new Failed(cause, exceeded) : this;
         }
     }
 
@@ -1016,14 +1313,22 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
          * Charge a buffer to the own tracker of this reader. A single buffer larger than the
          * limit is held while the reader holds nothing else: the limit bounds what a reader
          * accumulates, not the size of the buffers of the upstream, e.g. a chunk larger than the
-         * limit of a replayable body, which its first reader passes on.
+         * limit of a replayable body, which its first reader passes on. No further buffer is
+         * accepted while it is held.
          *
          * @param tracker The own tracker
          * @param size    The size of the buffer
          * @return The failure if the reader would hold more than its limit, or {@code null}
          */
         private synchronized @Nullable Exception chargeOwn(SizeLimitTracker tracker, int size) {
-            Exception exceeded = tracker.add(size);
+            if (size == 0) {
+                // an empty buffer adds nothing to what the reader holds, even over the limit
+                return null;
+            }
+            // while the oversized buffer is held uncharged, the tracker reads less than the
+            // reader holds: count it, which is over the limit, so nothing more fits until it is
+            // delivered, and the failed add leaves the tracker unchanged
+            Exception exceeded = tracker.add(unchargedBytes + size);
             if (exceeded == null) {
                 chargedBytes += size;
                 return null;

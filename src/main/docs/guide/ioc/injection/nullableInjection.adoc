@@ -12,6 +12,11 @@ One way to make injection optional is to annotate the injected type with `org.js
 In Kotlin, declaring the injected type as nullable (a type ending with `?`) will result in `null` being injected by the framework if the bean is unavailable:
 --
 
+[.lang-scala]
+--
+In Scala, declaring the injected type as a union with `Null` will result in `null` being injected by the framework if the bean is unavailable. Inject an `Option` instead to receive `None`:
+--
+
 .Example of Injecting `null`
 snippet::io.micronaut.docs.ioc.injection.nullable.Vehicle[indent="0"]
 
@@ -27,6 +32,10 @@ snippet::io.micronaut.docs.ioc.injection.nullable.Vehicle[indent="0"]
 [.lang-python]
 --
 <1> In Python you can use a union type with `None` such as in the example above `Engine | None`.
+--
+[.lang-scala]
+--
+<1> Here the constructor argument is declared with the union type `Engine | Null`
 --
 <2> Since there is no bean available `null` is injected and the code has to handle the possibility that the argument could be `null`.
 

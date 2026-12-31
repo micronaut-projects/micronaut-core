@@ -84,6 +84,29 @@ class PythonCallablesTest {
         assertTrue(PythonCallables.acceptsExactArity(context.eval("python", "type('T', (), {'m': lambda self, a: a})().m"), 1));
         assertFalse(PythonCallables.acceptsExactArity(context.eval("python", "__import__('functools').partial(lambda a, b: a, 1)"), 1));
         assertFalse(PythonCallables.acceptsExactArity(context.eval("python", "1"), 0));
+        // required keyword-only parameters cannot be satisfied by positional functional interfaces
+        assertFalse(PythonCallables.acceptsArity(context.eval("python", "lambda a, *, b: a"), 1));
+        assertTrue(PythonCallables.acceptsArity(context.eval("python", "lambda a, *, b='ok': a"), 1));
+        // __kwdefaults__ may hold names that are not parameters: each keyword-only parameter needs its own default
+        context.eval("python", """
+            def unused_default(a, *, b):
+                return a
+            unused_default.__kwdefaults__ = {'unused': 0}
+            def own_default(a, *, b, c):
+                return a
+            own_default.__kwdefaults__ = {'c': 0, 'b': 1}
+            """);
+        Value bindings = context.getBindings("python");
+        assertFalse(PythonCallables.acceptsArity(bindings.getMember("unused_default"), 1));
+        assertTrue(PythonCallables.acceptsArity(bindings.getMember("own_default"), 1));
+    }
+
+    @Test
+    void proxyConvertsArgumentsAndReturnValues() {
+        Value fn = context.eval("python", "lambda d: d.isoformat()");
+        @SuppressWarnings("unchecked")
+        Function<java.time.LocalDate, String> proxy = PythonCallables.proxy(fn, Function.class);
+        assertEquals("2026-12-07", proxy.apply(java.time.LocalDate.of(2026, 12, 7)));
     }
 
     @Test

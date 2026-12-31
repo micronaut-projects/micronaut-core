@@ -264,7 +264,12 @@ public abstract class AbstractGroovyElement extends AbstractAnnotationElement {
             if (ArrayUtils.isNotEmpty(genericsTypes)) {
                 genericsType = genericsTypes[0];
                 GenericsType[] redirectTypes = classNode.redirect().getGenericsTypes();
-                if (ArrayUtils.isNotEmpty(redirectTypes)) {
+                if (genericsType.getUpperBounds() == null) {
+                    // A use read from a class file has no bounds and redirects to its erasure, so bound it by that.
+                    // The erasure's first type variable, the R of C extends JavaCommand<R>, would erase it to Object.
+                    genericsType = new GenericsType(genericsType.getType(), new ClassNode[] {classNode.redirect()}, null);
+                    redirectType = genericsType;
+                } else if (ArrayUtils.isNotEmpty(redirectTypes)) {
                     redirectType = redirectTypes[0];
                 } else {
                     redirectType = new GenericsType(classNode.redirect());

@@ -44,6 +44,7 @@ import io.micronaut.inject.BeanConfiguration;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.helpers.NOPLogger;
 
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
@@ -63,6 +64,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -86,17 +88,13 @@ import java.util.stream.Stream;
 @Internal
 final class DefaultEnvironment implements Environment, PropertyResolverDelegate {
 
-    private static final Logger LOG = LoggerFactory.getLogger(DefaultEnvironment.class);
     private static final String FILE_SEPARATOR = ",";
     private static final List<String> DEFAULT_CONFIG_LOCATIONS = Arrays.asList(ClassPathResourceLoader.PREFIX + "/", FileSystemResourceLoader.PREFIX + "config/");
     private static final String ENV_PROPERTY_SOURCES_KEY = "MICRONAUT_CONFIG_FILES";
     private static final String CLASSPATH_ALL_PREFIX = "classpath*:";
-    private static final List<PropertySourceLoader> DEFAULT_PROPERTY_SOURCE_LOADERS = List.of(
-        new YamlPropertySourceLoader(),
-        new PropertiesPropertySourceLoader(),
-        new ConstantPropertySourceLoader()
-    );
 
+    private final Logger log;
+    private final boolean logEnabled;
     private final ClassPathResourceLoader resourceLoader;
     private final MutableConversionService mutableConversionService;
     private final String applicationName;
@@ -130,6 +128,19 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      * The configuration files the read in progress has looked for so far.
      */
     private Set<String> readingFiles = new LinkedHashSet<>();
+    /**
+     * While a refresh runs, what {@link #addPropertySource(PropertySource)} and
+     * {@link #removePropertySource(PropertySource)} have changed since it started. A refresh that
+     * fails puts back the property sources it started with, and then these changes. Guarded by
+     * the monitor of {@link #propertySources}.
+     */
+    private @Nullable RefreshChanges changedWhileRefreshing;
+    /**
+     * How many snapshots of the registered property sources starts and refreshes have taken. Guarded by the
+     * monitor of {@link #propertySources}, which an add holds to register a property source and a read holds to
+     * take its snapshot, so one always comes before the other.
+     */
+    private long registrySnapshots;
 
     // For configuration maps, sets with low access - it's enough to use Collections.synchronized
 
@@ -139,10 +150,12 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      * @param configuration The configuration
      */
     public DefaultEnvironment(ApplicationContextConfiguration configuration) {
+        this.logEnabled = configuration.isEnvironmentLoggingEnabled();
+        this.log = logEnabled ? LoggerFactory.getLogger(DefaultEnvironment.class) : NOPLogger.NOP_LOGGER;
         MutableConversionService conversionService = configuration.getConversionService().orElseGet(MutableConversionService::create);
         this.propertyPlaceholderResolver = new PropertySourcePropertyResolver(
             conversionService,
-            true,
+            logEnabled,
             configuration.getClassLoader()
         );
         this.applicationName = configuration.getApplicationName();
@@ -155,7 +168,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         this.resourceLoader = configuration.getResourceLoader();
         this.classLoader = configuration.getClassLoader();
         this.annotationScanner = new BeanIntrospectionScanner(classLoader);
-        DefaultEnvironmentAndPackageDeducer deducer = new DefaultEnvironmentAndPackageDeducer(LOG, configuration);
+        DefaultEnvironmentAndPackageDeducer deducer = new DefaultEnvironmentAndPackageDeducer(log, configuration);
         EnvironmentNamesDeducer environmentNamesDeducer = configuration.getEnvironmentNamesDeducer();
         if (environmentNamesDeducer == null) {
             environmentNamesDeducer = deducer;
@@ -166,7 +179,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         }
         this.names = environmentNamesDeducer.deduceEnvironmentNames();
         if (!names.isEmpty()) {
-            LOG.info("Established active environments: {}", names);
+            log.info("Established active environments: {}", names);
         }
         this.packages.addAll(packagesDeducer.deducePackages());
         List<String> configLocations = configuration.getOverrideConfigLocations() == null
@@ -176,6 +189,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         Collections.reverse(configLocations);
         this.configLocations = configLocations;
         this.propertySourcesLocators = configuration.getPropertySourcesLocators();
+    }
+
+    boolean isLoggingEnabled() {
+        return logEnabled;
     }
 
     @Override
@@ -216,21 +233,43 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
     @Override
     public DefaultEnvironment addPropertySource(PropertySource propertySource) {
-        internalAddPropertySource(propertySource);
+        long snapshotsWhenRegistered;
+        synchronized (propertySources) {
+            internalAddPropertySource(propertySource);
+            noteChangeWhileRefreshing(propertySource.getName(), propertySource);
+            snapshotsWhenRegistered = registrySnapshots;
+        }
         if (isRunning() && !reading.get()) {
-            propertyPlaceholderResolver.resetCaches();
-            internalProcessPropertySource(propertySource);
+            propertyPlaceholderResolver.resetCachesAndRememberedValues();
+            propertyPlaceholderResolver.processAddedPropertySource(propertySource, propertySource.getConvention(), snapshotsWhenRegistered);
         }
         return this;
     }
 
     @Override
     public Environment removePropertySource(PropertySource propertySource) {
-        propertySources.remove(propertySource.getName());
+        synchronized (propertySources) {
+            propertySources.remove(propertySource.getName());
+            noteChangeWhileRefreshing(propertySource.getName(), null);
+        }
         if (isRunning() && !reading.get()) {
-            propertyPlaceholderResolver.resetCaches();
+            propertyPlaceholderResolver.resetCachesAndRememberedValues();
         }
         return this;
+    }
+
+    /**
+     * Notes, while a refresh runs, what a name is registered with after a change. Called with the
+     * monitor of {@link #propertySources} held.
+     *
+     * @param name   The name of the property source
+     * @param source The property source registered by that name, {@code null} when it was removed
+     */
+    private void noteChangeWhileRefreshing(String name, @Nullable PropertySource source) {
+        RefreshChanges changes = changedWhileRefreshing;
+        if (changes != null) {
+            changes.note(name, source);
+        }
     }
 
     @Override
@@ -269,13 +308,17 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
     @Override
     public Collection<PropertySource> getPropertySources() {
-        return Collections.unmodifiableCollection(propertySources.values());
+        // A copy taken under the monitor of the map: property sources are added and removed while
+        // the environment runs, and iterating a view of the map would then fail
+        synchronized (propertySources) {
+            return List.copyOf(propertySources.values());
+        }
     }
 
     @Override
     public Environment start() {
         if (running.compareAndSet(false, true)) {
-            LOG.debug("Starting environment {} for active names {}", this, getActiveNames());
+            log.debug("Starting environment {} for active names {}", this, getActiveNames());
             readProperties();
         }
         return this;
@@ -283,8 +326,11 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
     private void readProperties() {
         if (reading.compareAndSet(false, true)) {
-            loadProperties();
-            reading.set(false);
+            try {
+                loadProperties();
+            } finally {
+                reading.set(false);
+            }
         }
     }
 
@@ -299,8 +345,37 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         // Rebuild into a replacement catalog and publish it in one step, so a concurrent lookup
         // sees the properties either as they were before the refresh or as they are after it.
         propertyPlaceholderResolver.refresh(() -> {
-            dropProperties();
-            readProperties();
+            Map<String, PropertySource> previousSources;
+            RefreshChanges changes;
+            synchronized (propertySources) {
+                previousSources = new LinkedHashMap<>(propertySources);
+                changes = new RefreshChanges(previousSources);
+                changedWhileRefreshing = changes;
+            }
+            List<PropertySource> previousRefreshable = new ArrayList<>(refreshablePropertySources);
+            boolean completed = false;
+            try {
+                dropProperties();
+                readProperties();
+                completed = true;
+            } finally {
+                synchronized (propertySources) {
+                    changedWhileRefreshing = null;
+                    if (!completed) {
+                        // The resolver keeps the catalog it published when the rebuild fails. Put back the
+                        // property sources that catalog was built from, so the next refresh drops and reads
+                        // the same sources again, and then what addPropertySource and removePropertySource
+                        // changed while the failed refresh ran, so that those changes are not undone.
+                        propertySources.clear();
+                        propertySources.putAll(previousSources);
+                        changes.applyTo(propertySources);
+                    }
+                }
+                if (!completed) {
+                    refreshablePropertySources.clear();
+                    refreshablePropertySources.addAll(previousRefreshable);
+                }
+            }
         });
     }
 
@@ -357,11 +432,18 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     private void loadProperties() {
+        // what the last read loaded itself, which stays refreshable if a configuration watch adds it again during this read
+        Set<PropertySource> loadedBefore = Collections.newSetFromMap(new IdentityHashMap<>());
+        loadedBefore.addAll(refreshablePropertySources);
         refreshablePropertySources.clear();
         Set<String> locations = new LinkedHashSet<>();
         readingFiles = locations;
         List<PropertySource> propertySources = new ArrayList<>(configLocations.size());
-        Set<String> preExistingSourceNames = new LinkedHashSet<>(this.propertySources.keySet());
+        Set<String> preExistingSourceNames;
+        synchronized (this.propertySources) {
+            // copied under the monitor: another thread can add or remove a property source meanwhile
+            preExistingSourceNames = new LinkedHashSet<>(this.propertySources.keySet());
+        }
         if (configuration.isEnableDefaultPropertySources()) {
             propertySources.addAll(readPropertySourceList(applicationName));
             List<PropertySource> defaultPropertySources = new ArrayList<>(4);
@@ -379,20 +461,39 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         } else {
             propertySources = new ArrayList<>(this.propertySources.size());
         }
-        for (PropertySource propertySource : this.propertySources.values()) {
+        // what the read takes from the registry rather than loading itself, such as a property source added meanwhile
+        Set<PropertySource> registered = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<String> registeredNames = new HashSet<>();
+        long snapshotNumber;
+        List<PropertySource> snapshot;
+        synchronized (this.propertySources) {
+            // numbered with the copy: an add that registered a property source before it leaves it to this read
+            snapshotNumber = ++registrySnapshots;
+            snapshot = List.copyOf(this.propertySources.values());
+        }
+        for (PropertySource propertySource : snapshot) {
             if (!propertySources.contains(propertySource)) {
                 propertySources.add(propertySource);
+                registered.add(propertySource);
+                registeredNames.add(propertySource.getName());
             }
         }
 
+        // What the read took from the registry is registered already: registering it again would bring back one that
+        // another thread has removed meanwhile. A registered property source keeps its name over one the read loaded.
         for (PropertySource propertySource : propertySources) {
-            internalAddPropertySource(propertySource);
+            if (!registered.contains(propertySource) && !registeredNames.contains(propertySource.getName())) {
+                internalAddPropertySource(propertySource);
+            }
         }
 
+        // what the locators return to this read, also when the same instance is registered already
+        Set<PropertySource> located = Collections.newSetFromMap(new IdentityHashMap<>());
         if (!propertySourcesLocators.isEmpty()) {
             for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
                 Collection<PropertySource> sources = propertySourcesLocator.load(this);
                 propertySources.addAll(sources);
+                located.addAll(sources);
                 for (PropertySource source : sources) {
                     // a located source read from a file, such as one a locator of the application reads, or an import
                     String location = source.getOrigin().location();
@@ -413,17 +514,29 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         }
 
         for (PropertySource propertySource : propertySources) {
-            if (!PropertySource.CONTEXT.equals(propertySource.getName()) && !preExistingSourceNames.contains(propertySource.getName())) {
+            // only what a read loaded or located itself is refreshable: the next refresh drops it and loads it again
+            boolean loaded = !registered.contains(propertySource) || located.contains(propertySource) || loadedBefore.contains(propertySource);
+            if (loaded && !PropertySource.CONTEXT.equals(propertySource.getName()) && !preExistingSourceNames.contains(propertySource.getName())) {
                 refreshablePropertySources.add(propertySource);
             }
         }
 
         OrderUtil.sortOrdered(propertySources);
-        for (PropertySource propertySource : propertySources) {
-            internalProcessPropertySource(propertySource);
+        // what this read processes from the registry, which an add that waited for it does not process again
+        PropertySourcePropertyResolver.RegistrySnapshot registrySnapshot = new PropertySourcePropertyResolver.RegistrySnapshot(snapshotNumber, registered);
+        propertyPlaceholderResolver.startProcessing(registrySnapshot);
+        try {
+            for (PropertySource propertySource : propertySources) {
+                internalProcessPropertySource(propertySource);
+            }
+            configurationFiles = Set.copyOf(locations);
+            readingFiles = new LinkedHashSet<>();
+            // not in the finally: a read that fails leaves no processed snapshot, so an add that waited for it processes its property source
+            propertyPlaceholderResolver.finishProcessing(registrySnapshot);
+        } finally {
+            // what a start has processed is published in one step, also if it fails
+            propertyPlaceholderResolver.publishStartCopy();
         }
-        configurationFiles = Set.copyOf(locations);
-        readingFiles = new LinkedHashSet<>();
     }
 
     private void internalAddPropertySource(PropertySource propertySource) {
@@ -431,8 +544,9 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     }
 
     private void internalProcessPropertySource(PropertySource propertySource) {
-        LOG.debug("Processing property source: {} convention: {}", propertySource.getName(), propertySource.getConvention());
-        propertyPlaceholderResolver.processPropertySource(propertySource, propertySource.getConvention());
+        log.debug("Processing property source: {} convention: {}", propertySource.getName(), propertySource.getConvention());
+        // within a start into a copy of the published catalogs, which lookups on other threads keep reading until it is published
+        propertyPlaceholderResolver.processReadPropertySource(propertySource, propertySource.getConvention());
     }
 
     /**
@@ -457,7 +571,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
             String fileName = NameUtils.filename(filePath);
             PropertySourceLoader propertySourceLoader = loaderByFormatMap.get(extension);
             if (propertySourceLoader != null) {
-                LOG.debug("Reading property sources from loader: {}", propertySourceLoader);
+                log.debug("Reading property source file {} with loader: {}", filePath, propertySourceLoader);
                 PropertySource.Origin sourceOrigin;
                 if (filePath.startsWith(ClassPathResourceLoader.PREFIX) || filePath.startsWith(FileSystemResourceLoader.PREFIX)) {
                     sourceOrigin = PropertySource.Origin.of(filePath);
@@ -576,10 +690,10 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     private void readPropertySourceList(String name, ResourceLoader resourceLoader, List<PropertySource> propertySources) {
         Collection<PropertySourceLoader> propertySourceLoaders = getPropertySourceLoaders();
         if (propertySourceLoaders.isEmpty()) {
-            loadPropertySourceFromLoader(name, new PropertiesPropertySourceLoader(), propertySources, resourceLoader);
+            loadPropertySourceFromLoader(name, new PropertiesPropertySourceLoader(logEnabled), propertySources, resourceLoader);
         } else {
             for (PropertySourceLoader propertySourceLoader : propertySourceLoaders) {
-                LOG.debug("Reading property sources from loader: {}", propertySourceLoader);
+                log.debug("Reading property sources from loader: {}", propertySourceLoader);
                 loadPropertySourceFromLoader(name, propertySourceLoader, propertySources, resourceLoader);
             }
         }
@@ -639,13 +753,34 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
         return currentPropertySourceLoaders;
     }
 
+    /**
+     * Drops the property source loaders, so that the next read of the property sources creates new
+     * instances. The bootstrap context, which refreshes its environment rather than being created
+     * again, calls this before each refresh: a loader then sees a refresh as it did when every read
+     * of the bootstrap configuration had a new environment, and one that returns its property source
+     * only once keeps returning it.
+     */
+    void resetPropertySourceLoaders() {
+        synchronized (this) {
+            propertySourceLoaderList = null;
+            loaderByFormatMap.clear();
+        }
+    }
+
     private Collection<PropertySourceLoader> evaluatePropertySourceLoaders() {
         SoftServiceLoader<PropertySourceLoader> definitions = SoftServiceLoader.load(PropertySourceLoader.class, getClassLoader());
         List<PropertySourceLoader> propertySourceLoaders = definitions.collectAll();
-        Collection<PropertySourceLoader> allLoaders = CollectionUtils.concat(DEFAULT_PROPERTY_SOURCE_LOADERS, propertySourceLoaders);
+        // created per environment: the loaders log, which a quiet environment must not set up
+        List<PropertySourceLoader> builtInLoaders = List.of(
+            new YamlPropertySourceLoader(logEnabled),
+            new PropertiesPropertySourceLoader(logEnabled),
+            new ConstantPropertySourceLoader()
+        );
+        Collection<PropertySourceLoader> allLoaders = CollectionUtils.concat(builtInLoaders, propertySourceLoaders);
         for (Iterator<PropertySourceLoader> iterator = allLoaders.iterator(); iterator.hasNext(); ) {
             PropertySourceLoader propertySourceLoader = iterator.next();
-            if (!propertySourceLoader.isEnabled()) {
+            if ((!builtInLoaders.contains(propertySourceLoader) && !configuration.isPropertySourceLoaderAllowed(propertySourceLoader)) ||
+                !propertySourceLoader.isEnabled()) {
                 iterator.remove();
                 continue;
             }
@@ -674,7 +809,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
         Collection<PropertySourceLoader> loaders = getPropertySourceLoaders();
         if (loaders.isEmpty()) {
-            loaders = List.of(new PropertiesPropertySourceLoader());
+            loaders = List.of(new PropertiesPropertySourceLoader(logEnabled));
         }
         for (PropertySourceLoader propertySourceLoader : loaders) {
             Set<String> extensions = propertySourceLoader.getExtensions();
@@ -706,7 +841,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
         Collection<PropertySourceLoader> loaders = getPropertySourceLoaders();
         if (loaders.isEmpty()) {
-            loaders = List.of(new PropertiesPropertySourceLoader());
+            loaders = List.of(new PropertiesPropertySourceLoader(logEnabled));
         }
         for (PropertySourceLoader propertySourceLoader : loaders) {
             Set<String> extensions = propertySourceLoader.getExtensions();
@@ -955,8 +1090,8 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
                     orderedUrls = orderByArtifactPatterns(urls, strategy.mergeOrder());
                 }
 
-                if (LOG.isInfoEnabled()) {
-                    LOG.info("Merging configuration resources '{}' in order: {}", fileExt, orderedUrls);
+                if (log.isInfoEnabled()) {
+                    log.info("Merging configuration resources '{}' in order: {}", fileExt, orderedUrls);
                 }
 
                 Map<String, Object> mergedMap = new LinkedHashMap<>(64);
@@ -1062,7 +1197,7 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
      * @throws ConfigurationException If unable to find the appropriate property source loader for the given file
      */
     private Optional<Map<String, Object>> readPropertiesFromLoader(String fileName, String filePath, PropertySourceLoader propertySourceLoader) throws ConfigurationException {
-        ResourceLoader loader = new ResourceResolver().getSupportingLoader(filePath)
+        ResourceLoader loader = new ResourceResolver(logEnabled).getSupportingLoader(filePath)
                 .orElse(FileSystemResourceLoader.defaultLoader());
         try {
             Optional<InputStream> inputStream = loader.getResourceAsStream(filePath);
@@ -1078,25 +1213,114 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
 
     @Override
     public void close() {
+        // Everything is closed and the environment is stopped even when something fails to close:
+        // the first failure is thrown at the end, with the later ones suppressed by it.
+        RuntimeException failure = null;
         try {
             propertyPlaceholderResolver.close();
         } catch (Exception e) {
-            throw new RuntimeException("Failed to close property placeholder resolver: " + e.getMessage(), e);
+            failure = new RuntimeException("Failed to close property placeholder resolver: " + e.getMessage(), e);
         }
         for (PropertySourcesLocator propertySourcesLocator : propertySourcesLocators) {
             if (propertySourcesLocator instanceof Closeable closeable) {
                 try {
                     closeable.close();
                 } catch (Exception e) {
-                    throw new RuntimeException("Failed to close property sources locator " + propertySourcesLocator.getClass() + ": " + e.getMessage(), e);
+                    failure = addFailure(failure, new RuntimeException("Failed to close property sources locator " + propertySourcesLocator.getClass() + ": " + e.getMessage(), e));
                 }
             }
         }
-        stop();
+        try {
+            stop();
+        } catch (RuntimeException e) {
+            failure = addFailure(failure, e);
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private static RuntimeException addFailure(@Nullable RuntimeException failure, RuntimeException next) {
+        if (failure == null) {
+            return next;
+        }
+        failure.addSuppressed(next);
+        return failure;
     }
 
     @Override
     public MutableConversionService getConversionService() {
         return mutableConversionService;
+    }
+
+    /**
+     * The property sources added and removed while a refresh runs, which a refresh that fails
+     * applies to the property sources it puts back. They end as if each call had been made on
+     * those property sources, in the order the calls were made: a property source that replaces
+     * one still registered by its name takes its place, and one added under a name that is not
+     * registered goes last. It holds one entry per name.
+     */
+    private static final class RefreshChanges {
+        /**
+         * The property sources registered when the refresh started.
+         */
+        private final Map<String, PropertySource> before;
+        /**
+         * By name, the property source registered after the last change, {@code null} once it was
+         * removed. A name added while it was not registered is moved last, so those names are in
+         * the order in which they go last.
+         */
+        private final Map<String, @Nullable PropertySource> changes = new LinkedHashMap<>();
+        /**
+         * The names added while they were not registered, which go last rather than where they were.
+         */
+        private final Set<String> appended = new HashSet<>();
+
+        RefreshChanges(Map<String, PropertySource> before) {
+            this.before = before;
+        }
+
+        /**
+         * Notes a change.
+         *
+         * @param name   The name of the property source
+         * @param source The property source registered by that name, {@code null} when it was removed
+         */
+        void note(String name, @Nullable PropertySource source) {
+            boolean registered = changes.containsKey(name) ? changes.get(name) != null : before.containsKey(name);
+            if (source == null) {
+                changes.put(name, null);
+                appended.remove(name);
+            } else if (registered) {
+                // takes the place of the property source it replaces
+                changes.put(name, source);
+            } else {
+                // goes last
+                changes.remove(name);
+                changes.put(name, source);
+                appended.add(name);
+            }
+        }
+
+        /**
+         * Applies the changes to the property sources the refresh started with.
+         *
+         * @param propertySources The property sources, as they were when the refresh started
+         */
+        void applyTo(Map<String, PropertySource> propertySources) {
+            changes.forEach((name, source) -> {
+                if (source == null) {
+                    propertySources.remove(name);
+                } else if (!appended.contains(name)) {
+                    propertySources.put(name, source);
+                }
+            });
+            changes.forEach((name, source) -> {
+                if (source != null && appended.contains(name)) {
+                    propertySources.remove(name);
+                    propertySources.put(name, source);
+                }
+            });
+        }
     }
 }

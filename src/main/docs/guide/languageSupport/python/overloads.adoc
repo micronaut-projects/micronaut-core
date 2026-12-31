@@ -1,6 +1,6 @@
 Python has no method overloading and no varargs syntax of its own, while Java APIs use both. The Python compiler maps between the two as follows.
 
-=== Implementing Overloaded Java Methods
+== Implementing Overloaded Java Methods
 
 A Python class that implements a Java interface with several overloads of the same name and arity implements them with a single Python method. The generated Java stub declares every overload of the interface, and each of them dispatches to that Python method:
 
@@ -19,7 +19,7 @@ class AuthorFetcher(OptionFetcher[int]):
 
 <1> Implements both `generate(Class<Integer>)` and `generate(Integer)`; the Python method receives either a `Class` object or an `int`.
 
-=== Variadic Parameters
+== Variadic Parameters
 
 A `*args` parameter is exposed to Java as a varargs array of the annotated element type (`Object[]` when unannotated), so a Python method can implement a Java varargs method or declare one:
 
@@ -27,6 +27,7 @@ A `*args` parameter is exposed to Java as a varargs array of the annotated eleme
 ----
 from abc import ABC, abstractmethod
 from micronaut.configuration.kafka.annotation import KafkaClient, Topic
+from .book import Book
 
 @KafkaClient(batch=True)
 class BookClient(ABC):
@@ -41,7 +42,7 @@ class BookClient(ABC):
 
 When Java invokes the method, the elements of the array become the positional arguments of the Python method.
 
-=== Selecting Java Overloads from Python
+== Selecting Java Overloads from Python
 
 When Python code calls an overloaded Java method, the argument types select the overload:
 

@@ -4,12 +4,14 @@ import io.micronaut.core.io.buffer.ReadBuffer;
 import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -22,6 +24,72 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class NettyReadBufferTest extends AbstractReadBufferTest {
     public NettyReadBufferTest() {
         super(NettyReadBufferFactory.of(ByteBufAllocator.DEFAULT));
+    }
+
+    /**
+     * A String is encoded with String.getBytes instead of ByteBufUtil.writeUtf8: the bytes must stay the
+     * same, unpaired surrogates included.
+     */
+    @Test
+    void copyOfStringMatchesNettyUtf8() {
+        NettyReadBufferFactory factory = NettyReadBufferFactory.of(ByteBufAllocator.DEFAULT);
+        String[] values = {"", "ascii", "zażółć gęślą jaźń €", "emoji \uD83D\uDE00", "lone \uD800 high", "lone \uDC00 low",
+            "high high \uD800\uD800\uDC00", "end \uD800", "\u0000\u007F\u0080\u07FF\u0800\uFFFF"};
+        for (String value : values) {
+            ByteBuf expected = ByteBufUtil.writeUtf8(UnpooledByteBufAllocator.DEFAULT, value);
+            try (ReadBuffer rb = factory.copyOf(value, StandardCharsets.UTF_8)) {
+                assertArrayEquals(ByteBufUtil.getBytes(expected), rb.toArray(), value);
+            } finally {
+                expected.release();
+            }
+            NettyByteBuffer buffer = new NettyByteBuffer(Unpooled.buffer());
+            ByteBuf viaWrite = Unpooled.buffer();
+            try {
+                buffer.write(value, StandardCharsets.UTF_8);
+                viaWrite.writeCharSequence(value, StandardCharsets.UTF_8);
+                assertArrayEquals(ByteBufUtil.getBytes(viaWrite), buffer.toByteArray(), value);
+            } finally {
+                viaWrite.release();
+                buffer.asNativeBuffer().release();
+            }
+        }
+    }
+
+    @Test
+    void copyOfStringReleasesBufferWhenWriteFails() {
+        FailingAllocator allocator = new FailingAllocator();
+        NettyReadBufferFactory factory = NettyReadBufferFactory.of(allocator);
+        assertThrows(IndexOutOfBoundsException.class, () -> factory.copyOf("foo", StandardCharsets.UTF_8));
+        assertEquals(1, allocator.allocated.size());
+        assertEquals(0, allocator.allocated.get(0).refCnt());
+    }
+
+    /**
+     * Hands out buffers that cannot grow, so that any write into them fails.
+     */
+    static final class FailingAllocator extends AbstractByteBufAllocator {
+        final List<ByteBuf> allocated = new ArrayList<>();
+
+        FailingAllocator() {
+            super(false);
+        }
+
+        @Override
+        protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+            ByteBuf byteBuf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(1, 1);
+            allocated.add(byteBuf);
+            return byteBuf;
+        }
+
+        @Override
+        protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+            return newHeapBuffer(initialCapacity, maxCapacity);
+        }
+
+        @Override
+        public boolean isDirectBufferPooled() {
+            return false;
+        }
     }
 
     @Test

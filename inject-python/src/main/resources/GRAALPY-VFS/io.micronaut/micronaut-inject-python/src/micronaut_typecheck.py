@@ -12,7 +12,8 @@ Which functions are checked is decided by the compilation mode (``off``, ``warn`
 and by the ``TypeChecked`` decorator, whose accepted names are configured: the nearest
 declaration wins, a function over its class over its module over the mode; ``@TypeChecked``
 under mode ``off`` checks that scope at ``error`` severity, ``@TypeChecked(False)`` leaves it
-unchecked.
+unchecked. The resolution is :class:`ScopeResolver`, which the static planner shares for
+``CompileStatic`` (:mod:`micronaut_static`).
 """
 import ast
 import keyword
@@ -27,52 +28,131 @@ MODE_ERROR = "error"
 MODES = (MODE_OFF, MODE_WARN, MODE_ERROR)
 
 
-def _switch_value(value):
-    """The boolean a ``TypeChecked`` member value denotes; a string spelling of the literal counts too."""
+def switch_value(value):
+    """The boolean the value of a scope switch (``TypeChecked``, ``CompileStatic``) denotes; a string spelling of the literal counts too."""
     if isinstance(value, str):
         return value.strip().lower() not in ("false", "0", "")
     return bool(value)
 
 
-class TypeCheckScope:
+# the scopes a switch can be declared at, outermost first; the nearest declaration wins
+SCOPE_MODE = "MODE"
+SCOPE_MODULE = "MODULE"
+SCOPE_CLASS = "CLASS"
+SCOPE_FUNCTION = "FUNCTION"
+
+
+class ScopeModes:
     """
-    Resolves the severity a definition is checked at from its decorators and its enclosing scope.
+    The modes of a feature switched by a scope annotation (``TypeChecked``, ``CompileStatic``) and
+    what each mode gives a definition: the value without any switch (``default``), the value of a
+    definition switched on (``on``) and of one switched off (``off``). ``feature`` names the feature
+    in the error for an unknown mode.
     """
 
-    def __init__(self, mode, annotation_names):
-        if mode not in MODES:
-            raise ValueError(f"Unknown type-check mode [{mode}]; expected one of {', '.join(MODES)}")
+    def __init__(self, feature, modes, default, on, off):
+        self.feature = feature
+        self.modes = tuple(modes)
+        self.default = default
+        self.on = on
+        self.off = off
+
+
+class ScopeResolver:
+    """
+    Resolves the value a definition gets from its decorators and its enclosing scopes: the nearest
+    accepted switch wins, a function over its class over its module over the compilation's mode. One
+    implementation serves the type checker (the severity a definition is checked at) and the static
+    planner (whether a function is compiled); :class:`ScopeModes` says what the modes and the
+    switches of each give. A resolution is the pair (value, scope), the scope being the one whose
+    declaration decided (``MODE``, ``MODULE``, ``CLASS`` or ``FUNCTION``).
+    """
+
+    def __init__(self, mode, annotation_names, modes):
+        if mode not in modes.modes:
+            raise ValueError(f"Unknown {modes.feature} mode [{mode}]; expected one of {', '.join(modes.modes)}")
         self.mode = mode
+        self.modes = modes
         self.annotation_names = frozenset(annotation_names or ())
 
     @property
-    def default_severity(self):
-        """The severity of a definition without an enclosing switch: None when the mode is off."""
-        return None if self.mode == MODE_OFF else self.mode
+    def default(self):
+        """The resolution of a definition without an enclosing switch: the mode's."""
+        return self.modes.default(self.mode), SCOPE_MODE
 
     def switch(self, decorators):
         """
-        True or False when one of the decorators is an accepted ``TypeChecked`` switch, None otherwise.
-        A bare ``@TypeChecked`` switches checking on.
+        True or False when one of the decorators is an accepted switch, None otherwise. A bare
+        decorator switches on.
         """
         for decorator in decorators or ():
             if decorator.annotationName() in self.annotation_names:
                 members = decorator.members()
                 value = members.get("value") if members is not None else None
-                return True if value is None else _switch_value(value)
+                return True if value is None else switch_value(value)
         return None
 
-    def severity(self, decorators, enclosing):
+    def within(self, decorators, scope, enclosing):
         """
-        The severity of a definition: its own switch when it has one, else the severity of the
-        enclosing scope. Switching on under mode ``off`` checks at ``error`` severity.
+        The resolution of a definition declared at the scope: its own switch when one of its
+        decorators is one, else the resolution of the enclosing scope.
         """
         switch = self.switch(decorators)
         if switch is None:
             return enclosing
-        if not switch:
-            return None
-        return MODE_ERROR if self.mode == MODE_OFF else self.mode
+        return (self.modes.on(self.mode) if switch else self.modes.off), scope
+
+    def module(self, module):
+        """The resolution of a module record: its own switch, else the mode's."""
+        return self.within(module.decorators, SCOPE_MODULE, self.default)
+
+    def classes(self, module):
+        """
+        The resolution of every class of a module record, by :func:`class_key`. A nested class is
+        declared within the class around it, a top-level class within its module, so an outer
+        class's switch applies to the classes nested in it unless they switch themselves.
+        """
+        module_scope = self.module(module)
+        enclosing = _enclosing_classes([node for _, node in module.classes if node is not None])
+        by_node = {id(node): class_def for class_def, node in module.classes if node is not None}
+        resolved = {}
+
+        def resolve_class(class_def, node):
+            key = class_key(class_def, node)
+            if key not in resolved:
+                outer_node = enclosing.get(id(node)) if node is not None else None
+                outer = resolve_class(by_node[id(outer_node)], outer_node) if outer_node is not None and id(outer_node) in by_node else module_scope
+                resolved[key] = self.within(class_def.decorators(), SCOPE_CLASS, outer)
+            return resolved[key]
+
+        for class_def, node in module.classes:
+            resolve_class(class_def, node)
+        return resolved
+
+    def resolve(self, module_decorators, class_decorators, function_decorators):
+        """The resolution of a function under the declarations of its module, its class (None for a module-level function) and its own."""
+        resolution = self.within(module_decorators, SCOPE_MODULE, self.default)
+        resolution = self.within(class_decorators, SCOPE_CLASS, resolution)
+        return self.within(function_decorators, SCOPE_FUNCTION, resolution)
+
+
+def class_key(class_def, node):
+    """The key of a recorded class in :meth:`ScopeResolver.classes`: its AST node, else its model."""
+    return id(node) if node is not None else id(class_def)
+
+
+# type checking: unchecked (None) under mode off, else checked at the mode's severity; switching on
+# under mode off checks at error severity
+TYPE_CHECK_MODES = ScopeModes(
+    "type-check", MODES,
+    default=lambda mode: None if mode == MODE_OFF else mode,
+    on=lambda mode: MODE_ERROR if mode == MODE_OFF else mode,
+    off=None)
+
+
+def TypeCheckScope(mode, annotation_names):
+    """The :class:`ScopeResolver` of type checking: resolves the severity a definition is checked at."""
+    return ScopeResolver(mode, annotation_names, TYPE_CHECK_MODES)
 
 
 class CheckUnit:
@@ -102,8 +182,23 @@ class _ModuleRecord:
         self.decorators = []
         self.classes = []      # (class_def, node)
         self.functions = []    # (function_def, node)
+        self.script = None     # the ScriptDef of the module, once modelled: the generated class of its functions and attributes
         self.visitor = None    # the MicronautAstVisitor that modelled the module: locations and name bindings
         self.span_of = lambda node: None
+        self._class_index = None
+        self._class_count = -1
+
+    def class_index(self):
+        """The classes of the module by name, built once the modelling is over and shared by every check."""
+        if self._class_index is None or self._class_count != len(self.classes):
+            self._class_index = {class_def.name(): class_def for class_def, _ in self.classes}
+            self._class_count = len(self.classes)
+        return self._class_index
+
+    def top_level_class_names(self):
+        """The names of the module's top-level classes, which decide the Java name of its generated class (ScriptDef.toJavaClassName)."""
+        # a nested class is named Outer$Inner and never takes the Java name of its module
+        return [class_def.name() for class_def, _ in self.classes if "$" not in class_def.name()]
 
 
 class TypeChecker:
@@ -114,6 +209,7 @@ class TypeChecker:
     def __init__(self, mode, annotation_names):
         self.scope = TypeCheckScope(mode, annotation_names)
         self._modules = {}
+        self._module_bindings = {}
         self.diagnostics = []
         self._java_alias_types = set()
 
@@ -143,6 +239,13 @@ class TypeChecker:
         """Record the annotations applied at module level, which switch the whole module."""
         self._module(source_path).decorators = list(decorators or ())
 
+    def set_script(self, source_path, script_def):
+        """Record the script modelled for the module: the generated class its functions become methods of."""
+        module = self._module(source_path)
+        # the classes of the module are recorded before its script, and name the script's class as the parser
+        # names it: a widget.py defining the class Widget has the class WidgetModule
+        module.script = script_def.withModuleClassNames(module.top_level_class_names())
+
     # ---------------------------------------------------------------- pass two
 
     def units(self):
@@ -152,35 +255,33 @@ class TypeChecker:
         """
         units = []
         for module in self._modules.values():
-            module_severity = self.scope.severity(module.decorators, self.scope.default_severity)
+            module_scope = self.scope.module(module)
             for function_def, node in module.functions:
-                severity = self.scope.severity(function_def.decorators(), module_severity)
+                severity, _ = self.scope.within(function_def.decorators(), SCOPE_FUNCTION, module_scope)
                 units.append(CheckUnit(module.source_path, function_def.name(), function_def, node, None, severity, module))
             # a nested class takes the switch of the class around it, the nearest declaration winning
-            enclosing = _enclosing_classes([node for _, node in module.classes if node is not None])
-            by_node = {id(node): class_def for class_def, node in module.classes if node is not None}
-            class_scopes = {}
-
-            def class_scope(class_def, node):
-                key = id(node) if node is not None else id(class_def)
-                if key not in class_scopes:
-                    outer_node = enclosing.get(id(node)) if node is not None else None
-                    outer_severity = class_scope(by_node[id(outer_node)], outer_node)[0] if outer_node is not None and id(outer_node) in by_node else module_severity
-                    # a nested class is modelled by its binary name (Outer$Inner): its source name is Outer.Inner
-                    class_scopes[key] = (self.scope.severity(class_def.decorators(), outer_severity), class_def.name().replace("$", "."))
-                return class_scopes[key]
-
+            class_scopes = self.scope.classes(module)
             for class_def, node in module.classes:
-                class_severity, class_name = class_scope(class_def, node)
-                units.append(CheckUnit(module.source_path, class_name, None, node, class_def, class_severity, module))
+                resolved = class_scopes[class_key(class_def, node)]
+                # a nested class is modelled by its binary name (Outer$Inner): its source name is Outer.Inner
+                class_name = class_def.name().replace("$", ".")
+                units.append(CheckUnit(module.source_path, class_name, None, node, class_def, resolved[0], module))
                 members = list(class_def.functions())
                 if class_def.constructor() is not None:
                     members.append(class_def.constructor())
                 for function_def in members:
-                    severity = self.scope.severity(function_def.decorators(), class_severity)
+                    severity, _ = self.scope.within(function_def.decorators(), SCOPE_FUNCTION, resolved)
                     qualified_name = f"{class_name}.{function_def.name()}"
-                    units.append(CheckUnit(module.source_path, qualified_name, function_def, _function_node(node, function_def.name(), function_def), class_def, severity, module))
+                    units.append(CheckUnit(module.source_path, qualified_name, function_def, function_node(node, function_def.name(), function_def), class_def, severity, module))
         return units
+
+    def module_bindings(self, module):
+        bindings = self._module_bindings.get(id(module))
+        if bindings is None:
+            unit = CheckUnit(module.source_path, "<module>", None, None, None, None, module)
+            bindings = Bindings(self, unit)
+            self._module_bindings[id(module)] = bindings
+        return bindings
 
     def check(self, visitor_context):
         """
@@ -190,12 +291,18 @@ class TypeChecker:
         self._java_alias_types.clear()
         self.facts = TypeFacts(visitor_context)
         self.python_classes = PythonClasses(self)
+        self.inference = {}
+        self._annotation_views = {}
+        self._module_bindings = {}
         for unit in self.units():
             if unit.severity is None or unit.node is None:
                 continue
             DecoratorRules(self, unit).check()
             if unit.function_def is not None:
-                JavaReceiverRules(self, unit).check()
+                rules = JavaReceiverRules(self, unit)
+                rules.check()
+                # what the check inferred, for the static planner: the same inference, not a second run
+                self.inference[id(unit.node)] = rules
         return list(self.diagnostics)
 
     def rules_of(self, model, function_def, function_node):
@@ -251,6 +358,16 @@ class TypeChecker:
         if first.kind in (JAVA, PY, BUILTIN) and first.name != "none":
             return first.as_nullable() if any(typed.nullable for typed in returned) else first
         return None
+
+    def annotation_view(self, name):
+        """The description of an annotation and its targets as a list, asked of the Java facts once per compilation."""
+        views = self.__dict__.setdefault("_annotation_views", {})
+        view = views.get(name)
+        if view is None:
+            description = self.facts.describeAnnotation(name)
+            view = (description, list(description.targets()) if description is not None else [])
+            views[name] = view
+        return view
 
     def report(self, unit, rule, message, span, suggestions=()):
         """Record a finding of a rule at the severity of the unit it was found in."""
@@ -366,12 +483,12 @@ class DecoratorRules:
 
     def check(self):
         definition = self.unit.function_def if self.unit.function_def is not None else self.unit.class_def
-        nodes = list(getattr(self.unit.node, "decorator_list", ()))
+        nodes = self._decorator_nodes_by_position(getattr(self.unit.node, "decorator_list", ()))
         for decorator in definition.decorators():
             node = self._decorator_node(decorator, nodes)
             if node is None:
                 continue
-            description = self.facts.describeAnnotation(self._annotation_name(decorator))
+            description, targets = self.checker.annotation_view(self._annotation_name(decorator))
             if description is None:
                 # a plain Python decorator (dataclass, property, a function of the application)
                 continue
@@ -384,7 +501,6 @@ class DecoratorRules:
                              f"[{description.name()}] is not an annotation and cannot decorate {self.kind} [{self.unit.qualified_name}]",
                              node)
                 continue
-            targets = list(description.targets())
             if targets and not self._targets_allow(targets, description):
                 self._report("decorator-target",
                              f"@{simple_name} cannot be applied to {self.kind} [{self.unit.qualified_name}]; its targets are [{', '.join(targets)}]",
@@ -475,16 +591,20 @@ class DecoratorRules:
             return getattr(visitor, "java_type_assignments", {}).get(name, name)
         return name
 
-    def _decorator_node(self, decorator, nodes):
-        """The AST decorator expression a DecoratorDef came from, matched by its location."""
-        span = decorator.span()
-        if span is None:
-            return None
+    def _decorator_nodes_by_position(self, nodes):
+        """The decorator expressions of the definition by (line, column): each located once."""
+        by_position = {}
         for node in nodes:
             node_span = self.span_of(node)
-            if node_span is not None and node_span.line() == span.line() and node_span.column() == span.column():
-                return node
-        return None
+            if node_span is not None:
+                by_position.setdefault((node_span.line(), node_span.column()), node)
+        return by_position
+
+    @staticmethod
+    def _decorator_node(decorator, nodes):
+        """The AST decorator expression a DecoratorDef came from, matched by its location."""
+        span = decorator.span()
+        return None if span is None else nodes.get((span.line(), span.column()))
 
     def _report(self, rule, message, node, suggestions=()):
         self.checker.report(self.unit, rule, message, self.span_of(node), suggestions)
@@ -512,7 +632,7 @@ def _environment_name(value):
     return "".join(out).upper()
 
 
-def _function_node(class_node, name, function_def=None):
+def function_node(class_node, name, function_def=None):
     """
     The AST node of the method of the given name in a class body, or None. A name defined more than once (a
     property and its setter, @overload stubs and their implementation) is told apart by the line of the
@@ -538,6 +658,8 @@ def _enclosing_classes(class_nodes):
 
     def visit(node, outer):
         for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                continue  # an expression holds no class
             if isinstance(child, ast.ClassDef):
                 if outer is not None:
                     enclosing[id(child)] = outer
@@ -577,6 +699,8 @@ BUILTIN_JAVA_TYPES = {"java.lang.String": "str", "java.lang.CharSequence": "str"
                       "java.lang.Double": "float", "java.lang.Float": "float", "void": "none",
                       # GraalPy hands a Java char to Python as a one-character str
                       "char": "str", "java.lang.Character": "str"}
+# the Java types the builtin hints are as type arguments (a list[int] is a List<Integer>)
+BOXED_JAVA_NAMES = {"str": "java.lang.String", "int": "java.lang.Integer", "float": "java.lang.Double", "bool": "java.lang.Boolean"}
 # every Java object has these, whether or not the element model lists them
 OBJECT_METHODS = {"equals", "hashCode", "toString", "getClass", "notify", "notifyAll", "wait"}
 # the members GraalPy adds to host objects and classes
@@ -601,16 +725,18 @@ class Typed:
     an interface or an abstract class): a member the type lacks is not reported on it.
     """
 
-    def __init__(self, kind, name, open=False, nullable=False):
+    def __init__(self, kind, name, open=False, args=(), nullable=False):
         self.kind = kind
         self.name = name
         self.open = open
+        # the type arguments when known (a list[int] hint, a List<Order> return type): Typed or None each
+        self.args = tuple(args)
         # whether the value may be None as well: a hint of X | None or Optional[X]
         self.nullable = nullable
 
     def as_nullable(self):
         """This type, marked as possibly None."""
-        return Typed(self.kind, self.name, self.open, nullable=True)
+        return Typed(self.kind, self.name, self.open, self.args, nullable=True)
 
     def __repr__(self):
         return f"{self.kind}:{self.name}"
@@ -635,11 +761,12 @@ class Typed:
         return None
 
 
-def of_java_type(name):
+def of_java_type(name, args=()):
     """
     The type of a value of a Java type: a Python value for the types the runtime converts, unknown
     for Object, which is what an erased type variable (the value of a Map, the element of a List)
-    reads as and says nothing about the actual value.
+    reads as and says nothing about the actual value. The type arguments, when given, are the
+    qualified names of the arguments of a parameterized type.
     """
     if name in BUILTIN_JAVA_TYPES:
         return Typed(BUILTIN, BUILTIN_JAVA_TYPES[name])
@@ -647,7 +774,7 @@ def of_java_type(name):
         return None
     if name in STANDARD_TYPES:
         return Typed(JAVA, name, open=True)
-    return Typed(JAVA, name)
+    return Typed(JAVA, name, args=[of_java_type(argument) for argument in args])
 
 
 class Bindings:
@@ -661,13 +788,17 @@ class Bindings:
         self.facts = checker.facts
         self.unit = unit
         self.visitor = unit.module.visitor
-        self.classes = {class_def.name(): class_def for class_def, _ in unit.module.classes}
+        self.classes = unit.module.class_index()
+        script = getattr(unit.module, "script", None)
+        self.module_attributes = {attribute.name(): attribute for attribute in script.attributes()} if script is not None else {}
         self.locals = {}
         self.unknown_locals = set()
         self._parameters()
 
     def _parameters(self):
         function_def = self.unit.function_def
+        if function_def is None:
+            return
         if self.unit.class_def is not None:
             if function_def.isStatic():
                 # a class method takes the class as its first parameter; a static method takes nothing implicit
@@ -703,8 +834,9 @@ class Bindings:
         if name in ("typing.Optional", "Optional") and type_ref.typeArguments():
             typed = self.of_hint(type_ref.typeArguments()[0])
             return typed.as_nullable() if typed is not None else None
+        args = [self.of_hint(argument) for argument in (type_ref.typeArguments() or [])]
         if name in BUILTIN_HINTS:
-            return Typed(BUILTIN, BUILTIN_HINTS[name])
+            return Typed(BUILTIN, BUILTIN_HINTS[name], args=args)
         typed = self.of_name(name, instance=True)
         if typed is not None and typed.kind == JAVA:
             if typed.name in STANDARD_TYPES:
@@ -712,11 +844,15 @@ class Bindings:
             description = self.checker.facts.describe(typed.name)
             if description is not None and (description.anInterface() or description.isAbstract()):
                 # any implementation may be behind the hint, with members of its own
-                return Typed(JAVA, typed.name, open=True)
+                return Typed(JAVA, typed.name, open=True, args=args)
+            return Typed(JAVA, typed.name, args=args)
         return typed
 
     def of_name(self, name, instance=False):
-        """The type a (possibly qualified) name denotes in the module: a class, or None."""
+        """The type a (possibly qualified) name denotes in the module: a class, a hinted module attribute's value, or None."""
+        if name in self.module_attributes:
+            hint = self.module_attributes[name].typeName()
+            return self.of_hint(hint) if hint is not None else None
         if name in self.classes:
             return Typed(PY if instance else PY_REF, self.classes[name])
         local_class = self.visitor._resolve_local_type_name(name) if self.visitor is not None else None
@@ -753,22 +889,97 @@ class Bindings:
             return self.locals[name]
         return self.of_name(name)
 
-    def assign(self, name, typed):
+    def assign(self, name, typed, conditional=True):
+        """
+        Bind a name to the type of an assignment. One that runs whenever the code after it does (conditional False)
+        replaces the type, type arguments included; one that may not run (in a branch, a loop, a comprehension) leaves
+        the name holding either type, merged by _merged_type.
+        """
         if name in self.unknown_locals:
             return
         if typed is None:
             self.forget(name)
             return
         previous = self.locals.get(name)
-        if previous is not None and (previous.kind, previous.name) != (typed.kind, typed.name):
-            # assigned different types: no flow analysis, so the name is unknown for the whole body
-            self.forget(name)
-            return
+        if previous is not None:
+            if (previous.kind, previous.name) != (typed.kind, typed.name):
+                # assigned different types: no flow analysis, so the name is unknown for the whole body
+                self.forget(name)
+                return
+            if conditional:
+                typed = _merged_type(previous, typed)
         self.locals[name] = typed
 
     def forget(self, name):
         self.locals.pop(name, None)
         self.unknown_locals.add(name)
+
+
+def _merged_type(first, second):
+    """
+    The type of a name that may hold a value of either type: None when they differ, else the type with the type
+    arguments merged the same way, an argument they disagree on being unknown. Open or nullable if either is.
+    """
+    if first is None or second is None or (first.kind, first.name) != (second.kind, second.name):
+        return None
+    args = ()
+    if len(first.args) == len(second.args):
+        args = tuple(_merged_type(one, other) for one, other in zip(first.args, second.args))
+        if all(arg is None for arg in args):
+            args = ()
+    return Typed(first.kind, first.name, first.open or second.open, args, nullable=first.nullable or second.nullable)
+
+
+def _same_type(first, second):
+    """Whether two types have the same kind, name and type arguments."""
+    if first is None or second is None:
+        return first is second
+    return ((first.kind, first.name) == (second.kind, second.name) and len(first.args) == len(second.args)
+            and all(_same_type(one, other) for one, other in zip(first.args, second.args)))
+
+
+def _unconditional_bindings(function_node):
+    """
+    The ids of the assignments of a body that run whenever the code after them does: the assignment statements of
+    the body's own top level, and the assignment expressions of its top-level expressions outside the parts that
+    may not run (the later operands of and/or, the comparisons of a chain after the first, the branches of a
+    conditional expression, a lambda, all of a comprehension but its first iterable). One in a branch, a loop, a
+    try, a match, an assert, the body of a with or a with item after the first (an earlier context manager may
+    suppress what a later item raises) may be skipped.
+    """
+    unconditional = set()
+    pending = []
+    for statement in getattr(function_node, "body", ()):
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None:
+            unconditional.add(id(statement))
+            pending.append(statement.value)
+        elif isinstance(statement, (ast.Expr, ast.Return)) and statement.value is not None:
+            pending.append(statement.value)
+        elif isinstance(statement, ast.If):
+            pending.append(statement.test)
+        elif isinstance(statement, (ast.For, ast.AsyncFor)):
+            pending.append(statement.iter)
+        elif isinstance(statement, (ast.With, ast.AsyncWith)):
+            pending.append(statement.items[0].context_expr)
+        elif isinstance(statement, ast.Match):
+            pending.append(statement.subject)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.NamedExpr):
+            unconditional.add(id(node))
+            pending.append(node.value)
+        elif isinstance(node, ast.BoolOp):
+            pending.append(node.values[0])
+        elif isinstance(node, ast.Compare):
+            # a < b < c compares b < c only when a < b holds
+            pending.extend((node.left, node.comparators[0]))
+        elif isinstance(node, ast.IfExp):
+            pending.append(node.test)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            pending.append(node.generators[0].iter)
+        elif not isinstance(node, ast.Lambda):
+            pending.extend(ast.iter_child_nodes(node))
+    return unconditional
 
 
 def _own_statements(function_node):
@@ -816,28 +1027,154 @@ def _is_class_method(function_node):
 
 def _assigned_names(statements):
     """The names the statements bind, nested blocks included and nested scopes excluded."""
-    names = set()
-    pending = list(statements)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            continue
+    return set(_binding_sites(statements))
+
+
+def _binding_sites(statements, parameters=()):
+    """
+    How many places of the statements bind each name, nested blocks included and nested scopes excluded but for a
+    nonlocal declaration of a name the statements (or the parameters of their function) bind.
+    """
+    scope = _ScopeBindings(statements)
+    sites = scope.sites
+    # a nonlocal resolves to the nearest enclosing function that binds the name: these, if it is a name of theirs
+    for name in [name for name in scope.rebound_by_nested if name in sites or name in parameters]:
+        sites[name] = sites.get(name, 0) + 1
+    return sites
+
+
+class _ScopeBindings:
+    """
+    What the statements of one scope bind, in a single walk: how many places bind each name (a global or nonlocal
+    declaration being one), the names the scope declares nonlocal or global, and the nonlocal declarations of the
+    scopes nested in it that resolve past them. Each nested scope is walked once, so the walk is linear in the tree.
+    """
+
+    def __init__(self, statements):
+        self.sites = {}
+        self.nonlocals = []
+        self.globals = set()
+        self.rebound_by_nested = []
+        self._walk(statements)
+
+    def _bound(self, names):
+        for name in names:
+            self.sites[name] = self.sites.get(name, 0) + 1
+
+    def _walk(self, statements):
+        bound = self._bound
+        pending = list(statements)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                # a nested scope: its decorators, defaults and bases run here; its body rebinds only what it declares
+                # nonlocal
+                if not isinstance(node, ast.Lambda):
+                    bound([node.name])
+                    self.rebound_by_nested.extend(_escaping_nonlocals(node))
+                pending.extend(_evaluated_in_enclosing_scope(node))
+                continue
+            self._binder(node)
+            pending.extend(ast.iter_child_nodes(node))
+
+    def _binder(self, node):
+        """Count the names the node binds in the scope."""
+        bound = self._bound
         if isinstance(node, (ast.Assign,)):
             for target in node.targets:
-                names.update(_bound_names(target))
+                bound(_bound_names(target))
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            names.update(_bound_names(node.target))
+            bound(_bound_names(node.target))
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            names.update(_bound_names(node.target))
+            bound(_bound_names(node.target))
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 if item.optional_vars is not None:
-                    names.update(_bound_names(item.optional_vars))
+                    bound(_bound_names(item.optional_vars))
         elif isinstance(node, ast.NamedExpr):
-            names.update(_bound_names(node.target))
+            bound(_bound_names(node.target))
         elif isinstance(node, ast.ExceptHandler) and node.name:
-            names.add(node.name)
+            bound([node.name])
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            # case x, case [*rest], case Point(x=x), case ... as x
+            bound([node.name])
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound([node.rest])
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound([alias.asname or alias.name.split(".")[0] for alias in node.names if alias.name != "*"])
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                bound(_bound_names(target))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            # another scope may rebind the name at any time
+            bound(node.names)
+            if isinstance(node, ast.Global):
+                self.globals.update(node.names)
+            else:
+                self.nonlocals.extend(node.names)
+        elif _TYPE_ALIAS is not None and isinstance(node, _TYPE_ALIAS):
+            bound(_bound_names(node.name))
+
+
+_TYPE_ALIAS = getattr(ast, "TypeAlias", None)
+
+
+def _escaping_nonlocals(scope):
+    """
+    The names a nested function or class, or a function nested in it, declares nonlocal and no function in between
+    binds: the nonlocal declarations that resolve past the scope, to a function enclosing it. A class body is not an
+    enclosing scope of its methods, so its names do not stop a declaration.
+    """
+    bindings = _ScopeBindings(getattr(scope, "body", ()))
+    escaping = list(bindings.nonlocals)
+    if isinstance(scope, ast.ClassDef):
+        escaping.extend(bindings.rebound_by_nested)
+        return escaping
+    parameters = _parameter_names(scope.args)
+    local = (set(bindings.sites) | set(parameters)) - set(bindings.nonlocals) - bindings.globals
+    escaping.extend(name for name in bindings.rebound_by_nested if name not in local)
+    return escaping
+
+
+def _evaluated_in_enclosing_scope(scope):
+    """The expressions of a nested scope's definition that run in the enclosing scope: decorators, defaults and bases."""
+    expressions = list(getattr(scope, "decorator_list", ()))
+    arguments = getattr(scope, "args", None)
+    if arguments is not None:
+        expressions.extend(arguments.defaults)
+        expressions.extend(default for default in arguments.kw_defaults if default is not None)
+    expressions.extend(getattr(scope, "bases", ()))
+    expressions.extend(class_keyword.value for class_keyword in getattr(scope, "keywords", ()))
+    return expressions
+
+
+def _assignment_expression_targets(expression):
+    """
+    The names the assignment expressions of an expression bind in its scope: those of its comprehensions included,
+    as an assignment expression in a comprehension binds in the enclosing scope, and those of nested lambdas excluded.
+    """
+    names = []
+    pending = [expression]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Lambda):
+            pending.extend(_evaluated_in_enclosing_scope(node))
+            continue
+        if isinstance(node, ast.NamedExpr):
+            names.extend(_bound_names(node.target))
         pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _parameter_names(arguments):
+    """The names a function's or a lambda's parameters bind."""
+    if arguments is None:
+        return []
+    names = [argument.arg for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs]
+    if arguments.vararg is not None:
+        names.append(arguments.vararg.arg)
+    if arguments.kwarg is not None:
+        names.append(arguments.kwarg.arg)
     return names
 
 
@@ -854,13 +1191,17 @@ class JavaReceiverRules:
         self.facts = checker.facts
         self.bindings = Bindings(checker, unit)
         self.span_of = unit.module.span_of
-        # a silent run records what it infers instead of reporting: the type of every expression, which
-        # the inference of an unhinted return or of an attribute reads, and the problems found
+        # a silent run records what it infers for the static compiler instead of reporting: the
+        # type of every expression, the target of every resolved call, and the problems found
         self.silent = silent
         self.problems = []
         self.node_types = {}
+        self.targets = {}
         # a probe walk of a loop body (see _rebound_in) reports nothing
         self._probing = 0
+        self._binding_sites = None
+        # the assignments that run whenever the code after them does: they replace a type rather than merge with it
+        self._unconditional = _unconditional_bindings(unit.node)
 
     def check(self):
         for statement in getattr(self.unit.node, "body", ()):
@@ -875,9 +1216,12 @@ class JavaReceiverRules:
             self.assignment(node)
             return
         if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            iterated = self.expression(node.iter)
             for name in _bound_names(node.target):
                 self.bindings.forget(name)
-            self.expression(node.iter)
+            element = self._element_type(node.iter, iterated)
+            if isinstance(node.target, ast.Name) and element is not None and not isinstance(node, ast.comprehension):
+                self.bindings.assign(node.target.id, element)
             self._loop_body(getattr(node, "body", []), getattr(node, "orelse", []))
             return
         if isinstance(node, ast.While):
@@ -906,14 +1250,36 @@ class JavaReceiverRules:
                 self.statement(child)
             return
         if isinstance(node, (ast.Try, ast.TryStar)):
-            for handler in node.handlers:
-                if handler.name:
-                    self.bindings.forget(handler.name)
-            for child in node.body + node.orelse + node.finalbody:
+            for child in node.body + node.orelse:
                 self.statement(child)
             for handler in node.handlers:
-                for child in handler.body:
-                    self.statement(child)
+                caught = self.expression(handler.type) if handler.type is not None else None
+                saved = None
+                if handler.name:
+                    saved = (handler.name in self.bindings.locals, self.bindings.locals.get(handler.name), handler.name in self.bindings.unknown_locals)
+                    if caught is not None and caught.kind == JAVA_REF:
+                        self.bindings.locals[handler.name] = Typed(JAVA, caught.name)
+                        self.bindings.unknown_locals.discard(handler.name)
+                    elif caught is not None and caught.kind == PY_REF and self._throwable_model(caught) is not None:
+                        self.bindings.locals[handler.name] = Typed(PY, caught.name)
+                        self.bindings.unknown_locals.discard(handler.name)
+                    else:
+                        self.bindings.forget(handler.name)
+                try:
+                    for child in handler.body:
+                        self.statement(child)
+                finally:
+                    if saved is not None:
+                        was_local, prev_value, was_unknown = saved
+                        self.bindings.locals.pop(handler.name, None)
+                        if was_local:
+                            self.bindings.locals[handler.name] = prev_value
+                        if was_unknown:
+                            self.bindings.unknown_locals.add(handler.name)
+                        else:
+                            self.bindings.unknown_locals.discard(handler.name)
+            for child in node.finalbody:
+                self.statement(child)
             return
         if isinstance(node, ast.stmt):
             for field, value in ast.iter_fields(node):
@@ -944,6 +1310,8 @@ class JavaReceiverRules:
         The names the statements give a type other than the one they hold before them: found by a probe walk that
         reports nothing and records nothing, after which the bindings are as they were.
         """
+        if self._probing:
+            return set()
         assigned = _assigned_names(statements)
         if not assigned:
             return set()
@@ -959,7 +1327,10 @@ class JavaReceiverRules:
                 self.expression(test)
             for child in statements:
                 self.statement(child)
-            return {name for name in assigned if name in bindings.unknown_locals and name not in unknown_before}
+            # unknown now, or of other type arguments than before (list[ArrayList] and then list[HashMap])
+            return {name for name in assigned if name not in unknown_before and (
+                name in bindings.unknown_locals
+                or (name in locals_before and not _same_type(locals_before[name], bindings.locals.get(name))))}
         finally:
             self._probing -= 1
             bindings.locals, bindings.unknown_locals = locals_before, unknown_before
@@ -969,6 +1340,11 @@ class JavaReceiverRules:
     def assignment(self, node):
         if isinstance(node, ast.AugAssign):
             self.expression(node.value)
+            if isinstance(node.target, ast.Attribute):
+                self.expression(node.target.value)
+            elif isinstance(node.target, ast.Subscript):
+                self.expression(node.target.value)
+                self.expression(node.target.slice)
             for name in _bound_names(node.target):
                 self.bindings.forget(name)
             return
@@ -979,9 +1355,9 @@ class JavaReceiverRules:
             if isinstance(target, ast.Name):
                 if isinstance(node, ast.AnnAssign):
                     hinted = self._hint_type(node.annotation)
-                    self.bindings.assign(target.id, hinted if hinted is not None else typed)
+                    self.bindings.assign(target.id, hinted if hinted is not None else typed, id(node) not in self._unconditional)
                 else:
-                    self.bindings.assign(target.id, typed)
+                    self.bindings.assign(target.id, typed, id(node) not in self._unconditional)
             elif isinstance(target, ast.Attribute):
                 self.expression(target.value)
             elif isinstance(target, ast.Subscript):
@@ -990,6 +1366,18 @@ class JavaReceiverRules:
             else:
                 for name in _bound_names(target):
                     self.bindings.forget(name)
+
+    def _element_type(self, iterable_node, iterated):
+        """The type of the elements a for loop yields, when known: range() yields ints, a typed collection its element type, a map its keys, a str its characters."""
+        if isinstance(iterable_node, ast.Call) and isinstance(iterable_node.func, ast.Name) and iterable_node.func.id == "range" and self.bindings.lookup("range") is None:
+            return Typed(BUILTIN, "int")
+        if iterated is None or not iterated.args:
+            return Typed(BUILTIN, "str") if iterated is not None and iterated.kind == BUILTIN and iterated.name == "str" else None
+        if iterated.kind == BUILTIN and iterated.name in ("list", "set", "tuple", "dict"):
+            return iterated.args[0]
+        if iterated.kind == JAVA and (self.facts.isAssignable(iterated.name, "java.lang.Iterable") or self.facts.isAssignable(iterated.name, "java.util.Map")):
+            return iterated.args[0]
+        return None
 
     def _hint_type(self, annotation):
         if self.bindings.visitor is None:
@@ -1062,11 +1450,109 @@ class JavaReceiverRules:
             if or_else.name == "none" and or_else.kind == BUILTIN:
                 return then.as_nullable()
             return None
-        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            return None  # its own scope; not checked here
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults:
+                self.expression(default)
+            for default in node.args.kw_defaults:
+                if default is not None:
+                    self.expression(default)
+            # the body runs when the lambda is called, which may be after a local it captures is rebound: such a
+            # local is unknown in it, as is one the function binds only later. Its parameters and the targets of its
+            # assignment expressions are names of its own.
+            own = _parameter_names(node.args) + _assignment_expression_targets(node.body)
+            self._with_scoped_names(own + self._rebindable_captures(), (), lambda: self.expression(node.body))
+            return None
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return self._comprehension(node)
+        if isinstance(node, ast.NamedExpr):
+            # binds its name like an assignment: in a lambda, a name of the lambda, which is unknown there
+            typed = self.expression(node.value)
+            for name in _bound_names(node.target):
+                self.bindings.assign(name, typed, id(node) not in self._unconditional)
+            return typed
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
                 self.expression(child)
+        return None
+
+    def _rebindable_captures(self):
+        """
+        The locals of the function a deferred body (a lambda's, or the later clauses of a generator expression) cannot
+        rely on the current type of: those the function binds in more than one place, or has not bound yet.
+        """
+        return [name for name, count in self._function_binding_sites().items()
+                if count > 1 or name not in self.bindings.locals]
+
+    def _function_binding_sites(self):
+        """How many places of the function bind each of its locals, a parameter being one."""
+        if self._binding_sites is None:
+            parameters = _parameter_names(getattr(self.unit.node, "args", None))
+            sites = _binding_sites(getattr(self.unit.node, "body", ()), parameters)
+            for name in parameters:
+                sites[name] = sites.get(name, 0) + 1
+            self._binding_sites = sites
+        return self._binding_sites
+
+    def _with_scoped_names(self, forgotten, assigned_pairs, action):
+        bindings = self.bindings
+        locals_before, unknown_before = dict(bindings.locals), set(bindings.unknown_locals)
+        try:
+            for name in forgotten:
+                bindings.forget(name)
+            for name, typed in assigned_pairs:
+                bindings.unknown_locals.discard(name)
+                bindings.locals[name] = typed
+            return action()
+        finally:
+            bindings.locals, bindings.unknown_locals = locals_before, unknown_before
+
+    def _comprehension(self, node):
+        """
+        A comprehension is a scope of its own, walked in the order Python runs it: the first iterable in the
+        enclosing scope, then each generator's target and filters before the next generator, then the element.
+        A generator expression evaluates only its first iterable when it is created; the rest runs on iteration,
+        when a capture may have been rebound.
+        """
+        generators = node.generators
+        first_iter = self.expression(generators[0].iter) if generators else None
+        deferred = self._rebindable_captures() if isinstance(node, ast.GeneratorExp) else ()
+        # an assignment expression in a comprehension binds in the enclosing scope, when and if its clause runs
+        assigned = _assignment_expression_targets(node)
+        merged = {}
+
+        def bind(generator, iterated):
+            element = self._element_type(generator.iter, iterated)
+            for name in _bound_names(generator.target):
+                self.bindings.forget(name)
+            if isinstance(generator.target, ast.Name) and element is not None:
+                # the comprehension's own name: bound directly, as a forgotten name refuses an assignment
+                self.bindings.unknown_locals.discard(generator.target.id)
+                self.bindings.locals[generator.target.id] = element
+            for condition in generator.ifs:
+                self.expression(condition)
+
+        def walk_body():
+            for index, generator in enumerate(generators):
+                bind(generator, first_iter if index == 0 else self.expression(generator.iter))
+            if isinstance(node, ast.DictComp):
+                self.expression(node.key)
+                self.expression(node.value)
+            else:
+                self.expression(node.elt)
+            # the type before the comprehension merged with the types assigned in it, as assign merges them: kept
+            # when they agree, unknown otherwise
+            for name in assigned:
+                merged[name] = None if name in self.bindings.unknown_locals else self.bindings.locals.get(name)
+
+        self._with_scoped_names(deferred, (), walk_body)
+        for name, typed in merged.items():
+            self.bindings.assign(name, typed, conditional=True)
+        if isinstance(node, ast.ListComp):
+            return Typed(BUILTIN, "list")
+        if isinstance(node, ast.SetComp):
+            return Typed(BUILTIN, "set")
+        if isinstance(node, ast.DictComp):
+            return Typed(BUILTIN, "dict")
         return None
 
     def attribute(self, node, calling=False):
@@ -1098,8 +1584,21 @@ class JavaReceiverRules:
         parts.append(node.id)
         return self.bindings.of_name(".".join(reversed(parts)))
 
-    def _java_member(self, receiver, name, node, calling):
-        description = self.facts.describe(receiver.name)
+    def _described_receiver(self, receiver):
+        """The description of a Java receiver: with its type arguments substituted when all of them are known."""
+        if receiver.args and all(argument is not None for argument in receiver.args):
+            names = []
+            for argument in receiver.args:
+                name = BOXED_JAVA_NAMES.get(argument.name) if argument.kind == BUILTIN else argument.java_name()
+                if name is None:
+                    break
+                names.append(name)
+            if len(names) == len(receiver.args):
+                return self.facts.describe(receiver.name, names)
+        return self.facts.describe(receiver.name)
+
+    def _java_member(self, receiver, name, node, calling, description=None):
+        description = description or self._described_receiver(receiver)
         if description is None:
             return None
         member = name[:-1] if name.endswith("_") and keyword.iskeyword(name[:-1]) else name
@@ -1123,10 +1622,12 @@ class JavaReceiverRules:
                              f"[{description.simpleName()}.{member}] is an instance field; read it on an instance of [{description.name()}]",
                              node)
                 return None
+            self.targets[id(node)] = ("field", description.name(), member, fields.get(member), description.staticFields().contains(member))
             return of_java_type(fields.get(member))
         if nested.containsKey(member):
             return Typed(JAVA_REF, nested.get(member))
         if description.enumConstants().contains(member):
+            self.targets[id(node)] = ("field", description.name(), member, description.name(), True)
             return Typed(JAVA, description.name())
         if receiver.kind == JAVA_REF and self.facts.describe(f"{description.name()}${member}") is not None:
             return Typed(JAVA_REF, f"{description.name()}${member}")
@@ -1204,8 +1705,8 @@ class JavaReceiverRules:
         self.expression(function)
         return None
 
-    def _java_call(self, receiver, name, node, argument_types, star_args, kwargs):
-        description = self.facts.describe(receiver.name)
+    def _java_call(self, receiver, name, node, argument_types, star_args, kwargs, description=None):
+        description = description or self._described_receiver(receiver)
         if description is None:
             return None
         member = name[:-1] if name.endswith("_") and keyword.iskeyword(name[:-1]) else name
@@ -1257,6 +1758,7 @@ class JavaReceiverRules:
                          f"no overload of [{description.simpleName()}.{member}] accepts ({self._render_arguments(argument_types)}); candidates: {rendered}",
                          node)
             return None
+        self.targets[id(node)] = ("method", description.name(), member, matching, receiver.kind == JAVA_REF)
         return self._return_type(matching)
 
     def _java_construction(self, target, node, argument_types, star_args, kwargs):
@@ -1274,11 +1776,15 @@ class JavaReceiverRules:
             if not description.pythonDefined():
                 kind = "an enum" if description.anEnum() else "a type without an accessible constructor"
                 self._report("unknown-constructor", f"[{description.name()}] is {kind} and cannot be instantiated", node)
-        elif not self._matching(constructors, argument_types):
-            rendered = ", ".join(signature.render(description.simpleName()) for signature in constructors)
-            self._report("unknown-constructor",
-                         f"no constructor of [{description.name()}] accepts ({self._render_arguments(argument_types)}); candidates: {rendered}",
-                         node)
+        else:
+            matching = self._matching(constructors, argument_types)
+            if not matching:
+                rendered = ", ".join(signature.render(description.simpleName()) for signature in constructors)
+                self._report("unknown-constructor",
+                             f"no constructor of [{description.name()}] accepts ({self._render_arguments(argument_types)}); candidates: {rendered}",
+                             node)
+            else:
+                self.targets[id(node)] = ("constructor", description.name(), None, matching, False)
         return Typed(JAVA, description.name())
 
     def _matching(self, signatures, argument_types):
@@ -1318,7 +1824,22 @@ class JavaReceiverRules:
             return Typed(BUILTIN, "none")
         if name.endswith("[]"):
             return None  # arrays reach Python as sequences; their members are not judged
-        return of_java_type(name)
+        args = list(signatures[0].returnTypeArguments()) if len(signatures) == 1 else []
+        return self._own_class(of_java_type(name, args))
+
+    def _own_class(self, typed):
+        """A Java type that is the generated class of a Python class of the compilation is that class."""
+        if typed is None:
+            return None
+        classes = getattr(self.checker, "python_classes", None)
+        if classes is None:
+            return typed
+        args = [self._own_class(argument) for argument in typed.args]
+        if typed.kind == JAVA and "." in typed.name:
+            model = classes.by_qualified.get(typed.name)
+            if model is not None:
+                return Typed(PY, model.class_def, args=args, nullable=typed.nullable)
+        return Typed(typed.kind, typed.name, typed.open, args, nullable=typed.nullable) if args != list(typed.args) else typed
 
     @staticmethod
     def _enum_methods(receiver):
@@ -1343,8 +1864,9 @@ class JavaReceiverRules:
     def _report(self, rule, message, node, suggestions=()):
         if self._probing:
             return
+        # the problems are kept in both modes: the static planner reads them off a reporting run too
+        self.problems.append((rule, message, self.span_of(node)))
         if self.silent:
-            self.problems.append((rule, message, self.span_of(node)))
             return
         self.checker.report(self.unit, rule, message, self.span_of(node), suggestions)
 
@@ -1353,6 +1875,24 @@ class JavaReceiverRules:
 
 # Python bases that add no members of their own; any other base the checker cannot see makes a class open
 TRANSPARENT_BASES = {"object", "abc.ABC", "ABC", "typing.Protocol", "Protocol", "typing.Generic", "Generic", "Generic[...]"}
+# the Python exception base whose members are those of BaseException
+PYTHON_EXCEPTION_BASES = {"Exception", "builtins.Exception"}
+# the members every exception inherits from BaseException, of no type the checker knows
+EXCEPTION_ATTRIBUTES = {"args", "__traceback__", "__cause__", "__context__", "__suppress_context__", "__notes__"}
+EXCEPTION_METHODS = {"with_traceback", "add_note"}
+
+
+def _native_exception(base):
+    """
+    Whether a base is a builtin exception class extending Exception (Exception, ValueError, KeyError...),
+    as the processor marks it (TypeRef.nativeException): the generated class of a class extending it
+    first is a RuntimeException, whose Java message is the str() of the Python exception. A local
+    class named like a builtin is none.
+    """
+    native = getattr(base, "nativeException", None)
+    if native is not None:
+        return bool(native())
+    return base.name() in PYTHON_EXCEPTION_BASES
 
 
 def _self_attributes(class_node):
@@ -1474,9 +2014,9 @@ class PythonClassModel:
         self.qualified = class_def.qualifiedName()
         self.methods = {}
         for function_def in class_def.functions():
-            self.methods[function_def.name()] = (function_def, _function_node(node, function_def.name()))
+            self.methods[function_def.name()] = (function_def, function_node(node, function_def.name()))
         constructor = class_def.constructor()
-        self.constructor = (constructor, _function_node(node, "__init__")) if constructor is not None else None
+        self.constructor = (constructor, function_node(node, "__init__")) if constructor is not None else None
         self.properties = {prop.name(): prop for prop in class_def.properties()}
         self.attributes = {attribute.name(): attribute for attribute in class_def.attributes()}
         self.instance_attributes = _self_attributes(node)
@@ -1488,23 +2028,102 @@ class PythonClassModel:
         self.metaclass = any(kw.arg == "metaclass" for kw in getattr(node, "keywords", ()))
         self._bases = None
         self._subclasses = None
+        self._python_exception = False
+        self._assigned_outside = None  # the attributes of self a method other than __init__ assigns, collected once
 
     @property
     def bases(self):
-        """The resolved bases: PythonClassModel, a Java TypeDescription, or None for an unknown base."""
+        """
+        The resolved bases: PythonClassModel, a Java TypeDescription, or None for an unknown base.
+        A builtin exception base is not among them: the class is an exception class (see is_throwable),
+        with the members of BaseException; a builtin exception other than Exception adds members of its
+        own (the errno of an OSError, the value of a StopIteration), which leave the class open (None).
+        """
         if self._bases is None:
             self._bases = []
             for base in self.class_def.bases():
                 name = base.name()
                 if name in TRANSPARENT_BASES:
                     continue
+                if _native_exception(base) and name not in self.classes.by_qualified:
+                    # the generated class extends the first base that resolves, as for a Java base
+                    if not any(base is not None for base in self._bases):
+                        self._python_exception = True
+                    if name not in PYTHON_EXCEPTION_BASES:
+                        self._bases.append(None)
+                    continue
                 model = self.classes.by_qualified.get(name)
                 if model is not None:
                     self._bases.append(model)
                     continue
-                description = self.classes.checker.facts.describe(name) if "." in name else None
+                description = self.classes.describe_base(self.module, base) if "." in name else None
                 self._bases.append(description)
         return self._bases
+
+    def superclass(self):
+        """
+        The base the generated class extends, as the stub generator picks it: the first base that
+        resolves (a PythonClassModel or a Java TypeDescription), or None when that is a builtin
+        exception (the generated class extends RuntimeException) or there is none. For
+        ``class E(Exception, Mixin)`` or ``class E(ValueError, Mixin)`` it is None: Mixin is a
+        Python base of E only.
+        """
+        bases = self.bases
+        if self._python_exception:
+            return None
+        return next((base for base in bases if base is not None), None)
+
+    def extends_python_exception(self, seen=None):
+        """Whether the generated class extends RuntimeException for a builtin exception (Exception, ValueError...), directly or through the generated classes of Python bases."""
+        seen = seen or set()
+        if self.qualified in seen:
+            return False
+        seen.add(self.qualified)
+        superclass = self.superclass()
+        if self._python_exception:
+            return True
+        return isinstance(superclass, PythonClassModel) and superclass.extends_python_exception(seen)
+
+    def is_throwable(self, seen=None):
+        """
+        Whether the generated class of the class is a Throwable: the class extends a builtin
+        exception, a Python class that does, or a Java Throwable. For a builtin exception it is a
+        RuntimeException whose Java message is the str() of the Python exception.
+        """
+        seen = seen or set()
+        if self.qualified in seen:
+            return False
+        seen.add(self.qualified)
+        superclass = self.superclass()
+        if self._python_exception:
+            return True
+        if isinstance(superclass, PythonClassModel):
+            return superclass.is_throwable(seen)
+        return superclass is not None and self.classes.checker.facts.isAssignable(superclass.name(), "java.lang.Throwable")
+
+    def throwable_base(self, seen=None):
+        """The Java class the generated class of an exception class extends, beyond the generated classes of its Python bases."""
+        seen = seen or set()
+        if self.qualified in seen:
+            return None
+        seen.add(self.qualified)
+        superclass = self.superclass()
+        if self._python_exception:
+            return "java.lang.RuntimeException"
+        if isinstance(superclass, PythonClassModel):
+            return superclass.throwable_base(seen)
+        return superclass.name() if superclass is not None else None
+
+    def extends(self, other, seen=None):
+        """Whether the generated class of the class is the other's or extends it."""
+        if self.qualified == other.qualified:
+            return True
+        seen = seen or set()
+        if self.qualified in seen:
+            return False
+        seen.add(self.qualified)
+        superclass = self.superclass()
+        return isinstance(superclass, PythonClassModel) and superclass.extends(other, seen)
 
     def java_bases(self, seen=None):
         """The descriptions of the Java bases of the class, its own before those of its Python bases."""
@@ -1548,37 +2167,49 @@ class PythonClassModel:
         ("property", property_def), ("attribute", attribute_def), ("instance", None) or
         ("java", description) for a member of a Java base; None when the class has no such member.
         """
+        return self.find_with_owner(name, seen)[0]
+
+    def find_with_owner(self, name, seen=None):
+        """
+        The member of the given name, as find gives it, and the model of the class that declares it: a base's
+        for an inherited member, whose hints are names of the base's module.
+        """
         seen = seen or set()
         if self.qualified in seen:
-            return None
+            return None, None
         seen.add(self.qualified)
         if self.is_lookup_dynamic():
-            return None  # a __getattribute__ may hand out anything for the name
+            return None, None  # a __getattribute__ may hand out anything for the name
         if name in self.methods:
-            return ("method",) + self.methods[name]
+            return ("method",) + self.methods[name], self
         if name == "__init__" and self.constructor is not None:
-            return ("constructor",) + self.constructor
+            return ("constructor",) + self.constructor, self
         if name in self.properties:
-            return ("property", self.properties[name])
+            return ("property", self.properties[name]), self
         if name in self.attributes:
-            return ("attribute", self.attributes[name])
+            return ("attribute", self.attributes[name]), self
         if name in self.instance_attributes:
-            return ("instance", None)
+            return ("instance", None), self
         if name in self.nested:
-            return ("class", self.nested[name])
+            return ("class", self.nested[name]), self
         if any(target in self.properties or target in self.attributes or target in self.instance_attributes for target in _accessor_targets(name)):
-            return ("accessor", None)  # the value may be the generated Java object, with accessors
+            return ("accessor", None), self  # the value may be the generated Java object, with accessors
         for base in self.bases:
             if isinstance(base, PythonClassModel):
-                found = base.find(name, seen)
+                found, owner = base.find_with_owner(name, seen)
                 if found is not None:
-                    return found
+                    return found, owner
             elif base is not None:
                 if base.methods().containsKey(name) or base.fields().containsKey(name) or base.nestedTypes().containsKey(name) or name in OBJECT_METHODS:
-                    return ("java", base)
+                    return ("java", base), self
                 if base.protectedMethods().contains(name):
-                    return ("inherited", None)  # a protected method of the Java base: not judged further
-        return None
+                    return ("inherited", None), self  # a protected method of the Java base: not judged further
+        if self._python_exception:
+            if name in EXCEPTION_ATTRIBUTES:
+                return ("instance", None), self
+            if name in EXCEPTION_METHODS:
+                return ("inherited", None), self
+        return None, None
 
     def constructor_of(self, seen=None):
         """
@@ -1587,22 +2218,26 @@ class PythonClassModel:
         arguments go somewhere the checker cannot see (a __new__, a base outside the compilation,
         a Java base, or a decorator that may generate the constructor).
         """
+        return self.constructor_with_owner(seen)[0]
+
+    def constructor_with_owner(self, seen=None):
+        """The constructor, as constructor_of gives it, and the model of the class that declares it."""
         seen = seen or set()
         if self.qualified in seen:
-            return None
+            return None, None
         seen.add(self.qualified)
         if self.constructor is not None and not self.is_lookup_dynamic():
-            return self.constructor
+            return self.constructor, self
         if "__new__" in self.methods or self.is_open():
-            return UNKNOWN
+            return UNKNOWN, self
         for base in self.bases:
             if isinstance(base, PythonClassModel):
-                found = base.constructor_of(seen)
+                found, owner = base.constructor_with_owner(seen)
                 if found is not None:
-                    return found
+                    return found, owner
             elif base is not None:
-                return UNKNOWN  # a Java base: its constructors take the arguments
-        return None
+                return UNKNOWN, self  # a Java base: its constructors take the arguments
+        return None, None
 
     def _decorated_by_unknown(self):
         """Whether a decorator of the class is neither a Java annotation nor dataclass: it may generate an __init__."""
@@ -1620,11 +2255,46 @@ class PythonClassModel:
     def subclasses(self):
         """The classes of the compilation extending this one: a value of the class may be any of them."""
         if self._subclasses is None:
-            self._subclasses = [model for model in self.classes.all() if model is not self and model.is_subclass_of(self)]
+            self._subclasses = self.classes.subclasses_of(self)
         return self._subclasses
+
+    def reached_bases(self):
+        """
+        The classes is_subclass_of finds on the way up from this class, itself included: the
+        compilation's classes among the bases, walked depth first, each qualified name expanded once.
+        """
+        reached = [self]
+        seen = set()
+        stack = [self]
+        while stack:
+            model = stack.pop()
+            if model.qualified in seen:
+                continue
+            seen.add(model.qualified)
+            bases = [base for base in model.bases if isinstance(base, PythonClassModel)]
+            reached.extend(bases)
+            stack.extend(reversed(bases))
+        return reached
 
     def subclass_defines(self, name):
         return any(subclass.find(name) is not None for subclass in self.subclasses)
+
+    def subclass_overrides(self, name):
+        """
+        Whether a subclass of the compilation resolves the member to another definition than this
+        class does: its own, or one of a base this class does not have. A subclass that only
+        inherits the member does not; one whose lookup the checker cannot follow may.
+        """
+        mine = self.find(name)
+        for subclass in self.subclasses:
+            if subclass.is_lookup_dynamic() or subclass.metaclass:
+                return True
+            found = subclass.find(name)
+            if found is None:
+                continue
+            if mine is None or found[0] != mine[0] or (len(found) > 1 and len(mine) > 1 and found[1] is not mine[1]):
+                return True
+        return False
 
     def member_names(self, seen=None):
         seen = seen or set()
@@ -1683,16 +2353,19 @@ class PythonClassModel:
 
     def _assigned_outside_constructor(self, name):
         """Whether a method other than __init__ assigns self.<name>: its type is then not the constructor's to say."""
-        for statement in getattr(self.node, "body", ()):
-            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name != "__init__" and statement.args.args:
-                receiver = statement.args.args[0].arg
-                for child in ast.walk(statement):
-                    if isinstance(child, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                        targets = child.targets if isinstance(child, ast.Assign) else [child.target]
-                        for target in targets:
-                            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == receiver and target.attr == name:
-                                return True
-        return False
+        if self._assigned_outside is None:
+            assigned = set()
+            for statement in getattr(self.node, "body", ()):
+                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name != "__init__" and statement.args.args:
+                    receiver = statement.args.args[0].arg
+                    for child in ast.walk(statement):
+                        if isinstance(child, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                            targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                            for target in targets:
+                                if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == receiver:
+                                    assigned.add(target.attr)
+            self._assigned_outside = frozenset(assigned)
+        return name in self._assigned_outside
 
 
 def _receiver_assignments(function_node, name):
@@ -1743,6 +2416,7 @@ class PythonClasses:
         self.by_def = {}
         self.by_node = {}
         self.models = []
+        self._subclasses = None  # id(model) -> the classes extending it, see subclasses_of
         for module in checker._modules.values():
             for class_def, node in module.classes:
                 model = PythonClassModel(self, class_def, node, module)
@@ -1755,6 +2429,63 @@ class PythonClasses:
 
     def all(self):
         return self.models
+
+    def subclasses_of(self, model):
+        """
+        The classes of the compilation extending the class, in the order of the compilation: the
+        classes every class reaches on the way up (PythonClassModel.reached_bases) inverted once,
+        rather than every class asked whether it extends each class in turn.
+        """
+        if self._subclasses is None:
+            subclasses = {}
+            for candidate in self.models:
+                for reached in {id(base): base for base in candidate.reached_bases() if base is not candidate}.values():
+                    subclasses.setdefault(id(reached), []).append(candidate)
+            self._subclasses = subclasses
+        return list(self._subclasses.get(id(model), ()))
+
+    def describe_base(self, module, base):
+        """
+        The description of a Java base of a class of the module, with its type arguments substituted
+        when every one of them is known (CrudRepository[Owner, int] is a CrudRepository<Owner, Integer>),
+        else the raw type.
+        """
+        facts = self.checker.facts
+        arguments = self.java_type_names(module, base.typeArguments())
+        return facts.describe(base.name(), arguments) if arguments else facts.describe(base.name())
+
+    def java_type_names(self, module, type_refs):
+        """
+        The qualified Java names the hints denote, boxed, as type arguments: a builtin, a class of
+        the compilation (its generated class), or a Java class; None when any of them is unknown.
+        """
+        names = []
+        for type_ref in type_refs or ():
+            if type_ref is None:
+                return None
+            if type_ref.isUnion():
+                members = list(type_ref.nonNoneMembers())
+                if len(members) != 1:
+                    return None
+                type_ref = members[0]
+            name = type_ref.name()
+            if name in BOXED_JAVA_NAMES:
+                names.append(BOXED_JAVA_NAMES[name])
+                continue
+            class_def = module.class_index().get(name)
+            model = self.of(class_def) if class_def is not None else self.by_qualified.get(name)
+            if model is not None:
+                names.append(model.qualified)
+                continue
+            visitor = module.visitor
+            qualified = (visitor.java_type_assignments.get(name) or visitor.imported_types.get(name) or name) if visitor is not None else name
+            if "." not in qualified:
+                return None
+            description = self.checker.facts.describe(qualified)
+            if description is None:
+                return None
+            names.append(description.name())
+        return names
 
     def of(self, class_def):
         model = self.by_def.get(id(class_def))
@@ -1769,11 +2500,21 @@ class PythonReceiverMixin:
     def _python_model(self, receiver):
         return self.checker.python_classes.of(receiver.name)
 
+    def _throwable_model(self, receiver):
+        """The model of a class reference naming an exception class of the compilation, else None."""
+        model = self._python_model(receiver)
+        return model if model is not None and model.is_throwable() else None
+
+    def _bindings_for(self, model):
+        if model is None or model.module is self.unit.module:
+            return self.bindings
+        return self.checker.module_bindings(model.module)
+
     def _python_member(self, receiver, name, node, calling):
         model = self._python_model(receiver)
         if model is None:
             return None
-        found = model.find(name)
+        found, owner = model.find_with_owner(name)
         if found is None:
             if not model.is_open() and not name.startswith("_") and not model.subclass_defines(name):
                 suggestions = suggest(name, model.member_names())
@@ -1787,33 +2528,39 @@ class PythonReceiverMixin:
         if kind == "class":
             nested = self.checker.python_classes.by_node.get(id(found[1]))
             return Typed(PY_REF, nested.class_def) if nested is not None else None
+        # a hint is a name of the module of the class that declares the member, a base's for an inherited one
+        owner_bindings = self._bindings_for(owner)
         if kind == "property":
             getter = found[1].getter()
-            return self._hinted_return(getter) if getter is not None else None
+            return self._hinted_return(getter, owner_bindings) if getter is not None else None
         if kind == "attribute":
-            return self.bindings.of_hint(found[1].typeName())
+            return owner_bindings.of_hint(found[1].typeName())
         if kind == "instance":
-            return model.instance_attribute_type(name, self.bindings)
+            # typed from the receiver's own __init__, which an inherited attribute is not assigned in: unknown
+            return model.instance_attribute_type(name, self._bindings_for(model))
         if kind == "java":
             description = found[1]
-            return self._java_member(Typed(JAVA if receiver.kind == PY else JAVA_REF, description.name()), name, node, calling)
+            # the base as the class extends it, with its type arguments
+            return self._java_member(Typed(JAVA if receiver.kind == PY else JAVA_REF, description.name()), name, node, calling, description=description)
         return None
 
-    def _hinted_return(self, function_def):
+    def _hinted_return(self, function_def, bindings=None):
         return_def = function_def.returnType()
         type_ref = return_def.typeAnnotation() if return_def is not None else None
-        return self.bindings.of_hint(type_ref) if type_ref is not None else None
+        active = self.bindings if bindings is None else bindings
+        return active.of_hint(type_ref) if type_ref is not None else None
 
     def _python_call(self, receiver, name, node, argument_types, star_args, keyword_types):
         model = self._python_model(receiver)
         if model is None:
             return None
-        found = model.find(name)
+        found, owner = model.find_with_owner(name)
         if found is None:
             self._python_member(receiver, name, node, calling=True)
             return None
         if found[0] == "java":
-            return self._java_call(Typed(JAVA if receiver.kind == PY else JAVA_REF, found[1].name()), name, node, argument_types, star_args, bool(node.keywords))
+            # the base as the class extends it, with its type arguments
+            return self._java_call(Typed(JAVA if receiver.kind == PY else JAVA_REF, found[1].name()), name, node, argument_types, star_args, bool(node.keywords), description=found[1])
         if found[0] == "class":
             nested = self.checker.python_classes.by_node.get(id(found[1]))
             return self._python_construction(Typed(PY_REF, nested.class_def), node, argument_types, star_args, keyword_types) if nested is not None else None
@@ -1823,11 +2570,11 @@ class PythonReceiverMixin:
         if function_node is not None and not star_args:
             # on an instance every method is bound; on the class only a class or static method is
             bound = receiver.kind == PY or _bound_on_class(function_node)
-            self._check_python_arguments(model, function_def, Signature(function_node, bound), node, argument_types, keyword_types)
+            self._check_python_arguments(model, function_def, Signature(function_node, bound), node, argument_types, keyword_types, owner)
         adopted = self._adopted_return(model, name, function_def)
         if adopted is not None:
             return adopted
-        hinted = self._hinted_return(function_def)
+        hinted = self._hinted_return(function_def, self._bindings_for(owner))
         if hinted is None and function_def.returnType() is not None and function_def.returnType().typeAnnotation() is None and function_def.hasReturnValue():
             # an unhinted method: the one type its body returns, when the checker infers one
             return self.checker.inferred_return(model, function_def, function_node)
@@ -1853,18 +2600,23 @@ class PythonReceiverMixin:
         model = self._python_model(target)
         if model is None or star_args:
             return Typed(PY, target.name)
-        constructor = model.constructor_of()
+        constructor, owner = model.constructor_with_owner()
         if constructor is None:
             arguments = len(argument_types) + len(node.keywords)
-            if arguments and not any(kw.arg is None for kw in node.keywords):
+            if model.is_throwable():
+                # Exception(*args): any positional arguments, kept as the args of the exception
+                if node.keywords and not any(kw.arg is None for kw in node.keywords):
+                    self._report("python-arity", f"[{model.name}] takes positional arguments only, as Exception does; got {node.keywords[0].arg}=", node)
+            elif arguments and not any(kw.arg is None for kw in node.keywords):
                 self._report("python-arity", f"[{model.name}] takes no arguments; got {arguments}", node)
         elif constructor is not UNKNOWN:
             function_def, function_node = constructor
             signature = Signature(function_node, True) if function_node is not None else Signature.of_model(function_def)
-            self._check_python_arguments(model, function_def, signature, node, argument_types, keyword_types)
+            self._check_python_arguments(model, function_def, signature, node, argument_types, keyword_types, owner)
         return Typed(PY, target.name)
 
-    def _check_python_arguments(self, model, function_def, signature, call, argument_types, keyword_types):
+    def _check_python_arguments(self, model, function_def, signature, call, argument_types, keyword_types, owner=None):
+        """The arguments of a call against the signature, whose hints are names of the module of owner, the declaring class."""
         label = f"{model.name}.{function_def.name()}"
         positional = len(argument_types)
         keywords = [(kw, typed) for kw, typed in zip(call.keywords, keyword_types) if kw.arg is not None]
@@ -1895,24 +2647,31 @@ class PythonReceiverMixin:
             self._report("python-arity", f"[{label}] is missing the arguments [{', '.join(missing)}]", call)
         # the argument types the checker knows against the hinted parameters
         hints = {argument.name(): argument.typeAnnotation() for argument in function_def.arguments().arguments()}
+        model_bindings = self._bindings_for(owner if owner is not None else model)
         for index, argument in enumerate(argument_types[:len(signature.positional)]):
-            self._check_python_argument(label, signature.positional[index], hints, signature, argument, call.args[index])
+            self._check_python_argument(label, signature.positional[index], hints, signature, argument, call.args[index], model_bindings)
         for kw, typed in keywords:
             if signature.accepts_keyword(kw.arg):
-                self._check_python_argument(label, kw.arg, hints, signature, typed, kw.value)
+                self._check_python_argument(label, kw.arg, hints, signature, typed, kw.value, model_bindings)
 
-    def _parameter_type(self, parameter, hints, signature):
+    def _parameter_type(self, parameter, hints, signature, bindings=None):
         """The type a parameter's hint denotes: from the model, or from the AST for a keyword-only parameter the model omits."""
+        active = self.bindings if bindings is None else bindings
         hint = hints.get(parameter)
         if hint is not None:
-            return self.bindings.of_hint(hint)
+            return active.of_hint(hint)
         annotation = signature.annotations.get(parameter)
-        return self._hint_type(annotation) if annotation is not None else None
+        if annotation is None or active.visitor is None:
+            return None
+        try:
+            return active.of_hint(active.visitor._parse_type(annotation))
+        except Exception:
+            return None
 
-    def _check_python_argument(self, label, parameter, hints, signature, argument, node):
+    def _check_python_argument(self, label, parameter, hints, signature, argument, node, bindings=None):
         if argument is None:
             return
-        expected = self._parameter_type(parameter, hints, signature)
+        expected = self._parameter_type(parameter, hints, signature, bindings)
         if expected is None:
             return
         if not self._fits(argument, expected):

@@ -1,6 +1,140 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== The JDK HTTP client applies `ssl.key.alias` (5.3.4)
+
+The JDK HTTP client used to ignore `ssl.key.alias` and let the JDK pick a key of the key store. It now authenticates with the key of the configured alias only, like the Netty client. If the key store has no private key with that alias, creating the client fails with an api:http.ssl.SslConfigurationException[]. Correct or remove an alias that does not match. The key of a PEM file has the alias `key`.
+
+=== The Netty HTTP client closes idle pooled connections after 60 seconds (5.3.4)
+
+`micronaut.http.client.connection-pool-idle-timeout` now defaults to 60 seconds. Previously there was no default, and an idle connection stayed in the pool until the server closed it. Set it to `0s` to restore that. The constant `HttpClientConfiguration.DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS` changes from 0 to 60.
+
+The timeout now counts from the end of the last request on the connection. It used to count from the last data received, so an HTTP/2 `ping-interval` could keep an idle connection in the pool. To keep idle connections for longer, increase `connection-pool-idle-timeout` instead. The timeout is also no longer implemented by an `idle-state` handler in the pipeline of the connection.
+
+=== The `ssl` block of an HTTP service inherits from the default client (5.3.4)
+
+An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace the whole configuration of `micronaut.http.client.ssl`: a service that only set `handshake-timeout` lost the trust store of the other clients and used the default trust store of the JVM. The service now takes the trust material, key material and handshake settings it does not set from `micronaut.http.client.ssl`, see <<serviceDiscoveryManual, Manual Service Discovery Configuration>>. For a service that has an `ssl` block, this means:
+
+- It no longer trusts the default certificate authorities of the JVM if a trust store is configured for the default client and the service sets none.
+- It presents the client certificate of the default client if it sets none, as a service without an `ssl` block already does.
+
+Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
+
+=== A `trust-store` or `key-store` block without a path keeps the store of `micronaut.ssl` (5.3.4)
+
+A `trust-store` or `key-store` block of `micronaut.http.client.ssl` or `micronaut.server.ssl` used to replace the store configured in `micronaut.ssl`, even if the block set no path. The path is now kept, and the block only overrides the other settings of the store. A block with its own path still takes nothing from `micronaut.ssl`. For a block without a path, such as one with only a `password` or `type`, this means:
+
+- With a `trust-store` block, the client or server verifies its peers against the trust store of `micronaut.ssl`. Previously, it used the default trust store of the JVM without a warning.
+- With a `key-store` block, the client or server loads the private key and certificate chain of `micronaut.ssl`. Previously, it had no key. A client now presents this certificate to a server that requests client authentication.
+
+To use another store, such as the default trust store of the JVM, set its path in the block.
+
+=== HTTPS response bodies that end without a TLS `close_notify` fail (5.3.4)
+
+An HTTP/1.1 response that has neither a `Content-Length` nor chunked encoding ends when the server closes the connection. Over TLS, the server announces the end with a `close_notify` alert; without it, a complete body cannot be told apart from one that was cut off. The Netty HTTP client used to accept such a body as complete. It now fails with a api:http.client.exceptions.ResponseClosedException[]. Responses with a `Content-Length` or chunked encoding, HTTP/2 and HTTP/3 are not affected.
+
+Some old or simple servers leave out the alert. Set `micronaut.http.services.<id>.ssl.allow-missing-close-notify`, to `true` to accept their responses as before. For a client that is not a service, set `micronaut.http.client.ssl.allow-missing-close-notify`. That setting also applies to every service without an `ssl` block, as such a service uses the whole `ssl` configuration of the default client, so prefer the setting of the service if only one server needs it.
+
+=== Requests from other origins are rejected on endpoints and on loopback servers (5.3)
+
+The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
+
+* to a management endpoint, or another route marked with ann:http.annotation.SameOrigin[], whatever its host, or
+* to a server bound to a loopback address, such as `127.0.0.1` or `localhost`, as <<devMode, development mode>> binds it, unless `micronaut.server.cors.localhost-pass-through` is set.
+
+The CORS preflight of such a request, which a configuration of any origin used to grant, is answered with `403 Forbidden` as well, unless a configuration names the origin.
+
+In particular:
+
+* A page served from another port of the same machine, such as a front-end development server on `http://localhost:3000`, can no longer post to an application bound to `localhost`, as in development mode, without a CORS configuration that lists `http://localhost:3000`. Previously, any local origin was accepted on `localhost`.
+* A CORS configuration that allows any origin, such as `micronaut.server.cors.enabled: true` without `configurations`, no longer lets other origins reach the endpoints or a server bound to a loopback address. List the origins by name or pattern.
+* A dashboard on another origin that calls the management endpoints needs a CORS configuration that lists it.
+* An endpoint is checked when its class is compiled against Micronaut 5.3, whose `@Endpoint` carries ann:http.annotation.SameOrigin[]. The endpoints of a module compiled against an earlier version are checked once the module is released for Micronaut 5.3.
+* An application bound to a loopback address behind a reverse proxy on the same machine that rewrites the `Host` header, such as nginx with its default `proxy_set_header Host $proxy_host`, rejects the requests of its own pages that carry an `Origin`, such as form posts, until <<hostResolution, Host Resolution>> is configured to read the public host from the proxy's headers.
+* The checks run after the drive-by localhost protection, so a subclass of api:http.server.cors.CorsFilter[] that overrides `shouldDenyToPreventDriveByLocalhostAttack` to accept an origin no longer accepts it on a checked request. Name the origin in a CORS configuration instead.
+
+Set `micronaut.server.cors.origin-check` to `none` to restore the previous behaviour. See <<corsOriginCheck, Requests from Other Origins>>.
+
+=== Host resolution ignores forwarded headers by default (5.3)
+
+Earlier versions used `Forwarded` and `X-Forwarded-*` headers automatically to resolve the request's host, scheme and port. Starting with Micronaut 5.3, the default resolver uses the `Host` header, then the request URI, then the embedded server URI. Behind a reverse proxy, this can change the host in generated URLs and HTTP-to-HTTPS redirects.
+
+To use the public address supplied by a trusted proxy, enable the header family that the proxy overwrites or removes from incoming requests.
+
+* Set `micronaut.server.host-resolution.allow-forwarded` to `true` for `Forwarded`.
+* Set `micronaut.server.host-resolution.allow-xforwarded` to `true` for `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Port`.
+
+Both properties default to `false`. Enabling both restores the previous header precedence. See <<hostResolution, Host Resolution>>.
+
+=== Servers bound to a loopback address check the `Host` header (5.3)
+
+A listener bound to a loopback address, such as `127.0.0.1` or `localhost`, now answers only requests whose `Host`, or HTTP/2 and HTTP/3 `:authority`, is `localhost`, a name ending in `.localhost`, a loopback address, the host of `micronaut.server.host`, or a host listed in the new `micronaut.server.allowed-hosts-on-loopback`. Other requests, WebSocket handshakes included, are answered with `421 Misdirected Request` before any filter or route runs. Development mode binds the server to `localhost` in run mode, so this applies there by default. Listeners bound to the wildcard address or to another address are not affected. See <<loopbackHostCheck, Host Check on Loopback Listeners>>.
+
+This affects a loopback-bound application that is reached under another name, for example:
+
+* a name in `/etc/hosts` that points to `127.0.0.1`
+* a development container or tunnel whose forwarded port is reached under its own name
+* a reverse proxy on the same machine that forwards the client's `Host` unchanged
+
+List such names in `micronaut.server.allowed-hosts-on-loopback`, or set `micronaut.server.loopback-host-check` to `false` to restore the previous behaviour.
+
+=== `HttpRequest.getRemoteAddress()` is nullable (5.3)
+
+`HttpRequest.getRemoteAddress()` is now annotated `@Nullable`: a request whose peer has no IP address, such as one on a UNIX domain socket listener, returns `null` instead of failing with a `ClassCastException`. Kotlin code sees the return type as `InetSocketAddress?` and has to handle `null`, for example with `?.`. Behind a load balancer, the address is still the load balancer's; use `HttpClientAddressResolver` for the client address.
+=== The client health check belongs to the load balancer (5.3)
+
+The `health-check` setting of `micronaut.http.services.<id>` used to remove failing URLs from the `StaticServiceInstanceList` of the service, whatever load balancer used that list. Since Micronaut 5.3 the health check is part of the load balancer of the service, so that it also covers discovered instances, see <<clientSideLoadBalancing, Client Side Load Balancing>>. This changes the following:
+
+- The health check starts only with the default `LoadBalancerResolver` and a load balancer that extends `AbstractRoundRobinLoadBalancer`, as the load balancers of the default factories do. With a replaced resolver, or a factory that returns another load balancer, `health-check: true` no longer has any effect, and a warning is logged at startup.
+- A failing URL stays in `StaticServiceInstanceList.getLoadBalancedURIs()`: the load balancer leaves it out of the selection instead, and `LoadBalancer.getOutlierEjectionStates()` reports it as `unhealthy`.
+- When every URL fails, requests are sent to all of them by default rather than failing at once with no available instance. Set `health-check-all-unhealthy: none` to keep the previous behaviour.
+
+=== Trailers are validated (5.3)
+
+The trailers of a body, which the Netty client sends after a request body and the Netty server after a response body, were previously copied into the message without validation, so a value with a line break was written as is. They are now validated: a name or value with a forbidden character, such as a CR or LF in a value, and the headers that frame a message, `Content-Length`, `Transfer-Encoding` and `Trailer`, are rejected, and the exchange fails instead of sending them. The denylist is this framing set, the same one Netty applies; it does not enforce the wider list of fields that RFC 9110 §6.5.1 says must not be sent in trailers, such as `Host`, `Authorization`, `Content-Type` or `Set-Cookie`. In the trailers of a received HTTP/2 request, the Netty server treats invalid trailers, including these framing headers, as a stream error: the stream is reset with `PROTOCOL_ERROR` and the request body fails instead of completing. This differs from HTTP/1, where Netty drops the framing headers from received trailers and fails the request only for a forbidden character.
+
+=== Closing the HTTP client fails the requests that wait for a connection (5.3)
+
+When a Netty HTTP client is closed, a request that waits for a pooled connection, for example because the pool has reached `max-concurrent-http1-connections`, now completes with an api:http.client.exceptions.UnprocessedRequestException[] of reason `POOL_ACQUIRE`. Previously such a request stayed pending, and the pool opened new connections for it as the closed connections went away: with an event loop group shared with another client, the request and those connections waited forever. The closed client opens no more connections, and a connection that was still being established when the client closed is closed once it is established.
+
+=== HTTP/1 client connections are reused after the read that ends a response (5.3)
+
+When the read that delivers the end of an HTTP/1 response also holds more data, the Netty client now starts the next request on that pooled connection only after the read was processed. Previously a request that waited for the connection was written as soon as the response ended, and a further response in the same read, which the server sent without a request, was delivered to that waiting request as its response. Such data now closes the connection, as data that arrives while no request runs already did, and the waiting request is dispatched to another connection. Well-behaved servers are not affected: a waiting request that is handed a connection in the middle of a read starts when the read completes, on the same event loop iteration.
+
+=== Bean registration collections are unmodifiable (5.3)
+
+The collection that `getBeanRegistrations(...)` of the api:context.BeanContext[] returns, and a `Collection<BeanRegistration<T>>` or `List<BeanRegistration<T>>` injected into a bean, is now unmodifiable for every bean type. Previously only the collection of a type whose candidates were all singletons was shared between callers, and the collection of any other type was a new mutable list, which a caller could sort or change. Sorting or changing it now throws an `UnsupportedOperationException`. The registrations are already sorted by api:core.order.OrderUtil[]: to order them differently, copy them first, for example `new ArrayList<>(registrations)`.
+
+=== `@Fallback` includes and excludes are applied (5.3)
+
+The `includes` and `excludes` members of ann:retry.annotation.Fallback[] were ignored, and a fallback handled every exception. They are now applied, so an exception that they filter out is passed on to the caller. Remove the members to have the fallback handle every exception again. See <<clientFallback, Client Fallbacks>>.
+
+=== An `@Any` factory resolved by its definition without a qualifier is resolved as an unqualified lookup (5.3)
+
+When the definition of an `@Any` factory is resolved without a qualifier, through `getBean(BeanDefinition)` or `getBeanRegistration(BeanDefinition)` of the api:context.BeanContext[], the factory now receives a `null` api:context.Qualifier[], as it does for a lookup of the bean type without a qualifier, and a singleton is the one that lookup returns. Previously the factory was given `AnyQualifier`, and a singleton was a second instance, held apart from the one of the unqualified lookup. A factory that dereferences its `Qualifier` without a null check now fails there, as it already does for an unqualified lookup: check it for `null` first. To resolve the definition for a qualifier, use `getQualifiedBeanRegistration(BeanDefinition, Argument, Qualifier)`.
+
+=== URL-encoded forms with a malformed percent escape are rejected (5.3)
+
+The Netty server previously decoded a malformed percent escape in an `application/x-www-form-urlencoded` body leniently: a body such as `g=%2` or `g=%GG` was accepted and the route answered as if the escape were text. Since Micronaut 5.3 such a body is a client error and is answered with `400 Bad Request`, for every reader of the form: a `@Body` or `FormData` argument, the `form()` of a functional route, `AsyncRequestBody.form()`, and the raw values of the form. An escape split between two chunks of the body is still decoded. To restore the lenient decoding, set `micronaut.server.netty.form-lenient-percent-decoding` to `true`.
+
+=== `Argument.of(Type)` keeps wildcards, type variables and generic arrays (5.3)
+
+`Argument.of(java.lang.reflect.Type)` now converts every kind of type it is given, through the accessors of the type alone. Previously only a class and a parameterized type were converted: a wildcard or a type variable among the type arguments made the whole type raw, and a wildcard, a type variable or a generic array on its own was rejected with an `IllegalArgumentException`.
+
+* `List<?>` now gives a `List` argument whose type parameter is a api:core.type.WildcardArgument[] of `Object`, where it gave the raw `List` with no type parameter. `List<? extends Number>` gives a wildcard of `Number`, and `Consumer<? super Integer>` a wildcard of `Integer` whose lower bound is kept.
+* A type variable gives a api:core.type.GenericPlaceholder[] of the type it erases to with every bound it declares, and a generic array, `List<String>[]` or `T[]`, the array of its component.
+* A wildcard, a type variable and a generic array on their own no longer throw.
+
+Because the argument now carries the wildcard, it is no longer equal to the raw argument: `Argument.of(listOfWildcardType).equals(Argument.of(List.class))` is `false`. Code that uses such an argument as a key, looks up beans with it, or converts values to it, sees the wildcard type argument where it saw a raw type before. To keep the previous result, build the raw argument explicitly, for example `Argument.of(List.class)`. Classes and parameterized types of classes convert as before, and a generic class named without type arguments, such as the raw `List`, is still the argument of that class with no type parameter.
+
+=== `max-file-size` applies to streamed uploads (5.3)
+
+`micronaut.server.multipart.max-file-size` (1MB by default) now limits the content of every part an upload binding reads, not only a buffered `CompletedFileUpload`. A `StreamingFileUpload`, `Publisher<StreamingFileUpload>`, `Publisher<PartData>` or `Publisher<Publisher<...>>` argument whose part is larger now fails with a `ContentLengthExceededException`, which the server answers with `413 Request Entity Too Large`. An application that streams larger files should raise `micronaut.server.multipart.max-file-size`, together with `micronaut.server.max-request-size`.
+
+=== A plus sign in a path variable is a plus sign (5.3)
+
+The decoded value of a path variable, for example a api:http.annotation.PathVariable[] argument, `getString` of api:http.PathVariables[] or `getVariableValues()` of a route match, now keeps a `+` as a plus sign, as RFC 3986 defines for the path. Previously the router decoded the values like form data, so `/items/a+b` gave `a b`. A space in a path is percent-encoded as `%20`, which is still decoded to a space, and `%2B` is decoded to `+` as before. A client that sent `+` for a space in a path should send `%20`. Query parameters and form fields are not affected: they still decode a `+` to a space. To keep the previous decoding, where a `+` in a path variable is a space, set `micronaut.router.path-variable-plus-as-space: true`.
+
 === `@ServerWebSocket` URIs are under the context path (5.3)
 
 When `micronaut.server.context-path` is set, the URI of a ann:websocket.annotation.ServerWebSocket[] is now under the context path, like the URIs of the controllers and of the WebSocket routes of the route builder. Previously a `@ServerWebSocket("/chat")` was mapped under `/chat` whatever the context path, and with a context path of `/app` it is now mapped under `/app/chat`: an upgrade request to `/chat` is no longer answered by the WebSocket. Clients should connect to the URI under the context path. The URI is resolved by the api:web.router.RouteBuilder.UriNamingStrategy[], like the URI of a controller, so that a custom naming strategy that does not add the context path keeps the previous URI.
@@ -81,6 +215,10 @@ A construct interceptor that used the injected state of the instance returned by
 `InterceptorKind.POST_CONSTRUCT` instead, where the bean is injected. See <<lifecycleAdvice, Bean Life Cycle Advice>>.
 Beans compiled with an earlier version keep the previous order until they are recompiled.
 
+=== The `io-ratio` of an event loop group is applied (5.3)
+
+The `micronaut.netty.event-loops.*.io-ratio` setting was read but had no effect since Micronaut moved to Netty 4.2, whose event loops had no I/O ratio at first. Netty 4.2.19 brought it back, and since Micronaut 5.3 the setting is passed to the event loops again: with a value below 100, the time an event loop spends on its tasks in one iteration is limited in proportion to the time it spent on I/O, as in Netty 4.1. Without the setting the event loops keep Netty's default of 100, which sets no such proportion, so an application that does not configure `io-ratio` is unaffected. An application that still carries a value from Netty 4.1 should check that it wants it, or remove it. A value outside 1 to 100 now fails the creation of the event loop group. It applies to the event loop groups of the registry and to the acceptor and worker groups the HTTP server creates, so `micronaut.server.netty.parent.io-ratio` and `micronaut.server.netty.worker.io-ratio` take effect too. It needs Netty 4.2.19 or later: on an older Netty a configured value fails the creation of the group. The setting does not apply to an event loop group with `loom-carrier` enabled, which logs a warning when it is set.
+
 === Routes with a variable without a regular expression are ordered first (5.3)
 
 Routes are ordered by the length of the literal parts of their URI templates, then by the number of path variables. Since Micronaut 5.3 a third key follows: among routes that tie on both, the route with fewer path variables constrained by a regular expression is ordered first, so `@Get("/items/{id}")` sorts before `@Get("/items/{id:.+}")`. A numeric modifier such as `{id:3}` limits the length of the value and is not a regular expression: it is not counted. The key only orders routes, it does not select one: a `GET /items/1` request matched by both routes still fails with a api:web.router.exceptions.DuplicateRouteException[] (answered with `400 Bad Request`), as before.
@@ -136,6 +274,18 @@ A task captures the context when it is submitted, so a task that submits or sche
 Periodic tasks, scheduled with `scheduleAtFixedRate` or `scheduleWithFixedDelay`, no longer capture the context, because they would keep it alive until they are cancelled. This also applies to applications that use `micronaut-runtime` or `micronaut-http`, where these tasks previously ran with the context of the code that scheduled them. To keep that, wrap the task with `PropagatedContext.wrapCurrent(..)` when scheduling it.
 
 Executors created from `micronaut.executors.*` are now instrumented when they are created, before any `BeanCreatedEventListener` of `ExecutorService` runs. The context propagation is therefore the innermost wrapper, and other executor instrumentations run with the context on the worker thread. Previously, an instrumentation ordered before the context propagation instrumentation ran without it. The listener still instruments other `ExecutorService` beans.
+
+=== The read timeout of the HTTP client applies to each HTTP/2 and HTTP/3 stream (5.3)
+
+For an HTTP/2 or HTTP/3 connection, `micronaut.http.client.read-timeout` now applies to each request on the connection, and a request that times out resets only its own stream. Previously one read timeout covered the whole connection, so a timeout closed it and failed the other requests on it. When the request that timed out is the only one on the connection, the connection is still closed. The read timeout does not apply to a request that has a response timeout of its own. HTTP/1 connections are unchanged.
+
+=== A request the HTTP client could not send fails with `UnprocessedRequestException` (5.3)
+
+When the Netty HTTP client cannot obtain a connection from its pool, because too many requests wait for one or the pool acquire timeout elapsed, the request now fails with `io.micronaut.http.client.exceptions.UnprocessedRequestException` (with the reason `POOL_ACQUIRE`), as it does when the connection cannot be opened (`CONNECT`, `CONNECT_TIMEOUT`). Previously a pool acquire timeout failed the request with a `ReadTimeoutException`. Code that retries or reports on a read timeout should also handle `UnprocessedRequestException`; `UnprocessedRequestException.isUnprocessed(Throwable)` tells whether the request was sent at all.
+
+=== Reading a `@Body InputStream` beyond the request size limit throws `ContentLengthExceededException` (5.3)
+
+A route that reads a `@Body InputStream` of a request without a `Content-Length`, which only reaches `micronaut.server.max-request-size` while the stream is read, now gets the unchecked `io.micronaut.http.exceptions.ContentLengthExceededException` from `read`, and the server answers 413 like for any other body over the limit. Previously `read` threw an `IOException` wrapping it, and the server answered 500 unless the route handled it. A route that catches `IOException` around the reads to handle the limit should catch `ContentLengthExceededException` as well. Other read failures are still `IOException`.
 
 === A reflectively dispatched executable method propagates the method's exception
 

@@ -15,6 +15,8 @@
  */
 package io.micronaut.http.client.netty;
 
+import io.micronaut.http.netty.compression.DefaultNettyZlibCodecFactory;
+import io.micronaut.http.netty.compression.NettyZlibCodecFactory;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
@@ -29,6 +31,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.MediaType;
@@ -81,6 +84,7 @@ import io.micronaut.json.body.CustomizableJsonHandler;
 import io.micronaut.json.codec.MapperMediaTypeCodec;
 import io.micronaut.runtime.context.scope.refresh.RefreshEvent;
 import io.micronaut.runtime.context.scope.refresh.RefreshEventListener;
+import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.websocket.AsyncWebSocketClient;
 import io.micronaut.websocket.WebSocketClient;
@@ -103,7 +107,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -128,7 +135,8 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         RawHttpClientRegistry,
         ChannelPipelineCustomizer,
         NettyClientCustomizer.Registry,
-        RefreshEventListener {
+        RefreshEventListener,
+        GracefulShutdownCapable {
     private static final Logger LOG = LoggerFactory.getLogger(DefaultNettyHttpClientRegistry.class);
     /**
      * Upper bound for {@link #clientKeyCache}. Method metadata is bounded by the number of
@@ -185,6 +193,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     private final BeanContext beanContext;
     private final HttpClientConfiguration defaultHttpClientConfiguration;
     private final EventLoopGroupRegistry eventLoopGroupRegistry;
+    private final NettyZlibCodecFactory zlibCodecFactory;
     private final EventLoopGroupFactory eventLoopGroupFactory;
     private final HttpClientFilterResolver<ClientFilterResolutionContext> clientFilterResolver;
     private final JsonMapper jsonMapper;
@@ -237,6 +246,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         this.codecRegistry = codecRegistry;
         this.handlerRegistry = handlerRegistry;
         this.beanContext = beanContext;
+        this.zlibCodecFactory = beanContext.findBean(NettyZlibCodecFactory.class).orElse(DefaultNettyZlibCodecFactory.INSTANCE);
         this.properties = beanContext instanceof ApplicationContext applicationContext
             && applicationContext.getEnvironment() instanceof PropertyResolverDelegate delegate
             && delegate.delegate() instanceof PropertySourcePropertyResolver resolver ? resolver : null;
@@ -305,6 +315,53 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             }
             balancedClients.clear();
         }
+    }
+
+    /**
+     * Shut the running clients down gracefully, see {@link ConnectionManager#shutdownGracefully()}.
+     * The clients drain together: a client may serve a new request until all of them are idle at
+     * once, so none is considered done while another one is still busy.
+     *
+     * @return A stage that completes once the requests of the clients are done and their
+     * connections are closed
+     * @since 5.3.0
+     */
+    @Override
+    public CompletionStage<?> shutdownGracefully() {
+        CompletableFuture<@Nullable Void> future = new CompletableFuture<>();
+        ConnectionManager.drainAll(this::runningClients, future, LOG);
+        return future;
+    }
+
+    @Override
+    public OptionalLong reportActiveTasks() {
+        long sum = 0;
+        boolean anyPresent = false;
+        for (ConnectionManager client : runningClients()) {
+            OptionalLong active = client.reportActiveTasks();
+            if (active.isPresent()) {
+                anyPresent = true;
+                sum += active.getAsLong();
+            }
+        }
+        return anyPresent ? OptionalLong.of(sum) : OptionalLong.empty();
+    }
+
+    /**
+     * @return The connection managers of the clients this registry created and that still run
+     */
+    private Collection<ConnectionManager> runningClients() {
+        // a client may be in both collections
+        Set<ConnectionManager> clients = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (DefaultHttpClient client : unbalancedClients.values()) {
+            clients.add(client.connectionManager());
+        }
+        synchronized (balancedClients) {
+            for (NettyHttpClient client : balancedClients) {
+                clients.add(client.connectionManager());
+            }
+        }
+        return clients;
     }
 
     private static void closeClient(HttpClient httpClient) {
@@ -527,10 +584,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             if (configurationClass != null) {
                 configuration = (HttpClientConfiguration) this.beanContext.getBean(configurationClass);
             } else if (clientId != null) {
-                configuration = this.beanContext.findBean(
-                        HttpClientConfiguration.class,
-                        Qualifiers.byName(clientId)
-                ).orElse(defaultHttpClientConfiguration);
+                // the load balancer converts the id to kebab case too
+                configuration = this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
+                    .orElse(defaultHttpClientConfiguration);
             } else {
                 configuration = defaultHttpClientConfiguration;
             }
@@ -600,7 +657,14 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
                     }
                 });
             }
-            return builder.build();
+            DefaultHttpClient client = builder.build();
+            if (clientId != null) {
+                // the cap of a service is shared by all its clients, whatever their configuration
+                beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
+                    .ifPresent(client::useConcurrencyLimiter);
+            }
+            return client;
         });
     }
 
@@ -624,6 +688,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             .threadFactory(threadFactory)
             .nettyClientSslBuilder(nettyClientSslBuilder)
             .sslFactory(sslFactory, certificateProviders)
+            .zlibCodecFactory(zlibCodecFactory)
             .codecRegistry(codecRegistry)
             .handlerRegistry(handlerRegistry)
             .webSocketBeanRegistry(WebSocketBeanRegistry.forClient(beanContext))
@@ -634,7 +699,9 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             .informationalServiceId(clientId)
             .conversionService(beanContext.getBean(ConversionService.class))
             .resolverGroup(addressResolverGroupName == null ? null : beanContext.getBean(AddressResolverGroup.class, Qualifiers.byName(addressResolverGroupName)))
-            .blockingExecutor(blockingExecutor);
+            .blockingExecutor(blockingExecutor)
+            // development mode keeps the idle connections of a client across restarts
+            .retainedConnections(this.beanContext.findBean(RetainedClientConnections.class).orElse(null));
     }
 
     private EventLoopGroup resolveEventLoopGroup(HttpClientConfiguration configuration, BeanContext beanContext) {
@@ -762,6 +829,27 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     }
 
     /**
+     * The keys a metadata had before the given one, so that disposing its client also disposes the clients it
+     * was given before the properties changed.
+     *
+     * @param replaced The entry replaced, if any
+     * @param key      The new key
+     * @return The previous keys
+     */
+    private static List<ClientKey> previousKeys(@Nullable CachedClientKey replaced, ClientKey key) {
+        if (replaced == null) {
+            return List.of();
+        }
+        if (replaced.key().equals(key)) {
+            return replaced.previousKeys();
+        }
+        List<ClientKey> keys = new ArrayList<>(replaced.previousKeys().size() + 1);
+        keys.addAll(replaced.previousKeys());
+        keys.add(replaced.key());
+        return List.copyOf(keys);
+    }
+
+    /**
      * Client key.
      */
     @Internal
@@ -833,27 +921,6 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
      * @param previousKeys The keys the metadata had before
      */
     private record CachedClientKey(ClientKey key, long revision, List<ClientKey> previousKeys) {
-    }
-
-    /**
-     * The keys a metadata had before the given one, so that disposing its client also disposes the clients it
-     * was given before the properties changed.
-     *
-     * @param replaced The entry replaced, if any
-     * @param key      The new key
-     * @return The previous keys
-     */
-    private static List<ClientKey> previousKeys(@Nullable CachedClientKey replaced, ClientKey key) {
-        if (replaced == null) {
-            return List.of();
-        }
-        if (replaced.key().equals(key)) {
-            return replaced.previousKeys();
-        }
-        List<ClientKey> keys = new ArrayList<>(replaced.previousKeys().size() + 1);
-        keys.addAll(replaced.previousKeys());
-        keys.add(replaced.key());
-        return List.copyOf(keys);
     }
 
 }

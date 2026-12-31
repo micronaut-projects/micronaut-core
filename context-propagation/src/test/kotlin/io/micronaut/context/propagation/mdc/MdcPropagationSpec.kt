@@ -26,6 +26,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.withContext
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.reactivestreams.Publisher
@@ -37,6 +41,52 @@ import java.net.URI
 import java.util.*
 
 class MdcPropagationSpec {
+
+    @Test
+    fun constructorSnapshotsProvidedState() {
+        val state = mutableMapOf(TRACKING_ID to "initial")
+        val context = MdcPropagationContext(state)
+
+        state[TRACKING_ID] = "updated"
+
+        assertEquals("initial", context.state()!![TRACKING_ID])
+    }
+
+    @Test
+    fun stateIsUnmodifiable() {
+        val context = MdcPropagationContext(mutableMapOf(TRACKING_ID to "initial"))
+
+        @Suppress("UNCHECKED_CAST")
+        val state = context.state() as MutableMap<String, String>
+        assertThrows(UnsupportedOperationException::class.java) { state[TRACKING_ID] = "updated" }
+    }
+
+    @Test
+    fun stateIsNullForEmptyMdc() {
+        MDC.clear()
+
+        assertNull(MdcPropagationContext().state())
+    }
+
+    @Test
+    fun nullValuesArePropagated() {
+        MDC.clear()
+        try {
+            MDC.put(TRACKING_ID, null)
+            val context = MdcPropagationContext()
+            MDC.clear()
+
+            val oldState = context.updateThreadContext()
+            val propagated = MDC.getCopyOfContextMap()
+            assertTrue(propagated.containsKey(TRACKING_ID))
+            assertNull(propagated[TRACKING_ID])
+
+            context.restoreThreadContext(oldState)
+            assertTrue(MDC.getCopyOfContextMap().isNullOrEmpty())
+        } finally {
+            MDC.clear()
+        }
+    }
 
     @Test
     fun testKotlinPropagation() {

@@ -325,6 +325,47 @@ class Test {
             AllElementsVisitor.WRITE_IN_METAINF = false
     }
 
+    void "test visitGeneratedFile twice"() {
+        given:
+            AllElementsVisitor.WRITE_IN_METAINF = false
+            AllElementsVisitor.VISIT_TWICE = true
+
+        when:
+            def definition = buildBeanDefinition('test.visit.Test', '''
+package test.visit
+
+@jakarta.inject.Singleton
+class Test
+''')
+
+        then:
+            definition.getClass().getClassLoader().getResource("foo/bar.txt").text == 'All good'
+
+        cleanup:
+            AllElementsVisitor.VISIT_TWICE = false
+    }
+
+    void "test visitMetaInfFile twice"() {
+        given:
+            AllElementsVisitor.WRITE_IN_METAINF = true
+            AllElementsVisitor.VISIT_TWICE = true
+
+        when:
+            def definition = buildBeanDefinition('test.visit.Test', '''
+package test.visit
+
+@jakarta.inject.Singleton
+class Test
+''')
+
+        then:
+            definition.getClass().getClassLoader().getResource("META-INF/foo/bar.txt").text == 'All good'
+
+        cleanup:
+            AllElementsVisitor.VISIT_TWICE = false
+            AllElementsVisitor.WRITE_IN_METAINF = false
+    }
+
     void "test class element"() {
         expect:
             buildClassElement('ast.test.Test', '''
@@ -1583,6 +1624,28 @@ class MyBean {
 
             !field2.type.type.hasAnnotation(TypeUseRuntimeAnn)
             !field2.genericType.type.hasAnnotation(TypeUseRuntimeAnn)
+    }
+
+    void "test native types of one class at different use sites have different hash codes"() {
+        given:
+            ClassElement ce = buildClassElement('test.MyBean', '''\
+package test
+
+class MyBean {
+    fun save1(book: MyBook) {}
+    fun save2(book: MyBook) {}
+}
+
+class MyBook
+''')
+
+        when:
+            def type1 = ce.findMethod("save1").get().parameters[0].type
+            def type2 = ce.findMethod("save2").get().parameters[0].type
+
+        then: "equals compares the owner (use site), so hashCode includes it too"
+            type1.nativeType != type2.nativeType
+            type1.nativeType.hashCode() != type2.nativeType.hashCode()
     }
 
     void "test generics model"() {

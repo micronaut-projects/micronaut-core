@@ -39,6 +39,7 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
 import io.micronaut.python.processing.model.ArgumentDef;
 import io.micronaut.python.processing.model.ArgumentsDef;
 import io.micronaut.python.processing.model.ClassDef;
@@ -598,6 +599,42 @@ public class PythonAstParserTest {
         assertTrue(interfaceResult.runtimeCode().contains("def _micronaut_java_interface_defaults(*interface_names):"));
         assertTrue(interfaceResult.runtimeCode().contains("@_micronaut_java_interface_defaults('java.lang.Runnable')\nclass Worker:"));
         assertTrue(parser.requiresRuntimeBytecode(interfaceResult));
+        assertTrue(result.validationErrors().isEmpty(), result.validationErrors().toString());
+        assertTrue(interfaceResult.validationErrors().isEmpty(), interfaceResult.validationErrors().toString());
+
+        // a class defined inside a function has no generated Java class: GraalPy adapts it, which
+        // only a JVM supports, so the compilation warns (micronaut-projects/pyronaut#125)
+        PythonAstParser.TransformResult localResult = parser.transform(visitorContext, """
+            from java.lang import Runnable, Thread
+
+            def start():
+                class LocalWorker(Thread):
+                    pass
+
+                class LocalTask(Runnable):
+                    def run(self):
+                        pass
+
+                class StrippedTask(Runnable):
+                    def __init__(self, name):
+                        self.name = name
+
+                    def run(self):
+                        pass
+
+                return LocalWorker(), LocalTask(), StrippedTask("x")
+            """);
+
+        List<PythonDiagnostic> localWarnings = localResult.validationErrors();
+        assertEquals(2, localWarnings.size(), localWarnings.toString());
+        assertTrue(localWarnings.stream().noneMatch(PythonDiagnostic::isError), localWarnings.toString());
+        assertTrue(localWarnings.stream().allMatch(diagnostic -> diagnostic.rule().equals("function-local-java-base")));
+        assertTrue(localWarnings.get(0).message().startsWith(
+            "Python class [LocalWorker] (line 4) is defined inside a function and extends the Java class [java.lang.Thread]"));
+        assertTrue(localWarnings.get(0).message().contains("Java Class can be extended only in JVM mode"));
+        // an interface adapter is a host adapter too; the class with constructor parameters is stripped of the interface
+        assertTrue(localWarnings.get(1).message().startsWith(
+            "Python class [LocalTask] (line 7) is defined inside a function and implements the Java interface [java.lang.Runnable]"));
     }
 
     @Test
@@ -1646,6 +1683,45 @@ class ProductMappers:
             MethodElement constructor = mainClass.getPrimaryConstructor().orElseThrow();
             ParameterElement dependencyParameter = constructor.getParameters()[0];
             assertEquals("python.Dependency", dependencyParameter.getType().getName());
+        }
+    }
+
+    @Test
+    void aModuleNamedInDecomposedFormClashesWithItsComposedClassName() {
+        // a macOS file name is often NFD ("e" + combining acute); Python and the parser report the class NFKC
+        String decomposed = "éclair";
+        assertEquals("Éclair", ScriptDef.toJavaClassName(decomposed));
+        assertEquals("ÉclairModule", ScriptDef.toJavaClassName(decomposed, Set.of("Éclair")));
+    }
+
+    @Test
+    void scriptsOfFileBackedSourcesAreKeyedByScriptName(@TempDir Path tempDir) throws IOException {
+        Path appPackage = tempDir.resolve("app");
+        Files.createDirectories(appPackage);
+        Path otherRoutes = appPackage.resolve("other_routes.py");
+        Path widget = appPackage.resolve("widget.py");
+        Files.writeString(otherRoutes, """
+            LIMIT: int = 10
+            """);
+        Files.writeString(widget, """
+            class Widget:
+                pass
+
+            LIMIT: int = 20
+            """);
+
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        List<Source> sources = List.of(
+            Source.newBuilder("python", otherRoutes.toFile()).build(),
+            Source.newBuilder("python", widget.toFile()).build()
+        );
+
+        try (PythonEnvironment environment = pythonProcessor.parse(sources, List.of(tempDir.toString()), null)) {
+            // the keys stay the script names; the Java names are only used to detect duplicate generated types
+            assertEquals(Set.of("app.other_routes.py", "app.widget.py"), environment.scripts().keySet());
+            assertEquals("OtherRoutes", environment.scripts().get("app.other_routes.py").javaSimpleName());
+            assertEquals("WidgetModule", environment.scripts().get("app.widget.py").javaSimpleName());
+            assertEquals("app.WidgetModule", environment.scripts().get("app.widget.py").qualifiedName());
         }
     }
 

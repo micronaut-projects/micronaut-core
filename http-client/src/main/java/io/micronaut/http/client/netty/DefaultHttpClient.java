@@ -31,6 +31,7 @@ import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.BlockingHttpClient;
 import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -276,6 +277,16 @@ public class DefaultHttpClient implements
     }
 
     /**
+     * Cap this client with the limit of its service, see
+     * {@link NettyHttpClient#useConcurrencyLimiter}.
+     *
+     * @param limiter The limiter of the service
+     */
+    void useConcurrencyLimiter(ClientConcurrencyLimiter limiter) {
+        nettyHttpClient.useConcurrencyLimiter(limiter);
+    }
+
+    /**
      * @return The configuration used by this client
      */
     public HttpClientConfiguration getConfiguration() {
@@ -381,7 +392,7 @@ public class DefaultHttpClient implements
      * Set the handler registry for this client.
      *
      * @param handlerRegistry The handler registry
-     * @deprecated Use builder instead
+     * @deprecated Use {@link DefaultHttpClientBuilder#handlerRegistry(MessageBodyHandlerRegistry)} instead
      */
     @Deprecated(forRemoval = true)
     public final void setHandlerRegistry(MessageBodyHandlerRegistry handlerRegistry) {

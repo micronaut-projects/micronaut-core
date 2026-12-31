@@ -38,6 +38,8 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -63,12 +65,18 @@ public final class ApplicationEventPublisherFactory<T>
                    BeanDefinitionReference<ApplicationEventPublisher<T>> {
 
     private static final Argument<Object> TYPE_VARIABLE = Argument.ofTypeVariable(Object.class, "T");
+    private static final Set<Class<?>> EXPOSED_TYPES = Set.of(ApplicationEventPublisher.class);
+    @SuppressWarnings("rawtypes")
+    private static final ApplicationEventListener[] EMPTY_LISTENERS = new ApplicationEventListener[0];
     private final AnnotationMetadata annotationMetadata;
     @Nullable
-    private ApplicationEventPublisher applicationObjectEventPublisher;
-    private final Map<Argument, Supplier<ApplicationEventPublisher>> publishers = new ConcurrentHashMap<>();
+    @SuppressWarnings("java:S3077")
+    private volatile ApplicationEventPublisher<Object> applicationObjectEventPublisher;
+    private final Map<Argument<?>, ApplicationEventPublisher<Object>> publishers = new ConcurrentHashMap<>();
+    private final Map<Class<?>, ApplicationEventPublisher<Object>> objectPublishers = new ConcurrentHashMap<>();
     @Nullable
-    private Supplier<Executor> executorSupplier;
+    @SuppressWarnings("java:S3077")
+    private volatile Supplier<Executor> executorSupplier;
 
     public ApplicationEventPublisherFactory() {
         MutableAnnotationMetadata metadata = new MutableAnnotationMetadata();
@@ -98,12 +106,12 @@ public final class ApplicationEventPublisherFactory<T>
 
     @Override
     public Class<?> [] getIndexes() {
-        return new Class<?>[]{getBeanType()};
+        return new Class<?>[]{ApplicationEventPublisher.class};
     }
 
     @Override
     public Set<Class<?>> getExposedTypes() {
-        return Set.of(getBeanType());
+        return EXPOSED_TYPES;
     }
 
     @Override
@@ -163,17 +171,20 @@ public final class ApplicationEventPublisherFactory<T>
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public ApplicationEventPublisher<T> instantiate(BeanResolutionContext resolutionContext, BeanContext context) throws BeanInstantiationException {
-        if (executorSupplier == null) {
-            executorSupplier = SupplierUtil.memoized(() ->
+        Supplier<Executor> resolvedExecutorSupplier = this.executorSupplier;
+        if (resolvedExecutorSupplier == null) {
+            resolvedExecutorSupplier = SupplierUtil.memoized(() ->
                  context.findBean(Executor.class, Qualifiers.byName("scheduled")).orElseGet(ForkJoinPool::commonPool)
             );
+            this.executorSupplier = resolvedExecutorSupplier;
         }
         Argument<?> eventType = Argument.OBJECT_ARGUMENT;
         final BeanResolutionContext.Segment<?, ?> segment = resolutionContext.getPath().currentSegment().orElse(null);
         if (segment != null) {
             final InjectionPoint<?> injectionPoint = segment.getInjectionPoint();
-            if (injectionPoint instanceof ArgumentCoercible coercible) {
+            if (injectionPoint instanceof ArgumentCoercible<?> coercible) {
                 Argument<?> injectionPointArgument = coercible
                         .asArgument();
 
@@ -185,12 +196,14 @@ public final class ApplicationEventPublisherFactory<T>
             }
         }
         if (eventType.getType().equals(Object.class)) {
-            if (applicationObjectEventPublisher == null) {
-                applicationObjectEventPublisher = createObjectEventPublisher(context, executorSupplier);
+            ApplicationEventPublisher<Object> publisher = this.applicationObjectEventPublisher;
+            if (publisher == null) {
+                publisher = createObjectEventPublisher(context, resolvedExecutorSupplier);
+                this.applicationObjectEventPublisher = publisher;
             }
-            return applicationObjectEventPublisher;
+            return (ApplicationEventPublisher<T>) publisher;
         }
-        return getTypedEventPublisher(eventType, context, executorSupplier);
+        return (ApplicationEventPublisher<T>) getTypedEventPublisher(eventType, context, resolvedExecutorSupplier);
     }
 
     @Override
@@ -223,27 +236,46 @@ public final class ApplicationEventPublisherFactory<T>
         return new ApplicationEventPublisher<>() {
             @Override
             public void publishEvent(Object event) {
-                getTypedEventPublisher(Argument.of(event.getClass()), beanContext, executorSupplier).publishEvent(event);
+                getObjectEventPublisher(event.getClass(), beanContext, executorSupplier).publishEvent(event);
             }
 
             @Override
             public Future<Void> publishEventAsync(Object event) {
-                return getTypedEventPublisher(Argument.of(event.getClass()), beanContext, executorSupplier).publishEventAsync(event);
+                return getObjectEventPublisher(event.getClass(), beanContext, executorSupplier).publishEventAsync(event);
             }
         };
     }
 
-    private ApplicationEventPublisher getTypedEventPublisher(Argument eventType, BeanContext beanContext, Supplier<Executor> executorSupplier) {
-        return publishers.computeIfAbsent(eventType, argument -> SupplierUtil.memoized(() -> createEventPublisher(argument, beanContext, executorSupplier))).get();
+    private ApplicationEventPublisher<Object> getObjectEventPublisher(Class<?> eventClass, BeanContext beanContext, Supplier<Executor> executorSupplier) {
+        ApplicationEventPublisher<Object> publisher = objectPublishers.get(eventClass);
+        if (publisher == null) {
+            publisher = getTypedEventPublisher(Argument.of(eventClass), beanContext, executorSupplier);
+            ApplicationEventPublisher<Object> existing = objectPublishers.putIfAbsent(eventClass, publisher);
+            if (existing != null) {
+                publisher = existing;
+            }
+        }
+        return publisher;
     }
 
+    private ApplicationEventPublisher<Object> getTypedEventPublisher(Argument<?> eventType, BeanContext beanContext, Supplier<Executor> executorSupplier) {
+        ApplicationEventPublisher<Object> publisher = publishers.get(eventType);
+        if (publisher == null) {
+            publisher = createEventPublisher(eventType, beanContext, executorSupplier);
+            ApplicationEventPublisher<Object> existing = publishers.putIfAbsent(eventType, publisher);
+            if (existing != null) {
+                publisher = existing;
+            }
+        }
+        return publisher;
+    }
+
+    @SuppressWarnings("rawtypes")
     private ApplicationEventPublisher<Object> createEventPublisher(Argument<?> eventType, BeanContext beanContext, Supplier<Executor> executor) {
         return new ApplicationEventPublisher<>() {
 
-            private final Supplier<ApplicationEventListener[]> lazyListeners = SupplierUtil.memoized(() -> beanContext.getBeansOfType(ApplicationEventListener.class, Qualifiers.byTypeArguments(eventType.getType()))
-                .stream()
-                .sorted(OrderUtil.COMPARATOR_ZERO)
-                .toArray(ApplicationEventListener[]::new));
+            @SuppressWarnings("java:S3077")
+            private volatile ApplicationEventListener @Nullable [] listeners;
             /**
              * The context whose class change watches a class change reaches, ahead of the listeners of the event,
              * whoever publishes it; null for a type of event that cannot be a class change, which costs a publication
@@ -253,6 +285,28 @@ public final class ApplicationEventPublisherFactory<T>
                 || eventType.getType().isAssignableFrom(ClassChangeEvent.class))
                 && beanContext instanceof BeanWatchNotifier notifier ? notifier : null;
 
+            private ApplicationEventListener[] getListeners() {
+                ApplicationEventListener[] resolved = this.listeners;
+                if (resolved == null) {
+                    synchronized (this) {
+                        resolved = this.listeners;
+                        if (resolved == null) {
+                            Collection<ApplicationEventListener> beans = beanContext.getBeansOfType(ApplicationEventListener.class, Qualifiers.byTypeArguments(eventType.getType()));
+                            if (beans.isEmpty()) {
+                                resolved = EMPTY_LISTENERS;
+                            } else {
+                                resolved = beans.toArray(EMPTY_LISTENERS);
+                                if (resolved.length > 1) {
+                                    Arrays.sort(resolved, OrderUtil.COMPARATOR_ZERO);
+                                }
+                            }
+                            this.listeners = resolved;
+                        }
+                    }
+                }
+                return resolved;
+            }
+
             @Override
             public void publishEvent(Object event) {
                 if (event != null) {
@@ -260,7 +314,7 @@ public final class ApplicationEventPublisherFactory<T>
                         EventLogger.LOG.debug("Publishing event: {}", event);
                     }
                     notifyClassChangeWatches(event);
-                    notifyEventListeners(event, lazyListeners.get());
+                    notifyEventListeners(event, getListeners());
                 }
             }
 
@@ -268,7 +322,7 @@ public final class ApplicationEventPublisherFactory<T>
             public Future<Void> publishEventAsync(Object event) {
                 Objects.requireNonNull(event, "Event cannot be null");
                 CompletableFuture<Void> future = new CompletableFuture<>();
-                ApplicationEventListener[] eventListeners = lazyListeners.get();
+                ApplicationEventListener[] eventListeners = getListeners();
                 executor.get().execute(() -> {
                     try {
                         // asynchronously too, the watches see a class change ahead of the listeners, on their thread
@@ -285,7 +339,7 @@ public final class ApplicationEventPublisherFactory<T>
             @Override
             public boolean isEmpty() {
                 // a class change reaches the context's class change watches too, which a caller skipping an empty publisher would miss
-                return lazyListeners.get().length == 0 && !hasClassChangeWatches();
+                return getListeners().length == 0 && !hasClassChangeWatches();
             }
 
             private boolean hasClassChangeWatches() {

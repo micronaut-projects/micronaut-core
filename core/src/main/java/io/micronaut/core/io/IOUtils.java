@@ -16,6 +16,8 @@
 package io.micronaut.core.io;
 
 import io.micronaut.core.annotation.Blocking;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.util.NativeImageUtils;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.IOExceptionBiFunction;
 import org.slf4j.Logger;
@@ -28,6 +30,7 @@ import java.io.Reader;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.FileSystems;
@@ -40,6 +43,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +59,10 @@ import java.util.stream.Stream;
  */
 @SuppressWarnings("java:S1118")
 public class IOUtils {
+
+    // the protocol of the URL of a resource of a native image
+    private static final String IMAGE_RESOURCE_PROTOCOL = "resource";
+
     // Do NOT introduce a static logger into this class, as it is used
     // by our features at image build time: this will prevent the native
     // images from building. If you need a logger, introduce it for debugging
@@ -135,6 +143,7 @@ public class IOUtils {
                 try {
                     closeable.close();
                 } catch (IOException ignored) {
+                    // best-effort close, can't log because class used in compiler
                 }
             }
         }
@@ -266,7 +275,7 @@ public class IOUtils {
      * @since 4.7
      */
     public static List<URI> getResources(ClassLoader classLoader, final String path) throws IOException {
-        final Enumeration<URL> micronautResources = classLoader.getResources(path);
+        final Enumeration<URL> micronautResources = getClassLoaderResources(classLoader, path);
         Set<URI> uniqueURIs = new LinkedHashSet<>();
         while (micronautResources.hasMoreElements()) {
             URL url = micronautResources.nextElement();
@@ -307,11 +316,69 @@ public class IOUtils {
             }
             // on GraalVM there are spurious extra resources that end with # and then a number
             // we ignore this extra ones
-            if (!("resource".equals(scheme) && uri.toString().contains("#"))) {
+            if (!(IMAGE_RESOURCE_PROTOCOL.equals(scheme) && uri.toString().contains("#"))) {
                 uris.add(uri);
             }
         }
         return uris;
+    }
+
+    /**
+     * Finds the resources of a class loader with a name, as {@link ClassLoader#getResources(String)} does.
+     *
+     * <p>In a native image, {@link ClassLoader#getResources(String)} answers with the resources of the image alone
+     * when the image has a resource with the name, and does not ask the class loader that it is called on. The
+     * resources of a {@link URLClassLoader} created at run time, in an image with runtime class loading (Crema), are
+     * then lost when the image has the same name, as it has for a directory such as {@code META-INF/micronaut/}.</p>
+     *
+     * <p>Only for that collision, when the answer at image run time holds a resource of the image (a
+     * {@code resource:} URL), the resources of the class loader and of its parents are added from
+     * {@link URLClassLoader#findResources(String)}, after those of their parents as the JVM orders them, and a
+     * resource found twice is listed once. They are added only for the class loaders of the chain, from the given one
+     * up, that are exactly {@link URLClassLoader}, whose {@code getResources} is the one the image answers for, and up
+     * to the first class loader of another class. A class loader that overrides {@code getResources} answers with its
+     * own lookup policy, such as hiding a resource or asking only its parent, so its answer is kept. An answer without
+     * a resource of the image came from the class loaders themselves, and is returned as it is.</p>
+     *
+     * <p>A subclass of {@link URLClassLoader} that inherits {@code getResources} gets the same answer of the image
+     * alone, and its resources are not added either: without reflection it cannot be told apart from a subclass that
+     * overrides {@code getResources} to ask only its parent, whose answer is the same. Such a subclass can override
+     * {@code getResources} to add the results of its own {@code findResources}.</p>
+     *
+     * @param classLoader The class loader
+     * @param name        The name of the resource
+     * @return The resources
+     * @throws IOException If the resources cannot be found
+     * @since 5.3.2
+     */
+    @Internal
+    public static Enumeration<URL> getClassLoaderResources(ClassLoader classLoader, String name) throws IOException {
+        Enumeration<URL> resources = classLoader.getResources(name);
+        if (!NativeImageUtils.inImageRuntimeCode()) {
+            return resources;
+        }
+        // keyed by the external form: URL.equals and URL.hashCode can resolve the host
+        Map<String, URL> found = new LinkedHashMap<>();
+        boolean imageResource = false;
+        while (resources.hasMoreElements()) {
+            URL url = resources.nextElement();
+            imageResource |= IMAGE_RESOURCE_PROTOCOL.equals(url.getProtocol());
+            found.putIfAbsent(url.toExternalForm(), url);
+        }
+        if (imageResource) {
+            List<URLClassLoader> urlClassLoaders = new ArrayList<>();
+            for (ClassLoader loader = classLoader; loader != null && loader.getClass() == URLClassLoader.class; loader = loader.getParent()) {
+                urlClassLoaders.add((URLClassLoader) loader);
+            }
+            for (int i = urlClassLoaders.size() - 1; i >= 0; i--) {
+                Enumeration<URL> own = urlClassLoaders.get(i).findResources(name);
+                while (own.hasMoreElements()) {
+                    URL url = own.nextElement();
+                    found.putIfAbsent(url.toExternalForm(), url);
+                }
+            }
+        }
+        return Collections.enumeration(found.values());
     }
 
     @Nullable

@@ -4,7 +4,13 @@
 #
 # and edit them there. Note that it will be sync'ed to all the Micronaut repos
 name: Publish snapshot release
-on: [workflow_dispatch]
+on:
+  # Snapshots are published once a day, not on every push (see gradle.yml). The
+  # Cliponaut app dispatches this workflow around midnight on the default branch
+  # of each repository whose head moved since the last successful run, instead
+  # of a cron that builds every repository every night. Run it manually on a
+  # maintenance branch to publish its snapshot.
+  workflow_dispatch:
 jobs:
   build:
     if: github.repository != 'micronaut-projects/micronaut-project-template'
@@ -23,7 +29,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Set up JDK
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: |
@@ -34,6 +40,4 @@ jobs:
           SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
           SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
           DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
-          DEVELOCITY_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
-          DEVELOCITY_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
         run: ./gradlew publishToSonatype --no-daemon

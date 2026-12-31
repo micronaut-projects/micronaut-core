@@ -30,12 +30,14 @@ import io.micronaut.http.HttpVersion;
 import io.micronaut.http.context.event.HttpRequestReceivedEvent;
 import io.micronaut.http.context.event.HttpRequestTerminatedEvent;
 import io.micronaut.http.netty.NettySslContextBuilder;
+import io.micronaut.http.netty.NettyTlsUtils;
+import io.micronaut.http.netty.QuicTlsUtils;
 import io.micronaut.http.netty.SslContextAutoLoader;
 import io.micronaut.http.netty.SslContextHolder;
 import io.micronaut.http.netty.channel.ChannelPipelineListener;
 import io.micronaut.http.netty.channel.DefaultEventLoopGroupConfiguration;
-import io.micronaut.http.netty.channel.DefaultEventLoopGroupRegistry;
 import io.micronaut.http.netty.channel.EventLoopGroupConfiguration;
+import io.micronaut.http.netty.channel.EventLoopGroupRegistry;
 import io.micronaut.http.netty.channel.NettyChannelType;
 import io.micronaut.http.netty.channel.converters.ChannelOptionFactory;
 import io.micronaut.http.netty.websocket.WebSocketSessionRepository;
@@ -46,12 +48,14 @@ import io.micronaut.http.server.netty.ssl.ServerSslBuilder;
 import io.micronaut.http.server.util.DefaultHttpHostResolver;
 import io.micronaut.http.server.util.HttpHostResolver;
 import io.micronaut.http.ssl.CertificateProvider;
+import io.micronaut.http.ssl.KeyExchangeGroups;
 import io.micronaut.http.ssl.ServerSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.context.WatchableBeanContext;
 import io.micronaut.context.watch.BeanWatch;
+import io.micronaut.context.watch.ConfigurationChange;
 import io.micronaut.context.watch.ReloadingConfigurationWatcher;
 import io.micronaut.runtime.context.scope.refresh.RefreshEvent;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
@@ -85,6 +89,8 @@ import io.netty.channel.socket.ServerSocketChannel;
 import io.netty.channel.unix.DomainSocketAddress;
 import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.ssl.SslContext;
+import io.netty.util.Attribute;
+import io.netty.util.AttributeKey;
 import io.netty.util.NetUtil;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Future;
@@ -98,6 +104,9 @@ import org.slf4j.LoggerFactory;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.BindException;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.SocketAddress;
@@ -109,6 +118,7 @@ import java.net.URL;
 import java.net.UnixDomainSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -120,12 +130,12 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.IntPredicate;
@@ -171,6 +181,18 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         || System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("bsd");
 
     private static final Logger LOG = LoggerFactory.getLogger(NettyHttpServer.class);
+    private static final Channel[] NO_SESSIONS = new Channel[0];
+    /**
+     * The HTTP/3 listener that the HTTPS listener with this channel advertises.
+     */
+    private static final AttributeKey<@Nullable AltSvcTarget> ALT_SVC = AttributeKey.valueOf("micronaut.listener.alt-svc");
+    /**
+     * The TLS protocols, which decide whether the implicit HTTP/3 listener is served.
+     */
+    private static final String[] TLS_PROTOCOL_PROPERTIES = {
+        ServerSslConfiguration.PREFIX + ".protocols",
+        SslConfiguration.PREFIX + ".protocols"
+    };
     /**
      * The properties a bound socket cannot follow: a change to them needs a restart.
      */
@@ -187,8 +209,14 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         // the bootstrap options are set when the bootstraps are built, and a bound bootstrap keeps them
         HttpServerConfiguration.PREFIX + ".netty.options",
         HttpServerConfiguration.PREFIX + ".netty.child-options",
-        // the QUIC codec of an HTTP/3 listener is set up on its bound channel, with these settings
-        NettyHttpServerConfiguration.PREFIX + ".http3",
+        // the QUIC codec of an HTTP/3 listener is set up on its bound channel, with these settings,
+        // and the implicit HTTP/3 listener is added when the listeners are bound. The alt-svc
+        // settings are not bound: a listener refresh applies them
+        NettyHttpServerConfiguration.PREFIX + ".http3.enabled",
+        NettyHttpServerConfiguration.PREFIX + ".http3.initial-max-data",
+        NettyHttpServerConfiguration.PREFIX + ".http3.initial-max-stream-data-bidirectional-local",
+        NettyHttpServerConfiguration.PREFIX + ".http3.initial-max-stream-data-bidirectional-remote",
+        NettyHttpServerConfiguration.PREFIX + ".http3.initial-max-streams-bidirectional",
         SslConfiguration.PREFIX + ".port",
         SslConfiguration.PREFIX + ".enabled"
     };
@@ -207,24 +235,30 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     private final AtomicReference<CompletableFuture<Void>> applicationContextStopped =
         new AtomicReference<>(CompletableFuture.completedFuture(null));
     private final ApplicationContext applicationContext;
-    private final AtomicBoolean running = new AtomicBoolean(false);
     private final ChannelGroup webSocketSessions = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private final HttpHostResolver hostResolver;
-    private boolean shutdownWorker = false;
-    private boolean shutdownParent = false;
-    @Nullable
-    private EventLoopGroup workerGroup;
-    @Nullable
-    private EventLoopGroup parentGroup;
-    private final Collection<ChannelPipelineListener> pipelineListeners = new ArrayList<>(2);
-    @Nullable
-    private volatile List<Listener> activeListeners = null;
     /**
-     * The configuration watch: a change under the server's prefixes rebuilds the pipelines, and a change to
-     * what the sockets are bound to, the port or the host, answers that only a restart applies it.
+     * The resources of the current run, or {@code null} if the server is stopped. A stop detaches
+     * the run it stops, so that it never touches the resources of a later start.
      */
-    private volatile @Nullable BeanWatch configurationWatch; // NOSONAR java:S3077 only the handle is published; the watch is thread-safe
+    private final AtomicReference<@Nullable RunState> runState = new AtomicReference<>();
+    /**
+     * The start in progress. Only used under the server lock, including by the protected group
+     * creation hooks.
+     */
+    @Nullable
+    private StartupState starting;
+    private final Collection<ChannelPipelineListener> pipelineListeners = new ArrayList<>(2);
     private final List<NettyHttpServerConfiguration.NettyListenerConfiguration> listenerConfigurations;
+    /**
+     * The implicit HTTPS listener, when TLS is enabled and the listeners are not configured explicitly.
+     */
+    private NettyHttpServerConfiguration.@Nullable NettyListenerConfiguration implicitHttpsListener;
+    /**
+     * The implicit HTTP/3 listener that shares the port of {@link #implicitHttpsListener}, see
+     * {@link NettyHttpServerConfiguration.Http3Settings#isEnabled()}.
+     */
+    private NettyHttpServerConfiguration.@Nullable NettyListenerConfiguration implicitHttp3Listener;
     private final CompositeNettyServerCustomizer rootCustomizer = new CompositeNettyServerCustomizer();
 
     /**
@@ -286,14 +320,35 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             List<NettyHttpServerConfiguration.NettyListenerConfiguration> implicit = new ArrayList<>(2);
             final ServerSslBuilder serverSslBuilder = nettyEmbeddedServices.getServerSslBuilder();
             if (serverSslBuilder != null && this.sslConfiguration != null && this.sslConfiguration.isEnabled()) {
-                implicit.add(NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp(configuredHost, sslConfiguration.getPort(), true, sslConfiguration.getKeyName(), sslConfiguration.getTrustName()));
+                implicitHttpsListener = NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp(configuredHost, sslConfiguration.getPort(), true, sslConfiguration.getKeyName(), sslConfiguration.getTrustName());
+                implicit.add(implicitHttpsListener);
             } else {
                 implicit.add(NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp(configuredHost, getHttpPort(serverConfiguration), false, null, null));
             }
-            if (isDefault) {
-                if (serverConfiguration.isDualProtocol()) {
-                    implicit.add(NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp(configuredHost, getHttpPort(serverConfiguration), false, null, null));
+            if (isDefault && serverConfiguration.isDualProtocol()) {
+                implicit.add(NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp(configuredHost, getHttpPort(serverConfiguration), false, null, null));
+            }
+            // the PROXY protocol applies to the main listeners only, not to the management ports below
+            for (NettyHttpServerConfiguration.NettyListenerConfiguration cfg : implicit) {
+                cfg.setProxyProtocol(serverConfiguration.isProxyProtocol());
+            }
+            if (serverConfiguration.getHttp3().isEnabled()) {
+                NettyHttpServerConfiguration.NettyListenerConfiguration https = implicitHttpsListener;
+                ServerSslConfiguration ssl = sslConfiguration;
+                if (https != null && ssl != null && !allowsTls13(ssl)) {
+                    if (LOG.isWarnEnabled()) {
+                        LOG.warn("HTTP/3 is enabled ({}.http3.enabled), but the TLS protocols {} do not include TLSv1.3: HTTP/3 needs TLS 1.3, so it is not served",
+                            NettyHttpServerConfiguration.PREFIX, Arrays.toString(ssl.getProtocols().orElse(new String[0])));
+                    }
+                } else if (https != null && ssl != null) {
+                    NettyHttpServerConfiguration.NettyListenerConfiguration http3 = NettyHttpServerConfiguration.NettyListenerConfiguration.createQuic(configuredHost, https.getPort(), ssl.getKeyName(), ssl.getTrustName());
+                    implicitHttp3Listener = http3;
+                    implicit.add(http3);
+                } else {
+                    LOG.warn("HTTP/3 is enabled ({}.http3.enabled), but TLS is not: HTTP/3 needs TLS, so it is not served", NettyHttpServerConfiguration.PREFIX);
                 }
+            }
+            if (isDefault) {
                 final Router router = this.nettyEmbeddedServices.getRouter();
                 final Set<Integer> exposedPorts = router.getExposedPorts();
                 for (int exposedPort : exposedPorts) {
@@ -347,7 +402,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @Override
     public boolean isRunning() {
-        return running.get();
+        RunState run = runState.get();
+        return run != null && run.phase == RunPhase.RUNNING;
     }
 
     @Override
@@ -386,47 +442,81 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         throw failure;
     }
 
+    @SuppressWarnings("java:S1181") // the failed start is cleaned up, then the original error is rethrown unchanged
     private void startInternal() {
-        if (!isRunning()) {
+        // a startup listener that starts the server again runs while this start holds the lock
+        if (!isRunning() && starting == null) {
+            StartupState startup = new StartupState();
+            // set before the context starts: a StartupEvent listener may start this server too
+            starting = startup;
             if (isDefault && !applicationContext.isRunning()) {
-                applicationContext.start();
+                try {
+                    applicationContext.start();
+                } catch (RuntimeException | Error e) {
+                    starting = null;
+                    throw e;
+                }
             }
-            //suppress unused
-            //done here to prevent a blocking service loader in the event loop
-            EventLoopGroupConfiguration workerConfig = resolveWorkerConfiguration();
-            workerGroup = createWorkerEventLoopGroup(workerConfig);
-            parentGroup = createParentEventLoopGroup();
-            Supplier<ServerBootstrap> serverBootstrap = SupplierUtil.memoized(() -> {
-                ServerBootstrap sb = createServerBootstrap();
-                processOptions(serverConfiguration.getOptions(), sb::option);
-                processOptions(serverConfiguration.getChildOptions(), sb::childOption);
-                sb.group(parentGroup, workerGroup);
-                return sb;
-            });
-            Supplier<Bootstrap> udpBootstrap = SupplierUtil.memoized(() -> {
-                Bootstrap ub = new Bootstrap();
-                processOptions(serverConfiguration.getOptions(), ub::option);
-                ub.group(workerGroup);
-                return ub;
-            });
-            Supplier<Bootstrap> acceptedBootstrap = SupplierUtil.memoized(() -> {
-                Bootstrap ub = new Bootstrap();
-                processOptions(serverConfiguration.getChildOptions(), ub::option);
-                ub.group(workerGroup);
-                return ub;
-            });
+            RunState run = null;
+            try {
+                //suppress unused
+                //done here to prevent a blocking service loader in the event loop
+                EventLoopGroupConfiguration workerConfig = resolveWorkerConfiguration();
+                EventLoopGroup workerGroup = createWorkerEventLoopGroup(workerConfig);
+                startup.workerGroup = workerGroup;
+                EventLoopGroup parentGroup = createParentEventLoopGroup();
+                startup.parentGroup = parentGroup;
+                Supplier<ServerBootstrap> serverBootstrap = SupplierUtil.memoized(() -> {
+                    ServerBootstrap sb = createServerBootstrap();
+                    processOptions(serverConfiguration.getOptions(), sb::option);
+                    processOptions(serverConfiguration.getChildOptions(), sb::childOption);
+                    return sb;
+                });
+                Supplier<Bootstrap> udpBootstrap = SupplierUtil.memoized(() -> {
+                    Bootstrap ub = new Bootstrap();
+                    processOptions(serverConfiguration.getOptions(), ub::option);
+                    return ub;
+                });
+                Supplier<Bootstrap> acceptedBootstrap = SupplierUtil.memoized(() -> {
+                    Bootstrap ub = new Bootstrap();
+                    processOptions(serverConfiguration.getChildOptions(), ub::option);
+                    return ub;
+                });
 
-            List<Listener> listeners = new ArrayList<>();
-            for (NettyHttpServerConfiguration.NettyListenerConfiguration listenerConfiguration : listenerConfigurations) {
-                listeners.add(bind(serverBootstrap, udpBootstrap, acceptedBootstrap, listenerConfiguration, workerConfig));
-            }
-            this.activeListeners = Collections.unmodifiableList(listeners);
-            watchConfiguration();
-
-            if (isDefault) {
                 final Router router = this.nettyEmbeddedServices.getRouter();
-                final Set<Integer> exposedPorts = router.getExposedPorts();
-                if (CollectionUtils.isNotEmpty(exposedPorts)) {
+                final boolean restrictDefaultRoutes = isDefault && (CollectionUtils.isNotEmpty(router.getExposedPorts())
+                    || listenerConfigurations.stream().anyMatch(cfg -> !cfg.isExposeDefaultRoutes()));
+                if (restrictDefaultRoutes) {
+                    // the ports of the listeners are only known once they are bound. Until then, serve
+                    // no default route on any of them, so that a listener that does not expose them
+                    // never serves one while the others are being bound
+                    router.applyDefaultPorts(List.of());
+                }
+                // copy-on-write: a concurrent getBoundPorts() or refresh iterates a snapshot while the next listener binds
+                List<Listener> listeners = new CopyOnWriteArrayList<>();
+                // published before the listeners are bound: they are visible as they come up
+                run = startup.run(Collections.unmodifiableList(listeners));
+                runState.set(run);
+                NettyHttpServerConfiguration.NettyListenerConfiguration http3Listener = implicitHttp3Listener;
+                int implicitHttp3Port = http3Listener == null ? -1 : http3Listener.getPort();
+                try {
+                    for (NettyHttpServerConfiguration.NettyListenerConfiguration listenerConfiguration : listenerConfigurations) {
+                        if ((implicitHttp3Port == -1 || implicitHttp3Port == 0) && listenerConfiguration.equals(http3Listener)) {
+                            // a random HTTPS port: HTTP/3 takes the UDP port with the number the HTTPS listener was bound to
+                            listenerConfiguration.setPort(boundPort(listeners, implicitHttpsListener));
+                        }
+                        listeners.add(bind(serverBootstrap, udpBootstrap, acceptedBootstrap, listenerConfiguration, workerConfig, workerGroup, parentGroup));
+                    }
+                } finally {
+                    if (http3Listener != null) {
+                        // restore the configured port, so that a restart binds to a new random port again
+                        http3Listener.setPort(implicitHttp3Port);
+                    }
+                }
+                updateAltSvc(listeners);
+                watchConfiguration(run);
+
+                if (restrictDefaultRoutes) {
                     router.applyDefaultPorts(listeners.stream()
                             .filter(l -> l.config.isExposeDefaultRoutes())
                             .map(l -> Objects.requireNonNull(l.serverChannel).localAddress())
@@ -434,10 +524,164 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                             .map(addr -> ((InetSocketAddress) addr).getPort())
                             .toList());
                 }
+                fireStartupEvents();
+                runState.set(run.in(RunPhase.RUNNING));
+            } catch (RuntimeException | Error e) {
+                // the server is not running, so stop() would not close the listeners or release the
+                // event loop groups this start created: do it now. As before, a start that fails
+                // once the listeners are being bound announces the shutdown
+                if (run == null) {
+                    stopInternal(startup.run(List.of()), false, false, NO_SESSIONS);
+                } else {
+                    stopInternal(run, false, true, webSocketSessions.toArray(NO_SESSIONS));
+                }
+                throw e;
+            } finally {
+                starting = null;
             }
-            fireStartupEvents();
-            running.set(true);
         }
+    }
+
+    private static int boundPort(List<Listener> listeners, NettyHttpServerConfiguration.@Nullable NettyListenerConfiguration config) {
+        for (Listener listener : listeners) {
+            if (listener.config == config && listener.serverChannel != null
+                && listener.serverChannel.localAddress() instanceof InetSocketAddress address) {
+                return address.getPort();
+            }
+        }
+        throw new IllegalStateException("HTTPS listener is not bound");
+    }
+
+    private static boolean allowsTls13(ServerSslConfiguration ssl) {
+        String[] protocols = ssl.getProtocols().orElse(null);
+        return protocols == null || protocols.length == 0 || Arrays.asList(protocols).contains("TLSv1.3");
+    }
+
+    /**
+     * Point each bound HTTPS listener to the HTTP/3 listener it advertises with an
+     * {@code Alt-Svc} header (RFC 7838), see {@link NettyHttpServerConfiguration.Http3Settings#isAltSvc()}.
+     *
+     * @param listeners The bound listeners
+     */
+    private void updateAltSvc(List<Listener> listeners) {
+        boolean enabled = serverConfiguration.getHttp3().isAltSvc();
+        Set<Integer> exposedPorts = nettyEmbeddedServices.getRouter().getExposedPorts();
+        for (Listener https : listeners) {
+            Channel channel = https.serverChannel;
+            if (channel == null || https.config.getFamily() != NettyHttpServerConfiguration.NettyListenerConfiguration.Family.TCP || !https.config.isSsl()) {
+                continue;
+            }
+            channel.attr(ALT_SVC).set(enabled ? altSvcTarget(https, listeners, exposedPorts) : null);
+        }
+    }
+
+    /**
+     * Find the HTTP/3 listener that an HTTPS listener advertises: the first one that serves the
+     * same routes, so that a client that switches to HTTP/3 gets the same responses.
+     *
+     * @param https The HTTPS listener
+     * @param listeners The bound listeners
+     * @param exposedPorts The ports that routes are restricted to, see {@link Router#getExposedPorts()}
+     * @return The advertisement, or {@code null} if there is no such HTTP/3 listener
+     */
+    private @Nullable AltSvcTarget altSvcTarget(Listener https, List<Listener> listeners, Set<Integer> exposedPorts) {
+        if (!(Objects.requireNonNull(https.serverChannel).localAddress() instanceof InetSocketAddress httpsAddress)) {
+            return null;
+        }
+        int httpsPort = httpsAddress.getPort();
+        // a QUIC listener on the port of the HTTPS listener first, e.g. one of several HTTPS and QUIC pairs
+        Listener match = null;
+        int matchPort = -1;
+        for (Listener quic : listeners) {
+            int quicPort = advertisablePort(https, httpsAddress, quic, exposedPorts);
+            if (quicPort != -1 && (match == null || quicPort == httpsPort && matchPort != httpsPort)) {
+                match = quic;
+                matchPort = quicPort;
+            }
+        }
+        if (match != null) {
+            // a port mapping (container, load balancer) is configured, the bound port is not what clients see
+            Integer advertisedPort = serverConfiguration.getHttp3().getAltSvcPort();
+            StringBuilder value = new StringBuilder("h3=\":").append(advertisedPort == null ? matchPort : advertisedPort).append('"');
+            Duration maxAge = serverConfiguration.getHttp3().getAltSvcMaxAge();
+            if (maxAge != null) {
+                value.append("; ma=").append(maxAge.toSeconds());
+            }
+            return new AltSvcTarget(value.toString(), match.contextWrapper);
+        }
+        return null;
+    }
+
+    /**
+     * The port of a QUIC listener that an HTTPS listener can advertise.
+     *
+     * @param https The HTTPS listener
+     * @param httpsAddress The bound address of the HTTPS listener
+     * @param quic A listener
+     * @param exposedPorts The ports that routes are restricted to, see {@link Router#getExposedPorts()}
+     * @return The bound port of the QUIC listener, or {@code -1} if it is not a QUIC listener that serves the clients of the HTTPS listener
+     */
+    private static int advertisablePort(Listener https, InetSocketAddress httpsAddress, Listener quic, Set<Integer> exposedPorts) {
+        if (quic.config.getFamily() != NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC
+            || quic.serverChannel == null
+            || !(quic.serverChannel.localAddress() instanceof InetSocketAddress quicAddress)
+            || !servesClientsOf(https, httpsAddress, quic, quicAddress)) {
+            return -1;
+        }
+        int quicPort = quicAddress.getPort();
+        int httpsPort = httpsAddress.getPort();
+        // the routes of a port that routes are restricted to are only served on that port
+        if (quicPort != httpsPort && (exposedPorts.contains(quicPort) || exposedPorts.contains(httpsPort))) {
+            return -1;
+        }
+        return quicPort;
+    }
+
+    /**
+     * Whether the clients of an HTTPS listener get the same service from a QUIC listener: they
+     * can reach its address, it serves the same default routes, and it presents the same TLS
+     * identity and trust, e.g. for client certificates.
+     */
+    private static boolean servesClientsOf(Listener https, InetSocketAddress httpsAddress, Listener quic, InetSocketAddress quicAddress) {
+        if (quic.config.isExposeDefaultRoutes() != https.config.isExposeDefaultRoutes()
+            || !Objects.equals(quic.config.getKeyName(), https.config.getKeyName())
+            || !Objects.equals(quic.config.getTrustName(), https.config.getTrustName())) {
+            return false;
+        }
+        InetAddress quicHost = quicAddress.getAddress();
+        InetAddress httpsHost = httpsAddress.getAddress();
+        if (quicHost == null || httpsHost == null) {
+            return false;
+        }
+        if (quicHost.isAnyLocalAddress()) {
+            // an IPv6 wildcard socket is dual-stack, an IPv4 one does not serve IPv6 clients
+            return quicHost instanceof Inet6Address || httpsHost instanceof Inet4Address;
+        }
+        return quicHost.equals(httpsHost);
+    }
+
+    /**
+     * The {@code Alt-Svc} header that the HTTPS responses over HTTP/1.1 and HTTP/2 of a
+     * connection carry to advertise HTTP/3, see {@link NettyHttpServerConfiguration.Http3Settings#isAltSvc()}.
+     * The attribute of the listener is found once per connection, and read for each response: it
+     * is set once all listeners are bound, and replaced when they are refreshed, which also
+     * applies to the connections that are already open.
+     *
+     * @param channel The channel of the connection, or of a stream of it
+     * @return Supplies the header value for each response, or {@code null} to send none
+     */
+    static Supplier<@Nullable String> altSvcHeader(Channel channel) {
+        for (Channel c = channel; c != null; c = c.parent()) {
+            if (c.hasAttr(ALT_SVC)) {
+                Attribute<@Nullable AltSvcTarget> attribute = c.attr(ALT_SVC);
+                return () -> {
+                    // a lock-free volatile read
+                    AltSvcTarget target = attribute.get();
+                    return target == null ? null : target.get();
+                };
+            }
+        }
+        return () -> null;
     }
 
     @Nullable
@@ -505,13 +749,25 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     }
 
     private boolean stop(boolean stopServerOnly) {
-        if (isRunning() && workerGroup != null) {
-            if (running.compareAndSet(true, false)) {
-                stopInternal(stopServerOnly);
-                return true;
-            }
+        RunState run = runState.get();
+        if (run == null || run.phase != RunPhase.RUNNING) {
+            return false;
         }
-        return false;
+        // the listeners stay visible until the shutdown was announced, but only this stop owns the run
+        RunState stopping = run.in(RunPhase.STOPPING);
+        // only the sessions of this run: a start that follows registers its own
+        Channel[] sessionsToClose = webSocketSessions.toArray(NO_SESSIONS);
+        if (!runState.compareAndSet(run, stopping)) {
+            return false;
+        }
+        stopInternal(stopping, stopServerOnly, true, sessionsToClose);
+        return true;
+    }
+
+    @Nullable
+    private List<Listener> activeListeners() {
+        RunState run = runState.get();
+        return run == null ? null : run.listeners;
     }
 
     @Override
@@ -523,7 +779,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     @Override
     @SuppressWarnings("InnerAssignmentCheck")
     public int getPort() {
-        List<Listener> listenersLocal = this.activeListeners;
+        List<Listener> listenersLocal = activeListeners();
 
         // flags for determining failure reason
         boolean hasRandom = false;
@@ -624,7 +880,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @Override
     public final Set<Integer> getBoundPorts() {
-        List<Listener> listeners = activeListeners;
+        List<Listener> listeners = activeListeners();
         if (listeners == null) {
             return Collections.emptySet();
         }
@@ -640,7 +896,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
      */
     @Nullable
     EventLoopGroup getParentGroup() {
-        return parentGroup;
+        RunState run = runState.get();
+        return run == null ? null : run.parentGroup;
     }
 
     /**
@@ -653,7 +910,12 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 .getEventLoopGroup(parent != null ? parent.getName() : NettyHttpServerConfiguration.Parent.NAME)
                 .orElseGet(() -> {
                     final EventLoopGroup newGroup = newEventLoopGroup(acceptorConfiguration(parent, resolveWorkerConfiguration()));
-                    shutdownParent = true;
+                    StartupState startup = starting;
+                    if (startup != null) {
+                        // tracked here: the start can fail before this hook returns to it
+                        startup.parentGroup = newGroup;
+                        startup.shutdownParent = true;
+                    }
                     return newGroup;
                 });
     }
@@ -705,7 +967,12 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 .orElseGet(() -> {
                     LOG.warn("The configuration for 'micronaut.server.netty.worker.{}' is deprecated. Use 'micronaut.netty.event-loops.default' configuration instead.", configName);
                     final EventLoopGroup newGroup = newEventLoopGroup(workerConfig);
-                    shutdownWorker = true;
+                    StartupState startup = starting;
+                    if (startup != null) {
+                        // tracked here: the start can fail before this hook returns to it
+                        startup.workerGroup = newGroup;
+                        startup.shutdownWorker = true;
+                    }
                     return newGroup;
                 });
     }
@@ -718,22 +985,100 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         return new ServerBootstrap();
     }
 
-    private Listener bind(Supplier<ServerBootstrap> serverBootstrap, Supplier<Bootstrap> udpBootstrap, Supplier<Bootstrap> acceptedBootstrap, NettyHttpServerConfiguration.NettyListenerConfiguration cfg, @Nullable EventLoopGroupConfiguration workerConfig) {
+    /**
+     * Fail early when the named worker group of a listener cannot take the listener's channels,
+     * e.g. a group whose transport differs from the one the listener's channels are built for.
+     */
+    private void checkListenerWorkers(NettyHttpServerConfiguration.NettyListenerConfiguration cfg, String groupName,
+                                      EventLoopGroup listenerWorkers, @Nullable EventLoopGroupConfiguration listenerWorkerConfig) {
+        NettyChannelType type = cfg.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.UNIX
+            ? NettyChannelType.DOMAIN_SOCKET : NettyChannelType.CLIENT_SOCKET;
+        Channel probe = nettyEmbeddedServices.getChannelInstance(type, listenerWorkerConfig);
+        try {
+            listenerWorkers.register(probe).syncUninterruptibly();
+        } catch (Exception e) {
+            throw new ConfigurationException("Listener '" + cfg.getName() + "' worker group '" + groupName + "' cannot register " + type, e);
+        } finally {
+            if (probe.isRegistered()) {
+                probe.close().syncUninterruptibly();
+            } else {
+                probe.unsafe().closeForcibly();
+            }
+        }
+    }
+
+    /**
+     * The provider of sockets that outlive this server, when there is one and the listener's transport is NIO, the
+     * only one whose server channel can be built over a socket it does not own.
+     */
+    @Nullable
+    private RetainedServerSockets retainedServerSockets(ServerBootstrap bootstrap) {
+        if (!(bootstrap.config().group() instanceof IoEventLoopGroup group) || !group.isIoType(NioIoHandler.class)) {
+            return null;
+        }
+        return applicationContext.findBean(RetainedServerSockets.class).orElse(null);
+    }
+
+    /**
+     * Resolve the TLS key exchange groups before binding: the SSL context of a listener is built
+     * while its channel initializes, where a failure only closes the channel.
+     */
+    private void validateKeyExchangeGroups(NettyHttpServerConfiguration.NettyListenerConfiguration cfg) {
+        ServerSslConfiguration ssl = sslConfiguration;
+        if (ssl == null || !KeyExchangeGroups.isConfigured(ssl)) {
+            return;
+        }
+        if (cfg.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC) {
+            QuicTlsUtils.keyExchangeGroups(ssl);
+        } else if (cfg.isSsl()) {
+            SSLContext provided = ssl.getSslContext();
+            String contextName = ssl.getContextName();
+            if (provided == null && contextName != null) {
+                provided = applicationContext.getBean(SSLContext.class, Qualifiers.byName(contextName));
+            }
+            if (provided != null) {
+                KeyExchangeGroups.resolve(ssl, KeyExchangeGroups.jdkSupport(provided), "JDK");
+            } else {
+                NettyTlsUtils.keyExchangeGroups(ssl, NettyTlsUtils.useOpenssl(ssl));
+            }
+        }
+    }
+
+    private EventLoopGroup listenerGroup(NettyHttpServerConfiguration.NettyListenerConfiguration listener, String name) {
+        return nettyEmbeddedServices.getEventLoopGroupRegistry().getEventLoopGroup(name)
+            .orElseThrow(() -> new ConfigurationException("No event loop group '" + name + "' for listener '" + listener.getName() + "'"));
+    }
+
+    private Listener bind(Supplier<ServerBootstrap> serverBootstrap, Supplier<Bootstrap> udpBootstrap, Supplier<Bootstrap> acceptedBootstrap, NettyHttpServerConfiguration.NettyListenerConfiguration cfg, @Nullable EventLoopGroupConfiguration workerConfig, EventLoopGroup workerGroup, EventLoopGroup parentGroup) {
         logBind(cfg);
 
+        Listener listener = null;
         try {
+            validateKeyExchangeGroups(cfg);
+            String groupName = cfg.getEventLoopGroup();
+            EventLoopGroupRegistry registry = nettyEmbeddedServices.getEventLoopGroupRegistry();
+            EventLoopGroupConfiguration listenerWorkerConfig = groupName == null ? workerConfig : registry.getEventLoopGroupConfiguration(groupName)
+                .orElseThrow(() -> new ConfigurationException("No event loop configuration '" + groupName + "' for listener '" + cfg.getName() + "'"));
+            EventLoopGroup listenerWorkers = groupName == null ? workerGroup : listenerGroup(cfg, groupName);
+            EventLoopGroup listenerParents = cfg.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC || cfg.getParentEventLoopGroup() == null
+                ? parentGroup : listenerGroup(cfg, cfg.getParentEventLoopGroup());
+            if (groupName != null && cfg.getFamily() != NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC) {
+                checkListenerWorkers(cfg, groupName, listenerWorkers, listenerWorkerConfig);
+            }
             Integer fd = cfg.getFd();
-            Listener listener;
+            if (cfg.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC && cfg.isProxyProtocol()) {
+                throw new ConfigurationException("The PROXY protocol is not supported for QUIC (HTTP/3) listener '" + cfg.getName() + "'");
+            }
             if (cfg.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC) {
                 ChannelFuture future;
-                listener = new UdpListener(cfg);
-                Bootstrap listenerBootstrap = udpBootstrap.get().clone()
+                listener = new UdpListener(cfg, listenerWorkers);
+                Bootstrap listenerBootstrap = udpBootstrap.get().clone().group(listenerWorkers)
                     .handler(listener)
                     .channelFactory(() -> {
                         if (fd != null) {
-                            return nettyEmbeddedServices.getChannelInstance(NettyChannelType.DATAGRAM_SOCKET, workerConfig, null, fd);
+                            return nettyEmbeddedServices.getChannelInstance(NettyChannelType.DATAGRAM_SOCKET, listenerWorkerConfig, null, fd);
                         } else {
-                            return nettyEmbeddedServices.getChannelInstance(NettyChannelType.DATAGRAM_SOCKET, workerConfig);
+                            return nettyEmbeddedServices.getChannelInstance(NettyChannelType.DATAGRAM_SOCKET, listenerWorkerConfig);
                         }
                     });
                 int port = cfg.getPort();
@@ -751,38 +1096,54 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 }
                 future.syncUninterruptibly();
             } else {
-                listener = new Listener(cfg);
+                listener = new Listener(cfg, listenerWorkers);
+                Listener tcpListener = listener;
                 Channel parent;
                 if (cfg.isServerSocket()) {
                     ChannelFuture future;
-                    ServerBootstrap listenerBootstrap = serverBootstrap.get().clone()
+                    ServerBootstrap listenerBootstrap = serverBootstrap.get().clone().group(listenerParents, listenerWorkers)
                         // this initializer runs before the actual bind operation, so we can be sure
                         // setServerChannel has been called by the time bind runs.
                         .handler(new ChannelInitializer<Channel>() {
                             @Override
                             protected void initChannel(Channel ch) {
-                                listener.setServerChannel(ch);
+                                tcpListener.setServerChannel(ch);
                             }
                         })
                         .childHandler(listener);
                     switch (cfg.getFamily()) {
                         case TCP:
-                            listenerBootstrap.channelFactory(() -> {
-                                if (fd != null) {
-                                    return (ServerSocketChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.SERVER_SOCKET, workerConfig, null, fd);
-                                } else {
-                                    return (ServerSocketChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.SERVER_SOCKET, workerConfig);
-                                }
-                            });
                             int port = cfg.getPort();
                             if (port == -1) {
                                 port = 0;
                             }
-                            if (cfg.isBind()) {
-                                if (cfg.getHost() == null) {
-                                    future = port == 0 && fd == null ? bindRandomWildcardPort(listenerBootstrap, CHECK_LOOPBACK_PORT_SHADOWING ? NettyHttpServer::isLoopbackPortTaken : p -> false) : listenerBootstrap.bind(port);
+                            RetainedServerSockets retainedSockets = fd == null && cfg.isBind() ? retainedServerSockets(listenerBootstrap) : null;
+                            java.nio.channels.ServerSocketChannel retained = retainedSockets == null ? null : retainedSockets.serverSocket(cfg.getHost(), port);
+                            listenerBootstrap.channelFactory(() -> {
+                                if (retained != null) {
+                                    // a socket that outlives this server: accept on it, and leave it bound when this server stops
+                                    return new RetainedNioServerSocketChannel(retained);
+                                } else if (fd != null) {
+                                    return (ServerSocketChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.SERVER_SOCKET, listenerWorkerConfig, null, fd);
                                 } else {
-                                    future = listenerBootstrap.bind(cfg.getHost(), port);
+                                    return (ServerSocketChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.SERVER_SOCKET, listenerWorkerConfig);
+                                }
+                            });
+                            if (retained != null) {
+                                future = listenerBootstrap.register().syncUninterruptibly();
+                                Objects.requireNonNull(retainedSockets).accepting(retained, future.channel());
+                            } else if (cfg.isBind()) {
+                                // a random HTTPS port must also be free for UDP, where the implicit HTTP/3 listener binds next
+                                String host = cfg.getHost();
+                                boolean pairedWithHttp3 = port == 0 && fd == null && cfg == implicitHttpsListener && implicitHttp3Listener != null;
+                                IntPredicate udpTaken = pairedWithHttp3 ? p -> isUdpPortTaken(host, p) : p -> false;
+                                if (host == null) {
+                                    IntPredicate loopbackTaken = CHECK_LOOPBACK_PORT_SHADOWING ? NettyHttpServer::isLoopbackPortTaken : p -> false;
+                                    future = port == 0 && fd == null ? bindRandomWildcardPort(listenerBootstrap, loopbackTaken.or(udpTaken)) : listenerBootstrap.bind(port);
+                                } else if (pairedWithHttp3) {
+                                    future = bindRandomPort(() -> listenerBootstrap.bind(host, 0), udpTaken);
+                                } else {
+                                    future = listenerBootstrap.bind(host, port);
                                 }
                             } else {
                                 future = listenerBootstrap.register();
@@ -791,9 +1152,9 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                         case UNIX:
                             listenerBootstrap.channelFactory(() -> {
                                 if (fd != null) {
-                                    return (ServerChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.DOMAIN_SERVER_SOCKET, workerConfig, null, fd);
+                                    return (ServerChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.DOMAIN_SERVER_SOCKET, listenerWorkerConfig, null, fd);
                                 } else {
-                                    return (ServerChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.DOMAIN_SERVER_SOCKET, workerConfig);
+                                    return (ServerChannel) nettyEmbeddedServices.getChannelInstance(NettyChannelType.DOMAIN_SERVER_SOCKET, listenerWorkerConfig);
                                 }
                             });
                             if (cfg.isBind()) {
@@ -820,9 +1181,9 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 if (acceptedFd != null) {
                     ChannelFactory<Channel> cf = switch (cfg.getFamily()) {
                         case TCP ->
-                            () -> nettyEmbeddedServices.getChannelInstance(NettyChannelType.CLIENT_SOCKET, workerConfig, parent, acceptedFd);
+                            () -> nettyEmbeddedServices.getChannelInstance(NettyChannelType.CLIENT_SOCKET, listenerWorkerConfig, parent, acceptedFd);
                         case UNIX ->
-                            () -> nettyEmbeddedServices.getChannelInstance(NettyChannelType.DOMAIN_SOCKET, workerConfig, parent, acceptedFd);
+                            () -> nettyEmbeddedServices.getChannelInstance(NettyChannelType.DOMAIN_SOCKET, listenerWorkerConfig, parent, acceptedFd);
                         default ->
                             throw new UnsupportedOperationException("Unsupported family: " + cfg.getFamily());
                     };
@@ -831,11 +1192,11 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                         ChannelFactory<Channel> innerFactory = cf;
                         cf = () -> {
                             Channel ch = innerFactory.newChannel();
-                            listener.setServerChannel(ch);
+                            tcpListener.setServerChannel(ch);
                             return ch;
                         };
                     }
-                    acceptedBootstrap.get().clone()
+                    acceptedBootstrap.get().clone().group(listenerWorkers)
                         .handler(listener)
                         .channelFactory(cf)
                         .register()
@@ -844,6 +1205,11 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             }
             return listener;
         } catch (Exception e) {
+            if (listener != null) {
+                listener.closeServerChannel();
+                listener.closeConnections();
+                listener.clean();
+            }
             // syncUninterruptibly will rethrow a checked BindException as unchecked, so this value can be true
             @SuppressWarnings("ConstantConditions")
             final boolean isBindError = e instanceof BindException;
@@ -855,8 +1221,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                     LOG.error("Error starting Micronaut server: {}", e.getMessage(), e);
                 }
             }
-            stopInternal(false);
-            throw new ServerStartupException("Unable to start Micronaut server on " + displayAddress(cfg), e);
+            // the start stops the listeners bound before this one
+            throw new ServerStartupException("Unable to start Micronaut listener '" + cfg.getName() + "' on " + displayAddress(cfg) + " (worker group: " + cfg.getEventLoopGroup() + ", parent group: " + cfg.getParentEventLoopGroup() + ")", e);
         }
     }
 
@@ -875,15 +1241,44 @@ public class NettyHttpServer implements NettyEmbeddedServer {
      * @return The bind future, already completed
      */
     static ChannelFuture bindRandomWildcardPort(ServerBootstrap bootstrap, IntPredicate portTaken) {
+        return bindRandomPort(() -> bootstrap.bind(0), portTaken);
+    }
+
+    /**
+     * Bind a listener to a random port, and bind again while the port it got is taken.
+     *
+     * @param bind Binds the listener to a random port
+     * @param portTaken Whether the given port is taken elsewhere, e.g. by another listener
+     * @return The bind future, already completed
+     */
+    static ChannelFuture bindRandomPort(Supplier<ChannelFuture> bind, IntPredicate portTaken) {
         for (int attempt = 1; ; attempt++) {
-            ChannelFuture future = bootstrap.bind(0).syncUninterruptibly();
+            ChannelFuture future = bind.get().syncUninterruptibly();
             if (attempt >= MAX_RANDOM_PORT_BIND_ATTEMPTS
                 || !(future.channel().localAddress() instanceof InetSocketAddress address)
                 || !portTaken.test(address.getPort())) {
                 return future;
             }
-            LOG.debug("Random port {} is already used by another listener on a loopback address, binding again", address.getPort());
+            LOG.debug("Random port {} is already used elsewhere, binding again", address.getPort());
             future.channel().close().syncUninterruptibly();
+        }
+    }
+
+    /**
+     * Check whether a UDP socket can not be bound to the given port, so that the implicit HTTP/3
+     * listener could not share the random port of the HTTPS listener. The probe is closed
+     * before the HTTP/3 listener binds, so this narrows the window rather than closing it.
+     *
+     * @param host The host the HTTP/3 listener binds to, or {@code null} for the wildcard address
+     * @param port The port
+     * @return {@code true} if the port is taken for UDP
+     */
+    static boolean isUdpPortTaken(@Nullable String host, int port) {
+        try (java.nio.channels.DatagramChannel probe = java.nio.channels.DatagramChannel.open()) {
+            probe.bind(host == null ? new InetSocketAddress(port) : new InetSocketAddress(host, port));
+            return false;
+        } catch (IOException e) {
+            return true;
         }
     }
 
@@ -977,31 +1372,43 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         }
     }
 
-    private void stopInternal(boolean stopServerOnly) {
+    /**
+     * Stop a run that was detached from this server.
+     *
+     * @param run            The run
+     * @param stopServerOnly Whether to wait for the event loop groups to shut down
+     * @param notifyShutdown Whether to publish the shutdown event
+     * @param sessionsToClose The WebSocket sessions of the run
+     */
+    private void stopInternal(RunState run, boolean stopServerOnly, boolean notifyShutdown, Channel[] sessionsToClose) {
         List<Future<?>> futures = new ArrayList<>(2);
         try {
+            // the watch belongs to the run: it is released whether or not a later start has published
+            // its own run, and before anything here can block, so that no change reaches a detached run
+            BeanWatch watch = run.configurationWatch.getAndSet(null);
+            if (watch != null) {
+                watch.close();
+            }
             // Close the listening channels first, so that the addresses they are bound to are
             // released by the time this method returns. This has to happen independently of the
             // event loop groups: those are only shut down here if this server created them, and
             // even then the listening channel would otherwise stay open for the duration of the
             // shutdown quiet period.
-            List<Listener> listenersToClose = this.activeListeners;
-            if (listenersToClose != null) {
-                for (Listener listener : listenersToClose) {
-                    listener.closeServerChannel();
-                }
-                // Closing the listening channels only stops new connections from being accepted.
-                // The connections that were accepted before still have a fully functional pipeline
-                // on the worker group, which is normally shared and therefore not shut down here at
-                // all, so a client holding a keep-alive connection could dispatch a brand new
-                // request after this method returned. Close those connections too, so that the
-                // server is quiescent once stop()/stopServerOnly() returns.
-                for (Listener listener : listenersToClose) {
-                    listener.closeConnections();
-                }
+            List<Listener> listenersToClose = run.listeners;
+            for (Listener listener : listenersToClose) {
+                listener.closeServerChannel();
             }
-            if (shutdownParent) {
-                Objects.requireNonNull(parentGroup);
+            // Closing the listening channels only stops new connections from being accepted.
+            // The connections that were accepted before still have a fully functional pipeline
+            // on the worker group, which is normally shared and therefore not shut down here at
+            // all, so a client holding a keep-alive connection could dispatch a brand new
+            // request after this method returned. Close those connections too, so that the
+            // server is quiescent once stop()/stopServerOnly() returns.
+            for (Listener listener : listenersToClose) {
+                listener.closeConnections();
+            }
+            if (run.shutdownParent) {
+                EventLoopGroup parentGroup = Objects.requireNonNull(run.parentGroup);
                 EventLoopGroupConfiguration parent = serverConfiguration.getParent();
                 if (parent != null) {
                     long quietPeriod = parent.getShutdownQuietPeriod().toMillis();
@@ -1017,26 +1424,23 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                     );
                 }
             }
-            if (shutdownWorker) {
+            if (run.shutdownWorker) {
                 futures.add(
-                    Objects.requireNonNull(workerGroup).shutdownGracefully()
+                    Objects.requireNonNull(run.workerGroup).shutdownGracefully()
                         .addListener(this::logShutdownErrorIfNecessary)
                 );
             }
-            webSocketSessions.close();
-            applicationContext.getEventPublisher(ServerShutdownEvent.class).publishEvent(new ServerShutdownEvent(this));
-            List<Listener> activeListeners = this.activeListeners;
-            if (activeListeners != null) {
-                for (Listener listener : activeListeners) {
-                    listener.clean();
-                }
-                this.activeListeners = null;
-                BeanWatch watch = configurationWatch;
-                if (watch != null) {
-                    watch.close();
-                    configurationWatch = null;
-                }
+            for (Channel session : sessionsToClose) {
+                session.close();
             }
+            if (notifyShutdown) {
+                publishShutdownEvent();
+            }
+            for (Listener listener : listenersToClose) {
+                listener.clean();
+            }
+            // a start that ran since this stop began has published its own run, which stays
+            runState.compareAndSet(run, null);
 
             // If we are only stopping the server, we need to wait for the futures to complete otherwise
             // when CRaC is trying to take a snapshot it will capture objects in flow of shutting down.
@@ -1107,9 +1511,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                     .flatMap(name -> applicationContext.findBean(ExecutorService.class, Qualifiers.byName(name))).orElse(null);
             if (executorService != null) {
                 return nettyEmbeddedServices.createEventLoopGroup(
-                        DefaultEventLoopGroupRegistry.numThreads(config),
-                        executorService,
-                        config.getIoRatio().orElse(null)
+                        config,
+                        executorService
                 );
             } else {
                 return nettyEmbeddedServices.createEventLoopGroup(
@@ -1168,7 +1571,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @Override
     public CompletionStage<?> shutdownGracefully() {
-        List<Listener> listeners = activeListeners;
+        List<Listener> listeners = activeListeners();
         if (listeners == null) {
             return CompletableFuture.completedStage(null);
         }
@@ -1177,7 +1580,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @Override
     public OptionalLong reportActiveTasks() {
-        List<Listener> listeners = this.activeListeners;
+        List<Listener> listeners = activeListeners();
         if (listeners == null) {
             return OptionalLong.empty();
         }
@@ -1186,38 +1589,56 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @Override
     public void onApplicationEvent(RefreshEvent event) {
-        if (configurationWatch != null) {
+        RunState run = runState.get();
+        if (run != null && run.configurationWatch.get() != null) {
             // the configuration watch, which the refresh runs before this event, did the work
             return;
         }
-        refreshListeners();
+        refreshListeners(activeListeners());
     }
 
     /**
      * Watches the server's configuration prefixes: anything under them rebuilds the pipelines, so that
-     * SSL settings, timeouts and logging apply; the port and the host cannot change under bound sockets.
+     * SSL settings, timeouts and logging apply; the port and the host cannot change under bound sockets. A change
+     * that touches them answers that it needs a restart, after the rest of it was applied. The watch is held
+     * by the run, whose stop closes it.
+     *
+     * @param run The run that owns the watch
      */
-    private void watchConfiguration() {
+    private void watchConfiguration(RunState run) {
         if (!(applicationContext instanceof WatchableBeanContext watchable)) {
             return;
         }
         ReloadingConfigurationWatcher watcher = change -> {
-            if (!change.all() && change.touchesAny(BOUND_ADDRESS_PROPERTIES)) {
-                // a refresh of everything names no key: it rebuilds the pipelines, as the refresh endpoint always has
-                return ReloadingConfigurationWatcher.Outcome.REQUIRES_RESTART;
+            // a refresh of everything names no key: it rebuilds the pipelines, as the refresh endpoint always has
+            List<String> boundKeys = change.all() ? List.of() : change.changed().stream()
+                .filter(key -> ConfigurationChange.ofKeys(Set.of(key)).touchesAny(BOUND_ADDRESS_PROPERTIES)
+                    // whether the implicit HTTP/3 listener can be served at all depends on TLS 1.3
+                    || implicitHttp3Listener != null && ConfigurationChange.ofKeys(Set.of(key)).touchesAny(TLS_PROTOCOL_PROPERTIES))
+                .sorted()
+                .toList();
+            if (!isCurrent(run)) {
+                // a callback of a watch that a stop, and possibly a later start, has already replaced
+                return ReloadingConfigurationWatcher.Outcome.IGNORED;
             }
-            ServerSslBuilder sslBuilder = nettyEmbeddedServices.getServerSslBuilder();
-            if (sslBuilder != null && (change.all() || change.touches(SslConfiguration.PREFIX) || change.touches(ServerSslConfiguration.PREFIX))) {
-                // before the pipelines are rebuilt, and not after, as the legacy listener used to: a store file
-                // replaced in place keeps its path, and must be read again
-                sslBuilder.invalidate();
+            if (boundKeys.isEmpty()) {
+                applyConfigurationChange(change, run.listeners);
+                return ReloadingConfigurationWatcher.Outcome.APPLIED;
             }
-            refreshListeners();
-            return ReloadingConfigurationWatcher.Outcome.APPLIED;
+            if (boundKeys.size() < change.changed().size()) {
+                // the rest of the change still reaches new connections now
+                try {
+                    applyConfigurationChange(change, run.listeners);
+                } catch (RuntimeException e) {
+                    LOG.warn("Failed to apply the configuration change to the running server: {}", e.getMessage(), e);
+                }
+            }
+            LOG.warn("The running server cannot apply the change of {}: it takes effect when the server is restarted", boundKeys);
+            return ReloadingConfigurationWatcher.Outcome.REQUIRES_RESTART;
         };
         BeanWatch serverWatch = watchable.configuration(HttpServerConfiguration.PREFIX).watchReloading(watcher);
         BeanWatch sslWatch = watchable.configuration(SslConfiguration.PREFIX).watchReloading(watcher);
-        configurationWatch = new BeanWatch() {
+        run.configurationWatch.set(new BeanWatch() {
             @Override
             public void close() {
                 serverWatch.close();
@@ -1228,17 +1649,43 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             public boolean isActive() {
                 return serverWatch.isActive() || sslWatch.isActive();
             }
-        };
+        });
     }
 
-    private void refreshListeners() {
+    @SuppressWarnings("java:S1181") // logged as the enclosing stop always has, but the run is still released
+    private void publishShutdownEvent() {
+        try {
+            applicationContext.getEventPublisher(ServerShutdownEvent.class).publishEvent(new ServerShutdownEvent(this));
+        } catch (Throwable e) {
+            LOG.error("Error stopping Micronaut server: {}", e.getMessage(), e);
+        }
+    }
+
+    private boolean isCurrent(RunState run) {
+        RunState current = runState.get();
+        return current != null && current.listeners == run.listeners;
+    }
+
+    private void applyConfigurationChange(ConfigurationChange change, List<Listener> listeners) {
+        ServerSslBuilder sslBuilder = nettyEmbeddedServices.getServerSslBuilder();
+        if (sslBuilder != null && (change.all() || change.touches(SslConfiguration.PREFIX) || change.touches(ServerSslConfiguration.PREFIX))) {
+            // before the pipelines are rebuilt, and not after, as the legacy listener used to: a store file
+            // replaced in place keeps its path, and must be read again
+            sslBuilder.invalidate();
+        }
+        // only the listeners of the run that owns the watch: a restart since the callback began has its own watch
+        refreshListeners(listeners);
+    }
+
+    private void refreshListeners(@Nullable List<Listener> listeners) {
         // rebuild the NettyHttpServerInitializer in the server bootstrap to apply changes: re-configuration
         // to HTTPS settings, read-timeouts, logging etc.; configuration properties are refreshed already
-        List<Listener> listeners = activeListeners;
         if (listeners != null) {
             for (Listener listener : listeners) {
                 listener.refresh();
             }
+            // e.g. a changed max age, see BOUND_ADDRESS_PROPERTIES
+            updateAltSvc(listeners);
         }
     }
 
@@ -1324,6 +1771,64 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         return new SslContextHolder(sslContext, quicSslContext);
     }
 
+    /**
+     * How far a run has come.
+     */
+    private enum RunPhase {
+        /**
+         * The listeners are being bound, or the startup events are published.
+         */
+        STARTING,
+        RUNNING,
+        /**
+         * A stop owns the run. The listeners are visible until the shutdown was announced.
+         */
+        STOPPING
+    }
+
+    /**
+     * The resources of one run of the server.
+     *
+     * @param workerGroup    The worker group, if created
+     * @param parentGroup    The acceptor group, if created
+     * @param shutdownWorker Whether the server created the worker group, and shuts it down
+     * @param shutdownParent Whether the server created the acceptor group, and shuts it down
+     * @param listeners      The listeners of the run
+     * @param phase          How far the run has come
+     * @param configurationWatch The holder of the run's configuration watch, shared by every phase of
+     *                       the run: a change under the server's prefixes rebuilds the pipelines, and a
+     *                       change to what the sockets are bound to answers that only a restart applies it
+     */
+    private record RunState(
+        @Nullable EventLoopGroup workerGroup,
+        @Nullable EventLoopGroup parentGroup,
+        boolean shutdownWorker,
+        boolean shutdownParent,
+        List<Listener> listeners,
+        RunPhase phase,
+        AtomicReference<@Nullable BeanWatch> configurationWatch
+    ) {
+        RunState in(RunPhase next) {
+            return new RunState(workerGroup, parentGroup, shutdownWorker, shutdownParent, listeners, next, configurationWatch);
+        }
+    }
+
+    /**
+     * Tracks the event loop groups of a start as the protected hooks create them, so that a start
+     * that fails releases them.
+     */
+    private static final class StartupState {
+        @Nullable EventLoopGroup workerGroup;
+        @Nullable EventLoopGroup parentGroup;
+        boolean shutdownWorker;
+        boolean shutdownParent;
+        final AtomicReference<@Nullable BeanWatch> configurationWatch = new AtomicReference<>();
+
+        RunState run(List<Listener> listeners) {
+            return new RunState(workerGroup, parentGroup, shutdownWorker, shutdownParent, listeners, RunPhase.STARTING, configurationWatch);
+        }
+    }
+
     private class Listener extends ChannelInitializer<Channel> implements GracefulShutdownCapable {
         @Nullable
         Channel serverChannel;
@@ -1377,11 +1882,21 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
         final Set<HttpPipelineBuilder.ConnectionPipeline> activeConnections = ConcurrentHashMap.newKeySet();
 
-        Listener(NettyHttpServerConfiguration.NettyListenerConfiguration config) {
+        final EventLoopGroup listenerWorkers;
+
+        private boolean cleaned;
+
+        Listener(NettyHttpServerConfiguration.NettyListenerConfiguration config, EventLoopGroup listenerWorkers) {
             this.config = config;
+            this.listenerWorkers = listenerWorkers;
         }
 
-        void clean() {
+        /**
+         * Release the SSL context of this listener for good: a refresh that was already under way when
+         * the run stopped must not load it again.
+         */
+        synchronized void clean() {
+            cleaned = true;
             contextWrapper.clear();
         }
 
@@ -1431,7 +1946,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             // is not in activeConnections yet, and it would come up after this pass and stay usable
             // when the worker group is shared and therefore not shut down. A round trip through
             // every worker loop runs those queued registrations first.
-            EventLoopGroup workers = workerGroup;
+            EventLoopGroup workers = listenerWorkers;
             if (workers != null) {
                 List<Future<?>> roundTrips = new ArrayList<>();
                 for (EventExecutor loop : workers) {
@@ -1484,7 +1999,10 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             return Math.max(1, timeout.toMillis());
         }
 
-        void refresh() {
+        synchronized void refresh() {
+            if (cleaned) {
+                return;
+            }
             boolean quic = config.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC;
             httpPipelineBuilder = createPipelineBuilder(Objects.requireNonNull(listenerCustomizer), quic);
             if (config.isSsl() || quic) {
@@ -1494,13 +2012,26 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
         void setServerChannel(Channel serverChannel) {
             this.serverChannel = serverChannel;
+            // the requests read it from their connection's listener: the port alone does not tell
+            // the listener (QUIC, UNIX domain sockets, listeners on one port and different addresses)
+            serverChannel.attr(NettyHttpRequest.LISTENER_EXPOSES_DEFAULT_ROUTES).set(config.isExposeDefaultRoutes());
+            // present before the listener accepts connections, so that its connections find it and
+            // follow the advertisement that is set once all listeners are bound
+            serverChannel.attr(ALT_SVC).set(null);
             this.listenerCustomizer = rootCustomizer.specializeForChannel(serverChannel, NettyServerCustomizer.ChannelRole.LISTENER);
             refresh();
         }
 
         @Override
         protected void initChannel(Channel ch) throws Exception {
-            HttpPipelineBuilder.ConnectionPipeline cp = Objects.requireNonNull(httpPipelineBuilder).new ConnectionPipeline(ch, contextWrapper.takeRetained());
+            SslContextHolder contextHolder = contextWrapper.takeRetained();
+            if (contextHolder == null && config.isSsl()) {
+                // never serve plaintext on a TLS listener while its SSL context is pending or failed
+                LOG.warn("Closing connection on TLS listener {}: SSL context not available", serverChannel);
+                ch.close();
+                return;
+            }
+            HttpPipelineBuilder.ConnectionPipeline cp = Objects.requireNonNull(httpPipelineBuilder).new ConnectionPipeline(ch, contextHolder, config.isProxyProtocol());
             activeConnections.add(cp);
             ch.closeFuture().addListener((ChannelFutureListener) future -> activeConnections.remove(cp));
             cp.initChannel();
@@ -1536,19 +2067,18 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     }
 
     private class UdpListener extends Listener {
-        UdpListener(NettyHttpServerConfiguration.NettyListenerConfiguration config) {
-            super(config);
+        UdpListener(NettyHttpServerConfiguration.NettyListenerConfiguration config, EventLoopGroup listenerWorkers) {
+            super(config, listenerWorkers);
         }
 
         @Override
         protected void initChannel(Channel ch) throws Exception {
             // udp does not have connection channels
             setServerChannel(ch);
-            SslContextHolder contextHolder = contextWrapper.takeRetained();
-            if (contextHolder == null) {
-                throw new IllegalStateException("SSL context not available, but required for HTTP/3");
-            }
-            HttpPipelineBuilder.ConnectionPipeline cp = Objects.requireNonNull(httpPipelineBuilder).new ConnectionPipeline(ch, contextHolder);
+            // each QUIC connection takes the SSL context that is current when it is accepted: a
+            // context that loads after the bind, e.g. from an asynchronous certificate provider,
+            // and a rotated certificate both apply to new connections
+            HttpPipelineBuilder.ConnectionPipeline cp = Objects.requireNonNull(httpPipelineBuilder).new ConnectionPipeline(ch, contextWrapper::takeRetained);
             activeConnections.add(cp);
             ch.closeFuture().addListener((ChannelFutureListener) future -> activeConnections.remove(cp));
             cp.initHttp3Channel();
@@ -1562,6 +2092,20 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             } catch (NoClassDefFoundError e) {
                 throw new UnsupportedOperationException("Netty domain socket support not on classpath", e);
             }
+        }
+    }
+
+    /**
+     * The advertisement of an HTTP/3 listener.
+     *
+     * @param header The {@code Alt-Svc} header value
+     * @param contexts The SSL contexts of the HTTP/3 listener
+     */
+    private record AltSvcTarget(String header, SslContextAutoLoader contexts) implements Supplier<@Nullable String> {
+        @Override
+        public @Nullable String get() {
+            // advertise HTTP/3 only once it can accept connections
+            return contexts.isAvailable() ? header : null;
         }
     }
 }

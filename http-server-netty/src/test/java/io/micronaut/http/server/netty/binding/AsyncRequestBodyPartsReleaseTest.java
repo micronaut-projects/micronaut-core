@@ -739,10 +739,12 @@ class AsyncRequestBodyPartsReleaseTest {
 
     /**
      * The delimiter of the next part, which ends the part before it: a part sent with it can be
-     * read whole. The next part is then sent without it, see {@link #rest}.
+     * read whole. The next part is then sent without it, see {@link #rest}. The delimiter line
+     * includes its line break: until the bytes after the boundary arrive, the decoder cannot tell
+     * the delimiter from content that continues the boundary (e.g. {@code --boundaryX}).
      */
     private static String next() {
-        return "--" + BOUNDARY;
+        return "--" + BOUNDARY + "\r\n";
     }
 
     /**

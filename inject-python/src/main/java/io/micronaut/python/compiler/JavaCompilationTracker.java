@@ -27,6 +27,7 @@ import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 
 import javax.lang.model.element.Element;
+import javax.lang.model.element.NestingKind;
 import javax.lang.model.element.TypeElement;
 import javax.tools.JavaFileObject;
 import java.net.URI;
@@ -52,6 +53,9 @@ final class JavaCompilationTracker implements TaskListener {
     // reference, so remember it; a compilation does not move its sources underneath itself
     private final Map<URI, Optional<String>> sourceKeys = new LinkedHashMap<>();
     private CompilationProfiler profiler;
+    // the units javac analyses and generates follow one another, so one open span each suffices
+    private CompilationProfiler.Span analyzing;
+    private CompilationProfiler.Span generating;
 
     JavaCompilationTracker(JavacTask task) {
         this.trees = Trees.instance(task);
@@ -61,11 +65,16 @@ final class JavaCompilationTracker implements TaskListener {
     public void started(TaskEvent event) {
         if (event.getKind() == TaskEvent.Kind.ANNOTATION_PROCESSING_ROUND) {
             CompilationProfiler.increment(profiler, "javac.rounds", 1);
+        } else if (profiler != null && event.getKind() == TaskEvent.Kind.ANALYZE && analyzing == null) {
+            analyzing = profiler.phase("javac.analyze");
+        } else if (profiler != null && event.getKind() == TaskEvent.Kind.GENERATE && generating == null) {
+            generating = profiler.phase("javac.generate");
         }
     }
 
     /**
-     * Sets the profiler counting the rounds and the units javac analyses and generates, or null.
+     * Sets the profiler counting the rounds and the units javac analyses and generates, and timing
+     * the analysis (attribution and flow) and the generation of the class files, or null.
      *
      * @param profiler The profiler
      */
@@ -77,6 +86,13 @@ final class JavaCompilationTracker implements TaskListener {
     public void finished(TaskEvent event) {
         if (event.getKind() == TaskEvent.Kind.GENERATE) {
             CompilationProfiler.increment(profiler, "javac.generated-types", 1);
+            if (generating != null) {
+                generating.close();
+                generating = null;
+            }
+        } else if (event.getKind() == TaskEvent.Kind.ANALYZE && analyzing != null) {
+            analyzing.close();
+            analyzing = null;
         }
         if (event.getKind() != TaskEvent.Kind.ANALYZE || event.getCompilationUnit() == null) {
             return;
@@ -103,7 +119,8 @@ final class JavaCompilationTracker implements TaskListener {
             Set.of(),
             Set.of(),
             Set.of(),
-            true
+            true,
+            Map.of()
         );
     }
 
@@ -195,7 +212,9 @@ final class JavaCompilationTracker implements TaskListener {
         @Override
         public Void visitClass(com.sun.source.tree.ClassTree node, Void unused) {
             Element element = trees.getElement(getCurrentPath());
-            if (element instanceof TypeElement typeElement) {
+            // anonymous and local classes have no canonical name, and their outputs are named after the enclosing type
+            if (element instanceof TypeElement typeElement
+                && (typeElement.getNestingKind() == NestingKind.TOP_LEVEL || typeElement.getNestingKind() == NestingKind.MEMBER)) {
                 declaredTypes.get(source).add(typeElement.getQualifiedName().toString());
             }
             return super.visitClass(node, null);

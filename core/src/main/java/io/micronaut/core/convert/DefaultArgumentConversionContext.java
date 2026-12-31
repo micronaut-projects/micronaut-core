@@ -21,6 +21,7 @@ import io.micronaut.core.util.ObjectUtils;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -50,10 +51,10 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
      * @param finalLocale  The final locale
      * @param finalCharset The final charset
      */
-    DefaultArgumentConversionContext(Argument<T> argument, Locale finalLocale, Charset finalCharset) {
+    DefaultArgumentConversionContext(Argument<T> argument, @Nullable Locale finalLocale, @Nullable Charset finalCharset) {
         this.argument = argument;
-        this.finalLocale = finalLocale;
-        this.finalCharset = finalCharset;
+        this.finalLocale = finalLocale != null ? finalLocale : Locale.getDefault();
+        this.finalCharset = finalCharset != null ? finalCharset : StandardCharsets.UTF_8;
     }
 
     @Override
@@ -132,13 +133,13 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
         }
         DefaultArgumentConversionContext<?> that = (DefaultArgumentConversionContext<?>) o;
         return Objects.equals(getArgument(), that.getArgument()) &&
-            Objects.equals(finalLocale, that.finalLocale) &&
-            Objects.equals(finalCharset, that.finalCharset);
+            Objects.equals(getLocale(), that.getLocale()) &&
+            Objects.equals(getCharset(), that.getCharset());
     }
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(argument, finalLocale, finalCharset);
+        return ObjectUtils.hash(argument, getLocale(), getCharset());
     }
 
     @Override

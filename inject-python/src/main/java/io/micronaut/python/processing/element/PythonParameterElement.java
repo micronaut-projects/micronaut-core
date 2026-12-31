@@ -16,6 +16,8 @@
 package io.micronaut.python.processing.element;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.reflect.ClassUtils;
+import io.micronaut.core.reflect.ReflectionUtils;
 import java.util.Map;
 import java.util.Objects;
 
@@ -56,6 +58,8 @@ public final class PythonParameterElement extends AbstractPythonElement implemen
     private @Nullable AnnotationMetadata inheritedAnnotationMetadata;
     private @Nullable ElementAnnotationMetadata mergedAnnotationMetadata;
     private boolean validatedElementResolved;
+    // Whether a primitive type is reported as its wrapper type (see withBoxedPrimitiveType)
+    private boolean boxedPrimitive;
 
     public PythonParameterElement(ArgumentDef argumentDef,
                                   PythonProcessingEnvironment environment,
@@ -126,6 +130,10 @@ public final class PythonParameterElement extends AbstractPythonElement implemen
 
     @Override
     public ClassElement getType() {
+        return boxedIfRequested(resolvedType());
+    }
+
+    private ClassElement resolvedType() {
         if (inheritedType != null) {
             return inheritedType;
         }
@@ -151,7 +159,30 @@ public final class PythonParameterElement extends AbstractPythonElement implemen
         if (classElement instanceof AbstractPythonClassElement pythonClassElement) {
             return pythonClassElement.withTypeAnnotationsKey(argumentDef);
         }
-        return classElement;
+        return boxedIfRequested(classElement);
+    }
+
+    /**
+     * Returns a copy of this parameter that reports the wrapper type of its primitive type, if it has one
+     * ({@code Integer} for {@code count: int = 5}), so that {@code null} can stand for an argument that is
+     * not given: the parameter of a constructor whose default the Python constructor applies.
+     *
+     * @return The copy
+     */
+    PythonParameterElement withBoxedPrimitiveType() {
+        PythonParameterElement copy = (PythonParameterElement) makeCopy();
+        copy.boxedPrimitive = true;
+        return copy;
+    }
+
+    private ClassElement boxedIfRequested(ClassElement classElement) {
+        if (!boxedPrimitive || inheritedType != null || !classElement.isPrimitive() || classElement.isArray()) {
+            return classElement;
+        }
+        return ClassUtils.getPrimitiveType(classElement.getName())
+            .map(ReflectionUtils::getWrapperType)
+            .flatMap(wrapperType -> environment.visitorContext().getClassElement(wrapperType.getName()))
+            .orElse(classElement);
     }
 
     private ClassElement resolveType(ArgumentDef argumentDef) {
@@ -239,6 +270,7 @@ public final class PythonParameterElement extends AbstractPythonElement implemen
         );
         copy.inheritedType = inheritedType;
         copy.inheritedAnnotationMetadata = inheritedAnnotationMetadata;
+        copy.boxedPrimitive = boxedPrimitive;
         return copy;
     }
 

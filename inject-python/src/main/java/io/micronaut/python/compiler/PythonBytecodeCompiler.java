@@ -86,8 +86,15 @@ public final class PythonBytecodeCompiler implements AutoCloseable {
     private PythonBytecodeCompiler(Context context, boolean ownsContext) {
         this.context = context;
         this.ownsContext = ownsContext;
-        context.eval(COMPILE_SOURCE);
-        compiler = context.getBindings(PYTHON).getMember("_mn_compile_python_bytecode");
+        try {
+            context.eval(COMPILE_SOURCE);
+            compiler = context.getBindings(PYTHON).getMember("_mn_compile_python_bytecode");
+        } catch (RuntimeException e) {
+            if (ownsContext) {
+                context.close();
+            }
+            throw e;
+        }
     }
 
     /**

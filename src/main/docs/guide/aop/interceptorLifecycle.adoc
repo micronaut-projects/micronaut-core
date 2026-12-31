@@ -161,9 +161,9 @@ target was created. During context shutdown, a singleton target or a singleton o
 before those shared interceptors. Failed selections clean up newly created dependents, and a selection racing target
 destruction cannot attach new interceptors to the destroyed target. Custom-scoped interceptors remain owned by their
 scope.
-Once context shutdown begins, new selections are only made on the thread running the shutdown, on behalf of a shutdown
-event listener or a destruction callback, including the destruction callbacks of the target itself; the interceptors
-they create are destroyed with the target. Selections already cached on a target remain available to destruction
+Once context shutdown begins, new selections are only made while the shutdown runs its callbacks, on behalf of a
+shutdown event listener or a destruction callback, including the destruction callbacks of the target itself; the
+interceptors they create are destroyed with the target. Selections already cached on a target remain available to destruction
 callbacks until that target is destroyed.
 
 An interceptor that resolves additional beans dynamically can inject api:context.BeanDependencyResolver[] to give
@@ -201,6 +201,11 @@ proxy, is intercepted with instances the context creates once for such targets. 
 --
 NOTE: An advised Python bean is proxied at run time, by a ann:aop.runtime.RuntimeProxy[], which keeps the
 interceptors it was created with, so a non-singleton interceptor is one instance per proxy.
+--
+
+[.lang-scala]
+--
+NOTE: Micronaut Scala 1.0.0-M4 does not support `lazyInterceptorsPerTarget` yet, nor injecting the target into the interceptors of such a proxy, which the next section describes.
 --
 
 [[interceptionTarget]]

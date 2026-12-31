@@ -51,7 +51,7 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     testImplementation("com.h2database:h2")
-    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M3")
+    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M4")
     testImplementation(libs.managed.snakeyaml)
     testRuntimeOnly(libs.apiguardian)
 }

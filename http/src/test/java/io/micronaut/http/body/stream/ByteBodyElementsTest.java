@@ -5,8 +5,10 @@ import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.http.body.BodyElements;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.PieceReader;
+import io.micronaut.http.codec.CodecException;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
 import java.nio.charset.StandardCharsets;
@@ -15,11 +17,15 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -44,6 +50,42 @@ class ByteBodyElementsTest {
                 assertEquals(Optional.of("b"), elements.next().toCompletableFuture().join(), "iteration " + i);
                 assertEquals(Optional.empty(), elements.next().toCompletableFuture().join());
             }
+        }
+    }
+
+    @Test
+    void onlyTheFailuresOfTheReaderAreMappedAsSuch() {
+        // the same exception, from the reader and from the body
+        try (ByteBodyElements<String> elements = new ByteBodyElements<>(BODIES.adapt(Flux.just(ReadBufferFactoryHolder.copyOf("a,boom"))),
+            new RacingReader(), e -> e, Mapped::new, false)) {
+            assertEquals(Optional.of("a"), elements.next().toCompletableFuture().join());
+            CompletionException failure = assertThrows(CompletionException.class, () -> elements.next().toCompletableFuture().join());
+            Mapped mapped = assertInstanceOf(Mapped.class, failure.getCause());
+            assertInstanceOf(CodecException.class, mapped.getCause());
+        }
+        CodecException input = new CodecException("The body failed");
+        try (ByteBodyElements<String> elements = new ByteBodyElements<>(BODIES.adapt(Flux.<ReadBuffer>error(input)),
+            new RacingReader(), e -> e, Mapped::new, false)) {
+            CompletionException failure = assertThrows(CompletionException.class, () -> elements.next().toCompletableFuture().join());
+            assertSame(input, failure.getCause());
+        }
+    }
+
+    @Test
+    void onlyTheFailuresOfTheReaderAreMappedAsSuchByThePublisher() {
+        ByteBodyElements<String> decoded = new ByteBodyElements<>(BODIES.adapt(Flux.just(ReadBufferFactoryHolder.copyOf("a,boom"))),
+            new RacingReader(), e -> e, Mapped::new, false);
+        Mapped mapped = assertThrows(Mapped.class, () -> Flux.from(decoded.toPublisher()).collectList().block());
+        assertInstanceOf(CodecException.class, mapped.getCause());
+        CodecException input = new CodecException("The body failed");
+        ByteBodyElements<String> failed = new ByteBodyElements<>(BODIES.adapt(Flux.<ReadBuffer>error(input)),
+            new RacingReader(), e -> e, Mapped::new, false);
+        assertSame(input, assertThrows(CodecException.class, () -> Flux.from(failed.toPublisher()).collectList().block()));
+    }
+
+    private static final class Mapped extends RuntimeException {
+        Mapped(Throwable cause) {
+            super(cause);
         }
     }
 
@@ -146,6 +188,9 @@ class ByteBodyElementsTest {
         @Override
         public @Nullable String poll() {
             String word = words.poll();
+            if ("boom".equals(word)) {
+                throw new CodecException("Cannot decode " + word);
+            }
             if (word != null && blockOnPoll) {
                 blockOnPoll = false;
                 decoding.countDown();

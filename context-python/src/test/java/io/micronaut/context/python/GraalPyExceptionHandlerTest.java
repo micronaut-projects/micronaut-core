@@ -18,19 +18,71 @@ package io.micronaut.context.python;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GraalPyExceptionHandlerTest {
+
+    @Test
+    void originalExceptionIsRestoredOnlyInItsOwningContext() {
+        try (Context owner = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+             Context other = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value original = owner.eval(PYTHON, "ValueError('duplicate')");
+            PythonBoom wrapper = new PythonBoom(original);
+            owner.enter();
+            try {
+                assertSame(original, PythonExceptions.original(wrapper));
+                assertNull(PythonExceptions.original(new IllegalStateException("java")));
+                assertNull(PythonExceptions.original(new PythonBoom(owner.eval(PYTHON, "object()"))));
+            } finally {
+                owner.leave();
+            }
+            other.enter();
+            try {
+                assertNull(PythonExceptions.original(wrapper));
+            } finally {
+                other.leave();
+            }
+        }
+    }
+
+    @Test
+    void interceptedCallsRaiseTheOriginalExceptionOutsideTheJavaFailureHandler() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value original = context.eval(PYTHON, "ValueError('duplicate')");
+            PythonBoom wrapper = new PythonBoom(original);
+            ProxyExecutable fail = args -> { throw wrapper; };
+            Value wrap = PythonContextRuntime.helper(context, "__micronaut_intercepted_call");
+            context.getBindings(PYTHON).putMember("original", original);
+            context.getBindings(PYTHON).putMember("fixed", wrap.execute(context.eval(PYTHON, "lambda self, key='email': None"), fail));
+            context.getBindings(PYTHON).putMember("variadic", wrap.execute(context.eval(PYTHON, "lambda self, *args: None"), fail));
+            assertDoesNotThrow(() -> context.eval(PYTHON, """
+                for call in (fixed, variadic):
+                    try:
+                        call()
+                    except ValueError as error:
+                        assert error is original
+                        assert error.args == ('duplicate',)
+                        assert error.__context__ is None
+                        assert not error.__suppress_context__
+                    else:
+                        raise AssertionError('original exception was not raised')
+                """));
+        }
+    }
 
     @Test
     void hostRuntimeExceptionsAreRethrownAcrossPythonBoundary() {
@@ -68,6 +120,49 @@ class GraalPyExceptionHandlerTest {
     }
 
     @Test
+    void aJavaExceptionThrownFromPythonNamesThePythonCallSite() throws Exception {
+        try (Engine engine = Engine.newBuilder()
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build();
+             Context context = Context.newBuilder(PYTHON)
+                 .allowAllAccess(true)
+                 .engine(engine)
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build()) {
+            Value handler = context.eval(Source.newBuilder(PYTHON, """
+                from java.util import ArrayList
+
+                def handle():
+                    return ArrayList().get(5)
+
+                handle
+                """, "routes.py").build());
+
+            IndexOutOfBoundsException exception = assertThrows(IndexOutOfBoundsException.class, handler::execute);
+
+            Throwable callSite = Arrays.stream(exception.getSuppressed())
+                .filter(GraalPyExceptionHandler.PythonCallSite.class::isInstance)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no Python call site in " + Arrays.toString(exception.getSuppressed())));
+            assertEquals("Python call site", callSite.getMessage());
+            StackTraceElement top = callSite.getStackTrace()[0];
+            assertEquals("routes.py", top.getFileName());
+            assertEquals(4, top.getLineNumber());
+            assertEquals("handle", top.getMethodName());
+            // the frames are not added a second time when the same exception passes through another Python call
+            Value again = context.eval(PYTHON, "lambda f: f()");
+            ProxyExecutable throwsItAgain = arguments -> {
+                throw exception;
+            };
+            IndexOutOfBoundsException rethrown = assertThrows(IndexOutOfBoundsException.class, () -> again.execute(throwsItAgain));
+            assertSame(exception, rethrown);
+            assertEquals(1, Arrays.stream(rethrown.getSuppressed()).filter(GraalPyExceptionHandler.PythonCallSite.class::isInstance).count());
+            // it is not reported as an exception the application suppressed
+            assertEquals(0, PythonExceptions.suppressed(rethrown).length);
+        }
+    }
+
+    @Test
     void guestRuntimeExceptionsAreRethrownAsGeneratedWrappers() {
         try (Engine engine = Engine.newBuilder()
                  .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
@@ -95,6 +190,55 @@ class GraalPyExceptionHandlerTest {
             PythonBoom exception = assertThrows(PythonBoom.class, callback::execute);
 
             assertEquals("PythonBoom", exception.asPolyglotValue().getMetaObject().getMetaSimpleName());
+        }
+    }
+
+    /**
+     * The thread context class loader may not see the generated classes of the application, for
+     * example on a thread of a library pool: the wrapper is then resolved through the class loader of
+     * the installed application runtime.
+     */
+    @Test
+    void generatedWrappersResolveThroughTheApplicationLoaderTheThreadLoaderCannotSee() {
+        try (Engine engine = Engine.newBuilder()
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build();
+             Context context = Context.newBuilder(PYTHON)
+                 .allowAllAccess(true)
+                 .engine(engine)
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build()) {
+            context.getBindings(PYTHON).putMember("pythonBoomClass", PythonBoom.class.getName());
+            context.eval(PYTHON, """
+                import java
+                RuntimeException = java.type("java.lang.RuntimeException")
+
+                class PythonBoom(RuntimeException):
+                    pass
+
+                PythonBoom.__module__ = pythonBoomClass
+
+                def raise_boom():
+                    raise PythonBoom()
+                """);
+            Value callback = context.getBindings(PYTHON).getMember("raise_boom");
+            ClassLoader blind = new ClassLoader(null) { };
+            assertThrows(ClassNotFoundException.class, () -> Class.forName(PythonBoom.class.getName(), false, blind));
+            PythonApplicationRuntime runtime = new PythonApplicationRuntime(context, PythonBoom.class.getClassLoader());
+            Thread thread = Thread.currentThread();
+            ClassLoader previous = thread.getContextClassLoader();
+            PythonApplicationRuntime.install(runtime);
+            thread.setContextClassLoader(blind);
+            try {
+                RuntimeException thrown = assertThrows(RuntimeException.class, callback::execute);
+
+                // compared by class: a failure message must not render a host adapter of the closed context
+                assertEquals(PythonBoom.class, thrown.getClass());
+                assertEquals("PythonBoom", ((PythonBoom) thrown).asPolyglotValue().getMetaObject().getMetaSimpleName());
+            } finally {
+                thread.setContextClassLoader(previous);
+                PythonApplicationRuntime.uninstall(runtime);
+            }
         }
     }
 
@@ -170,10 +314,12 @@ class GraalPyExceptionHandlerTest {
             IllegalStateException exception = assertThrows(IllegalStateException.class, callback::execute);
 
             assertEquals("boom", exception.getMessage());
-            assertEquals(1, exception.getSuppressed().length,
-                "Truffle attaches its guest stack trace to the host throwable and it cannot be taken off again");
+            // Truffle attaches its guest stack trace to the host throwable and it cannot be taken off again;
+            // Micronaut adds the Python call site for logs
+            assertEquals(2, exception.getSuppressed().length, Arrays.toString(exception.getSuppressed()));
             assertTrue(PythonExceptions.isTruffleStackTrace(exception.getSuppressed()[0]),
                 "the attached entry: " + Arrays.toString(exception.getSuppressed()));
+            assertInstanceOf(GraalPyExceptionHandler.PythonCallSite.class, exception.getSuppressed()[1]);
             assertEquals(0, PythonExceptions.suppressed(exception).length,
                 "reported suppressed exceptions: " + Arrays.toString(PythonExceptions.suppressed(exception)));
         }
@@ -253,6 +399,37 @@ class GraalPyExceptionHandlerTest {
         }
     }
 
+    @Test
+    void aCompiledRaiseCreatesTheGeneratedClassItNames() {
+        try (Context context = Context.newBuilder(PYTHON).build()) {
+            Value guest = context.eval(PYTHON, "RuntimeError('compiled')");
+
+            PythonBoom created = assertInstanceOf(PythonBoom.class, GraalPyExceptionHandler.raised(PythonBoom.class, guest));
+            assertSame(guest, created.asPolyglotValue());
+        }
+    }
+
+    /**
+     * A compiled {@code except} catches the generated class the compiled raise names: any other
+     * exception thrown in its place would pass the handlers silently.
+     */
+    @Test
+    void aCompiledRaiseOfAGeneratedClassThatCannotBeCreatedIsRefusedByName() {
+        try (Context context = Context.newBuilder(PYTHON).build()) {
+            Value guest = context.eval(PYTHON, "RuntimeError('compiled')");
+
+            IllegalStateException noConstructor = assertThrows(IllegalStateException.class,
+                () -> GraalPyExceptionHandler.raised(WithoutValueConstructor.class, guest));
+            assertTrue(noConstructor.getMessage().contains("[" + WithoutValueConstructor.class.getName() + "]")
+                && noConstructor.getMessage().contains("no public constructor"), noConstructor.getMessage());
+
+            IllegalStateException notCoercible = assertThrows(IllegalStateException.class,
+                () -> GraalPyExceptionHandler.raised(NotCoercible.class, guest));
+            assertTrue(notCoercible.getMessage().contains("[" + NotCoercible.class.getName() + "]")
+                && notCoercible.getMessage().contains("ValueCoercible"), notCoercible.getMessage());
+        }
+    }
+
     public static final class Thrower {
         public void throwRuntime() {
             throw new IllegalStateException("boom");
@@ -262,6 +439,19 @@ class GraalPyExceptionHandlerTest {
             IllegalStateException exception = new IllegalStateException("boom");
             exception.addSuppressed(new IllegalArgumentException("closed badly"));
             throw exception;
+        }
+    }
+
+    public static final class WithoutValueConstructor extends RuntimeException implements ValueCoercible {
+        @Override
+        public Value asPolyglotValue() {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    public static final class NotCoercible extends RuntimeException {
+        public NotCoercible(Value value) {
+            super(value.toString());
         }
     }
 

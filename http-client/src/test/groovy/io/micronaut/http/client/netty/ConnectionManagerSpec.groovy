@@ -15,6 +15,7 @@ import io.micronaut.http.MediaType
 import io.micronaut.http.body.ByteBodyFactory
 import io.micronaut.http.body.CloseableByteBody
 import io.micronaut.http.body.stream.BodySizeLimits
+import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.RawHttpClient
 import io.micronaut.http.client.StreamingHttpClient
@@ -22,10 +23,12 @@ import io.micronaut.http.client.exceptions.ReadTimeoutException
 import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.http.netty.NettyTlsUtils
 import io.micronaut.http.netty.channel.ChannelPipelineCustomizer
+import io.micronaut.http.ssl.AbstractClientSslConfiguration
 import io.micronaut.http.ssl.SslConfiguration
 import io.micronaut.websocket.WebSocketSession
 import io.micronaut.websocket.annotation.ClientWebSocket
 import io.micronaut.websocket.annotation.OnMessage
+import io.micronaut.websocket.exceptions.WebSocketClientException
 import io.netty.buffer.ByteBufAllocator
 import io.netty.buffer.Unpooled
 import io.netty.channel.Channel
@@ -78,8 +81,10 @@ import io.netty.handler.logging.LogLevel
 import io.netty.handler.logging.LoggingHandler
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler
 import io.netty.handler.ssl.SslContextBuilder
+import io.netty.handler.ssl.SslHandshakeTimeoutException
 import io.netty.handler.ssl.util.SelfSignedCertificate
 import io.netty.util.AsciiString
+import io.netty.util.ReferenceCountUtil
 import jakarta.inject.Singleton
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.function.Executable
@@ -95,6 +100,8 @@ import spock.lang.Specification
 import spock.lang.Timeout
 import spock.lang.Unroll
 
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSession
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -775,6 +782,85 @@ class ConnectionManagerSpec extends Specification {
         ctx.close()
     }
 
+    def 'http1 connection not reused after a successful CONNECT'() {
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1()
+        def conn2 = new EmbeddedTestConnectionHttp1()
+        conn2.setupHttp1()
+        patch(client, conn1, conn2)
+
+        when:
+        def connectFuture = Mono.from(client.exchange(HttpRequest.create(io.micronaut.http.HttpMethod.CONNECT, conn1.scheme + '://example.com/foo'))).toFuture()
+        conn1.advance()
+        io.netty.handler.codec.http.HttpRequest connectRequest = conn1.serverChannel.readInbound()
+        def connectTail = conn1.serverChannel.readInbound()
+        // a 200 to CONNECT with no body bytes: the client codec now passes all bytes through raw
+        conn1.respondOk()
+        conn1.advance()
+
+        then:
+        connectRequest.method() == HttpMethod.CONNECT
+        connectTail == null || connectTail instanceof LastHttpContent
+        connectFuture.get().status() == HttpStatus.OK
+        // the connection is closed instead of returned to the pool
+        !conn1.clientChannel.isOpen()
+
+        when:
+        // the next exchange uses a new connection
+        conn2.testExchangeResponse(conn2.testExchangeRequest(client))
+
+        then:
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http1 connection not reused after a protocol switch'() {
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1()
+        def conn2 = new EmbeddedTestConnectionHttp1()
+        conn2.setupHttp1()
+        patch(client, conn1, conn2)
+
+        when:
+        def upgradeFuture = Mono.from(client.exchange(conn1.scheme + '://example.com/foo')).toFuture()
+        conn1.advance()
+        io.netty.handler.codec.http.HttpRequest upgradeRequest = conn1.serverChannel.readInbound()
+        def upgradeTail = conn1.serverChannel.readInbound()
+        // a 101 with an Upgrade header: the client codec now passes all bytes through raw
+        def response = new DefaultFullHttpResponse(io.netty.handler.codec.http.HttpVersion.HTTP_1_1, HttpResponseStatus.SWITCHING_PROTOCOLS)
+        response.headers().add('upgrade', 'foo')
+        response.headers().add('connection', 'upgrade')
+        conn1.serverChannel.writeOutbound(response)
+        conn1.advance()
+
+        then:
+        upgradeRequest.method() == HttpMethod.GET
+        upgradeTail == null || upgradeTail instanceof LastHttpContent
+        upgradeFuture.get().status() == HttpStatus.SWITCHING_PROTOCOLS
+        // the connection is closed instead of returned to the pool
+        !conn1.clientChannel.isOpen()
+
+        when:
+        // the next exchange uses a new connection
+        conn2.testExchangeResponse(conn2.testExchangeRequest(client))
+
+        then:
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
     def 'http1 tls works after client refresh'() {
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
@@ -1182,6 +1268,177 @@ class ConnectionManagerSpec extends Specification {
         ctx.close()
     }
 
+    def 'http1 pool timeout defaults to 60s'() {
+        given:
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(59, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'pool timeout counts from the end of the last request'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(4, TimeUnit.SECONDS)
+        conn.advance()
+        def r2 = conn.testExchangeRequest(client)
+        // t=5: the first check sees the running request, the next one is due at t=10
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        // t=7: the request ends
+        conn.clientChannel.advanceTimeBy(2, TimeUnit.SECONDS)
+        conn.advance()
+        conn.testExchangeResponse(r2)
+        // t=11: the check at t=10 did not close the connection
+        conn.clientChannel.advanceTimeBy(3, TimeUnit.SECONDS)
+        conn.advance()
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'tiny pool timeout is checked at most once per millisecond'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '1ns',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        def r1 = conn.testExchangeRequest(client)
+        conn.testExchangeResponse(r1)
+        conn.clientChannel.advanceTimeBy(999, TimeUnit.MICROSECONDS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.MICROSECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'zero pool timeout disables the idle timeout'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '0s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.DAYS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http2 pool timeout does not depend on pings, pings=#pings'(boolean pings) {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.connection-pool-idle-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp2()
+        conn.setupHttp2Tls()
+        patch(client, conn)
+
+        when:
+        def r1 = conn.testExchangeRequest(client)
+        conn.exchangeSettings()
+        conn.testExchangeResponse(r1)
+        for (int i = 0; i < 4; i++) {
+            conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+            if (pings) {
+                conn.serverChannel.writeAndFlush(new DefaultHttp2PingFrame(i))
+            }
+            conn.advance()
+        }
+        then:
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+
+        where:
+        pings << [true, false]
+    }
+
     @Unroll
     def 'websocket ssl=#secure'(boolean secure) {
         def ctx = ApplicationContext.run([
@@ -1219,6 +1476,96 @@ class ConnectionManagerSpec extends Specification {
 
         where:
         secure << [true, false]
+    }
+
+    def 'websocket upgrade is only sent once the hostname verifier accepts the server (accept=#accept)'(boolean accept) {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def ssl = (AbstractClientSslConfiguration) ctx.getBean(DefaultHttpClientConfiguration).sslConfiguration
+        ssl.endpointIdentification = false
+        ssl.hostnameVerifier = { String host, SSLSession session -> accept }
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1Tls()
+        conn.serverChannel.pipeline().addLast(new HttpObjectAggregator(1024))
+        patch(client, conn)
+
+        when:
+        def future = Mono.from(client.connect(Ws, conn.scheme + "://example.com/foo")).toFuture()
+        conn.advance()
+        FullHttpRequest request = conn.serverChannel.readInbound()
+
+        then:
+        if (accept) {
+            assert request != null
+            assert request.uri() == '/foo'
+            assert request.headers().get('upgrade') == 'websocket'
+            assert conn.clientChannel.isOpen()
+            assert !future.isDone()
+        } else {
+            assert request == null
+            assert !conn.clientChannel.isOpen()
+            assert future.isCompletedExceptionally()
+            def e = null
+            try {
+                future.get()
+            } catch (ExecutionException ex) {
+                e = ex.cause
+            }
+            assert e instanceof WebSocketClientException
+            assert e.message == 'Error opening WebSocket client session: TLS handshake failed'
+            assert e.cause instanceof SSLPeerUnverifiedException
+        }
+
+        cleanup:
+        request?.release()
+        client.close()
+        ctx.close()
+
+        where:
+        accept << [true, false]
+    }
+
+    def 'websocket tls handshake timeout reports the cause'() {
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.ssl.handshake-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        // the server never answers the TLS handshake
+        def conn = new EmbeddedTestConnectionHttp1()
+        patch(client, conn)
+
+        when:
+        def future = Mono.from(client.connect(Ws, "wss://example.com/foo")).toFuture()
+        conn.advance()
+
+        then:
+        !future.isDone()
+
+        when:
+        conn.clientChannel.advanceTimeBy(5, TimeUnit.SECONDS)
+        conn.advance()
+        future.get()
+
+        then:
+        def e = thrown(ExecutionException)
+        e.cause instanceof WebSocketClientException
+        e.cause.message == 'Error opening WebSocket client session: TLS handshake failed'
+        e.cause.cause instanceof SslHandshakeTimeoutException
+        !conn.clientChannel.isOpen()
+
+        cleanup:
+        for (Object msg; (msg = conn.serverChannel.readInbound()) != null;) {
+            ReferenceCountUtil.release(msg)
+        }
+        client.close()
+        ctx.close()
     }
 
     @ClientWebSocket
@@ -1659,6 +2006,75 @@ class ConnectionManagerSpec extends Specification {
         cleanup:
         client.close()
         ctx.close()
+    }
+
+    def 'connection pool disabled http2 still limits the connection count (locality #locality)'() {
+        given:
+        Map<String, Object> properties = [
+                'micronaut.http.client.pool.enabled': false,
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ]
+        if (locality != null) {
+            // the requests are spread over both event loops, so with an enforced locality the
+            // second request waits in the local queue of the other loop rather than the global one
+            properties['micronaut.http.client.pool.connection-locality'] = locality
+        }
+        def ctx = ApplicationContext.run(properties)
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp2()
+        conn1.setupHttp2Tls()
+        def conn2 = new EmbeddedTestConnectionHttp2()
+        conn2.setupHttp2Tls()
+        patch(client, conn1, conn2)
+        def connectionManager = (EmbeddedConnectionManager) client.connectionManager
+
+        when: 'a response is held open on the first connection'
+        def f1 = Mono.from(client.exchange('https://example.com/r1')).toFuture()
+        f1.exceptionally(t -> t.printStackTrace())
+        conn1.exchangeSettings()
+        def req1 = conn1.serverChannel.<Http2HeadersFrame> readInbound()
+
+        and: 'another request is started'
+        def f2 = Mono.from(client.exchange('https://example.com/r2')).toFuture()
+        f2.exceptionally(t -> t.printStackTrace())
+        conn1.advance()
+
+        then: 'it neither goes to the first connection nor opens another one, as the limit is one connection'
+        req1.headers().get(Http2Headers.PseudoHeaderName.PATH.value()) == '/r1'
+        conn1.serverChannel.readInbound() == null
+        connectionManager.i == 1
+        !f2.done
+
+        when: 'the held response is answered'
+        conn1.respondOk(req1.stream())
+        conn1.advance()
+        // the new connection may be opened on the event loop of either channel
+        conn2.advance()
+
+        then: 'the first connection closes, and the waiting request opens a new one'
+        f1.get().status() == HttpStatus.OK
+        !conn1.clientChannel.isActive()
+        connectionManager.i == 2
+
+        when:
+        conn2.exchangeSettings()
+        def req2 = conn2.serverChannel.<Http2HeadersFrame> readInbound()
+        conn2.respondOk(req2.stream())
+        conn2.advance()
+
+        then:
+        req2.headers().get(Http2Headers.PseudoHeaderName.PATH.value()) == '/r2'
+        f2.get().status() == HttpStatus.OK
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+
+        where:
+        locality << [null, 'enforced-always']
     }
 
     def 'http2 goaway'() {
@@ -2399,6 +2815,7 @@ class ConnectionManagerSpec extends Specification {
     static class EmbeddedTestConnectionHttp2 extends EmbeddedTestConnectionBase {
         private String scheme
         Http2FrameStream h2cResponseStream
+        Http2FrameCodec serverFrameCodec
 
         void setupHttp2Tls(Http2Settings serverSettings = Http2Settings.defaultSettings()) {
             scheme = 'https'
@@ -2413,8 +2830,9 @@ class ConnectionManagerSpec extends Specification {
                     .addLast(new ApplicationProtocolNegotiationHandler("h2") {
                         @Override
                         protected void configurePipeline(ChannelHandlerContext chtx, String protocol) throws Exception {
+                            serverFrameCodec = Http2FrameCodecBuilder.forServer().initialSettings(serverSettings).build()
                             chtx.pipeline()
-                                    .addLast(Http2FrameCodecBuilder.forServer().initialSettings(serverSettings).build())
+                                    .addLast(serverFrameCodec)
                         }
                     })
         }
@@ -2432,11 +2850,11 @@ class ConnectionManagerSpec extends Specification {
                     super.userEventTriggered(ctx, evt)
                 }
             }
-            Http2FrameCodec frameCodec = Http2FrameCodecBuilder.forServer()
+            serverFrameCodec = Http2FrameCodecBuilder.forServer()
                     .build()
             HttpServerUpgradeHandler.UpgradeCodecFactory upgradeCodecFactory = protocol -> {
                 if (AsciiString.contentEquals("h2c", protocol)) {
-                    return new Http2ServerUpgradeCodec(frameCodec, responseStreamHandler)
+                    return new Http2ServerUpgradeCodec(serverFrameCodec, responseStreamHandler)
                 } else {
                     return null
                 }

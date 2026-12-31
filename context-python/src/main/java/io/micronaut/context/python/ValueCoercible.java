@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.core.graal.Boxed;
 import org.graalvm.polyglot.Value;
@@ -99,8 +100,8 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
      * Python exception handler reads the Java view of a Python exception that crossed Java.
      *
      * @param key The requested member name.
-     * @return The member value, a generated accessor callable, or {@code null} when the Python
-     * member is {@code None} or no member is available.
+     * @return The member value, a generated accessor callable, the {@code None} of the caller's
+     * context when the Python member is {@code None}, or {@code null} when no member is available.
      */
     @Override
     default @Nullable Object getMember(String key) {
@@ -123,11 +124,18 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
                 return PythonCoercion.pythonObjectInCurrentContext(this);
             };
         }
+        if (PythonHostMembers.isInstalledAccessorAlias(getClass(), key)) {
+            // an accessor alias installed on the class of the object (see PythonHostMembers.accessorAliases)
+            // is still answered by the wrapper, which keeps its Java fields in sync
+            Object getter = generatedGetter(key);
+            return getter != null ? getter : generatedSetter(key);
+        }
         Value value = asPolyglotValue();
-        if (value.hasMember(key)) {
-            Value member = value.getMember(key);
-            if (PythonConversion.isNone(member)) {
-                return null;
+        // getMember answers null for a missing member: one interop call where hasMember made it two
+        Value member = value.getMember(key);
+        if (member != null) {
+            if (member.isNull()) {
+                return PythonCoercion.noneInEnteredContext();
             }
             // a coroutine of this object's context cannot be awaited on the loop of a caller in another one
             Object asyncMember = PythonContextRuntime.crossContextAsyncMember(value, key, member);
@@ -160,7 +168,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
         Set<String> keys = new LinkedHashSet<>();
         if (value.hasMembers()) {
             for (String key : value.getMemberKeys()) {
-                if (!key.startsWith(RUNTIME_MEMBER_PREFIX)) {
+                if (!key.startsWith(RUNTIME_MEMBER_PREFIX) && !PythonHostMembers.isInstalledAccessorAlias(getClass(), key)) {
                     keys.add(key);
                 }
             }
@@ -256,6 +264,27 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
         default boolean micronautValueCoerciblePutMember(String key, Value value) {
             return false;
         }
+
+        /**
+         * The Python attributes whose values the generated wrapper keeps in Java fields, which
+         * {@link #micronautValueCoerciblePutMember(String, Value)} updates.
+         * <p>
+         * A generated bridge that hands the Python object of a wrapper to a Python method, rather
+         * than the wrapper, reads the attributes the method reassigned back into the fields.
+         * <p>
+         * A wrapper generated before this method existed inherits the default, {@code null}: its
+         * fields cannot be written back, so such a wrapper is still passed to Python methods as the
+         * wrapper, whose attribute writes go through {@link ValueCoercible#putMember(String, Value)}.
+         *
+         * @return The attribute names, empty when the wrapper keeps no property fields, or
+         * {@code null} when the wrapper was generated without them
+         * @since 5.2.27
+         */
+        @Internal
+        @Transient
+        default String @Nullable [] micronautValueCoerciblePropertyNames() {
+            return null;
+        }
     }
 
     /**
@@ -295,7 +324,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
             }
             Value member = asPolyglotValue().getMember(propertyName);
             if (PythonConversion.isNone(member)) {
-                return null;
+                return PythonCoercion.noneInEnteredContext();
             }
             return PythonCoercion.memberInEnteredContext(member);
         };
@@ -338,7 +367,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
             Value value = arguments[0];
             if (!generatedMembers.micronautValueCoercibleSetMember(key, value)) {
                 if (PythonConversion.isNone(value)) {
-                    target.putMember(propertyName, null);
+                    target.putMember(propertyName, PythonContextRuntime.none(target.getContext()));
                 } else {
                     target.putMember(propertyName, value);
                 }
@@ -351,7 +380,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
     /**
      * Writes a member to the wrapped Python object.
      * <p>
-     * Python {@code None} is converted to Java {@code null}. Host objects that are themselves
+     * Python {@code None} is written as the {@code None} of the target context. Host objects that are themselves
      * {@link ValueCoercible} instances are unwrapped to their Python value before assignment, and
      * {@link PooledValueCoercible} instances are resolved in the target Python context so pooled
      * event-loop objects are not mixed between contexts.
@@ -368,7 +397,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
         Value target = asPolyglotValue();
         Object member = value;
         if (PythonConversion.isNone(value)) {
-            member = null;
+            member = PythonContextRuntime.none(target.getContext());
         } else if (value.isHostObject()) {
             Object hostObject = value.asHostObject();
             if (hostObject instanceof PooledValueCoercible pooledValueCoercible) {

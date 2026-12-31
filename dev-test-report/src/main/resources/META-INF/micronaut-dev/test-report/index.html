@@ -299,7 +299,9 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
   });
 
   // ---- source links
-  var JAVA_FRAME = /at (?:[\w.$]+\/)*([\w.$]+)\.[\w$<>]+\(([\w$-]+\.(?:java|kt|groovy|kts)):(\d+)\)/;
+  // a Java frame, or a Python one whose module stands in for the class: at tests.test_app.test_index(test_app.py:12)
+  // identifiers may be Unicode, as Python's are: \w alone is ASCII
+  var JAVA_FRAME = /at (?:[\p{L}\p{M}\p{N}\p{Pc}.$]+\/)*([\p{L}\p{M}\p{N}\p{Pc}.$]+)\.[\p{L}\p{M}\p{N}\p{Pc}$<>]+\(([\p{L}\p{M}\p{N}\p{Pc}$-]+\.(?:java|kt|groovy|kts|py)):(\d+)\)/u;
   var PY_FRAME = /File "([^"]+)", line (\d+)/;
   function editorUrl(path, line) {
     var slashed = path.replace(/\\/g, '/');
@@ -311,11 +313,32 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
   function sourceOf(line) {
     var m = JAVA_FRAME.exec(line);
     if (m) {
-      var cls = m[1];
-      var dot = cls.lastIndexOf('.');
-      var rel = (dot < 0 ? '' : cls.substring(0, dot).replace(/\./g, '/') + '/') + m[2];
-      var path = state.sources && state.sources[rel];
-      return path ? { path: path, line: m[3] } : null;
+      var segments = m[1].split('.');
+      var candidates = [];
+      // a malformed owner, such as one of dots alone in the text of a message, has no source
+      if (segments.indexOf('') >= 0) { return null; }
+      if (m[2] === '__init__.py' && segments.indexOf('__init__') < 0) {
+        // a package initializer is the module of its package, which a class may follow: the innermost first,
+        // unless it is imported as the module __init__ itself
+        for (var i = segments.length; i > 0; i--) { candidates.push(segments.slice(0, i).join('/') + '/' + m[2]); }
+      } else {
+        if (/\.py$/.test(m[2])) {
+          // the package of the module, which a class may follow, even one named as the module: each, the last first
+          var module = m[2].substring(0, m[2].length - 3);
+          for (var at = segments.length - 1; at >= 0; at--) {
+            if (segments[at] === module) { candidates.push((at > 0 ? segments.slice(0, at).join('/') + '/' : '') + m[2]); }
+          }
+        }
+        if (candidates.length === 0) {
+          var end = segments.length - 1;
+          candidates.push((end > 0 ? segments.slice(0, end).join('/') + '/' : '') + m[2]);
+        }
+      }
+      for (var c = 0; c < candidates.length; c++) {
+        var path = state.sources && state.sources[candidates[c]];
+        if (path) { return { path: path, line: m[3] }; }
+      }
+      return null;
     }
     m = PY_FRAME.exec(line);
     if (m && (m[1].charAt(0) === '/' || /^[A-Za-z]:[\\/]/.test(m[1]))) {
@@ -375,7 +398,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
     row.appendChild(head);
     if (isProblem(test.status)) {
       var message = test.message || test.type || 'Failed';
-      row.appendChild(el('div', 'failure-message mono', test.message ? (test.type ? shortType(test.type) + ': ' : '') + message : message));
+      row.appendChild(el('div', 'failure-message mono', test.message ? (test.type && test.showType !== false ? shortType(test.type) + ': ' : '') + message : message));
       if (test.stackTrace) { row.appendChild(stack(test.stackTrace)); }
     } else if (test.status === 'skipped' && test.skipReason) {
       row.appendChild(el('div', 'skip-reason', test.skipReason));

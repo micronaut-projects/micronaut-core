@@ -16,8 +16,14 @@
 package io.micronaut.http.server.netty.handler;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.body.ByteBody;
+import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.micronaut.http.netty.body.NettyWriteContext;
 import io.netty.channel.ChannelFuture;
+import io.netty.handler.codec.http.DefaultHttpResponse;
+import io.netty.handler.codec.http.HttpHeaders;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpVersion;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -106,8 +112,8 @@ public interface OutboundAccess extends NettyWriteContext {
      * Run an action in place of writing a response for this request, once the responses of all
      * earlier requests on this HTTP/1.1 connection are written, e.g. to switch the connection to
      * another protocol. No later response is written after the action: the connection belongs to
-     * it. If the connection goes away before it is the turn of this request, the discard callback
-     * runs instead. HTTP/2 runs the action right away.
+     * it. If the connection goes away before it is the turn of this request, or the server is
+     * shutting down by then, the discard callback runs instead. HTTP/2 runs the action right away.
      *
      * @param action  The action, run on the event loop
      * @param discard Runs instead of the action when the action cannot run
@@ -115,5 +121,28 @@ public interface OutboundAccess extends NettyWriteContext {
      */
     default void runInResponseOrder(Runnable action, Runnable discard) {
         action.run();
+    }
+
+    /**
+     * A reusable {@link NettyByteBodyFactory} bound to this connection's allocator and event loop,
+     * if available, to avoid allocating a new factory per response.
+     *
+     * @return The cached factory, or {@code null}
+     */
+    default @Nullable NettyByteBodyFactory byteBodyFactory() {
+        return null;
+    }
+
+    /**
+     * Write a response directly from its Netty version, status, headers and body, avoiding an
+     * intermediate {@link DefaultHttpResponse} allocation when the body is already available.
+     *
+     * @param version The HTTP version
+     * @param status  The HTTP response status
+     * @param headers The Netty HTTP headers
+     * @param body    The response body
+     */
+    default void write(HttpVersion version, HttpResponseStatus status, HttpHeaders headers, ByteBody body) {
+        write(new DefaultHttpResponse(version, status, headers), body);
     }
 }

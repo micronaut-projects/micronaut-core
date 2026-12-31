@@ -15,6 +15,7 @@
  */
 package io.micronaut.python.annotation.processing.test
 
+import io.micronaut.context.python.PythonContextRuntime
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.client.HttpClient
 import io.micronaut.inject.ast.ClassElement
@@ -22,6 +23,7 @@ import io.micronaut.inject.ast.ElementQuery
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.python.annotation.processing.test.constants.CustomSerde
 import io.micronaut.python.annotation.processing.test.constants.CustomSerializer
+import io.micronaut.python.compiler.PyronautCompiler
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Named
 
@@ -254,6 +256,354 @@ class PropertiesMapper:
         e.message.contains("[value]")
         e.message.contains("Named")
         e.message.contains("not a compile-time constant")
+    }
+
+    void "test a module-level call of a Python callable with computed arguments is left to the runtime"() {
+        given: "settings read from the environment at import time, positionally, by keyword and with an annotated target"
+        def context = buildContext('''
+import os
+from datetime import timedelta
+from pathlib import Path
+
+from jakarta.inject import Singleton
+
+STATE = Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+TIMEOUT = timedelta(seconds=int(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_TIMEOUT", "5")))
+CACHE: Path = Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_CACHE", "/tmp/cache"))
+
+
+@Singleton
+class StateStore:
+    def state(self) -> str:
+        return (STATE / "store").as_posix()
+
+    def timeout(self) -> int:
+        return int(TIMEOUT.total_seconds())
+
+    def cache(self) -> str:
+        return CACHE.as_posix()
+''')
+        def store = getBean(context, "python.StateStore").asPolyglotValue()
+
+        expect: "compilation succeeds and the module evaluates the calls when it loads"
+        store.invokeMember("state").asString() == "/tmp/state/store"
+        store.invokeMember("timeout").asInt() == 5
+        store.invokeMember("cache").asString() == "/tmp/cache"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a decorator from a Python library with a computed argument is left to the runtime"() {
+        given:
+        def context = buildContext('''
+import os
+from functools import lru_cache
+
+from jakarta.inject import Singleton
+
+
+@Singleton
+class Squares:
+    @lru_cache(maxsize=int(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_SIZE", "8")))
+    def square(self, value: int) -> int:
+        return value * value
+''')
+
+        expect:
+        getBean(context, "python.Squares").asPolyglotValue().invokeMember("square", 3).asInt() == 9
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a computed argument of a Java annotation bound to a name is still reported"() {
+        when:
+        buildContext('''
+import os
+from jakarta.inject import Named, Singleton
+
+ALIAS = Named(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_NAME", "mapper"))
+
+
+@Singleton
+class PropertiesMapper:
+    pass
+''')
+
+        then: "the error says what to write instead"
+        def e = thrown(RuntimeException)
+        e.message.contains("os.environ.get(")
+        e.message.contains("Named")
+        e.message.contains("not a compile-time constant")
+        e.message.contains("bound to a literal")
+    }
+
+    void "test an annotation imported through a facade module and bound to a name is still reported"() {
+        when:
+        buildContext('''
+from typing import Annotated
+from facadetest import inject
+
+ALIAS = inject.Named("mapper")
+
+
+@inject.Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("Write the annotation inline")
+    }
+
+    void "test a qualified call whose last name is also a decorator of the module is left to the runtime"() {
+        given: "a decorator named Path, and pathlib.Path called with a computed argument"
+        def context = buildContext('''
+import os
+import pathlib
+
+from jakarta.inject import Singleton
+from micronaut.core.bind.annotation import Bindable
+
+
+@Bindable
+def Path(value: str = ""):
+    def decorator(target):
+        return target
+    return decorator
+
+
+STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+
+
+@Singleton
+class StateStore:
+    def state(self) -> str:
+        return STATE.as_posix()
+''')
+
+        expect:
+        getBean(context, "python.StateStore").asPolyglotValue().invokeMember("state").asString() == "/tmp/state"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a qualified call whose last name is a decorator imported from another Python file is left to the runtime"() {
+        given: "Path decorators in other files, and pathlib.Path called with a computed argument once pathlib is rebound"
+        def tempDir = File.createTempDir("python-qualified-call", "")
+        def annotationsDir = new File(tempDir, "annotations")
+        def beansDir = new File(tempDir, "beans")
+        annotationsDir.mkdirs()
+        beansDir.mkdirs()
+        new File(annotationsDir, "defaults.py").text = '''\
+from micronaut.core.bind.annotation import Bindable
+
+
+@Bindable
+def Path(value: str = ""):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        new File(annotationsDir, "paths.py").text = '''\
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    def decorator(func):
+        return func
+    return decorator
+
+
+@micronaut_annotation("paths.Path")
+def Path(value: str = ""):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        // a module of the application bound to pathlib, then rebound to the standard library's pathlib
+        new File(beansDir, "state.py").text = '''\
+import os
+import annotations.paths as pathlib
+import pathlib
+
+from jakarta.inject import Singleton
+from annotations.defaults import Path
+
+STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+
+
+@Singleton
+class StateStore:
+    def state(self) -> str:
+        return STATE.as_posix()
+'''
+
+        when:
+        PythonContextRuntime.resetContext()
+        def classLoader = PyronautCompiler.builder()
+            .pythonSrc(tempDir.absolutePath)
+            .build()
+            .buildClassLoader()
+
+        then: "compilation succeeds"
+        classLoader != null
+
+        cleanup:
+        tempDir?.deleteDir()
+        PythonContextRuntime.resetContext()
+    }
+
+    void "test a nested Java annotation reached through its imported outer type and bound to a name is reported"() {
+        when: "only CustomSerde is imported"
+        buildContext('''
+from typing import Annotated
+from jakarta.inject import Singleton
+from io.micronaut.python.annotation.processing.test.constants import CustomSerde
+
+
+class ReversePointSerde:
+    pass
+
+
+ALIAS = CustomSerde.Serializable(using=ReversePointSerde)
+
+
+@Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("CustomSerde.Serializable(")
+        e.message.contains("Write the annotation inline")
+    }
+
+    void "test an annotation function imported from another Python file and bound to a name is reported"() {
+        given: "nested_ann declares the annotation defaults.Nested in another file"
+        def tempDir = File.createTempDir("python-annotation-alias", "")
+        def annotationsDir = new File(tempDir, "annotations")
+        def beansDir = new File(tempDir, "beans")
+        annotationsDir.mkdirs()
+        beansDir.mkdirs()
+        new File(annotationsDir, "defaults.py").text = '''\
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    def decorator(func):
+        return func
+    return decorator
+
+
+@micronaut_annotation("defaults.Nested")
+def nested_ann(name: str = "nested"):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        new File(beansDir, "mappers.py").text = '''\
+from typing import Annotated
+from jakarta.inject import Singleton
+from annotations.defaults import nested_ann
+
+ALIAS = nested_ann("mapper")
+
+
+@Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+'''
+
+        when:
+        PythonContextRuntime.resetContext()
+        PyronautCompiler.builder()
+            .pythonSrc(tempDir.absolutePath)
+            .build()
+            .buildClassLoader()
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("nested_ann(\'mapper\')")
+        e.message.contains("Write the annotation inline")
+
+        cleanup:
+        tempDir?.deleteDir()
+        PythonContextRuntime.resetContext()
+    }
+
+    void "test an annotation function called through its imported Python module and bound to a name is reported: #moduleImport"() {
+        given: "nested_ann called as defs.nested_ann, beside a pathlib.Path call with a computed argument"
+        def tempDir = File.createTempDir("python-annotation-module-alias", "")
+        def annotationsDir = new File(tempDir, "annotations")
+        def beansDir = new File(tempDir, "beans")
+        annotationsDir.mkdirs()
+        beansDir.mkdirs()
+        new File(annotationsDir, "defaults.py").text = '''\
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    def decorator(func):
+        return func
+    return decorator
+
+
+@micronaut_annotation("defaults.Nested")
+def nested_ann(name: str = "nested"):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        new File(beansDir, "mappers.py").text = '''\
+import os
+import pathlib
+from typing import Annotated
+from jakarta.inject import Singleton
+from annotations.defaults import nested_ann
+MODULE_IMPORT
+
+
+def helper():
+    # binds a local of helper, not the module's defs
+    import pathlib as defs
+    return defs
+
+
+STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+ALIAS = defs.nested_ann("mapper")
+
+
+@Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+'''.replace("MODULE_IMPORT", moduleImport)
+
+        when:
+        PythonContextRuntime.resetContext()
+        PyronautCompiler.builder()
+            .pythonSrc(tempDir.absolutePath)
+            .build()
+            .buildClassLoader()
+
+        then: "the alias is reported, and the pathlib.Path call is left to the runtime"
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("defs.nested_ann(\'mapper\')")
+        e.message.contains("Write the annotation inline")
+        !e.message.contains("compile-time constant")
+
+        cleanup:
+        tempDir?.deleteDir()
+        PythonContextRuntime.resetContext()
+
+        where:
+        moduleImport << [
+            "import annotations.defaults as defs",
+            "from annotations import defaults as defs"
+        ]
     }
 
     void "test an annotation bound to a name is reported rather than dropped"() {

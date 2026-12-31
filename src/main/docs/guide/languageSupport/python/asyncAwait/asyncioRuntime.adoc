@@ -2,7 +2,9 @@ The `micronaut-context-python-netty` module integrates Python `asyncio` executio
 
 dependency:io.micronaut:micronaut-context-python-netty[scope="runtimeOnly"]
 
-Without the module, a coroutine has no Micronaut event loop: a standard Python loop drives it to completion on the calling thread, and `run_in_executor(None, ...)` still uses Micronaut's blocking executor. A coroutine started on a Netty event-loop thread in this situation runs on the blocking executor instead, with a warning, since driving it on that thread would block the event loop and every client call that needs it.
+Without the module, a coroutine has no Micronaut event loop: a standard Python loop drives it to completion on the calling thread, and `run_in_executor(None, ...)` still uses Micronaut's `io` executor (`TaskExecutors.IO`). A coroutine started on a Netty event-loop thread in this situation runs on the `io` executor instead, with a warning, since driving it on that thread would block the event loop and every client call that needs it.
+
+That loop refuses the executor and subprocess APIs that need Python threads or selectable pipes, which a Micronaut GraalPy context does not allow, with a `NotImplementedError` that says what to use instead, as the Micronaut loop does (see <<asyncioUnsupported>>): `run_in_executor` with a `ThreadPoolExecutor` or a `ProcessPoolExecutor`, and `asyncio.create_subprocess_exec` and `asyncio.create_subprocess_shell`. Use `run_in_executor(None, ...)` for blocking work, and call the blocking `subprocess` API (`subprocess.run`, `subprocess.check_output`) through it to run a process; with the emulated POSIX layer of a default context, have the process write to one pipe at most (`stdout=subprocess.PIPE`, with `stderr=subprocess.STDOUT` to merge the two), since reading two at once (`capture_output=True`) needs `select`, which that layer does not provide. An executor that starts no Python threads, such as one that hands the call to a Java `ExecutorService`, is used as usual, and a context whose customizer allows threads (`allowCreateThread`) keeps the thread and process pools.
 
 The module provides the Python-visible event-loop behavior. Its Java runtime classes are framework internals and should not be used directly by applications.
 
@@ -14,5 +16,5 @@ Supported event-loop APIs include:
 * `loop.create_future()` and `loop.create_task(...)`
 * `loop.call_soon(...)`, `loop.call_soon_threadsafe(...)`, `loop.call_later(...)`, and `loop.call_at(...)`
 * `asyncio.sleep(...)`, `asyncio.gather(...)`, `asyncio.TaskGroup`, and normal task cancellation
-* `loop.run_in_executor(None, ...)` using Micronaut's blocking executor
-* `loop.getaddrinfo(...)` and `loop.getnameinfo(...)` using Micronaut's blocking executor when socket fallback code needs name resolution
+* `loop.run_in_executor(None, ...)` using Micronaut's `io` executor
+* `loop.getaddrinfo(...)` and `loop.getnameinfo(...)` using Micronaut's `io` executor when socket fallback code needs name resolution

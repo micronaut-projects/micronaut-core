@@ -15,4 +15,4 @@ class Room:
     messages: list[Message] | None = field(default_factory=list)
 ----
 
-Use this quoted form instead of relying on declaration order or `from __future__ import annotations`. It keeps the Python code idiomatic while still allowing Micronaut to resolve the referenced type, nullability, and generic collection element metadata during annotation processing.
+Use this quoted form (or `from __future__ import annotations`, which the compiler also supports) instead of relying on declaration order. It keeps the Python code idiomatic while still allowing Micronaut to resolve the referenced type, nullability, and generic collection element metadata during annotation processing.

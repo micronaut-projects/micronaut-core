@@ -266,4 +266,57 @@ class Constructed_Bean:
         cleanup:
         context?.close()
     }
+
+    void "a pooled class depending on the scoped proxy of a Python interface uses it in every context"() {
+        given: "a refreshable factory bean of an abstract base class, injected into a pooled class"
+        def python = '''
+import time
+from abc import ABC, abstractmethod
+from micronaut.context.annotation import Bean, Executable, Factory
+from micronaut.context.python.scope import ContextPooled
+from micronaut.runtime.context.scope import Refreshable
+
+class MathService(ABC):
+    @abstractmethod
+    def compute(self, num: int) -> int:
+        ...
+
+class DoublingMathService(MathService):
+    def compute(self, num: int) -> int:
+        return num * 2
+
+@Factory
+class MathServiceFactory:
+    @Bean
+    @Refreshable
+    def math_service(self) -> MathService:
+        return DoublingMathService()
+
+@ContextPooled
+class Calculator:
+    def __init__(self, math_service: MathService):
+        self.math_service = math_service
+
+    @Executable
+    def twice(self, num: int) -> str:
+        time.sleep(0.05)
+        return f"{isinstance(self.math_service, MathService)}:{self.math_service.compute(num)}"
+'''
+        def context = buildContext(python, true, ["micronaut.python.pool.size": 4])
+        def bean = context.getBean(context.classLoader.loadClass("python.Calculator"))
+        def executor = Executors.newFixedThreadPool(4)
+        warmPool(context, executor, 4)
+
+        when: "called concurrently, so that the contexts of the pool serve the calls"
+        def results = (1..8).collect { n -> executor.submit({ bean.twice(n) } as java.util.concurrent.Callable) }
+            .collect { it.get(30, TimeUnit.SECONDS) }
+
+        then: "each context has a Python scoped proxy of its own, not a foreign object of the primary context"
+        results == (1..8).collect { "True:${it * 2}".toString() }
+
+        cleanup:
+        executor?.shutdownNow()
+        context?.close()
+    }
+
 }

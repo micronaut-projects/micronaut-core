@@ -183,6 +183,50 @@ class PythonAwareDateTimeConversionTest {
         assertEquals("instant:2026-10-07T12:00:00Z", eval("api.describe(datetime.datetime(2026, 10, 7, 12, tzinfo=datetime.timezone.utc))").asString());
     }
 
+    @Test
+    void aSubSecondOffsetKeepsThePythonValueForAnErasedParameter() {
+        assertErasedParameterKeepsThePythonValue("datetime.timedelta(seconds=3600, microseconds=500)");
+    }
+
+    @Test
+    void aTzinfoWithoutAnOffsetKeepsThePythonValueForAnErasedParameter() {
+        assertErasedParameterKeepsThePythonValue("None");
+    }
+
+    @Test
+    void aTzinfoWhoseOffsetRaisesKeepsThePythonValueForAnErasedParameter() {
+        assertErasedParameterKeepsThePythonValue("1 / 0");
+    }
+
+    /**
+     * A datetime whose {@code tzinfo} has no Java counterpart reaches an {@code Object} parameter
+     * through the default mapping, as the same Python value, rather than failing the call.
+     *
+     * @param offset The Python expression {@code utcoffset} answers with
+     */
+    private void assertErasedParameterKeepsThePythonValue(String offset) {
+        PythonConversionTest.ErasedParameter parameter = new PythonConversionTest.ErasedParameter();
+        context.getBindings("python").putMember("parameter", parameter);
+        Value original = eval("""
+            class UnmappedZone(datetime.tzinfo):
+                def utcoffset(self, dt):
+                    return %s
+                def dst(self, dt):
+                    return None
+                def tzname(self, dt):
+                    return 'UNMAPPED'
+
+            unmapped = datetime.datetime(2026, 10, 7, 12, tzinfo=UnmappedZone())
+            parameter.accept(unmapped)
+            unmapped
+            """.formatted(offset));
+
+        assertEquals(1, parameter.received().size());
+        Value received = context.asValue(parameter.received().get(0));
+        Value same = context.eval("python", "lambda a, b: a is b");
+        assertTrue(same.execute(original, received).asBoolean(), String.valueOf(parameter.received().get(0)));
+    }
+
     private void assertConvertsTo(Value isoformat, Object java, String expected) {
         Value value = context.asValue(PythonCoercion.coerceToContext(PythonCoercion.pythonDateTime(java), context));
         Value result = isoformat.execute(value);

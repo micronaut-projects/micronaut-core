@@ -148,6 +148,7 @@ final class PythonCallables {
 
     private static final String CODE = "__code__";
     private static final String DEFAULTS = "__defaults__";
+    private static final String KWDEFAULTS = "__kwdefaults__";
     private static final String SELF = "__self__";
     private static final String FUNC = "__func__";
 
@@ -266,23 +267,26 @@ final class PythonCallables {
      * @return The arity, or {@code null} if the value is not a callable whose signature can be inspected
      */
     static @Nullable Arity arityOf(@Nullable Value value) {
-        if (value == null || !isCallable(value)) {
+        if (value == null || !isCallable(value) || !value.hasMembers()) {
             return null;
         }
         try {
-            Value code = codeObject(value);
-            if (code == null) {
+            Value func = value.getMember(FUNC);
+            Value function = func != null && !func.isNull() ? func : value;
+            Value code = function.getMember(CODE);
+            if (code == null || code.isNull() || !code.hasMembers()) {
                 return null;
             }
             int parameters = intMember(code, "co_argcount");
             int flags = intMember(code, "co_flags");
-            if (parameters < 0 || flags < 0) {
+            if (parameters < 0 || flags < 0 || !keywordOnlyParametersHaveDefaults(function, code, parameters)) {
                 return null;
             }
-            if (isBoundMethod(value)) {
+            Value self = func != null && !func.isNull() ? value.getMember(SELF) : null;
+            if (self != null && !self.isNull()) {
                 parameters--;
             }
-            return new Arity(parameters - defaultsCount(value), parameters, (flags & CO_VARARGS) != 0);
+            return new Arity(parameters - defaultsCount(function), parameters, (flags & CO_VARARGS) != 0);
         } catch (RuntimeException e) {
             // an unusual callable: leave the decision to the default conversion
             return null;
@@ -364,37 +368,7 @@ final class PythonCallables {
         }
     }
 
-    private static @Nullable Value codeObject(Value callable) {
-        if (!callable.hasMembers()) {
-            return null;
-        }
-        Value function = callable;
-        if (callable.hasMember(FUNC)) {
-            Value unbound = callable.getMember(FUNC);
-            if (unbound != null && !unbound.isNull()) {
-                function = unbound;
-            }
-        }
-        if (!function.hasMember(CODE)) {
-            return null;
-        }
-        Value code = function.getMember(CODE);
-        return code == null || code.isNull() || !code.hasMembers() ? null : code;
-    }
-
-    private static boolean isBoundMethod(Value callable) {
-        if (!callable.hasMember(SELF) || !callable.hasMember(FUNC)) {
-            return false;
-        }
-        Value self = callable.getMember(SELF);
-        return self != null && !self.isNull();
-    }
-
-    private static int defaultsCount(Value callable) {
-        Value function = callable.hasMember(FUNC) ? callable.getMember(FUNC) : callable;
-        if (function == null || !function.hasMember(DEFAULTS)) {
-            return 0;
-        }
+    private static int defaultsCount(Value function) {
         Value defaults = function.getMember(DEFAULTS);
         if (defaults == null || defaults.isNull() || !defaults.hasArrayElements()) {
             return 0;
@@ -402,10 +376,30 @@ final class PythonCallables {
         return (int) defaults.getArraySize();
     }
 
-    private static int intMember(Value value, String name) {
-        if (!value.hasMember(name)) {
-            return -1;
+    /**
+     * Whether a positional call can leave out every keyword-only parameter: each has a default in
+     * {@code __kwdefaults__}, which may also hold names that are no parameter.
+     */
+    private static boolean keywordOnlyParametersHaveDefaults(Value function, Value code, int positional) {
+        int kwonly = intMember(code, "co_kwonlyargcount");
+        if (kwonly <= 0) {
+            return kwonly == 0;
         }
+        Value names = code.getMember("co_varnames");
+        Value kwdefaults = function.getMember(KWDEFAULTS);
+        if (names == null || !names.hasArrayElements() || names.getArraySize() < (long) positional + kwonly
+            || kwdefaults == null || !kwdefaults.hasHashEntries()) {
+            return false;
+        }
+        for (int i = positional; i < positional + kwonly; i++) {
+            if (!kwdefaults.hasHashEntry(names.getArrayElement(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int intMember(Value value, String name) {
         Value member = value.getMember(name);
         return member != null && member.fitsInInt() ? member.asInt() : -1;
     }
@@ -435,9 +429,14 @@ final class PythonCallables {
             if (!invoked.getName().equals(method.getName()) || invoked.getParameterCount() != method.getParameterCount()) {
                 throw new UnsupportedOperationException(invoked.toString());
             }
-            Value result = callable.execute(args == null ? new Object[0] : args);
-            Class<?> returnType = invoked.getReturnType();
-            return returnType == void.class ? null : result.as(returnType);
+            return PythonContextRegistry.withExecutionFrameOrNull(callable.getContext(), () -> {
+                Object[] coercedArgs = args == null || args.length == 0
+                    ? new Object[0]
+                    : PythonCoercion.coerceArgumentsToContext(callable.getContext(), args);
+                Value result = callable.execute(coercedArgs);
+                Class<?> returnType = invoked.getReturnType();
+                return returnType == void.class ? null : PythonConversion.convertValue(result, returnType);
+            });
         }
     }
 

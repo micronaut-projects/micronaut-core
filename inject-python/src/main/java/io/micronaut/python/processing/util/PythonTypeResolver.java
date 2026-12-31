@@ -16,6 +16,8 @@
 package io.micronaut.python.processing.util;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -172,6 +174,10 @@ public final class PythonTypeResolver {
             ClassElement baseType = resolvePythonTypeToJava(typeArguments.getFirst(), visitorContext, boundGenerics);
             return withTypeUseAnnotations(baseType, typeRef, typeArguments.subList(1, typeArguments.size()), visitorContext);
         }
+        if (isFinalType(name) && !typeArguments.isEmpty()) {
+            ClassElement baseType = resolvePythonTypeToJava(typeArguments.getFirst(), visitorContext, boundGenerics);
+            return withTypeUseDecorators(baseType, typeRef, typeUseDecorators, visitorContext);
+        }
         if (typeArguments.isEmpty()) {
             ClassElement boundGeneric = boundGenerics.get(name);
             if (boundGeneric != null) {
@@ -202,6 +208,10 @@ public final class PythonTypeResolver {
 
     private static boolean isAnnotatedType(String name) {
         return "Annotated".equals(name) || "typing.Annotated".equals(name);
+    }
+
+    private static boolean isFinalType(String name) {
+        return "Final".equals(name) || "typing.Final".equals(name) || "typing_extensions.Final".equals(name);
     }
 
     private static ClassElement withTypeUseAnnotations(
@@ -281,6 +291,15 @@ public final class PythonTypeResolver {
         }
         if (Set.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
             return parameterizedType(rawType, Set.class, Map.of("E", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
+        }
+        if (Collection.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
+            return parameterizedType(rawType, Collection.class, Map.of("E", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
+        }
+        if (Iterable.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
+            return parameterizedType(rawType, Iterable.class, Map.of("T", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
+        }
+        if (Iterator.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
+            return parameterizedType(rawType, Iterator.class, Map.of("E", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
         }
         if (Optional.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
             return parameterizedType(rawType, Optional.class, Map.of("T", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
@@ -367,12 +386,22 @@ public final class PythonTypeResolver {
                 visitorContext.getClassElement(ZoneOffset.class).orElse(ClassElement.of(ZoneOffset.class));
             case "UUID", "uuid.UUID" ->
                 visitorContext.getClassElement(UUID.class).orElse(ClassElement.of(UUID.class));
-            case "dict", "typing.Dict" ->
+            case "dict", "typing.Dict", "Mapping", "typing.Mapping", "collections.abc.Mapping",
+                 "MutableMapping", "typing.MutableMapping", "collections.abc.MutableMapping" ->
                 visitorContext.getClassElement(Map.class).orElse(ClassElement.of(Map.class));
-            case "list", "typing.List" ->
+            case "list", "typing.List", "Sequence", "typing.Sequence", "collections.abc.Sequence",
+                 "MutableSequence", "typing.MutableSequence", "collections.abc.MutableSequence" ->
                 visitorContext.getClassElement(List.class).orElse(ClassElement.of(List.class));
-            case "set", "typing.Set", "frozenset", "typing.FrozenSet" ->
+            case "set", "typing.Set", "frozenset", "typing.FrozenSet",
+                 "typing.MutableSet", "collections.abc.Set", "collections.abc.MutableSet",
+                 "AbstractSet", "typing.AbstractSet" ->
                 visitorContext.getClassElement(Set.class).orElse(ClassElement.of(Set.class));
+            case "Collection", "typing.Collection", "collections.abc.Collection" ->
+                visitorContext.getClassElement(Collection.class).orElse(ClassElement.of(Collection.class));
+            case "Iterable", "typing.Iterable", "collections.abc.Iterable" ->
+                visitorContext.getClassElement(Iterable.class).orElse(ClassElement.of(Iterable.class));
+            case "Iterator", "typing.Iterator", "collections.abc.Iterator" ->
+                visitorContext.getClassElement(Iterator.class).orElse(ClassElement.of(Iterator.class));
             case "typing.Optional" ->
                 visitorContext.getClassElement(Optional.class).orElse(ClassElement.of(Optional.class));
             default -> {

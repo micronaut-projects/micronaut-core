@@ -29,6 +29,7 @@ import io.netty.buffer.Unpooled;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -144,7 +145,13 @@ final class NettyByteBuffer implements ByteBuffer<ByteBuf>, ReferenceCounted {
 
     @Override
     public ByteBuffer write(CharSequence source, Charset charset) {
-        delegate.writeCharSequence(source, charset);
+        if (source instanceof String s && charset == StandardCharsets.UTF_8) {
+            // String.getBytes is intrinsified; ByteBuf.writeCharSequence loops over charAt, which slows down
+            // several times once any non-Latin-1 String went through charAt (JDK-8364043)
+            delegate.writeBytes(s.getBytes(StandardCharsets.UTF_8));
+        } else {
+            delegate.writeCharSequence(source, charset);
+        }
         return this;
     }
 

@@ -102,6 +102,37 @@ final class PythonPoolPrestartTest {
     }
 
     @Test
+    void prestartedContextIsIdleUntilBorrowed() throws Exception {
+        try (ApplicationContext context = ApplicationContext.run(Map.of(SIZE, 1, PRESTART, 1))) {
+            PythonPool pool = context.getBean(PythonPool.class);
+            Thread prestart = pool.prestartThread();
+            assertNotNull(prestart);
+            prestart.join(Duration.ofSeconds(120));
+            assertFalse(prestart.isAlive());
+
+            PythonPoolStatistics before = pool.statistics();
+            assertEquals(1, before.pooledContexts());
+            assertEquals(1, before.idleContexts());
+            assertEquals(0, before.activeContexts(), "a pre-started context is idle, not borrowed");
+
+            Context borrowed = pool.borrow();
+            try {
+                PythonPoolStatistics during = pool.statistics();
+                assertEquals(1, during.pooledContexts());
+                assertEquals(0, during.idleContexts());
+                assertEquals(1, during.activeContexts());
+            } finally {
+                pool.release(borrowed);
+            }
+
+            PythonPoolStatistics after = pool.statistics();
+            assertEquals(1, after.pooledContexts());
+            assertEquals(1, after.idleContexts());
+            assertEquals(0, after.activeContexts());
+        }
+    }
+
+    @Test
     void borrowDuringPrestartWaitsForTheContextBeingBuilt() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         BlockingGraalPyContextCustomizer.Gate gate = BlockingGraalPyContextCustomizer.blockNextContextOn(PythonPool.PRESTART_THREAD_NAME);

@@ -21,18 +21,25 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.Period;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -64,6 +71,9 @@ import org.reactivestreams.Subscription;
 @Internal
 public final class PythonCoercion {
 
+    /** The declared types for which a plain JDK collection argument is copied with coerced elements. */
+    private static final Set<Class<?>> COPIED_CONTAINER_TYPES = Set.of(List.class, Map.class, Set.class, Collection.class, Iterable.class);
+
     private static final String TRANSFERABLE_MEMBER_NAMES = "__micronaut_transferable_member_names";
 
     private static final String PUT_MEMBER = "__micronaut_put_member";
@@ -71,6 +81,8 @@ public final class PythonCoercion {
     private static final String PYTHON_LIST = "__micronaut_python_list";
 
     private static final String PYTHON_DICT = "__micronaut_python_dict";
+
+    private static final String PYTHON_DICT_OF_DISTINCT_KEYS = "__micronaut_python_dict_of_distinct_keys";
 
     private static final String ASYNC_MEMBER_VALUE = "__micronaut_async_member_value";
 
@@ -89,6 +101,16 @@ public final class PythonCoercion {
     private static final AsyncMemberAdapter ASYNC_MEMBER_ADAPTER = new AsyncMemberAdapter();
 
     private static final ScopedValue<ContextConversion> CURRENT_CONTEXT_CONVERSION = ScopedValue.newInstance();
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static final ClassValue<Optional<BeanIntrospection<Object>>> INTROSPECTIONS = new ClassValue<>() {
+        @Override
+        protected Optional<BeanIntrospection<Object>> computeValue(Class<?> type) {
+            // the class loader of the generated class, which an application's shared introspector may not see
+            ClassLoader classLoader = type.getClassLoader();
+            BeanIntrospector introspector = classLoader == null ? BeanIntrospector.SHARED : BeanIntrospector.forClassLoader(classLoader);
+            return (Optional) introspector.findIntrospection(type);
+        }
+    };
 
     private PythonCoercion() {
     }
@@ -201,6 +223,10 @@ public final class PythonCoercion {
         return withContextConversion(context, () -> coerceToContext0(value, context));
     }
 
+    private static @Nullable Object coerceNestedToContext(@Nullable Object value, Context context) {
+        return isInteropPrimitive(value) ? value : coerceToContext0(value, context);
+    }
+
     private static @Nullable Object coerceToContext0(@Nullable Object value, Context context) {
         Object standardType = coerceStandardTypeToContext(value, context);
         if (standardType != value) {
@@ -212,10 +238,20 @@ public final class PythonCoercion {
                 // Java byte[] parameters and overloads unchanged
                 return value;
             }
+            // one copy per array within a conversion: an array passed as two arguments, or nested twice, reaches
+            // Python as one object, as it is one object in Java, so a write through either is seen through both
+            ContextConversion conversion = CURRENT_CONTEXT_CONVERSION.isBound() ? CURRENT_CONTEXT_CONVERSION.get() : null;
+            @Nullable Object[] copied = conversion == null ? null : conversion.copyOf(value);
+            if (copied != null) {
+                return copied;
+            }
             int length = Array.getLength(value);
-            Object[] result = new Object[length];
+            @Nullable Object[] result = new @Nullable Object[length];
+            if (conversion != null) {
+                conversion.rememberCopy(value, result);
+            }
             for (int i = 0; i < length; i++) {
-                result[i] = coerceToContext(Array.get(value, i), context);
+                result[i] = coerceNestedToContext(Array.get(value, i), context);
             }
             return result;
         }
@@ -242,7 +278,7 @@ public final class PythonCoercion {
                 throw new IllegalArgumentException("Cannot pass a polyglot Value to a different context");
             }
             case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> {
-                return interceptedTargetValue(proxy);
+                return interceptedTargetValue(proxy, context);
             }
             case List<?> list -> {
                 return coerceCollectionToContext(list, context);
@@ -287,34 +323,73 @@ public final class PythonCoercion {
         return isPlainCollection(collection) ? copyCollection(collection, context) : collection;
     }
 
+    /**
+     * Copies a plain Java collection with coerced elements. A list or map holding Python objects
+     * (Python beans injected at a Java interface they implement, for example) is copied into a native
+     * Python list or dict: Python sees a collection of its own objects, and Java code Python hands it
+     * to views it at the element type it declares, so each element is converted back to its generated
+     * Java class. A Java list of the polyglot values would reach that code as it is, and fail with a
+     * {@link ClassCastException} on the first element. A map whose keys a Python dict cannot hold as
+     * they are (an unhashable key, or keys distinct in Java but equal in Python, such as Integer 1 and
+     * Long 1) stays a Java map. The copy holds exactly the elements or entries its iterator visits,
+     * collected as they are visited: a concurrent collection that changes size meanwhile cannot leave
+     * the copy short or padded with nulls, though a weakly consistent iterator, such as that of a
+     * {@code ConcurrentHashMap}, may or may not reflect updates made during the copy.
+     */
     private static Object copyCollection(Object collection, Context context) {
         return switch (collection) {
             case List<?> list -> {
-                List<@Nullable Object> result = new ArrayList<>(list.size());
+                List<@Nullable Object> items = new ArrayList<>(list.size());
+                boolean pythonElements = false;
                 for (Object element : list) {
-                    result.add(coerceToContext(element, context));
+                    Object coerced = coerceNestedToContext(element, context);
+                    pythonElements |= isGuestValue(coerced);
+                    items.add(coerced);
                 }
-                yield result;
+                if (pythonElements) {
+                    yield PythonContextRuntime.helper(context, PYTHON_LIST).execute((Object) items.toArray());
+                }
+                yield items;
             }
             case Map<?, ?> map -> {
-                Map<Object, Object> result = new HashMap<>();
+                List<@Nullable Object> keys = new ArrayList<>(map.size());
+                List<@Nullable Object> values = new ArrayList<>(map.size());
+                boolean pythonElements = false;
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    result.put(
-                        coerceToContext(entry.getKey(), context),
-                        coerceToContext(entry.getValue(), context)
-                    );
+                    Object key = coerceNestedToContext(entry.getKey(), context);
+                    Object value = coerceNestedToContext(entry.getValue(), context);
+                    pythonElements |= isGuestValue(key) || isGuestValue(value);
+                    keys.add(key);
+                    values.add(value);
+                }
+                if (pythonElements) {
+                    Value dict = PythonContextRuntime.helper(context, PYTHON_DICT_OF_DISTINCT_KEYS).execute(keys.toArray(), values.toArray());
+                    if (!dict.isNull()) {
+                        yield dict;
+                    }
+                }
+                Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>(keys.size());
+                for (int i = 0; i < keys.size(); i++) {
+                    result.put(keys.get(i), values.get(i));
                 }
                 yield result;
             }
             case Set<?> set -> {
                 Set<@Nullable Object> result = new HashSet<>();
                 for (Object element : set) {
-                    result.add(coerceToContext(element, context));
+                    result.add(coerceNestedToContext(element, context));
                 }
                 yield result;
             }
             default -> collection;
         };
+    }
+
+    /**
+     * Whether a coerced element is a Python object, rather than a Java object or a primitive.
+     */
+    private static boolean isGuestValue(@Nullable Object coerced) {
+        return coerced instanceof Value value && !value.isHostObject();
     }
 
     private static boolean isPlainCollection(Object collection) {
@@ -483,7 +558,10 @@ public final class PythonCoercion {
      * @return The coerced value
      */
     static @Nullable Object viewValue(@Nullable Object value, Context context) {
-        return pythonCollectionElement(value, context);
+        if (isInteropPrimitive(value)) {
+            return value;
+        }
+        return withNullableContextConversion(context, () -> pythonCollectionElement(value, context));
     }
 
     private static @Nullable Object pythonCollectionElement(@Nullable Object element, Context context) {
@@ -493,7 +571,7 @@ public final class PythonCoercion {
         if (element instanceof Map<?, ?> map && (isPlainCollection(map) || map instanceof PythonCollectionView)) {
             return pythonDict(map, context);
         }
-        return coerceToContext(element, context);
+        return coerceNestedToContext(element, context);
     }
 
     /**
@@ -527,26 +605,138 @@ public final class PythonCoercion {
             return null;
         }
         if (declaredType == null) {
-            return coerceToContext(value, context);
+            return coerceToContext0(value, context);
         }
         Object standardType = coerceStandardTypeToContext(value, context);
         if (standardType != value) {
             return standardType;
         }
         if (declaredType.isArray() && value.getClass().isArray()) {
-            return coerceToContext(value, context);
+            return coerceToContext0(value, context);
         }
         return switch (value) {
             case PooledValueCoercible pooledValueCoercible ->
                 coercePooledValue(pooledValueCoercible, context);
             case ValueCoercible _, Value _ -> coerceToContext0(value, context);
-            case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> interceptedTargetValue(proxy);
+            case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> interceptedTargetValue(proxy, context);
             case List<?> _ when List.class.equals(declaredType) ->
-                coerceToContext(value, context);
+                coerceToContext0(value, context);
             case Map<?, ?> _ when Map.class.equals(declaredType) ->
-                coerceToContext(value, context);
+                coerceToContext0(value, context);
             case Set<?> _ when Set.class.equals(declaredType) ->
-                coerceToContext(value, context);
+                coerceToContext0(value, context);
+            // a parameter declared as a Collection or an Iterable receives Python objects, as a List one does,
+            // and a plain JDK collection of another kind (an ArrayDeque, say) a list of them
+            case Collection<?> collection when Collection.class.equals(declaredType) || Iterable.class.equals(declaredType) ->
+                collection instanceof List<?> || collection instanceof Set<?> || !isPlainCollection(collection)
+                    ? coerceToContext0(value, context)
+                    : copyCollection(new ArrayList<>(collection), context);
+            default -> value;
+        };
+    }
+
+    /**
+     * Coerce a value an interceptor chain of an advised Python method hands to Python: an argument an
+     * interceptor replaced, or the result of the chain.
+     * <p>
+     * The value is converted as a bridge argument is, so the Python code receives Python values (a
+     * {@code date}, a {@code Decimal}, the object of a generated wrapper) rather than Java objects, and a
+     * {@code null} is the {@code None} of the context rather than a foreign null. A generated wrapper of
+     * a bean of another context (an object of one context that a Java introduction returns to a pooled
+     * caller, say) cannot be reconstructed there and stays the host wrapper, whose calls return to the
+     * context that owns it.
+     *
+     * @param value The value
+     * @param context The context of the Python code receiving it
+     * @param declaredType The declared Java type, or {@code null} to convert by the value alone
+     * @return The value to hand to Python
+     */
+    public static Object coerceAdvisedValue(@Nullable Object value, Context context, @Nullable Class<?> declaredType) {
+        if (value == null) {
+            return PythonContextRuntime.none(context);
+        }
+        if (isForeignWrapper(value, context)) {
+            return value;
+        }
+        Object coerced;
+        if ((declaredType == null || declaredType.isArray() || COPIED_CONTAINER_TYPES.contains(declaredType))
+            && holdsForeignWrapper(value, context)) {
+            // copied as a bridge argument is, keeping the wrappers that cannot be reconstructed here
+            coerced = withContextConversion(context, () -> copyKeepingForeignWrappers(value, context));
+        } else {
+            coerced = declaredType == null ? coerceToContext(value, context) : coerceToContext(value, context, declaredType);
+        }
+        return coerced == null ? PythonContextRuntime.none(context) : coerced;
+    }
+
+    private static boolean isForeignWrapper(Object value, Context context) {
+        return value instanceof ValueCoercible coercible
+            && !(value instanceof PooledValueCoercible)
+            && !isValueInContext(coercible.asPolyglotValue(), context);
+    }
+
+    /**
+     * Whether a plain JDK collection, map or object array holds, at any depth, the generated wrapper of an
+     * object of another context, which {@link #coerceToContext(Object, Context)} refuses to reconstruct.
+     */
+    private static boolean holdsForeignWrapper(@Nullable Object value, Context context) {
+        return switch (value) {
+            case Object[] array -> {
+                for (Object element : array) {
+                    if (isForeignWrapper(element, context) || holdsForeignWrapper(element, context)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case Map<?, ?> map when isPlainCollection(map) -> holdsForeignWrapper(map.keySet().toArray(), context)
+                || holdsForeignWrapper(map.values().toArray(), context);
+            case Collection<?> collection when isPlainCollection(collection) -> holdsForeignWrapper(collection.toArray(), context);
+            case null, default -> false;
+        };
+    }
+
+    private static @Nullable Object coerceAdvisedElement(@Nullable Object value, Context context) {
+        if (value == null || isForeignWrapper(value, context)) {
+            return value;
+        }
+        return holdsForeignWrapper(value, context) ? copyKeepingForeignWrappers(value, context) : coerceToContext(value, context);
+    }
+
+    /**
+     * A copy of a plain JDK collection, map or object array that {@link #holdsForeignWrapper} holds such a
+     * wrapper, with its other elements coerced as {@link #coerceToContext(Object, Context)} coerces them.
+     */
+    private static Object copyKeepingForeignWrappers(Object value, Context context) {
+        return switch (value) {
+            case Object[] array -> {
+                @Nullable Object[] result = new Object[array.length];
+                for (int i = 0; i < array.length; i++) {
+                    result[i] = coerceAdvisedElement(array[i], context);
+                }
+                yield result;
+            }
+            case Map<?, ?> map -> {
+                Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>(map.size());
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    result.put(coerceAdvisedElement(entry.getKey(), context), coerceAdvisedElement(entry.getValue(), context));
+                }
+                yield result;
+            }
+            case Set<?> set -> {
+                Set<@Nullable Object> result = new HashSet<>();
+                for (Object element : set) {
+                    result.add(coerceAdvisedElement(element, context));
+                }
+                yield result;
+            }
+            case Collection<?> collection -> {
+                List<@Nullable Object> result = new ArrayList<>(collection.size());
+                for (Object element : collection) {
+                    result.add(coerceAdvisedElement(element, context));
+                }
+                yield result;
+            }
             default -> value;
         };
     }
@@ -610,6 +800,96 @@ public final class PythonCoercion {
     }
 
     /**
+     * The Python object a wrapper is handed over as ({@link PythonHostMembers}), and the back-reference
+     * the object keeps to the wrapper.
+     * <p>
+     * The back-reference is weak ({@link PythonHostMembers.HandedOverOwner}): the context keeps it outside
+     * the object, and a strong one would keep the wrapper, and the object it holds, reachable for the
+     * lifetime of the context. The wrapper's own object is handed over when it belongs to the entered
+     * context. A wrapper of another context is handed over as a copy reconstructed in the entered context. The copy is kept, so that a
+     * loop over the same collection reads the same objects, while the property values of the wrapper are
+     * those it was made from ({@link #wrapperState(ValueCoercible)}), and Python wrote nothing on it: a value
+     * Java set on the wrapper since is read from a new copy.
+     *
+     * @param coercible The generated wrapper
+     * @return The Python object of the entered context and its back-reference
+     */
+    static HandedOver handedOverObject(ValueCoercible coercible) {
+        return handedOverObject(coercible, enteredContext());
+    }
+
+    /**
+     * The Python object a wrapper is handed over as in the given context; see
+     * {@link #handedOverObject(ValueCoercible)}.
+     *
+     * @param coercible The generated wrapper
+     * @param current The context the object is handed to, or {@code null} for the wrapper's own object
+     * @return The Python object of the context and its back-reference
+     */
+    static HandedOver handedOverObject(ValueCoercible coercible, @Nullable Context current) {
+        Value value = coercible.asPolyglotValue();
+        if (!(coercible instanceof PooledValueCoercible pooled) || current == null || isValueInContext(value, current)) {
+            return new HandedOver(value, new PythonHostMembers.HandedOverOwner(coercible, null));
+        }
+        @Nullable Object @Nullable [] state = wrapperState(coercible);
+        Map<Value, HandedOverCopy> copies = PythonContextRegistry.state(current).handedOverCopies;
+        if (state != null) {
+            HandedOverCopy cached = copies.get(value);
+            if (cached != null && Arrays.equals(cached.owner().state(), state)) {
+                return new HandedOver(cached.copy(), cached.owner());
+            }
+        }
+        PythonHostMembers.HandedOverOwner owner = new PythonHostMembers.HandedOverOwner(coercible, state);
+        HandedOverCopy copy = new HandedOverCopy(coercePooledValue(pooled, current), owner);
+        if (state != null) {
+            copies.put(value, copy);
+        } else {
+            copies.remove(value);
+        }
+        return new HandedOver(copy.copy(), owner);
+    }
+
+    /**
+     * The property values of a wrapper a kept copy is compared with, or {@code null} when its copies are
+     * not kept: a wrapper without a bean introspection, or one with a property value that can change
+     * without being replaced (a collection, a map, a nested object), which its copy holds a copy of.
+     * <p>
+     * The values are immutable (numbers, strings, booleans, enum constants, {@code null}), so they are
+     * compared by equality, as a primitive property boxes a new object for each read, and holding them
+     * keeps nothing else reachable.
+     *
+     * @param coercible The wrapper
+     * @return The values, or {@code null}
+     */
+    static @Nullable Object @Nullable [] wrapperState(ValueCoercible coercible) {
+        BeanIntrospection<Object> introspection = INTROSPECTIONS.get(coercible.getClass()).orElse(null);
+        if (introspection == null) {
+            return null;
+        }
+        Collection<BeanProperty<Object, Object>> properties = introspection.getBeanProperties();
+        @Nullable Object[] state = new Object[properties.size()];
+        int i = 0;
+        for (BeanProperty<Object, Object> property : properties) {
+            Object propertyValue = property.isWriteOnly() ? null : property.get(coercible);
+            if (propertyValue != null && !isImmutableValue(propertyValue)) {
+                return null;
+            }
+            state[i++] = propertyValue;
+        }
+        return state;
+    }
+
+    private static boolean isImmutableValue(Object value) {
+        return value instanceof String
+            || value instanceof Integer || value instanceof Long || value instanceof Double || value instanceof Float
+            || value instanceof Short || value instanceof Byte || value instanceof BigDecimal || value instanceof BigInteger
+            || value instanceof Boolean || value instanceof Character || value instanceof Enum<?> || value instanceof UUID
+            || value instanceof LocalDate || value instanceof LocalTime || value instanceof LocalDateTime
+            || value instanceof OffsetDateTime || value instanceof ZonedDateTime || value instanceof Instant
+            || value instanceof Duration || value instanceof Period || value instanceof ZoneId;
+    }
+
+    /**
      * A member of the Python object of a generated wrapper as the caller reads it: a standard library
      * value of the object ({@code uuid.UUID}, {@code decimal.Decimal}, a {@code datetime}, ...) read by
      * Python code of another context is materialised again in the context of the caller.
@@ -627,19 +907,33 @@ public final class PythonCoercion {
      * @return The member of the context the caller runs in, or the member itself
      */
     static Object memberInEnteredContext(Value member) {
-        if (member.isHostObject() || member.isString() || member.isNumber() || member.isBoolean()) {
-            return member;
-        }
         Context current = enteredContext();
+        // checked first: it is host-side, while each type test below is an interop call
         if (current == null || isValueInContext(member, current)) {
             return member;
         }
-        Object standardValue = GraalPyHostAccessFactory.standardLibraryValue(member);
-        if (standardValue == null) {
+        if (member.isHostObject() || member.isString() || member.isNumber() || member.isBoolean()) {
             return member;
         }
-        Object converted = coerceStandardTypeToContext(standardValue, current);
-        return converted != null ? converted : member;
+        Object standardValue = GraalPyHostAccessFactory.standardLibraryValue(member);
+        if (standardValue != null) {
+            Object converted = coerceStandardTypeToContext(standardValue, current);
+            return converted != null ? converted : member;
+        }
+        Value enumMember = PythonContextRuntime.enumMemberInContext(member, current);
+        return enumMember != null ? enumMember : member;
+    }
+
+    /**
+     * The value a proxy member answers for a Python {@code None}: the {@code None} of the context the
+     * caller runs in, which Python reads as its own {@code None}, where a Java {@code null} surfaced as a
+     * {@code ForeignNone} ({@code type(x)} was not {@code NoneType}).
+     *
+     * @return The {@code None} of the entered context, or {@code null} when the caller is plain Java
+     */
+    static @Nullable Object noneInEnteredContext() {
+        Context current = enteredContext();
+        return current == null ? null : PythonContextRuntime.none(current);
     }
 
     /**
@@ -703,7 +997,27 @@ public final class PythonCoercion {
         CURRENT_CONTEXT_CONVERSION.get().remember(source, value);
     }
 
+    /**
+     * Runs an operation within one conversion scope for a context, so that a wrapper converted more
+     * than once by it (the same object passed as two arguments, say) becomes one Python object.
+     *
+     * @param context The target context
+     * @param operation The operation
+     * @param <T> The result type
+     * @return The result of the operation
+     */
+    static <T> T withConversionScope(Context context, Supplier<T> operation) {
+        return withContextConversion(context, operation);
+    }
+
     private static <T> T withContextConversion(Context context, Supplier<T> operation) {
+        if (CURRENT_CONTEXT_CONVERSION.isBound() && CURRENT_CONTEXT_CONVERSION.get().context.equals(context)) {
+            return operation.get();
+        }
+        return ScopedValue.where(CURRENT_CONTEXT_CONVERSION, new ContextConversion(context)).call(operation::get);
+    }
+
+    private static @Nullable Object withNullableContextConversion(Context context, Supplier<@Nullable Object> operation) {
         if (CURRENT_CONTEXT_CONVERSION.isBound() && CURRENT_CONTEXT_CONVERSION.get().context.equals(context)) {
             return operation.get();
         }
@@ -860,7 +1174,20 @@ public final class PythonCoercion {
      */
     @UsedByGeneratedCode
     public static Value interceptedTargetValue(InterceptedProxy<?> proxy) {
-        Context context = PythonContextRuntime.getContext();
+        return interceptedTargetValue(proxy, PythonContextRuntime.getContext());
+    }
+
+    /**
+     * The Python scoped proxy of an AOP proxy of a Python class in a given context; see
+     * {@link #interceptedTargetValue(InterceptedProxy)}. A proxy handed to a pooled or event-loop
+     * context gets a scoped proxy of that context, whose target is resolved for that context, since
+     * a value of the primary context cannot be used there.
+     *
+     * @param proxy The proxy, a generated stub instance or an implementation of a generated interface
+     * @param context The context the scoped proxy is for
+     * @return The Python scoped proxy of the intercepted target in that context
+     */
+    static Value interceptedTargetValue(InterceptedProxy<?> proxy, Context context) {
         return PythonContextRuntime.withExecutionFrame(context, () -> {
             PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
             synchronized (state.scopedProxies) {
@@ -874,9 +1201,9 @@ public final class PythonCoercion {
             PythonContextRuntime.PythonClassReference classReference = pythonClassReference(proxy.getClass());
             Value pythonClass = classReference != null
                 ? PythonContextRuntime.findClass(classReference, context)
-                : interceptedTargetObject(proxy).getMetaObject();
+                : interceptedTargetObject(proxy, context).getMetaObject();
             Value scopedProxy = PythonContextRuntime.helper(context, SCOPED_PROXY_FACTORY)
-                .execute(pythonClass, (ProxyExecutable) arguments -> interceptedTargetObject(proxy), new ValueCoercible.HostObjectReference(proxy));
+                .execute(pythonClass, (ProxyExecutable) arguments -> interceptedTargetObject(proxy, context), new ValueCoercible.HostObjectReference(proxy));
             synchronized (state.scopedProxies) {
                 Value existing = state.scopedProxies.putIfAbsent(proxy, scopedProxy);
                 return existing == null ? scopedProxy : existing;
@@ -900,14 +1227,22 @@ public final class PythonCoercion {
      * The object the Python scoped proxy forwards to, resolved through the scope on every use: the Python
      * object of a Python target, or the host object of a Java one (a Java implementation of a Python
      * abstract base class behind a scoped proxy), whose interface methods Python calls as on any Java
-     * object.
+     * object. In a context other than the one of the target, a pooled target is its object of that
+     * context, and the wrapper of a bean of one context is the host object it is, whose calls return to
+     * the context that owns it.
      */
-    private static Value interceptedTargetObject(InterceptedProxy<?> proxy) {
+    private static Value interceptedTargetObject(InterceptedProxy<?> proxy, Context context) {
         Object target = proxy.interceptedTarget();
-        if (target instanceof ValueCoercible valueCoercible) {
-            return valueCoercible.asPolyglotValue();
+        if (target instanceof PooledValueCoercible pooled) {
+            return coercePooledValue(pooled, context);
         }
-        return PythonContextRuntime.getContext().asValue(target);
+        if (target instanceof ValueCoercible valueCoercible) {
+            Value value = valueCoercible.asPolyglotValue();
+            if (isValueInContext(value, context)) {
+                return value;
+            }
+        }
+        return context.asValue(target);
     }
 
     /**
@@ -954,7 +1289,7 @@ public final class PythonCoercion {
     @UsedByGeneratedCode
     public static void putMember(Value target, String name, @Nullable Object value) {
         Context context = target.getContext();
-        memberSetter(context).executeVoid(target, name, coerceToContext(value, context));
+        memberSetter(context).executeVoid(target, name, value == null ? PythonContextRuntime.none(context) : coerceToContext(value, context));
     }
 
     /**
@@ -976,7 +1311,7 @@ public final class PythonCoercion {
     public static void putMemberByReference(Value target, String name, @Nullable Object value) {
         Context context = target.getContext();
         Object member = switch (value) {
-            case null -> null;
+            case null -> PythonContextRuntime.none(context);
             case Collection<?> _, Map<?, ?> _ when !isGuestBackedCollection(value) -> value;
             case PooledValueCoercible _, ValueCoercible _ when !(value instanceof Enum<?>) -> value;
             default -> coerceToContext(value, context);
@@ -1003,7 +1338,18 @@ public final class PythonCoercion {
             return;
         }
         Context context = target.getContext();
-        PythonContextRuntime.propertiesSetter(context).executeVoid(target, names, coerceArgumentsToContext(context, values));
+        @Nullable Object[] members = coerceArgumentsToContext(context, values);
+        for (int i = 0; i < members.length; i++) {
+            if (members[i] == null) {
+                if (members == values || members.getClass() != Object[].class) {
+                    // the values may be a String[] (or another array type) passed as Object[], which
+                    // cannot hold the None Value
+                    members = Arrays.copyOf(members, members.length, Object[].class);
+                }
+                members[i] = PythonContextRuntime.none(context);
+            }
+        }
+        PythonContextRuntime.propertiesSetter(context).executeVoid(target, names, members);
     }
 
     /**
@@ -1242,9 +1588,21 @@ public final class PythonCoercion {
         private final Context context;
         private @Nullable IdentityHashMap<PooledValueCoercible, Value> values;
         private @Nullable IdentityHashMap<PooledValueCoercible, Boolean> inProgress;
+        private @Nullable IdentityHashMap<Object, @Nullable Object[]> arrayCopies;
 
         private ContextConversion(Context context) {
             this.context = context;
+        }
+
+        private @Nullable Object @Nullable [] copyOf(Object array) {
+            return arrayCopies == null ? null : arrayCopies.get(array);
+        }
+
+        private void rememberCopy(Object array, @Nullable Object[] copy) {
+            if (arrayCopies == null) {
+                arrayCopies = new IdentityHashMap<>();
+            }
+            arrayCopies.put(array, copy);
         }
 
         private @Nullable Value get(PooledValueCoercible value) {
@@ -1372,5 +1730,24 @@ public final class PythonCoercion {
      * @param value The Java value
      */
     private record PythonDateTimeValue(Object value) {
+    }
+
+    /**
+     * The object a wrapper is handed over as, and the back-reference it keeps.
+     *
+     * @param object The Python object
+     * @param owner The back-reference
+     */
+    record HandedOver(Value object, PythonHostMembers.HandedOverOwner owner) {
+    }
+
+    /**
+     * A copy a wrapper of another context was handed over as, and its back-reference, which holds the
+     * property values of the wrapper the copy agrees with.
+     *
+     * @param copy The copy
+     * @param owner The back-reference
+     */
+    record HandedOverCopy(Value copy, PythonHostMembers.HandedOverOwner owner) {
     }
 }

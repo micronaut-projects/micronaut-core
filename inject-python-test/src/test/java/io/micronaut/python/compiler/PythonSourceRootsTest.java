@@ -158,6 +158,70 @@ class PythonSourceRootsTest {
     }
 
     /**
+     * A package whose {@code __init__.py} only marks it stays importable without a module exporting a class:
+     * one with nothing but the marker, and one whose only child is a subpackage of functions.
+     */
+    @Test
+    void aPackageMarkedOnlyByItsInitialiserIsImportable() throws Exception {
+        Path sources = Files.createDirectories(temporaryDirectory.resolve("src/main/python"));
+        Path example = Files.createDirectories(sources.resolve("example"));
+        Files.writeString(example.resolve("greeting_service.py"), """
+            from jakarta.inject import Singleton
+
+            @Singleton
+            class GreetingService:
+                def greet(self, name: str) -> str:
+                    return f"Hello {name}"
+            """);
+        Path plugins = Files.createDirectories(sources.resolve("plugins"));
+        Files.writeString(plugins.resolve("__init__.py"), "\"\"\"Plugins are added later.\"\"\"\n");
+        Path tools = Files.createDirectories(sources.resolve("tools"));
+        Files.writeString(tools.resolve("__init__.py"), "");
+        Path text = Files.createDirectories(tools.resolve("text"));
+        Files.writeString(text.resolve("__init__.py"), "from __future__ import annotations\n");
+        Files.writeString(text.resolve("shout.py"), "def shout(value):\n    return value.upper()\n");
+        File output = Files.createDirectories(temporaryDirectory.resolve("classes/main")).toFile();
+
+        PyronautCompiler.builder()
+            .pythonSrc(sources.toString())
+            .targetDir(output)
+            .build()
+            .compile();
+
+        try (URLClassLoader classLoader = new URLClassLoader(new URL[]{output.toURI().toURL()});
+             ApplicationContext context = ApplicationContext.builder().classLoader(classLoader).build().start()) {
+            org.graalvm.polyglot.Context pythonContext = context.getBean(org.graalvm.polyglot.Context.class);
+            assertTrue(pythonContext.eval("python", "import plugins; plugins.__file__.endswith('__init__.py')").asBoolean());
+            assertEquals("HI", pythonContext.eval("python", "import tools.text.shout; tools.text.shout.shout('hi')").asString());
+        }
+    }
+
+    /**
+     * A source set whose only Python source is a package marker still makes its package importable.
+     */
+    @Test
+    void aSourceSetHoldingOnlyAPackageMarkerMakesItsPackageImportable() throws Exception {
+        Path sources = Files.createDirectories(temporaryDirectory.resolve("src/main/python"));
+        Path plugins = Files.createDirectories(sources.resolve("plugins"));
+        Files.writeString(plugins.resolve("__init__.py"), "\"\"\"Plugins are added later.\"\"\"\n");
+        File output = Files.createDirectories(temporaryDirectory.resolve("classes/main")).toFile();
+
+        PyronautCompiler.builder()
+            .pythonSrc(sources.toString())
+            .targetDir(output)
+            .build()
+            .compile();
+
+        assertTrue(Files.readString(output.toPath().resolve("META-INF/GRAALPY-VFS/micronaut-application/fileslist.txt"))
+            .contains("plugins/__init__.py"));
+        try (URLClassLoader classLoader = new URLClassLoader(new URL[]{output.toURI().toURL()});
+             ApplicationContext context = ApplicationContext.builder().classLoader(classLoader).build().start()) {
+            org.graalvm.polyglot.Context pythonContext = context.getBean(org.graalvm.polyglot.Context.class);
+            assertTrue(pythonContext.eval("python", "import plugins; plugins.__file__.endswith('__init__.py')").asBoolean());
+        }
+    }
+
+    /**
      * A module importing a sibling from its own package ({@code from example import GreetingService}) while the
      * package initialises, with both modules in one root: the members module binding them is still being imported
      * when the sibling import runs, whichever of the two modules it imports first.

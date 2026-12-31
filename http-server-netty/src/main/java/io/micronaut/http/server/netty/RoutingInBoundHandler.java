@@ -21,13 +21,17 @@ import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.context.scope.CustomScope;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.execution.ConditionalExecutionExecutor;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
+import io.micronaut.core.propagation.ThreadPropagatedContextElement;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.ByteBodyHttpResponseWrapper;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.UpgradedHttpResponse;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
@@ -208,26 +212,57 @@ public final class RoutingInBoundHandler implements RequestHandler {
             request.responseCleanedUp();
             request.release();
         } finally {
-            ExecutionFlow<Void> terminatedFlow = ExecutionFlow.empty();
             try {
-                if (shouldPublishTerminatedEvent(request)) {
-                    terminatedFlow = ExecutionFlow.async(getRequestEventExecutor(), () -> {
-                        ServerHttpRequestContext.withRequest(PropagatedContext.getOrEmpty(), request)
-                            .propagate(() -> publishRequestEvent(request, terminateEventPublisher, new HttpRequestTerminatedEvent(request)));
-                        return ExecutionFlow.empty();
-                    });
-                }
+                publishTerminatedEvent(request);
             } catch (RuntimeException e) {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Skipping request terminated event publication during shutdown: {}", e.getMessage(), e);
                 }
             }
-            terminatedFlow.onComplete((ignore, throwable) -> {
-                if (throwable != null && LOG.isErrorEnabled()) {
+        }
+    }
+
+    private void publishTerminatedEvent(NettyHttpRequest<?> request) {
+        if (!shouldPublishTerminatedEvent(request)) {
+            return;
+        }
+        // the response may be written while another request of the same connection is
+        // current (pipelining). Neither its propagated context nor its thread-bound state
+        // (e.g. MDC) may leak into the event: the task is submitted from this request's
+        // own context (an instrumented executor captures that one), and it does not run
+        // inline while the current context has thread-bound state, which can't be undone here.
+        // The listeners run in the context of the request itself, as its response was written.
+        // A fresh task may run after the next request of the connection was received
+        PropagatedContext requestContext = request.responseContext;
+        PropagatedContext eventContext = (requestContext == null ? PropagatedContext.empty() : requestContext)
+            .plus(new ServerHttpRequestContext(request));
+        Runnable publish = () -> eventContext.propagate(() -> {
+            try {
+                publishRequestEvent(request, terminateEventPublisher, new HttpRequestTerminatedEvent(request));
+            } catch (Throwable throwable) {
+                if (LOG.isErrorEnabled()) {
                     LOG.error("Error publishing request terminated event: {}", throwable.getMessage(), throwable);
                 }
-            });
+            }
+        });
+        Executor executor = getRequestEventExecutor();
+        PropagatedContext current = PropagatedContext.getOrEmpty();
+        if (executor instanceof ConditionalExecutionExecutor cee && cee.canExecuteImmediately()
+            && current != requestContext && hasThreadElements(current)) {
+            // a fresh event loop task starts without any thread-bound state
+            executor = request.getChannelHandlerContext().executor();
         }
+        Executor target = executor;
+        eventContext.propagate(() -> target.execute(publish));
+    }
+
+    private static boolean hasThreadElements(PropagatedContext context) {
+        for (PropagatedContextElement element : context.getAllElements()) {
+            if (element instanceof ThreadPropagatedContextElement<?>) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -274,6 +309,9 @@ public final class RoutingInBoundHandler implements RequestHandler {
 
     @Override
     public void accept(ChannelHandlerContext ctx, io.netty.handler.codec.http.HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+        if (NettyLoopbackHostCheck.refuse(ctx, request, body, outboundAccess, serverConfiguration)) {
+            return;
+        }
         HttpVersion version = request.protocolVersion();
         // e.g. HTTP/9.9: the decoder takes any version, this server speaks HTTP/1.x only on this
         // path. A later minor version of HTTP/1, e.g. HTTP/1.2, is served as HTTP/1.1 (RFC 9112
@@ -459,12 +497,19 @@ public final class RoutingInBoundHandler implements RequestHandler {
                        Throwable throwable,
                        @Nullable
                        Function<Throwable, ExecutionFlow<HttpResponse<?>>> writeErrorHandler) {
+        if (nettyHttpRequest.responseContext == null) {
+            // the request filters did not run: the context of the request for the terminated event
+            nettyHttpRequest.responseContext = PropagatedContext.find().orElse(null);
+        }
         if (throwable != null) {
             response = routeExecutor.createDefaultErrorResponse(nettyHttpRequest, throwable);
             writeErrorHandler = null;
         }
         if (response != null) {
-            NettyResponseLifecycle responseLifecycle = new NettyResponseLifecycle(this, nettyHttpRequest);
+            NettyByteBodyFactory byteBodyFactory = outboundAccess.byteBodyFactory();
+            NettyResponseLifecycle responseLifecycle = byteBodyFactory != null
+                ? new NettyResponseLifecycle(this, nettyHttpRequest, byteBodyFactory)
+                : new NettyResponseLifecycle(this, nettyHttpRequest);
             ExecutionFlow<? extends ByteBodyHttpResponse<?>> finalResponse = writeErrorHandler == null
                 ? responseLifecycle.encodeHttpResponseSafe(nettyHttpRequest, response)
                 : responseLifecycle.encodeHttpResponseSafe(nettyHttpRequest, response, writeErrorHandler);
@@ -506,15 +551,18 @@ public final class RoutingInBoundHandler implements RequestHandler {
                             nettyHttpRequest.getMethodName(),
                             nettyHttpRequest.getUri());
                     }
-                    io.netty.handler.codec.http.HttpResponse noBodyResponse = NettyMutableHttpResponse.toNoBodyResponse(encodedResponse);
                     if (nettyHttpRequest.getMethod() == HttpMethod.HEAD) {
-                        outboundAccess.writeHeadResponse(new DefaultHttpResponse(
-                            noBodyResponse.protocolVersion(),
-                            noBodyResponse.status(),
-                            noBodyResponse.headers()
-                        ));
+                        outboundAccess.writeHeadResponse(NettyMutableHttpResponse.toNoBodyResponse(encodedResponse));
                     } else {
-                        outboundAccess.write(noBodyResponse, encodedResponse.byteBody());
+                        HttpResponse<?> unwrapped = encodedResponse;
+                        while (unwrapped instanceof HttpResponseWrapper<?> wrapper) {
+                            unwrapped = wrapper.getDelegate();
+                        }
+                        if (unwrapped instanceof NettyMutableHttpResponse<?> nmhr) {
+                            outboundAccess.write(nmhr.getNettyHttpVersion(), nmhr.getNettyHttpStatus(), nmhr.getNettyHeaders(), encodedResponse.byteBody());
+                        } else {
+                            outboundAccess.write(NettyMutableHttpResponse.toNoBodyResponse(encodedResponse), encodedResponse.byteBody());
+                        }
                     }
                 } catch (Throwable u) {
                     if (t != null) {
@@ -573,7 +621,16 @@ public final class RoutingInBoundHandler implements RequestHandler {
         channel.writeAndFlush(response).addListener(future -> {
             if (!future.isSuccess()) {
                 upgraded.close();
+                // the inbound bytes never reach the upgraded response: release their buffer
+                duplex.inbound().close();
                 channel.close();
+                // the outbound handler of this response is done, so closing the connection does
+                // not report the response written: clean the request up here, like a switch
+                // that succeeds
+                if (supportLoggingHandler) {
+                    channel.attr(ACCESS_LOG_REQUEST_ATTRIBUTE).compareAndSet(request, null);
+                }
+                cleanupRequest(request);
                 return;
             }
             for (String name : List.of(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND, ChannelPipelineCustomizer.HANDLER_ACCESS_LOGGER,

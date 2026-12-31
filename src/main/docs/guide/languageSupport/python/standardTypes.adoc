@@ -21,6 +21,12 @@ Micronaut maps selected Python standard-library annotations to Java types when g
 
 |`uuid.UUID`
 |`java.util.UUID`
+
+|`decimal.Decimal`
+|`java.math.BigDecimal` (non-finite `NaN`/`Infinity` values are rejected)
+
+|`bytes` and `bytearray`
+|`byte[]`
 |===
 
 For example, an executable Python method can use standard Python annotations while its generated Java signature exposes the corresponding Java types:
@@ -44,14 +50,14 @@ Calling `reschedule` from Java with a `UUID`, `LocalDateTime`, and `Duration` pa
 
 `time` and `datetime` use naive Java representations by default. Values with `tzinfo` are rejected rather than having their time-zone information discarded. `timezone` conversion supports fixed offsets representable by `ZoneOffset`; custom `tzinfo` implementations are not supported.
 
-=== Aware datetimes
+== Aware datetimes
 
 A `datetime` that holds an absolute instant, such as `datetime.now(timezone.utc)`, maps to `java.time.Instant`, `OffsetDateTime` or `ZonedDateTime` instead. Name the Java type as `Annotated` metadata:
 
 [source,python]
 ----
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated
 
 from java.time import Instant, OffsetDateTime
@@ -86,7 +92,7 @@ A naive `datetime` passed where one of these types is expected is rejected: it n
 
 Where Java declares no particular type (an `Object` parameter, such as the erased type argument of a generic repository), a naive `datetime` converts to `LocalDateTime` and an aware one to `OffsetDateTime`, or `ZonedDateTime` when its `tzinfo` is a named region.
 
-=== Class attributes without a type annotation
+== Class attributes without a type annotation
 
 A class attribute assigned a literal without a type annotation gets its Java type from the literal: `int`, `float`, `str`, `bool`, `bytes`, `list`, `dict` or `set`. An attribute assigned `None` or an expression that is not a literal is typed `Object`. The literal picks the narrowest type, so `ratio = 0` becomes an `int` property and `ratio = 0.0` a `double` one; annotate the attribute (`ratio: float = 0`) when a wider type is meant. An `int` literal the Java `int` cannot hold (`big = 10_000_000_000`) is typed `Object`:
 

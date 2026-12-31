@@ -17,7 +17,6 @@ package io.micronaut.context;
 
 import io.micronaut.context.annotation.Secondary;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.type.Argument;
 import io.micronaut.inject.BeanDefinition;
 import org.jspecify.annotations.Nullable;
@@ -59,38 +58,58 @@ final class BeanSelection {
         if (candidates.size() < 2) {
             return List.copyOf(candidates);
         }
-        List<BeanDefinition<T>> primary = candidates.stream()
-            .filter(BeanDefinition::isPrimary)
-            .toList();
-        if (primary.size() == 1) {
+        List<BeanDefinition<T>> primary = null;
+        for (BeanDefinition<T> candidate : candidates) {
+            if (candidate.isPrimary()) {
+                if (primary == null) {
+                    primary = new ArrayList<>(2);
+                }
+                primary.add(candidate);
+            }
+        }
+        if (primary != null && primary.size() == 1) {
             return primary;
         }
         // the customizer is handed the caller's own collection where no primary narrowed it, as it always was
-        Collection<BeanDefinition<T>> considered = primary.isEmpty() ? candidates : primary;
+        Collection<BeanDefinition<T>> considered = primary == null ? candidates : primary;
         if (beanType != null) {
             Optional<BeanDefinition<T>> customResolved = customizer.resolveNonUniqueBean(beanType, qualifier, considered);
             if (customResolved.isPresent()) {
                 return List.of(customResolved.get());
             }
         }
-        List<BeanDefinition<T>> remaining = List.copyOf(considered);
-        List<BeanDefinition<T>> notSecondary = remaining.stream()
-            .filter(candidate -> !candidate.hasDeclaredStereotype(Secondary.class))
-            .toList();
-        if (notSecondary.size() == 1) {
-            return notSecondary;
+        List<BeanDefinition<T>> remaining = considered instanceof List<BeanDefinition<T>> list ? list : new ArrayList<>(considered);
+        List<BeanDefinition<T>> notSecondary = null;
+        for (BeanDefinition<T> candidate : remaining) {
+            if (!candidate.hasDeclaredStereotype(Secondary.class)) {
+                if (notSecondary == null) {
+                    notSecondary = new ArrayList<>(remaining.size());
+                }
+                notSecondary.add(candidate);
+            }
         }
-        // When every candidate is @Secondary none of them is preferable to another, but lowering the
-        // precedence of all of them shouldn't remove the ability to decide between them: carry on with
-        // all of them so that the order and @DefaultImplementation still get a say.
-        if (!notSecondary.isEmpty()) {
+        if (notSecondary != null) {
+            if (notSecondary.size() == 1) {
+                return notSecondary;
+            }
             remaining = notSecondary;
         }
         // pick the bean with the highest priority
-        List<BeanDefinition<T>> ordered = new ArrayList<>(remaining);
-        ordered.sort(OrderUtil.ORDERED_COMPARATOR);
-        BeanDefinition<T> first = ordered.get(0);
-        if (first.getOrder() != ordered.get(1).getOrder()) {
+        BeanDefinition<T> first = remaining.get(0);
+        int firstOrder = first.getOrder();
+        boolean unique = true;
+        for (int i = 1; i < remaining.size(); i++) {
+            BeanDefinition<T> candidate = remaining.get(i);
+            int order = candidate.getOrder();
+            if (order < firstOrder) {
+                first = candidate;
+                firstOrder = order;
+                unique = true;
+            } else if (order == firstOrder) {
+                unique = false;
+            }
+        }
+        if (unique) {
             return List.of(first);
         }
         Class<?> defaultImplementation = remaining.get(0).getDefaultImplementation();
@@ -102,11 +121,19 @@ final class BeanSelection {
             }
         }
         if (beanType != null) {
-            List<BeanDefinition<T>> exactMatches = remaining.stream()
-                .filter(candidate -> candidate.getBeanType() == beanType.getType())
-                .toList();
-            if (exactMatches.size() == 1) {
-                return exactMatches;
+            Class<T> requestedType = beanType.getType();
+            BeanDefinition<T> exactMatch = null;
+            for (BeanDefinition<T> candidate : remaining) {
+                if (candidate.getBeanType() == requestedType) {
+                    if (exactMatch != null) {
+                        exactMatch = null;
+                        break;
+                    }
+                    exactMatch = candidate;
+                }
+            }
+            if (exactMatch != null) {
+                return List.of(exactMatch);
             }
         }
         return remaining;
@@ -120,9 +147,15 @@ final class BeanSelection {
      * @return The candidates the later rules apply to
      */
     static <T> List<BeanDefinition<T>> primaryCandidates(Collection<BeanDefinition<T>> candidates) {
-        List<BeanDefinition<T>> primary = candidates.stream()
-            .filter(BeanDefinition::isPrimary)
-            .toList();
-        return primary.isEmpty() ? List.copyOf(candidates) : primary;
+        List<BeanDefinition<T>> primary = null;
+        for (BeanDefinition<T> candidate : candidates) {
+            if (candidate.isPrimary()) {
+                if (primary == null) {
+                    primary = new ArrayList<>(2);
+                }
+                primary.add(candidate);
+            }
+        }
+        return primary == null ? List.copyOf(candidates) : primary;
     }
 }

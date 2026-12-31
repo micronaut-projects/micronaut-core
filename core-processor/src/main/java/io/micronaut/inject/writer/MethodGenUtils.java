@@ -239,6 +239,12 @@ public final class MethodGenUtils {
                 );
             }
             return beanType.instantiate(constructor, constructorValues);
+        } else if (isCompanion && allowKotlinDefaults && !constructor.isStatic()) {
+            // a companion creator with defaults: Kotlin applies them in the companion's $default method,
+            // which takes the companion instance first
+            ExpressionDef companion = ((ClassTypeDef) TypeDef.erasure(constructor.getReturnType()))
+                .getStaticField("Companion", beanType);
+            return invokeKotlinDefaultMethod(constructor.getDeclaringType(), constructor, companion, constructorValues, hasValuesExpressions);
         } else if (constructor.isStatic()) {
             return beanType.invokeStatic(constructor, constructorValues);
         } else if (isCompanion) {
@@ -298,6 +304,7 @@ public final class MethodGenUtils {
                                                            MethodElement methodElement,
                                                            ExpressionDef target,
                                                            List<? extends ExpressionDef> values,
+                                                           @Nullable
                                                            List<? extends @Nullable ExpressionDef> hasValuesExpressions) {
         int numberOfMasks = MethodGenUtils.calculateNumberOfKotlinDefaultsMasks(List.of(methodElement.getSuspendParameters()));
         ExpressionDef[] masks = MethodGenUtils.computeKotlinDefaultsMask(numberOfMasks, List.of(methodElement.getSuspendParameters()), hasValuesExpressions);

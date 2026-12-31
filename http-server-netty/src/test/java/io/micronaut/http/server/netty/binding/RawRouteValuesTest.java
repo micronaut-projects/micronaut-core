@@ -25,6 +25,7 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.PathVariables;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.RequestFilter;
 import io.micronaut.http.annotation.ServerFilter;
@@ -84,30 +85,67 @@ class RawRouteValuesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"a%2Fb", "a+b", "x!y", "%C3%A9t%C3%A9", "~'()"})
+    @ValueSource(strings = {"a%25b", "a+b", "x!y", "%C3%A9t%C3%A9", "~'()"})
     void aControllerReadsTheRawPathVariable(String raw) throws Exception {
         assertEquals(raw + "|" + raw, get("/raw/controller/" + raw));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"a%2Fb", "a+b", "x!y", "%C3%A9t%C3%A9"})
+    @ValueSource(strings = {"a%25b", "a+b", "x!y", "%C3%A9t%C3%A9"})
     void aHandlerFunctionReadsTheRawPathVariable(String raw) throws Exception {
         assertEquals(raw, get("/raw/fn/" + raw));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/raw/controller/a%2Fb", "/raw/fn/a%2Fb", "/raw/decoded/a%2fb", "/raw/twice/a%2Fb", "/raw/optional/a%2Fb"})
+    void anEncodedSlashIsNotPartOfASingleSegmentVariable(String path) throws Exception {
+        // the decoded value must still be a single segment
+        assertEquals(404, client.send(java.net.http.HttpRequest.newBuilder(URI.create("http://localhost:" + server.getPort() + path)).build(),
+            BodyHandlers.ofString()).statusCode());
+    }
+
     @Test
     void theDecodedValueIsStillDecoded() throws Exception {
-        assertEquals("a/b été", get("/raw/decoded/a%2Fb%20%C3%A9t%C3%A9"));
+        assertEquals("a%b été", get("/raw/decoded/a%25b%20%C3%A9t%C3%A9"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/raw/decoded-plus/", "/raw/fn-decoded/"})
+    void aDecodedPathVariableKeepsAPlusAsAPlus(String path) throws Exception {
+        // only form and query decoding treat a + as a space, RFC 3986 section 3.3
+        assertEquals("a+b c+", get(path + "a+b%20c%2B"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/raw/decoded-plus/", "/raw/fn-decoded/"})
+    void anEncodedPlusIsAPlusAndAnEncodedSpaceASpace(String path) throws Exception {
+        // %2B on its own, and %20 in the same segment, without a literal +
+        assertEquals("+", get(path + "%2B"));
+        assertEquals("a b", get(path + "a%20b"));
+        assertEquals("+ +", get(path + "%2B%20%2B"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/raw/decoded-plus/", "/raw/fn-decoded/"})
+    void aPlusInAPathVariableIsASpaceWhenConfigured(String path) throws Exception {
+        // the decoding before 5.3, like a form value
+        try (ApplicationContext plusAsSpace = ApplicationContext.run(Map.of("spec.name", SPEC_NAME, "micronaut.server.port", -1,
+            "micronaut.router.path-variable-plus-as-space", true))) {
+            int port = plusAsSpace.getBean(EmbeddedServer.class).start().getPort();
+            java.net.http.HttpResponse<String> response = client.send(java.net.http.HttpRequest.newBuilder(
+                URI.create("http://localhost:" + port + path + "a+b%20c%2B")).build(), BodyHandlers.ofString());
+            assertEquals("a b c+", response.body());
+        }
     }
 
     @Test
     void aLocatedRouteReadsTheRawValuesOfThePrefixAndOfTheRoute() throws Exception {
-        assertEquals("p%2Fq!|a+b%C3%A9|p/q!", get("/raw/located/p%2Fq!/items/a+b%C3%A9"));
+        assertEquals("p%25q!|a+b%C3%A9|p%q!", get("/raw/located/p%25q!/items/a+b%C3%A9"));
     }
 
     @Test
     void theRawValuesOfTheRawValuesAreThemselves() throws Exception {
-        assertEquals("a%2Fb", get("/raw/twice/a%2Fb"));
+        assertEquals("a%25b", get("/raw/twice/a%25b"));
     }
 
     @Test
@@ -318,7 +356,7 @@ class RawRouteValuesTest {
     @Test
     void anAbsentOptionalVariableHasNoRawValue() throws Exception {
         assertEquals("false|[]", get("/raw/optional"));
-        assertEquals("true|a%2Fb", get("/raw/optional/a%2Fb"));
+        assertEquals("true|a%25b", get("/raw/optional/a%25b"));
     }
 
     private static String get(String path) throws Exception {
@@ -357,6 +395,12 @@ class RawRouteValuesTest {
         @Get(uri = "/decoded/{name}", produces = MediaType.TEXT_PLAIN)
         String decoded(PathVariables pathVariables) {
             return pathVariables.getString("name");
+        }
+
+        @Get(uri = "/decoded-plus/{name:[^/]+}", produces = MediaType.TEXT_PLAIN)
+        String decodedPlus(@PathVariable String name, PathVariables pathVariables) {
+            assertEquals(name, pathVariables.getString("name"));
+            return name;
         }
 
         @Get(uri = "/twice/{name}", produces = MediaType.TEXT_PLAIN)
@@ -556,6 +600,8 @@ class RawRouteValuesTest {
     static class RawRoutes implements HttpRoutes {
         @Override
         public void routes(HttpRouteBuilder routes) {
+            routes.GET("/raw/fn-decoded/{name:[^/]+}", (request, pathVariables) ->
+                HttpResponse.ok(pathVariables.getString("name")).contentType(MediaType.TEXT_PLAIN_TYPE));
             routes.GET("/raw/fn/{name:[^/]+}", (request, pathVariables) ->
                 HttpResponse.ok(pathVariables.rawString("name")).contentType(MediaType.TEXT_PLAIN_TYPE));
             routes.locate("/raw/orgs/{id}", (request, pathVariables) -> pathVariables.rawString("id"), new OrgRoutes());

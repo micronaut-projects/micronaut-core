@@ -226,7 +226,7 @@ public interface ClassElement extends TypedElement {
      * {@code INSTANCE} field and that has no accessible constructor, such as a Kotlin {@code object}.
      *
      * @return True if this is a singleton object
-     * @since 5.3.0
+     * @since 5.3.4
      */
     default boolean isSingletonObject() {
         return false;

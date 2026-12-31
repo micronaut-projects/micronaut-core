@@ -177,7 +177,10 @@ public final class PythonPooledRuntime {
             Context context = pool.getEventLoopContext(eventLoop);
             return PythonContextRegistry.withTrackedExecutionFrame(context, () -> instance.in(context));
         }
-        return getPythonPool().withLeasedContext(instance::in);
+        // the caller owns no context: an instance resolved in a borrowed context would be used after
+        // the lease ends, in a context the next borrower holds exclusively, so it comes from the
+        // primary context as PythonPool.getAnyClass does for beans without constructor arguments
+        return withPrimaryContext(instance::in);
     }
 
     /**
@@ -223,6 +226,10 @@ public final class PythonPooledRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledInstanceAsync(PythonPooledInstance instance, String methodName, Object... args) {
+        if (shouldOffloadPooledExecution()) {
+            // as every other pooled entry point: Python entered on a virtual thread pins its carrier
+            return offloadPooledExecution(() -> invokePooledInstanceAsync(instance, methodName, args));
+        }
         if (usePrimaryContext()) {
             return withPrimaryContext(context -> PythonAsyncioRuntime.toCompletionStage(
                 PythonInvocation.invokePythonMethod(

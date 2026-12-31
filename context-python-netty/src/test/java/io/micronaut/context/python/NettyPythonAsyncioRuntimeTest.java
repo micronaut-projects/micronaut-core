@@ -15,6 +15,8 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.python.netty.NettyPythonEventLoop;
 import io.micronaut.context.python.netty.NettyPythonEventLoopProvider;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.PropagatedContextElement;
@@ -27,34 +29,169 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.DefaultEventLoop;
 import io.netty.channel.EventLoop;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
+import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class NettyPythonAsyncioRuntimeTest {
+
+    @Test
+    void terminatingANettyLoopFreesItsAdmissionSlotForItsReplacement() throws Exception {
+        DefaultEventLoop first = new DefaultEventLoop();
+        DefaultEventLoop replacement = new DefaultEventLoop();
+        NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(provider));
+        PythonAsyncioRuntime.setMaxEventLoops(1);
+        try {
+            PythonEventLoop admitted = provider.call(first, PythonAsyncioRuntime::currentEventLoopForContext);
+            assertSame(first, ((NettyPythonEventLoop) admitted).eventLoop());
+            assertNull(provider.call(replacement, PythonAsyncioRuntime::currentEventLoopForContext), "the only slot is in use");
+
+            // termination listeners run in the order they were added: this one runs after the runtime's
+            CountDownLatch terminated = new CountDownLatch(1);
+            first.terminationFuture().addListener(future -> terminated.countDown());
+            first.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            assertTrue(terminated.await(10, TimeUnit.SECONDS));
+
+            PythonEventLoop replacing = provider.call(replacement, PythonAsyncioRuntime::currentEventLoopForContext);
+            assertNotNull(replacing, "the terminated loop still holds its slot");
+            assertSame(replacement, ((NettyPythonEventLoop) replacing).eventLoop());
+        } finally {
+            PythonAsyncioRuntime.setMaxEventLoops(0);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+            first.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            replacement.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void theContextOfATerminatedNettyLoopIsClosedAndReplacementsDoNotAccumulateContexts() throws Exception {
+        List<Context> retired = new ArrayList<>();
+        DefaultEventLoop current = new DefaultEventLoop();
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1,
+            "micronaut.python.pool.max-event-loop-contexts", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            NettyPythonEventLoopProvider provider = applicationContext.getBean(NettyPythonEventLoopProvider.class);
+            for (int replacement = 0; replacement < 3; replacement++) {
+                DefaultEventLoop loop = current;
+                // allocated the way a request does: on the loop thread, through the pool
+                Context allocated = loop.submit(() -> provider.call(loop, () -> pool.withContext(context -> {
+                    assertEquals(2, context.eval(PYTHON, "1 + 1").asInt());
+                    return context;
+                }))).get(30, TimeUnit.SECONDS);
+                Map<PythonEventLoop, Context> contexts = pool.eventLoopContextsSnapshot();
+                assertEquals(List.of(allocated), List.copyOf(contexts.values()), "only the context of the running loop remains");
+                retired.forEach(NettyPythonAsyncioRuntimeTest::assertClosed);
+
+                // termination listeners run in the order they were added: this one runs after the pool's
+                CountDownLatch terminated = new CountDownLatch(1);
+                loop.terminationFuture().addListener(future -> terminated.countDown());
+                loop.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+                assertTrue(terminated.await(10, TimeUnit.SECONDS));
+                assertTrue(pool.eventLoopContextsSnapshot().isEmpty(), "the terminated loop keeps its context in the pool");
+                assertClosed(allocated);
+                retired.add(allocated);
+                current = new DefaultEventLoop();
+            }
+        } finally {
+            // terminating after the pool closed: the listener has nothing left to do
+            current.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aDetachedTerminationListenerIsNotRetainedByTheLoop() throws Exception {
+        DefaultEventLoop loop = new DefaultEventLoop();
+        AtomicBoolean ran = new AtomicBoolean();
+        try {
+            WeakReference<Runnable> listener = detachedTerminationListener(new NettyPythonEventLoop(loop), ran);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (listener.get() != null && System.nanoTime() < deadline) {
+                System.gc();
+                Thread.sleep(50);
+            }
+            assertNull(listener.get(), "the running loop retains a detached termination listener");
+        } finally {
+            loop.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+        assertFalse(ran.get(), "a detached termination listener ran");
+    }
+
+    private static WeakReference<Runnable> detachedTerminationListener(NettyPythonEventLoop loop, AtomicBoolean ran) {
+        Runnable listener = () -> ran.set(true);
+        loop.onTermination(listener).run();
+        return new WeakReference<>(listener);
+    }
+
+    @Test
+    void aFirstPooledCallOnAnEmbeddedChannelLoopGetsAContext() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            NettyPythonEventLoopProvider provider = applicationContext.getBean(NettyPythonEventLoopProvider.class);
+            // an EmbeddedEventLoop cannot report its termination: the context stays until the pool closes
+            int result = provider.call(channel.eventLoop(), () -> pool.withContext(context -> context.eval(PYTHON, "1 + 1").asInt()));
+            assertEquals(2, result);
+            assertEquals(1, pool.eventLoopContextsSnapshot().size());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    /**
+     * A context closed with cancellation refuses evaluation: closed, or cancelled while it closed.
+     */
+    private static void assertClosed(Context context) {
+        try {
+            context.eval(PYTHON, "1");
+        } catch (IllegalStateException e) {
+            return;
+        } catch (PolyglotException e) {
+            assertTrue(e.isCancelled(), "unexpected failure of a closed context: " + e);
+            return;
+        }
+        throw new AssertionError("the context of a terminated loop is still open");
+    }
 
     @Test
     void nettyBackedRuntimeRunsSleepAndCallbacksOnEventLoop() throws Exception {
@@ -676,6 +813,16 @@ final class NettyPythonAsyncioRuntimeTest {
                     loop = asyncio.get_running_loop()
                     done = loop.create_future()
                     transport, _ = await loop.connect_accepted_socket(lambda: Accepted(done), accepted)
+                    # the transport's handler would keep every read: adopting its channel again is refused
+                    try:
+                        await loop.connect_accepted_socket(lambda: Accepted(loop.create_future()), transport._java)
+                        refused = "adopted twice"
+                    except Exception as e:
+                        refused = "refused" if "already served by an asyncio transport" in str(e) else repr(e)
+                    if refused != "refused":
+                        ready.complete(True)
+                        transport.close()
+                        return refused
                     ready.complete(True)
                     try:
                         return await done
@@ -806,6 +953,61 @@ final class NettyPythonAsyncioRuntimeTest {
             certificate.delete();
             // the loop first: a callback still finishing on it (the one that completed the stage)
             // must not be cancelled by the close
+            eventLoopGroup.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
+            context.close(true);
+        }
+    }
+
+    @Test
+    void tlsClientRejectsACertificateOfAnotherHost() throws Exception {
+        MultiThreadIoEventLoopGroup eventLoopGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        EventLoop eventLoop = eventLoopGroup.next();
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+        SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(new NettyPythonEventLoopProvider()));
+        PythonAsyncioRuntime.setExecutorService(executorService);
+        try {
+            NettyPythonEventLoopProvider.bind(eventLoop, () -> {
+                Value coroutine = context.eval(PYTHON, """
+                    import asyncio
+                    async def handle(reader, writer):
+                        writer.write(b"ok")
+                        await writer.drain()
+                        writer.close()
+                    async def connect(port, cafile, hostname):
+                        try:
+                            reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl={"cafile": cafile}, server_hostname=hostname)
+                        except OSError:
+                            return "rejected"
+                        try:
+                            return (await reader.read(2)).decode()
+                        finally:
+                            writer.close()
+                    async def run(certfile, keyfile):
+                        server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl={"certfile": certfile, "keyfile": keyfile})
+                        port = server.sockets[0].getsockname()[1]
+                        try:
+                            # the certificate is trusted, but it names another host
+                            other = await connect(port, certfile, "example.com")
+                            same = await connect(port, certfile, "localhost")
+                            return other + "|" + same
+                        finally:
+                            server.close()
+                            await server.wait_closed()
+                    run
+                    """).execute(certificate.certificate().getAbsolutePath(), certificate.privateKey().getAbsolutePath());
+
+                CompletionStage stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+
+                assertEquals("rejected|ok", stage.toCompletableFuture().get(10, TimeUnit.SECONDS));
+                return null;
+            });
+        } finally {
+            PythonAsyncioRuntime.setExecutorService(null);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+            executorService.shutdownNow();
+            certificate.delete();
             eventLoopGroup.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
             context.close(true);
         }

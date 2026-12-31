@@ -15,18 +15,29 @@
  */
 package io.micronaut.http.server.util;
 
+import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ConversionContext;
+import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.SupplierUtil;
+import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.bind.RequestBinderRegistry;
+import io.micronaut.http.body.AsyncRequestBody;
+import io.micronaut.http.server.HttpServerConfiguration;
+import io.micronaut.http.server.binding.RequestArgumentSatisfier;
 import io.micronaut.web.router.RouteConditionContext;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Clock;
+import java.util.function.Supplier;
 
 /**
- * The {@link RouteConditionContext} of the server: the host and the client address of a request
- * as the {@link HttpHostResolver} and the {@link HttpClientAddressResolver} resolve them, with the
- * configuration {@code micronaut.server.host-resolution} and
+ * The {@link RouteConditionContext} of the server: the host of a request from its {@code Host}
+ * header, or as the {@link HttpHostResolver} resolves it when
+ * {@code micronaut.server.host-resolution.host-header} names a header to read it from, the client address
+ * as the {@link HttpClientAddressResolver} resolves it, with the configuration
  * {@code micronaut.server.client-address-header}, and the {@link Clock} bean if there is one,
  * otherwise the system clock. A request whose client address the resolver does not resolve, e.g.
  * without the configured header, has the address of the peer of its connection.
@@ -38,26 +49,43 @@ import java.time.Clock;
 @Singleton
 final class ServerRouteConditionContext implements RouteConditionContext {
 
+    private static final Argument<AsyncRequestBody> ASYNC_REQUEST_BODY = Argument.of(AsyncRequestBody.class);
+
     private final HttpHostResolver hostResolver;
+    private final boolean hostHeaderConfigured;
     private final HttpClientAddressResolver clientAddressResolver;
     private final Clock clock;
+    /**
+     * Looked up on first use, which breaks the cycle with the binders, and then kept.
+     */
+    private final Supplier<RequestBinderRegistry> binderRegistry;
 
     /**
+     * @param serverConfiguration   The server configuration
      * @param hostResolver          The host resolver
      * @param clientAddressResolver The client address resolver
      * @param clock                 The clock, or {@code null} for the system clock
+     * @param argumentSatisfier     Binds the arguments of the routes, with the binders of the server
      */
-    ServerRouteConditionContext(HttpHostResolver hostResolver,
+    ServerRouteConditionContext(HttpServerConfiguration serverConfiguration,
+                                HttpHostResolver hostResolver,
                                 HttpClientAddressResolver clientAddressResolver,
-                                @Nullable Clock clock) {
+                                @Nullable Clock clock,
+                                BeanProvider<RequestArgumentSatisfier> argumentSatisfier) {
+        // the registry of the server the routes and the filters bind their arguments with
+        this.binderRegistry = SupplierUtil.memoized(() -> argumentSatisfier.get().getBinderRegistry());
         this.hostResolver = hostResolver;
+        HttpServerConfiguration.HostResolutionConfiguration hostResolution = serverConfiguration.getHostResolution();
+        this.hostHeaderConfigured = hostResolution != null && hostResolution.getHostHeader() != null;
         this.clientAddressResolver = clientAddressResolver;
         this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     @Override
     public @Nullable String host(HttpRequest<?> request) {
-        return hostResolver.resolve(request);
+        // Route host conditions use Host (which also carries the HTTP/2 :authority) unless a host
+        // header is configured, even when forwarded headers are enabled for host resolution.
+        return hostHeaderConfigured ? hostResolver.resolve(request) : RouteConditionContext.fallback().host(request);
     }
 
     @Override
@@ -69,5 +97,16 @@ final class ServerRouteConditionContext implements RouteConditionContext {
     @Override
     public Clock clock() {
         return clock;
+    }
+
+    @Override
+    public @Nullable AsyncRequestBody locatorBody(HttpRequest<?> request) {
+        // bound like the argument of a filter method: it is not a body of the route, and the
+        // locator releases it once it read its copy
+        AsyncRequestBody[] bound = new AsyncRequestBody[1];
+        BasicHttpAttributes.detachRouteWaitsFor(request, () -> binderRegistry.get().findArgumentBinder(ASYNC_REQUEST_BODY)
+            .flatMap(binder -> binder.bind(ConversionContext.of(ASYNC_REQUEST_BODY), request).getValue())
+            .ifPresent(body -> bound[0] = body));
+        return bound[0];
     }
 }

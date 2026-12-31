@@ -200,7 +200,7 @@ public interface PathVariables extends NamedValues {
      * like the decoded ones, and the raw variables of the raw variables are themselves.
      *
      * <pre>{@code
-     * @Get("/files/{name}")
+     * @Get("/files/{name:.+}")
      * String file(PathVariables pathVariables) {
      *     return pathVariables.raw().getString("name"); // "a%2Fb" for /files/a%2Fb
      * }

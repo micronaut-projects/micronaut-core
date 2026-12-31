@@ -90,6 +90,7 @@ package test
 import io.micronaut.context.annotation.EachBean
 import io.micronaut.context.annotation.EachProperty
 import io.micronaut.context.annotation.Prototype
+import io.micronaut.runtime.context.scope.ThreadLocal
 import jakarta.inject.Singleton
 
 @Singleton
@@ -103,13 +104,59 @@ object Foo {
 
         then:
         def e = thrown(RuntimeException)
-        e.message.contains("A singleton object declaration (Kotlin object) has exactly one instance and cannot be declared with @EachProperty, @EachBean or @Prototype")
+        e.message.contains("A singleton object declaration (Kotlin object) has exactly one instance and cannot be declared with @EachProperty, @EachBean, @Prototype or any other scope than @Singleton")
 
         where:
         annotation      | declaration
         "@EachProperty" | '@EachProperty("foos")'
         "@EachBean"     | '@EachBean(Dependency::class)'
         "@Prototype"    | '@Prototype'
+        "@ThreadLocal"  | '@ThreadLocal'
+    }
+
+    void "test object #kind is a singleton that is injected once"() {
+        when:
+        def context = buildContext("""
+package test
+
+import io.micronaut.context.annotation.Bean
+import jakarta.annotation.PostConstruct
+import jakarta.inject.Inject
+import jakarta.inject.Singleton
+
+@Singleton
+class Dependency
+
+$declaration
+object Foo {
+    var created = 0
+
+    @Inject
+    lateinit var dependency: Dependency
+
+    @PostConstruct
+    fun init() {
+        created++
+    }
+}
+""")
+        def type = context.classLoader.loadClass("test.Foo")
+        def instance = type.getField("INSTANCE").get(null)
+
+        then:
+        context.getBean(type).is(instance)
+        context.getBean(type).is(instance)
+        context.getBeanDefinition(type).isSingleton()
+        instance.created == 1
+
+        cleanup:
+        context.close()
+
+        where:
+        kind                          | declaration
+        "with @Bean and no scope"     | "@Bean"
+        "with only injected members"  | ""
+        "with @Context"               | "@io.micronaut.context.annotation.Context"
     }
 
     void "test factory object with @EachBean and @Prototype methods resolves its beans"() {

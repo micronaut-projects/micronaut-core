@@ -42,6 +42,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +50,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -126,6 +126,8 @@ public final class DispatchWriter implements ClassOutputWriter {
     private boolean hasInterceptedMethod;
 
     private final String thisType;
+    @Nullable
+    private ClassElement thisTypeElement;
 
     private final boolean propagateReflectiveExceptions;
 
@@ -151,6 +153,15 @@ public final class DispatchWriter implements ClassOutputWriter {
         this.propagateReflectiveExceptions = propagateReflectiveExceptions;
     }
 
+    private ClassElement getThisTypeElement() {
+        ClassElement element = this.thisTypeElement;
+        if (element == null) {
+            element = ClassElement.of(thisType);
+            this.thisTypeElement = element;
+        }
+        return element;
+    }
+
     /**
      * Adds new set field dispatch target.
      *
@@ -158,7 +169,7 @@ public final class DispatchWriter implements ClassOutputWriter {
      * @return the target index
      */
     public int addSetField(FieldElement beanField) {
-        if (beanField.isReflectionRequired(ClassElement.of(thisType))) {
+        if (beanField.isReflectionRequired(getThisTypeElement())) {
             return addDispatchTarget(new FieldSetReflectionDispatchTarget(beanField));
         }
         return addDispatchTarget(new FieldSetDispatchTarget(beanField));
@@ -171,7 +182,7 @@ public final class DispatchWriter implements ClassOutputWriter {
      * @return the target index
      */
     public int addGetField(FieldElement beanField) {
-        if (beanField.isReflectionRequired(ClassElement.of(thisType))) {
+        if (beanField.isReflectionRequired(getThisTypeElement())) {
             return addDispatchTarget(new FieldGetReflectionDispatchTarget(beanField));
         }
 
@@ -193,10 +204,29 @@ public final class DispatchWriter implements ClassOutputWriter {
         if (!isAccessibleType(declaringType)) {
             return -1;
         }
-        if (beanField.isReflectionRequired(ClassElement.of(thisType))) {
+        if (beanField.isReflectionRequired(getThisTypeElement())) {
             return addDispatchTarget(new FieldGetReflectionDispatchTarget(beanField, declaringType));
         }
         return addDispatchTarget(new FieldGetDispatchTarget(beanField, declaringType));
+    }
+
+    /**
+     * Adds a dispatch target writing a field hidden by a field of the same name in a sub class: the field is
+     * written through the class declaring it, see {@link #addGetHiddenField(FieldElement)}.
+     *
+     * @param beanField The hidden field
+     * @return The dispatch index, or -1 when the declaring class cannot be named
+     * @since 5.3.0
+     */
+    public int addSetHiddenField(FieldElement beanField) {
+        ClassElement declaringType = beanField.getDeclaringType();
+        if (!isAccessibleType(declaringType)) {
+            return -1;
+        }
+        if (beanField.isReflectionRequired(getThisTypeElement())) {
+            return addDispatchTarget(new FieldSetReflectionDispatchTarget(beanField, declaringType));
+        }
+        return addDispatchTarget(new FieldSetDispatchTarget(beanField, declaringType));
     }
 
     /**
@@ -278,7 +308,7 @@ public final class DispatchWriter implements ClassOutputWriter {
         MethodElement kotlinDefaultMethod = findKotlinDefaultMethod(methodElement);
         boolean isKotlinDefault = kotlinDefaultMethod != null;
         ClassElement declaringClassType = (ClassElement) declaringType;
-        if (methodElement.isReflectionRequired(ClassElement.of(thisType))) {
+        if (methodElement.isReflectionRequired(getThisTypeElement())) {
             if (isKotlinDefault) {
                 throw new ProcessingException(methodElement, "Kotlin default methods are not supported for reflection invocation");
             }
@@ -292,7 +322,18 @@ public final class DispatchWriter implements ClassOutputWriter {
 
     @Nullable
     private MethodElement findKotlinDefaultMethod(MethodElement methodElement) {
-        return findKotlinDefaultMethod(methodElement, new HashSet<>());
+        ParameterElement[] params = methodElement.getSuspendParameters();
+        if (params.length == 0) {
+            return null;
+        }
+        boolean hasDefaults = MethodGenUtils.hasKotlinDefaultsParameters(Arrays.asList(params));
+        Collection<MethodElement> overriddenMethods = methodElement.getOverriddenMethods();
+        if (overriddenMethods.isEmpty()) {
+            return hasDefaults ? methodElement : null;
+        }
+        Set<String> visited = new HashSet<>(4);
+        visited.add(methodElement.getDeclaringType().getName() + '#' + methodElement.getDescription(true));
+        return findKotlinDefaultMethodFromOverridden(methodElement, hasDefaults, overriddenMethods, visited);
     }
 
     @Nullable
@@ -301,16 +342,44 @@ public final class DispatchWriter implements ClassOutputWriter {
         if (!visited.add(methodKey)) {
             return null;
         }
-        if (MethodGenUtils.hasKotlinDefaultsParameters(Arrays.asList(methodElement.getSuspendParameters()))
-            && methodElement.getOverriddenMethods().isEmpty()) {
-            return methodElement;
+        boolean hasDefaults = MethodGenUtils.hasKotlinDefaultsParameters(Arrays.asList(methodElement.getSuspendParameters()));
+        Collection<MethodElement> overriddenMethods = methodElement.getOverriddenMethods();
+        if (overriddenMethods.isEmpty()) {
+            return hasDefaults ? methodElement : null;
         }
-        List<MethodElement> defaultMethods = new ArrayList<>();
-        for (MethodElement overriddenMethod : methodElement.getOverriddenMethods()) {
+        return findKotlinDefaultMethodFromOverridden(methodElement, hasDefaults, overriddenMethods, visited);
+    }
+
+    @Nullable
+    private MethodElement findKotlinDefaultMethodFromOverridden(MethodElement methodElement,
+                                                                boolean hasDefaults,
+                                                                Collection<MethodElement> overriddenMethods,
+                                                                Set<String> visited) {
+        List<MethodElement> defaultMethods = null;
+        for (MethodElement overriddenMethod : overriddenMethods) {
             MethodElement defaultMethod = findKotlinDefaultMethod(overriddenMethod, visited);
-            if (defaultMethod != null && defaultMethods.stream().noneMatch(existing -> existing.getDeclaringType().equals(defaultMethod.getDeclaringType()))) {
-                defaultMethods.add(defaultMethod);
+            if (defaultMethod != null) {
+                if (defaultMethods == null) {
+                    defaultMethods = new ArrayList<>(2);
+                    defaultMethods.add(defaultMethod);
+                } else {
+                    boolean duplicate = false;
+                    for (MethodElement existing : defaultMethods) {
+                        if (existing.getDeclaringType().equals(defaultMethod.getDeclaringType())) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (!duplicate) {
+                        defaultMethods.add(defaultMethod);
+                    }
+                }
             }
+        }
+        if (defaultMethods == null) {
+            // an inherited method declaring the defaults overrides only methods without any, e.g. of an interface the
+            // owning type introduces for it: the defaults, and the $default method, are its own
+            return hasDefaults ? methodElement : null;
         }
         return defaultMethods.size() == 1 ? defaultMethods.get(0) : null;
     }
@@ -342,7 +411,7 @@ public final class DispatchWriter implements ClassOutputWriter {
                 .build((aThis, methodParameters) -> StatementDef.multi(
                     aThis.field(interceptableField).isTrue().and(methodParameters.get(1).instanceOf(interceptedProxy))
                         .doIf(
-                            buildDispatch(aThis, methodParameters, interceptableMethodDispatchTargets, null)
+                            buildDispatch(methodParameters, interceptableMethodDispatchTargets, null)
                         ),
                     buildDispatch(aThis, methodParameters, dispatchers),
                     ExpressionDef.nullValue().returning()
@@ -366,11 +435,10 @@ public final class DispatchWriter implements ClassOutputWriter {
                                        List<VariableDef.MethodParameter> methodParameters,
                                        List<Map.Entry<DispatchTarget, Integer>> dispatchers) {
         VariableDef.MethodParameter methodIndex = methodParameters.get(0);
-        return buildDispatch(aThis, methodParameters, dispatchers, unknownDispatchHandler.apply(aThis, methodIndex));
+        return buildDispatch(methodParameters, dispatchers, unknownDispatchHandler.apply(aThis, methodIndex));
     }
 
-    private StatementDef buildDispatch(VariableDef.This aThis,
-                                       List<VariableDef.MethodParameter> methodParameters,
+    private StatementDef buildDispatch(List<VariableDef.MethodParameter> methodParameters,
                                        List<Map.Entry<DispatchTarget, Integer>> dispatchers,
                                        @Nullable
                                        StatementDef defaultCase) {
@@ -752,33 +820,31 @@ public final class DispatchWriter implements ClassOutputWriter {
     private static String methodKey(MethodElement methodElement) {
         // A private method cannot be overridden, and a package-private method can only be overridden from the same
         // package. Include the narrowest owner that distinguishes methods which cannot override one another.
-        String owner;
+        String name = methodElement.getName();
+        ParameterElement[] params = methodElement.getSuspendParameters();
+        StringBuilder sb = new StringBuilder(name.length() + 16 + params.length * 24);
         if (methodElement.isPrivate()) {
-            owner = methodElement.getDeclaringType().getName() + "#";
+            sb.append(methodElement.getDeclaringType().getName()).append('#');
         } else if (methodElement.isPackagePrivate()) {
-            owner = methodElement.getDeclaringType().getPackageName() + "#";
-        } else {
-            owner = "";
+            sb.append(methodElement.getDeclaringType().getPackageName()).append('#');
         }
-        return owner +
-            methodElement.getName() +
-            "(" +
-            Arrays.stream(methodElement.getSuspendParameters())
-                .map(p -> toTypeString(p.getType()))
-                .collect(Collectors.joining(",")) +
-            ")";
+        sb.append(name).append('(');
+        for (int i = 0; i < params.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            appendTypeString(sb, params[i].getType());
+        }
+        return sb.append(')').toString();
     }
 
-    /**
-     * @param p The class element
-     * @return The string representation
-     */
-    private static String toTypeString(ClassElement p) {
-        String name = p.getName();
+    private static void appendTypeString(StringBuilder sb, ClassElement p) {
+        sb.append(p.getName());
         if (p.isArray()) {
-            return name + IntStream.range(0, p.getArrayDimensions()).mapToObj(ignore -> "[]").collect(Collectors.joining());
+            for (int i = 0, dims = p.getArrayDimensions(); i < dims; i++) {
+                sb.append("[]");
+            }
         }
-        return name;
     }
 
     /**
@@ -1050,9 +1116,21 @@ public final class DispatchWriter implements ClassOutputWriter {
     @Internal
     public static final class FieldSetDispatchTarget extends AbstractDispatchTarget {
         final FieldElement beanField;
+        private final ClassElement accessType;
 
         public FieldSetDispatchTarget(FieldElement beanField) {
+            this(beanField, beanField.getOwningType());
+        }
+
+        /**
+         * @param beanField  The field
+         * @param accessType The type the field is written through: the owning type, or the declaring type of a
+         *                   field hidden in the owning type
+         * @since 5.3.0
+         */
+        public FieldSetDispatchTarget(FieldElement beanField, ClassElement accessType) {
             this.beanField = beanField;
+            this.accessType = accessType;
         }
 
         @Override
@@ -1078,7 +1156,7 @@ public final class DispatchWriter implements ClassOutputWriter {
         @Override
         public StatementDef dispatchOne(int caseValue, ExpressionDef caseExpression, ExpressionDef target, ExpressionDef value) {
             // named on the owning type, as javac names it on the qualifying type: see FieldGetDispatchTarget
-            return target.cast(ClassTypeDef.of(beanField.getOwningType()))
+            return target.cast(ClassTypeDef.of(accessType))
                 .field(beanField.getName(), TypeDef.of(beanField.getType()))
                 .put(value.cast(TypeDef.of(beanField.getType())))
                 .after(ExpressionDef.nullValue().returning());
@@ -1086,7 +1164,7 @@ public final class DispatchWriter implements ClassOutputWriter {
 
         @Override
         public StatementDef dispatchOneVoid(int caseValue, ExpressionDef caseExpression, ExpressionDef target, ExpressionDef value) {
-            return target.cast(ClassTypeDef.of(beanField.getOwningType()))
+            return target.cast(ClassTypeDef.of(accessType))
                 .field(beanField.getName(), TypeDef.of(beanField.getType()))
                 .put(value.cast(TypeDef.of(beanField.getType())));
         }
@@ -1102,9 +1180,21 @@ public final class DispatchWriter implements ClassOutputWriter {
     @Internal
     public static final class FieldSetReflectionDispatchTarget extends AbstractDispatchTarget {
         final FieldElement beanField;
+        private final ClassElement accessType;
 
         public FieldSetReflectionDispatchTarget(FieldElement beanField) {
+            this(beanField, beanField.getOwningType());
+        }
+
+        /**
+         * @param beanField  The field
+         * @param accessType The type the field is written through: the owning type, or the declaring type of a
+         *                   field hidden in the owning type
+         * @since 5.3.0
+         */
+        public FieldSetReflectionDispatchTarget(FieldElement beanField, ClassElement accessType) {
             this.beanField = beanField;
+            this.accessType = accessType;
         }
 
         @Override
@@ -1130,7 +1220,7 @@ public final class DispatchWriter implements ClassOutputWriter {
         @Override
         public StatementDef dispatchOne(int caseValue, ExpressionDef caseExpression, ExpressionDef target, ExpressionDef value) {
             return TYPE_REFLECTION_UTILS.invokeStatic(METHOD_SET_FIELD_VALUE,
-                ExpressionDef.constant(ClassTypeDef.of(beanField.getOwningType())), // Target class
+                ExpressionDef.constant(ClassTypeDef.of(accessType)), // Target class
                 ExpressionDef.constant(beanField.getName()), // Field name
                 target, // Target instance
                 value // Field value
@@ -1140,7 +1230,7 @@ public final class DispatchWriter implements ClassOutputWriter {
         @Override
         public StatementDef dispatchOneVoid(int caseValue, ExpressionDef caseExpression, ExpressionDef target, ExpressionDef value) {
             return TYPE_REFLECTION_UTILS.invokeStatic(METHOD_SET_FIELD_VALUE,
-                ExpressionDef.constant(ClassTypeDef.of(beanField.getOwningType())), // Target class
+                ExpressionDef.constant(ClassTypeDef.of(accessType)), // Target class
                 ExpressionDef.constant(beanField.getName()), // Field name
                 target, // Target instance
                 value // Field value
