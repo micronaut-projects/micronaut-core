@@ -5066,7 +5066,8 @@ public abstract class Shape {
 
         expect:
         !introspection.buildable
-        introspection.constructors*.arguments*.length.toSorted() == [0, 1]
+        introspection.constructor.targetConstructor == null
+        introspection.constructors*.targetConstructor as Set == introspection.beanType.declaredConstructors as Set
 
         when:
         introspection.constructors.find { it.arguments.length == 1 }.instantiate('square')

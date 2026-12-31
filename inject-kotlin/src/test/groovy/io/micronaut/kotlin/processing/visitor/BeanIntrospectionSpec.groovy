@@ -2202,6 +2202,65 @@ class Square(override val name: String) : Shape()
         introspection.instantiate('square').name == 'square'
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "the constructor of an abstract inner class is described but can't be instantiated"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Outer$Shape', '''
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+class Outer {
+    @Introspected(constructors = true)
+    abstract inner class Shape(val name: String)
+}
+''')
+        def outer = introspection.beanType.enclosingClass.getDeclaredConstructor().newInstance()
+
+        expect:
+        introspection.constructors*.arguments*.length == [2]
+
+        when:
+        introspection.constructors[0].instantiate(outer, 'square')
+
+        then:
+        def e = thrown(InstantiationException)
+        e.message == 'Cannot instantiate abstract class: test.Outer$Shape'
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "a companion creator stays usable among the described constructors of an abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', '''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected(constructors = true)
+abstract class Shape {
+    abstract val name: String
+
+    companion object {
+        @Creator
+        fun of(name: String): Shape = Square(name)
+    }
+}
+
+class Square(override val name: String) : Shape()
+''')
+
+        expect:
+        introspection.constructors*.arguments*.length == [1, 0]
+        introspection.constructors[0].instantiate('square').name == 'square'
+
+        when:
+        introspection.constructors[1].instantiate()
+
+        then:
+        thrown(InstantiationException)
+    }
+
     void "test introspection on abstract class"() {
         BeanIntrospection beanIntrospection = buildBeanIntrospection("test.Test", """
 package test

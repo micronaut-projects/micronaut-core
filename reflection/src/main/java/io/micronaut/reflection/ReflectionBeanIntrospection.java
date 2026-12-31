@@ -35,6 +35,7 @@ import io.micronaut.core.beans.BeanWriteProperty;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ReflectionUtils;
+import io.micronaut.core.beans.exceptions.IntrospectionException;
 import io.micronaut.core.reflect.exception.InstantiationException;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArrayUtils;
@@ -480,9 +481,18 @@ public final class ReflectionBeanIntrospection<T> implements ReflectiveIntrospec
     }
 
     /**
+     * Whether the type is an abstract class without a static creator: it declares constructors, but the
+     * introspection instantiates through none of them.
+     */
+    boolean isAbstractClassWithoutCreator() {
+        return factory == null && !beanType.isInterface() && Modifier.isAbstract(beanType.getModifiers());
+    }
+
+    /**
      * Every constructor of the type, the selected one first, the others by arity and then by parameter types.
      * An introspection describes one constructor; a specification that names constructors by their parameter
-     * types needs the others too.
+     * types needs the others too. For an abstract class without a static creator no constructor is selected, so
+     * only the declared ones are listed.
      *
      * @return The constructors
      */
@@ -490,7 +500,9 @@ public final class ReflectionBeanIntrospection<T> implements ReflectiveIntrospec
     @SuppressWarnings("unchecked")
     public List<BeanConstructor<T>> getConstructors() {
         List<BeanConstructor<T>> constructors = new ArrayList<>();
-        constructors.add(beanConstructor);
+        if (!isAbstractClassWithoutCreator()) {
+            constructors.add(beanConstructor);
+        }
         // reflection reports the constructors in no particular order: the others are listed by arity, then by
         // parameter types, so that the list is the same on every JVM
         List<Constructor<?>> others = new ArrayList<>();
@@ -621,6 +633,9 @@ public final class ReflectionBeanIntrospection<T> implements ReflectiveIntrospec
     public Builder<T> builder() {
         if (builderSupport != null) {
             return new ReflectionIntrospectionBuilder<>(this, builderSupport);
+        }
+        if (!isBuildable()) {
+            throw new IntrospectionException("No accessible constructor or builder exists for type: " + beanType.getName());
         }
         return new ReflectionBuilder();
     }

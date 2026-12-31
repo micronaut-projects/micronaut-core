@@ -166,7 +166,7 @@ public final class SupplementedBeanIntrospection<T> implements ReflectiveIntrosp
     @Override
     public BeanConstructor<T> getConstructor() {
         BeanConstructor<T> constructor = generated.getConstructor();
-        if (!constructor.getAnnotationMetadata().isEmpty()) {
+        if (!constructor.getAnnotationMetadata().isEmpty() || instantiatesThroughNoConstructor()) {
             return constructor;
         }
         Class<?>[] generatedTypes = Argument.toClassArray(generated.getConstructorArguments());
@@ -178,8 +178,19 @@ public final class SupplementedBeanIntrospection<T> implements ReflectiveIntrosp
         return constructor;
     }
 
+    /**
+     * Whether the type is an abstract class the generated introspection does not instantiate. One compiled by an
+     * earlier version still selects a constructor of the class.
+     */
+    private boolean instantiatesThroughNoConstructor() {
+        return reflected.isAbstractClassWithoutCreator() && generated.getConstructor().getTargetConstructor() == null;
+    }
+
     @Override
     public List<BeanConstructor<T>> getConstructors() {
+        if (instantiatesThroughNoConstructor()) {
+            return reflected.getConstructors();
+        }
         List<BeanConstructor<T>> constructors = new ArrayList<>();
         constructors.add(getConstructor());
         Class<?>[] generatedTypes = Argument.toClassArray(generated.getConstructorArguments());

@@ -519,7 +519,8 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * {@link io.micronaut.core.reflect.exception.InstantiationException}. {@link #getConstructor()} never
      * describes one of them, because it can't instantiate the bean.</p>
      *
-     * @return Every described constructor of the type, {@link #getConstructor()} first
+     * @return Every described constructor of the type, {@link #getConstructor()} first unless the type is an
+     * abstract class without a static creator
      * @since 5.2.0
      */
     default List<BeanConstructor<T>> getConstructors() {

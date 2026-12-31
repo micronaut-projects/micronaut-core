@@ -54,6 +54,7 @@ import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata;
 import java.lang.annotation.Annotation;
 import java.lang.annotation.ElementType;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Method;
 import java.util.AbstractCollection;
 import java.util.ArrayList;
@@ -225,6 +226,13 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     @UsedByGeneratedCode
     protected boolean isStaticCreator() {
         return false;
+    }
+
+    /**
+     * @return Whether the bean type is abstract and has no static creator, so that no constructor instantiates it
+     */
+    private boolean isAbstractWithoutCreator() {
+        return Modifier.isAbstract(beanType.getModifiers()) && !hasConstructor();
     }
 
     /**
@@ -993,7 +1001,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
                 @Override
                 public @Nullable Constructor<B> getTargetConstructor() {
-                    return targetConstructor.get(() -> isStaticCreator() ? null : TargetConstructorCache.resolve(this));
+                    return targetConstructor.get(() -> isStaticCreator() || isAbstractWithoutCreator() ? null : TargetConstructorCache.resolve(this));
                 }
 
                 @Override

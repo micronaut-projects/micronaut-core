@@ -1505,7 +1505,9 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 Map<ExpressionDef.Constant, StatementDef> switchCases = new LinkedHashMap<>();
                 for (int i = 0; i < orderedDeclaredConstructors.size(); i++) {
                     MethodElement declaredConstructor = orderedDeclaredConstructors.get(i);
-                    if (beanClassElement.isAbstract() && declaredConstructor instanceof ConstructorElement) {
+                    // only a static creator is selected to instantiate an abstract class
+                    boolean selected = declaredConstructor == constructor || declaredConstructor == defaultConstructor;
+                    if (beanClassElement.isAbstract() && !selected) {
                         // described, but only a subclass can invoke it
                         switchCases.put(ExpressionDef.constant(i), ClassTypeDef.of(InstantiationException.class)
                             .instantiate(ExpressionDef.constant("Cannot instantiate abstract class: " + beanClassElement.getName()))
