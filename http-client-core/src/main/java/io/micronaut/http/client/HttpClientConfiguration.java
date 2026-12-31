@@ -346,6 +346,8 @@ public abstract class HttpClientConfiguration {
      *
      * @param copy The client configuration to copy settings from
      */
+    // the limiter is not copied: a copy has the same limit, with permits of its own
+    @SuppressWarnings("CopyConstructorMissesField")
     public HttpClientConfiguration(@Nullable HttpClientConfiguration copy) {
         if (copy != null) {
             this.channelOptions = copy.channelOptions;
