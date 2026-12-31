@@ -246,6 +246,31 @@ class ConcurrencyLimitTest {
     }
 
     @Test
+    void theLimitOfAServiceAppliesToAClientIdThatIsNotInKebabCase() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", CUSTOM_SPEC_NAME,
+                 CustomClientConfiguration.URL_PROPERTY, server.getURL().orElseThrow().toString(),
+                 CustomClientConfiguration.PREFIX + ".read-timeout", "60s",
+                 "micronaut.http.services." + CamelCaseServiceClient.SERVICE_ID + ".url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services." + CamelCaseServiceClient.SERVICE_ID + ".max-concurrent-requests", 1))) {
+            // the client names an unlimited configuration, and its service by an id in camel case
+            CamelCaseServiceClient client = clients.getBean(CamelCaseServiceClient.class);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = client.slow();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class, failure(client.fast()));
+            Assertions.assertEquals(CamelCaseServiceClient.SERVICE_ID, limit.getLimiterName());
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+        }
+    }
+
+    @Test
     void aServiceFoundOnlyThroughDiscoverySharesTheDefaultPermits() throws Exception {
         try (ServerUnderTest server = server();
              ApplicationContext clients = ApplicationContext.run(Map.of(
@@ -623,6 +648,18 @@ class ConcurrencyLimitTest {
 
         @Get(value = "/concurrency-limit/slow", consumes = MediaType.TEXT_PLAIN)
         CompletableFuture<String> slow();
+    }
+
+    @Client(id = "camelCaseService", configuration = CustomClientConfiguration.class)
+    @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
+    interface CamelCaseServiceClient {
+        String SERVICE_ID = "camel-case-service";
+
+        @Get(value = "/concurrency-limit/slow", consumes = MediaType.TEXT_PLAIN)
+        CompletableFuture<String> slow();
+
+        @Get(value = "/concurrency-limit/fast", consumes = MediaType.TEXT_PLAIN)
+        CompletableFuture<String> fast();
     }
 
     /**

@@ -388,6 +388,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
                 // the limit of a service applies to all its clients, whatever their configuration:
                 // a service that disables it (null) also disables that of an explicit configuration, with a log line
                 beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
                     .ifPresent(service -> client.useConcurrencyLimiter(PermitHandOff.serviceLimiter(service, configuration)));
             }
 
