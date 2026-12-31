@@ -346,7 +346,12 @@ class JsonReadOptionsStrictnessTest {
             .build());
         JsonMapper strictLenient = lenient.cloneWithReadOptions(JsonReadOptions.strict(8));
         assertThrows(MismatchedInputException.class, () -> strictLenient.readValue("\"1\"", Integer.class));
-        assertEquals(1, strictLenient.cloneWithFeatures(new JacksonFeatures()).readValue("\"1\"", Integer.class));
+        JsonMapper derived = strictLenient.cloneWithFeatures(new JacksonFeatures());
+        assertEquals(1, derived.readValue("\"1\"", Integer.class));
+        // a nesting limit changes nothing else, on a derived mapper or a strict one
+        JsonReadOptions depthOnly = JsonReadOptions.DEFAULT.withMaximumNestingDepth(4);
+        assertEquals(1, derived.cloneWithReadOptions(depthOnly).readValue("\"1\"", Integer.class));
+        assertThrows(MismatchedInputException.class, () -> strictLenient.cloneWithReadOptions(depthOnly).readValue("\"1\"", Integer.class));
     }
 
     @Test

@@ -94,13 +94,12 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
         if (options.failOnTrailingTokens()) {
             enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         }
-        // rebuild() drops the strict coercion configs but keeps the modifier, so options that say
-        // nothing about coercion do not relax a mapper that is already strict
-        boolean alreadyStrict = isStrict(deserializerFactory());
+        // rebuild() drops the strict coercion configs: options that say nothing about coercion must
+        // not relax a mapper that has them, nor add them to one that cloneWithFeatures derived
         boolean requestsStrict = options.coercionMode() == JsonReadOptions.CoercionMode.STRICT;
-        strictCoercion = alreadyStrict || requestsStrict;
+        strictCoercion = requestsStrict || StrictCoercionConfigs.isActive(mapper.deserializationConfig());
         if (requestsStrict) {
-            if (!alreadyStrict) {
+            if (!hasStrictModifier(deserializerFactory())) {
                 deserializerFactory(deserializerFactory().withDeserializerModifier(StrictScalarDeserializerModifier.INSTANCE));
             }
             disableCoercions();
@@ -175,7 +174,7 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
             strictCoercion ? new StrictCoercionConfigs(coercionConfigs) : coercionConfigs);
     }
 
-    private static boolean isStrict(DeserializerFactory deserializerFactory) {
+    private static boolean hasStrictModifier(DeserializerFactory deserializerFactory) {
         if (deserializerFactory instanceof BasicDeserializerFactory factory) {
             for (ValueDeserializerModifier modifier : factory.getFactoryConfig().deserializerModifiers()) {
                 if (modifier == StrictScalarDeserializerModifier.INSTANCE) {

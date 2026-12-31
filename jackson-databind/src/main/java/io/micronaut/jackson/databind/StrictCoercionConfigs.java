@@ -39,9 +39,24 @@ final class StrictCoercionConfigs extends CoercionConfigs {
         this.delegate = delegate;
     }
 
+    /**
+     * Whether strict coercion is active in the config. A mapper derived with rebuild() has the
+     * coercion rules of the original mapper again, so it is not strict in this sense.
+     *
+     * @param config The config of a mapper
+     * @return Whether these coercion configs answer first
+     */
+    static boolean isActive(DeserializationConfig config) {
+        // the config does not expose its coercion configs, and Jackson's own never return null
+        return config.findCoercionAction(LogicalType.Untyped, Probe.class, CoercionInputShape.String) == null;
+    }
+
     @Override
-    public CoercionAction findCoercion(DeserializationConfig config, LogicalType targetType,
-                                       Class<?> targetClass, CoercionInputShape inputShape) {
+    public @Nullable CoercionAction findCoercion(DeserializationConfig config, LogicalType targetType,
+                                                 Class<?> targetClass, CoercionInputShape inputShape) {
+        if (targetClass == Probe.class) {
+            return null;
+        }
         return rejects(targetType, targetClass, inputShape)
             ? CoercionAction.Fail
             : delegate.findCoercion(config, targetType, targetClass, inputShape);
@@ -109,5 +124,11 @@ final class StrictCoercionConfigs extends CoercionConfigs {
 
     private static boolean isEmpty(CoercionInputShape input) {
         return input == CoercionInputShape.EmptyString || input == CoercionInputShape.EmptyArray;
+    }
+
+    /**
+     * The target class that {@link #isActive(DeserializationConfig)} asks for, which no mapper reads.
+     */
+    private static final class Probe {
     }
 }
