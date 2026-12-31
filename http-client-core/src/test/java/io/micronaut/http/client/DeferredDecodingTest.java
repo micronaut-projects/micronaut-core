@@ -46,27 +46,30 @@ class DeferredDecodingTest {
 
     @Test
     void closingAfterTheEndFails() {
-        closeAfterTheEnd(false);
+        try (BodyElements<String> elements = replaced(() -> CompletableFuture.completedStage(Optional.empty()))) {
+            readToTheEnd(elements);
+            elements.close();
+            assertClosed(elements);
+        }
     }
 
     @Test
     void closingAsynchronouslyAfterTheEndFails() {
-        closeAfterTheEnd(true);
+        try (BodyElements<String> elements = replaced(() -> CompletableFuture.completedStage(Optional.empty()))) {
+            readToTheEnd(elements);
+            elements.closeAsync().toCompletableFuture().join();
+            assertClosed(elements);
+        }
     }
 
-    private void closeAfterTheEnd(boolean async) {
-        BodyElements<String> elements = replaced(() -> CompletableFuture.completedStage(Optional.empty()));
-
+    private void readToTheEnd(BodyElements<String> elements) {
         assertTrue(elements.next().toCompletableFuture().join().isEmpty());
         assertEquals(1, released.get());
         assertEquals(BodyElements.State.COMPLETED, elements.state());
         assertNull(elements.failure());
+    }
 
-        if (async) {
-            elements.closeAsync().toCompletableFuture().join();
-        } else {
-            elements.close();
-        }
+    private static void assertClosed(BodyElements<String> elements) {
         assertEquals(BodyElements.State.FAILED, elements.state());
         assertInstanceOf(CancellationException.class, elements.failure());
         assertThrows(IllegalStateException.class, elements::next);
@@ -75,19 +78,19 @@ class DeferredDecodingTest {
     @Test
     void anElementNobodyTakesIsClosed() {
         CompletableFuture<Optional<AutoCloseable>> pending = new CompletableFuture<>();
-        BodyElements<AutoCloseable> elements = replaced(() -> pending);
         AtomicBoolean closed = new AtomicBoolean();
+        try (BodyElements<AutoCloseable> elements = replaced(() -> pending)) {
+            assertTrue(elements.next().toCompletableFuture().cancel(false));
+            pending.complete(Optional.of(() -> closed.set(true)));
 
-        assertTrue(elements.next().toCompletableFuture().cancel(false));
-        pending.complete(Optional.of(() -> closed.set(true)));
-
-        assertTrue(closed.get());
+            assertTrue(closed.get());
+        }
     }
 
     @Test
     void cancellingTheCloseDoesNotKeepTheReceivedBody() {
         CompletableFuture<Void> cleanup = new CompletableFuture<>();
-        BodyElements<String> elements = replaced(new BodyElements<>() {
+        try (BodyElements<String> elements = replaced(new BodyElements<>() {
             @Override
             public CompletionStage<Optional<String>> next() {
                 return CompletableFuture.completedStage(Optional.of("a"));
@@ -97,27 +100,27 @@ class DeferredDecodingTest {
             public CompletionStage<Void> closeAsync() {
                 return cleanup;
             }
-        });
+        })) {
+            CompletionStage<Void> closing = elements.closeAsync();
+            closing.toCompletableFuture().cancel(false);
+            assertSame(closing, elements.closeAsync());
+            assertFalse(cleanup.isDone());
+            assertEquals(0, released.get());
 
-        CompletionStage<Void> closing = elements.closeAsync();
-        closing.toCompletableFuture().cancel(false);
-        assertSame(closing, elements.closeAsync());
-        assertFalse(cleanup.isDone());
-        assertEquals(0, released.get());
-
-        cleanup.complete(null);
-        assertEquals(1, released.get());
-        assertFalse(closing.toCompletableFuture().isCompletedExceptionally());
+            cleanup.complete(null);
+            assertEquals(1, released.get());
+            assertFalse(closing.toCompletableFuture().isCompletedExceptionally());
+        }
     }
 
     @Test
     void aFailureReleasesTheReceivedBody() {
         IllegalArgumentException failure = new IllegalArgumentException("failed");
-        BodyElements<String> elements = replaced(() -> CompletableFuture.failedStage(failure));
-
-        assertTrue(elements.next().toCompletableFuture().isCompletedExceptionally());
-        assertEquals(1, released.get());
-        assertEquals(BodyElements.State.FAILED, elements.state());
-        assertSame(failure, elements.failure());
+        try (BodyElements<String> elements = replaced(() -> CompletableFuture.failedStage(failure))) {
+            assertTrue(elements.next().toCompletableFuture().isCompletedExceptionally());
+            assertEquals(1, released.get());
+            assertEquals(BodyElements.State.FAILED, elements.state());
+            assertSame(failure, elements.failure());
+        }
     }
 }

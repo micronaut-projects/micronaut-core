@@ -39,7 +39,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
-import io.netty.handler.codec.http.DefaultHttpHeaders;
+import io.netty.handler.codec.http.DefaultHttpHeadersFactory;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.FullHttpResponse;
@@ -93,9 +93,10 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
      */
     private final @Nullable BiFunction<Exception, FullHttpResponse, RuntimeException> decodingFailure;
     /**
-     * The body decoded into the {@link #decodedType}, once it was decoded.
+     * The body decoded into the {@link #decodedType}, set before {@link #bodyDecoded}.
      */
-    private volatile @Nullable Optional<B> body;
+    private @Nullable B body;
+    private volatile boolean bodyDecoded;
     private final ConversionService conversionService;
 
     /**
@@ -249,12 +250,11 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
 
     @Override
     public Optional<B> getBody() {
-        Optional<B> decoded = body;
-        if (decoded == null) {
-            decoded = decodedType == null ? Optional.empty() : getBody(decodedType);
-            body = decoded;
+        if (!bodyDecoded) {
+            body = decodedType == null ? null : getBody(decodedType).orElse(null);
+            bodyDecoded = true;
         }
-        return decoded;
+        return Optional.ofNullable(body);
     }
 
     @Override
@@ -420,7 +420,7 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         if (decodingHeaders == headers) {
             return response;
         }
-        var changed = new DefaultHttpHeaders(false);
+        var changed = DefaultHttpHeadersFactory.headersFactory().withValidation(false).newHeaders();
         decodingHeaders.forEach((name, values) -> changed.add(name, values));
         var copy = new DefaultFullHttpResponse(response.protocolVersion(), response.status(), response.content(), changed, response.trailingHeaders());
         copy.setDecoderResult(response.decoderResult());

@@ -32,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The decoding of a streamed body once the client filters ran, with the headers they left, e.g. a
@@ -159,8 +160,38 @@ final class DeferredDecoding<T> {
         return body;
     }
 
-    private synchronized @Nullable T decodedBody() {
-        return decoded == null ? null : decoded.body();
+    /**
+     * Read the body, decoding it first unless it was decoded already.
+     *
+     * @param operation Reads the decoded body
+     * @param failed    The result when the body can't be decoded
+     * @param <R>       The type of the result
+     * @return The result
+     */
+    private <R> R read(Function<T, R> operation, Function<RuntimeException, R> failed) {
+        T body;
+        try {
+            body = body();
+        } catch (RuntimeException e) {
+            return failed.apply(e);
+        }
+        return operation.apply(body);
+    }
+
+    /**
+     * Look at the body without decoding it.
+     *
+     * @param operation The operation on the decoded body
+     * @param other     The result when the body was not decoded
+     * @param <R>       The type of the result
+     * @return The result
+     */
+    private <R extends @Nullable Object> R ifDecoded(Function<T, R> operation, Supplier<R> other) {
+        T body;
+        synchronized (this) {
+            body = decoded == null ? null : decoded.body();
+        }
+        return body == null ? other.get() : operation.apply(body);
     }
 
     /**
@@ -279,28 +310,20 @@ final class DeferredDecoding<T> {
     private record DeferredElements<E>(DeferredDecoding<BodyElements<E>> decoding) implements BodyElements<E> {
         @Override
         public CompletionStage<Optional<E>> next() {
-            BodyElements<E> elements;
-            try {
-                elements = decoding.body();
-            } catch (RuntimeException e) {
+            return decoding.read(BodyElements::next, e -> {
                 checkClosed(e);
                 return CompletableFuture.failedStage(e);
-            }
-            return elements.next();
+            });
         }
 
         @Override
         public CompletionStage<Void> forEach(Function<? super E, ? extends CompletionStage<?>> consumer) {
             Objects.requireNonNull(consumer, "consumer");
-            BodyElements<E> elements;
-            try {
-                elements = decoding.body();
-            } catch (RuntimeException e) {
+            return decoding.read(elements -> elements.forEach(consumer), e -> {
                 checkClosed(e);
                 close();
                 return CompletableFuture.failedStage(e);
-            }
-            return elements.forEach(consumer);
+            });
         }
 
         /**
@@ -314,33 +337,25 @@ final class DeferredDecoding<T> {
 
         @Override
         public @Nullable E poll() {
-            BodyElements<E> elements = decoding.decodedBody();
-            if (elements == null) {
+            return decoding.ifDecoded(BodyElements::poll, () -> {
                 checkClosed(null);
                 return null;
-            }
-            return elements.poll();
+            });
         }
 
         @Override
         public State state() {
-            BodyElements<E> elements = decoding.decodedBody();
-            if (elements != null) {
-                return elements.state();
-            }
-            return decoding.failure() == null ? State.PENDING : State.FAILED;
+            return decoding.ifDecoded(BodyElements::state, () -> decoding.failure() == null ? State.PENDING : State.FAILED);
         }
 
         @Override
         public @Nullable Throwable failure() {
-            BodyElements<E> elements = decoding.decodedBody();
-            return elements == null ? decoding.failure() : elements.failure();
+            return decoding.ifDecoded(BodyElements::failure, decoding::failure);
         }
 
         @Override
         public CompletionStage<Void> closeAsync() {
-            BodyElements<E> elements = decoding.decodedBody();
-            return elements == null ? BodyElements.super.closeAsync() : elements.closeAsync();
+            return decoding.ifDecoded(BodyElements::closeAsync, BodyElements.super::closeAsync);
         }
 
         @Override

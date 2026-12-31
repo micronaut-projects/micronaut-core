@@ -1264,8 +1264,8 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             ).flatMap(r -> {
                 // the filters ran, and may have changed the headers the body is decoded with
                 propagatedContext.propagate(() -> decodeBody(r));
-                return ExecutionFlow.just((HttpResponse<O>) r);
-            });
+                return ExecutionFlow.just(r);
+            }).map(r -> (HttpResponse<O>) r);
         }));
 
         Duration requestTimeout = requestTimeout();
