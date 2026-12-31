@@ -119,7 +119,7 @@ snippet::io.micronaut.docs.client.addresspolicy.ExternalHttpClientConfiguration[
 <1> Copy the settings of the default client, such as `micronaut.http.client.read-timeout`, so that only the policy differs.
 <2> Restrict the destinations of the clients that use this configuration.
 
-The copied settings must not include `proxy-type`, `proxy-address`, `proxy-selector`, `h3` in `alpn-modes`, `follow-alt-svc` or the `NOOP` `dns-resolution-mode`: the client refuses them when it is created, which for a lazy bean is the first request that needs it.
+The copied settings must not include `proxy-type`, `proxy-address`, `proxy-selector`, `h3` in `alpn-modes`, `follow-alt-svc`, or the `NOOP` `dns-resolution-mode` without an `address-resolver-group-name`: the client refuses them when it is created, which for a lazy bean is the first request that needs it.
 To find such a combination at startup instead, inject the restricted client into a `@Context` bean.
 
 snippet::io.micronaut.docs.client.addresspolicy.ExternalFetcher[tags="clazz", indent=0, title="Injecting a restricted HTTP client"]
