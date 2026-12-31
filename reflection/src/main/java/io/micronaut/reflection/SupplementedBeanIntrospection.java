@@ -166,7 +166,7 @@ public final class SupplementedBeanIntrospection<T> implements ReflectiveIntrosp
     @Override
     public BeanConstructor<T> getConstructor() {
         BeanConstructor<T> constructor = generated.getConstructor();
-        if (!constructor.getAnnotationMetadata().isEmpty() || instantiatesThroughNoConstructor()) {
+        if (!constructor.getAnnotationMetadata().isEmpty() || isNotInstantiatedByConstructor()) {
             return constructor;
         }
         Class<?>[] generatedTypes = Argument.toClassArray(generated.getConstructorArguments());
@@ -179,24 +179,25 @@ public final class SupplementedBeanIntrospection<T> implements ReflectiveIntrosp
     }
 
     /**
-     * Whether the type is an abstract class the generated introspection instantiates through neither a constructor
-     * nor a creator. One compiled by an earlier version still selects a constructor of the class, and the creator
-     * of a Kotlin companion object is one that only the generated introspection knows.
+     * Whether the type is an abstract class that no constructor of its own instantiates. The generated
+     * introspection can still have another route, which reflection does not see: the creator of a Kotlin companion
+     * object, or a builder. One compiled by an earlier version selects a constructor of the class.
      */
-    private boolean instantiatesThroughNoConstructor() {
-        BeanConstructor<T> constructor = generated.getConstructor();
-        return reflected.isAbstractClassWithoutCreator()
-            && constructor.getTargetConstructor() == null
-            && constructor.getArguments().length == 0
-            && (generated.hasBuilder() || !generated.isBuildable());
+    private boolean isNotInstantiatedByConstructor() {
+        return reflected.isAbstractClassWithoutCreator() && generated.getConstructor().getTargetConstructor() == null;
     }
 
     @Override
     public List<BeanConstructor<T>> getConstructors() {
-        if (instantiatesThroughNoConstructor()) {
-            return reflected.getConstructors();
-        }
         List<BeanConstructor<T>> constructors = new ArrayList<>();
+        if (isNotInstantiatedByConstructor()) {
+            if (generated.isBuildable()) {
+                constructors.add(getConstructor());
+            }
+            // none of the declared constructors is the one above, even with the same arguments
+            constructors.addAll(reflected.getConstructors());
+            return Collections.unmodifiableList(constructors);
+        }
         constructors.add(getConstructor());
         Class<?>[] generatedTypes = Argument.toClassArray(generated.getConstructorArguments());
         for (BeanConstructor<T> constructor : reflected.getConstructors()) {

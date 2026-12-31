@@ -1158,7 +1158,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             );
         }
         MethodElement instantiatingConstructor = constructor != null ? constructor : defaultConstructor;
-        if (beanClassElement.isEnum() || (instantiatingConstructor != null && instantiatingConstructor.isStatic())) {
+        if (beanClassElement.isEnum() || (instantiatingConstructor != null && isCreatorMethod(instantiatingConstructor))) {
             // an enum valueOf or a static @Creator: the bean is not created through a constructor of its type
             classDefBuilder.addMethod(
                 getBooleanMethod(IS_STATIC_CREATOR_METHOD, true)
@@ -1475,6 +1475,15 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         return true;
     }
 
+    /**
+     * Whether the element is the method selected to instantiate the bean instead of a constructor. The creator of a
+     * Kotlin companion object is one that is not static, and a constructor described with an enclosing instance
+     * parameter is not necessarily a {@link ConstructorElement}, so neither of the two tells them apart alone.
+     */
+    private boolean isCreatorMethod(MethodElement method) {
+        return !(method instanceof ConstructorElement) && (method == constructor || method == defaultConstructor);
+    }
+
     private ExpressionDef newBeanConstructorRef(MethodElement declaredConstructor,
                                                 int constructorIndex,
                                                 Function<String, ExpressionDef> loadClassValueExpressionFn) {
@@ -1495,7 +1504,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 // 3: instantiate dispatch index
                 ExpressionDef.constant(constructorIndex),
                 // 4: a constructor of the bean type, or a static creator method
-                ExpressionDef.constant(!declaredConstructor.isStatic())
+                ExpressionDef.constant(!isCreatorMethod(declaredConstructor))
             );
     }
 
@@ -1505,9 +1514,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                 Map<ExpressionDef.Constant, StatementDef> switchCases = new LinkedHashMap<>();
                 for (int i = 0; i < orderedDeclaredConstructors.size(); i++) {
                     MethodElement declaredConstructor = orderedDeclaredConstructors.get(i);
-                    // only a static creator is selected to instantiate an abstract class
-                    boolean selected = declaredConstructor == constructor || declaredConstructor == defaultConstructor;
-                    if (beanClassElement.isAbstract() && !selected) {
+                    if (beanClassElement.isAbstract() && !isCreatorMethod(declaredConstructor)) {
                         // described, but only a subclass can invoke it
                         switchCases.put(ExpressionDef.constant(i), ClassTypeDef.of(InstantiationException.class)
                             .instantiate(ExpressionDef.constant("Cannot instantiate abstract class: " + beanClassElement.getName()))

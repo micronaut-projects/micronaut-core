@@ -2268,6 +2268,47 @@ class Square(override val name: String) : Shape()
         thrown(InstantiationException)
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10889")
+    void "reflection supplements a companion creator with every constructor of the abstract class"() {
+        given:
+        def introspection = buildBeanIntrospection('test.Shape', """
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected(constructors = true$builder)
+abstract class Shape(val name: String) {
+    companion object {
+        @Creator
+        fun of($parameters): Shape = object : Shape($value) {}
+    }
+
+    class Builder {
+        private var name: String = "built"
+        fun name(name: String): Builder { this.name = name; return this }
+        fun build(): Shape = object : Shape(name) {}
+    }
+}
+
+""")
+        def supplemented = new SupplementedBeanIntrospection(introspection, ReflectionBeanIntrospection.of(introspection.beanType))
+
+        expect:
+        [introspection, supplemented].every { i ->
+            i.constructors*.arguments*.length == [arguments.size(), 1] &&
+                i.constructors[0].instantiate(*arguments).name == 'square' &&
+                i.constructors[0].targetConstructor == null &&
+                i.constructors[1].targetConstructor != null
+        }
+
+        where:
+        parameters     | value      | arguments  | builder
+        'name: String' | 'name'     | ['square'] | ''
+        ''             | '"square"' | []         | ''
+        ''             | '"square"' | []         | ', builder = Introspected.IntrospectionBuilder(builderClass = Shape.Builder::class)'
+    }
+
     void "test introspection on abstract class"() {
         BeanIntrospection beanIntrospection = buildBeanIntrospection("test.Test", """
 package test
