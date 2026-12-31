@@ -69,6 +69,7 @@ import java.net.http.HttpTimeoutException;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -328,23 +329,33 @@ abstract class AbstractJdkHttpClient {
         return builder.build();
     }
 
-    private static String cookieHeader(@Nullable String existing, Collection<Cookie> cookies) {
+    /**
+     * The value of the {@code Cookie} header sent: the pairs of the request header are kept in their order,
+     * repeated names included, and a cookie of the request whose name the header does not have is added.
+     *
+     * @param existing The values of the {@code Cookie} header of the request
+     * @param cookies  The cookies of the request
+     * @return The value, or {@code null} when there is no cookie to send
+     */
+    private static @Nullable String cookieHeader(List<String> existing, Collection<Cookie> cookies) {
         StringBuilder value = new StringBuilder();
-        if (existing != null) {
-            // the cookies of the request replace those of the same name in the header
-            for (String pair : existing.split(";")) {
+        Set<String> names = new HashSet<>();
+        for (String header : existing) {
+            for (String pair : header.split(";")) {
                 String trimmed = pair.trim();
-                int eq = trimmed.indexOf('=');
-                String name = eq < 0 ? trimmed : trimmed.substring(0, eq).trim();
-                if (!trimmed.isEmpty() && cookies.stream().noneMatch(c -> c.getName().equals(name))) {
+                if (!trimmed.isEmpty()) {
+                    int eq = trimmed.indexOf('=');
+                    names.add(eq < 0 ? trimmed : trimmed.substring(0, eq).trim());
                     value.append(trimmed).append("; ");
                 }
             }
         }
         for (Cookie cookie : cookies) {
-            value.append(ClientCookieEncoder.INSTANCE.encode(cookie)).append("; ");
+            if (!names.contains(cookie.getName())) {
+                value.append(ClientCookieEncoder.INSTANCE.encode(cookie)).append("; ");
+            }
         }
-        return value.substring(0, value.length() - 2);
+        return value.isEmpty() ? null : value.substring(0, value.length() - 2);
     }
 
     private HttpClient.Builder configureProxy(
@@ -455,8 +466,9 @@ abstract class AbstractJdkHttpClient {
         // send them, and the cookies a response sets, with the later requests of other users
         cookieDecoder.decode(request).ifPresent(cookies -> {
             Set<Cookie> all = cookies.getAll();
-            if (!all.isEmpty()) {
-                builder.setHeader(io.micronaut.http.HttpHeaders.COOKIE, cookieHeader(request.getHeaders().get(io.micronaut.http.HttpHeaders.COOKIE), all));
+            String header = all.isEmpty() ? null : cookieHeader(request.getHeaders().getAll(io.micronaut.http.HttpHeaders.COOKIE), all);
+            if (header != null) {
+                builder.setHeader(io.micronaut.http.HttpHeaders.COOKIE, header);
             }
         });
         return builder.build();
