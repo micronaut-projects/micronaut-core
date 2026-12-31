@@ -59,8 +59,9 @@ public interface HttpClientRegistry<T extends HttpClient> {
      * isolated client owns a selector thread.</p>
      *
      * @param configuration Source of timeout, response size, decompression, pool and logger name
-     *                      settings, and of the Netty event loop group and address resolution
-     *                      settings. All other settings, including SSL, proxy and redirect
+     *                      settings, of the limit of concurrent requests, for which each
+     *                      isolated client counts its own requests, and of the Netty event loop
+     *                      group and address resolution settings. All other settings, including SSL, proxy and redirect
      *                      settings, are ignored: use {@code -Djavax.net.ssl.trustStore} to change
      *                      the trust store.
      * @return A new client with its own connections
