@@ -18,6 +18,7 @@ package io.micronaut.runtime.context.scope.refresh;
 import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanRegistration;
+import io.micronaut.context.exceptions.BeanContextException;
 import io.micronaut.context.watch.ConfigurationChange;
 import io.micronaut.context.LifeCycle;
 import io.micronaut.context.annotation.Requires;
@@ -32,6 +33,7 @@ import io.micronaut.inject.BeanIdentifier;
 import io.micronaut.runtime.context.scope.Refreshable;
 import jakarta.inject.Singleton;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,7 +57,12 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
     public static final int POSITION = RefreshEventListener.DEFAULT_POSITION - 100;
 
     private final Map<BeanIdentifier, CreatedBean<?>> refreshableBeans = new ConcurrentHashMap<>(10);
-    private final ConcurrentMap<BeanIdentifier, Object> creationLocks = new ConcurrentHashMap<>();
+    // Guarded by creationMutex: who is creating each identifier, and which
+    // identifier each waiting thread is blocked on. Entries exist only while
+    // a creation is in flight, so neither map outlives the beans it tracks.
+    private final Object creationMutex = new Object();
+    private final Map<BeanIdentifier, Thread> creatingThreads = new HashMap<>();
+    private final Map<Thread, BeanIdentifier> waitingThreads = new HashMap<>();
     private final ConcurrentMap<Object, ReadWriteLock> locks = new ConcurrentHashMap<>();
     private final BeanContext beanContext;
     private volatile boolean stopped;
@@ -89,15 +96,50 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
         // bean creation may trigger nested getOrCreate() calls for other
         // @Refreshable beans, which would cause an IllegalStateException
         // ("Recursive update") when two BeanIdentifier keys hash to the same
-        // bucket. A monitor per identifier instead lets a single thread create
-        // the bean while concurrent first callers wait and then reuse it, so
-        // the constructor and @PostConstruct run once; a nested getOrCreate()
-        // for another identifier takes a different monitor.
-        synchronized (creationLocks.computeIfAbsent(id, key -> new Object())) {
-            created = refreshableBeans.get(id);
-            if (created != null) {
-                return (T) created.bean();
+        // bucket. Instead, one thread at a time is registered as the creator
+        // of an identifier and concurrent first callers wait for it, so the
+        // constructor and @PostConstruct run once; a nested getOrCreate() for
+        // another identifier registers separately. If the waits would form a
+        // cycle (two threads each creating a bean whose initialization
+        // resolves the other's), the caller that would close the cycle fails
+        // with a bean creation error instead of deadlocking.
+        Thread current = Thread.currentThread();
+        synchronized (creationMutex) {
+            while (true) {
+                created = refreshableBeans.get(id);
+                if (created != null) {
+                    return (T) created.bean();
+                }
+                Thread creator = creatingThreads.get(id);
+                if (creator == null) {
+                    creatingThreads.put(id, current);
+                    break;
+                }
+                if (creator == current) {
+                    throw new BeanContextException("Circular @Refreshable bean creation: " + id + " is already being created by this thread");
+                }
+                // Walk the wait-for chain from the creator: if it leads back
+                // to this thread, waiting here would deadlock.
+                Thread next = creator;
+                while (next != null && next != current) {
+                    BeanIdentifier waitingFor = waitingThreads.get(next);
+                    next = waitingFor == null ? null : creatingThreads.get(waitingFor);
+                }
+                if (next == current) {
+                    throw new BeanContextException("Circular @Refreshable bean creation: creating " + id + " would deadlock with a concurrent creation that is waiting on this thread");
+                }
+                waitingThreads.put(current, id);
+                try {
+                    creationMutex.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new BeanContextException("Interrupted while waiting for @Refreshable bean creation: " + id, e);
+                } finally {
+                    waitingThreads.remove(current);
+                }
             }
+        }
+        try {
             CreatedBean<T> createdBean = creationContext.create();
             T bean = createdBean.bean();
             // Install the lock before publishing the bean so that concurrent readers
@@ -105,6 +147,11 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
             locks.putIfAbsent(bean, new ReentrantReadWriteLock());
             refreshableBeans.put(id, createdBean);
             return bean;
+        } finally {
+            synchronized (creationMutex) {
+                creatingThreads.remove(id, current);
+                creationMutex.notifyAll();
+            }
         }
     }
 

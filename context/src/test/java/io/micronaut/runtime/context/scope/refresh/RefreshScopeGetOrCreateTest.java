@@ -15,20 +15,25 @@
  */
 package io.micronaut.runtime.context.scope.refresh;
 
+import io.micronaut.context.exceptions.BeanContextException;
 import io.micronaut.context.scope.BeanCreationContext;
 import io.micronaut.context.scope.CreatedBean;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Deterministic unit test for {@link RefreshScope#getOrCreate(BeanCreationContext)}.
@@ -86,24 +91,79 @@ class RefreshScopeGetOrCreateTest {
 
         int threads = 16;
         var start = new CountDownLatch(1);
-        var done = new CountDownLatch(threads);
         try (var executor = Executors.newFixedThreadPool(threads)) {
+            var futures = new ArrayList<Future<String>>();
             for (int i = 0; i < threads; i++) {
-                executor.submit(() -> {
-                    try {
-                        start.await();
-                        assertEquals("beanA", refreshScope.getOrCreate(context));
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    } finally {
-                        done.countDown();
-                    }
-                });
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    return refreshScope.getOrCreate(context);
+                }));
             }
             start.countDown();
-            assertTrue(done.await(30, TimeUnit.SECONDS));
+            for (Future<String> future : futures) {
+                // timed get on the test thread: a worker failure or a hang
+                // fails the test instead of being discarded with the Future
+                assertEquals("beanA", future.get(30, TimeUnit.SECONDS));
+            }
         }
         assertEquals(1, creations.get());
+    }
+
+    @Test
+    void concurrentNestedCreationCycleFailsInsteadOfDeadlocking() throws Exception {
+        var refreshScope = new RefreshScope(null);
+        var idA = new StubBeanIdentifier("A", 1);
+        var idB = new StubBeanIdentifier("B", 2);
+        var bothCreating = new CountDownLatch(2);
+        // Each bean's creation resolves the other bean, on separate threads:
+        // one side must fail with a bean creation error rather than both
+        // threads waiting on each other forever.
+        var contextA = new StubBeanCreationContext<>(idA, "beanA") {
+            @Override
+            public CreatedBean<String> create() {
+                await(bothCreating);
+                refreshScope.getOrCreate(new StubBeanCreationContext<>(idB, "beanB"));
+                return super.create();
+            }
+        };
+        var contextB = new StubBeanCreationContext<>(idB, "beanB") {
+            @Override
+            public CreatedBean<String> create() {
+                await(bothCreating);
+                refreshScope.getOrCreate(new StubBeanCreationContext<>(idA, "beanA"));
+                return super.create();
+            }
+        };
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Future<String> futureA = executor.submit(() -> refreshScope.getOrCreate(contextA));
+            Future<String> futureB = executor.submit(() -> refreshScope.getOrCreate(contextB));
+            int succeeded = 0;
+            int failed = 0;
+            for (Future<String> future : java.util.List.of(futureA, futureB)) {
+                try {
+                    future.get(30, TimeUnit.SECONDS);
+                    succeeded++;
+                } catch (ExecutionException e) {
+                    assertTrue(e.getCause() instanceof BeanContextException, String.valueOf(e.getCause()));
+                    failed++;
+                }
+            }
+            assertEquals(1, succeeded);
+            assertEquals(1, failed);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        latch.countDown();
+        try {
+            if (!latch.await(30, TimeUnit.SECONDS)) {
+                fail("timed out waiting for the concurrent creation to start");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail(e);
+        }
     }
 
     /**
