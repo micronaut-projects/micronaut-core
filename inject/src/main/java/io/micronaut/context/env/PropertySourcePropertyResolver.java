@@ -15,7 +15,6 @@
  */
 package io.micronaut.context.env;
 
-import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
@@ -942,8 +941,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     && mapTransformation(conversionContext) != MapFormat.MapTransformation.NESTED) {
                     Map<Object, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
                     collectLeaves(currentState, name, "", map, flat, lookupRevision, new HashSet<>());
-                    value = formatKeys(flat, conversionContext.getAnnotationMetadata()
-                        .enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null));
+                    value = formatKeys(flat, keyFormat(conversionContext));
                 }
                 if (requiredType.isInstance(value) && !CollectionUtils.isIterableOrMap(requiredType)) {
                     converted = (Optional<T>) Optional.of(value);
@@ -1126,9 +1124,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     protected Properties resolveSubProperties(String name, Map<String, DefaultPropertyEntry> entries, ArgumentConversionContext<?> conversionContext) {
         // special handling for maps for resolving sub keys
         Properties properties = new Properties();
-        AnnotationMetadata annotationMetadata = conversionContext.getAnnotationMetadata();
-        StringConvention keyConvention = annotationMetadata.enumValue(MapFormat.class, "keyFormat", StringConvention.class)
-                                                           .orElse(null);
+        StringConvention keyConvention = keyFormat(conversionContext);
         // The state of this thread. A lookup of this class comes here through onState, which makes
         // it the state the entries were read from.
         ResolverState currentState = readState();
@@ -1164,8 +1160,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     protected Map<String, Object> resolveSubMap(String name, Map<String, DefaultPropertyEntry> entries, ArgumentConversionContext<?> conversionContext) {
         // special handling for maps for resolving sub keys
-        AnnotationMetadata annotationMetadata = conversionContext.getAnnotationMetadata();
-        StringConvention keyConvention = annotationMetadata.enumValue(MapFormat.class, "keyFormat", StringConvention.class).orElse(null);
+        StringConvention keyConvention = keyFormat(conversionContext);
         if (keyConvention == StringConvention.RAW) {
             entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
         }
@@ -1186,6 +1181,16 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             transformation = MapFormat.MapTransformation.NESTED;
         }
         return resolveSubMap(name, entries, conversionContext, keyConvention, transformation);
+    }
+
+    /**
+     * @param conversionContext The conversion context
+     * @return The key format that {@link MapFormat} declares, or {@code null} if it declares none
+     */
+    private static @Nullable StringConvention keyFormat(ArgumentConversionContext<?> conversionContext) {
+        return conversionContext.getAnnotationMetadata()
+            .enumValue(MapFormat.class, "keyFormat", StringConvention.class)
+            .orElse(null);
     }
 
     /**
