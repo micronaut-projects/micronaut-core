@@ -32,6 +32,9 @@ import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.cfg.ConfigOverrides;
 import tools.jackson.databind.cfg.EnumFeature;
 import tools.jackson.databind.cfg.PackageVersion;
+import tools.jackson.databind.deser.BasicDeserializerFactory;
+import tools.jackson.databind.deser.DeserializerFactory;
+import tools.jackson.databind.deser.ValueDeserializerModifier;
 import tools.jackson.databind.introspect.ClassIntrospector;
 import tools.jackson.databind.introspect.MixInHandler;
 import tools.jackson.databind.json.JsonMapper;
@@ -91,8 +94,15 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
         if (options.failOnTrailingTokens()) {
             enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         }
-        strictCoercion = options.coercionMode() == JsonReadOptions.CoercionMode.STRICT;
-        if (strictCoercion) {
+        // rebuild() drops the strict coercion configs but keeps the modifier, so options that say
+        // nothing about coercion do not relax a mapper that is already strict
+        boolean alreadyStrict = isStrict(deserializerFactory());
+        boolean requestsStrict = options.coercionMode() == JsonReadOptions.CoercionMode.STRICT;
+        strictCoercion = alreadyStrict || requestsStrict;
+        if (requestsStrict) {
+            if (!alreadyStrict) {
+                deserializerFactory(deserializerFactory().withDeserializerModifier(StrictScalarDeserializerModifier.INSTANCE));
+            }
             disableCoercions();
         }
     }
@@ -165,8 +175,18 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
             strictCoercion ? new StrictCoercionConfigs(coercionConfigs) : coercionConfigs);
     }
 
+    private static boolean isStrict(DeserializerFactory deserializerFactory) {
+        if (deserializerFactory instanceof BasicDeserializerFactory factory) {
+            for (ValueDeserializerModifier modifier : factory.getFactoryConfig().deserializerModifiers()) {
+                if (modifier == StrictScalarDeserializerModifier.INSTANCE) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private void disableCoercions() {
-        deserializerFactory(deserializerFactory().withDeserializerModifier(StrictScalarDeserializerModifier.INSTANCE));
         disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
         disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT,
             DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY,

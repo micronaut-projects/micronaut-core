@@ -225,6 +225,24 @@ class JsonReadOptionsTest {
     }
 
     @Test
+    void laterReadOptionsKeepStrictCoercion() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfig(Integer.class, config -> config.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(CoercionMode.STRICT));
+        for (JsonReadOptions later : List.of(
+            JsonReadOptions.DEFAULT.withMaximumNestingDepth(8),
+            JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true),
+            JsonReadOptions.strict(8))) {
+            JsonMapper restricted = strict.cloneWithReadOptions(later);
+            assertThrows(MismatchedInputException.class, () -> restricted.readValue("\"1\"", Integer.class), later::toString);
+            assertThrows(MismatchedInputException.class, () -> restricted.readValue("[1]", String.class), later::toString);
+            assertEquals(1, restricted.readValue("1", Integer.class));
+        }
+        assertEquals(1, original.readValue("\"1\"", Integer.class));
+    }
+
+    @Test
     void strictCopyPreservesOriginalArrayCoercions() throws IOException {
         JsonMapper original = new JacksonDatabindMapper();
         JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(CoercionMode.STRICT));
