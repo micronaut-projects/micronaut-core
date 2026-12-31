@@ -240,15 +240,15 @@ Or change it programmatically during application bootstrap:
 [source,java]
 ----
 import io.micronaut.context.annotation.Context;
-import io.micronaut.context.event.ContextStartedEvent;
+import io.micronaut.context.event.StartupEvent;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.core.propagation.PropagatedContextConfiguration;
 
 @Context
-class ScopedValuePropagationListener implements ApplicationEventListener<ContextStartedEvent> {
+class ScopedValuePropagationListener implements ApplicationEventListener<StartupEvent> {
 
     @Override
-    public void onApplicationEvent(ContextStartedEvent event) {
+    public void onApplicationEvent(StartupEvent event) {
         PropagatedContextConfiguration.set(PropagatedContextConfiguration.Mode.SCOPED_VALUE);
     }
 }
