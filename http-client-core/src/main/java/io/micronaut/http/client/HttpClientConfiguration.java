@@ -1345,7 +1345,7 @@ public abstract class HttpClientConfiguration {
 
     /**
      * @return The address policy for new connections, or {@code null} for unrestricted access
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     public @Nullable HttpClientAddressPolicy getAddressPolicy() {
@@ -1355,7 +1355,7 @@ public abstract class HttpClientConfiguration {
     /**
      * Set in code only. The client reads it once when it is created; later changes do not affect it.
      * @param addressPolicy The policy to apply before connecting, or {@code null} to disable it
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     public void setAddressPolicy(@Nullable HttpClientAddressPolicy addressPolicy) {

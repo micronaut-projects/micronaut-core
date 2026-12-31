@@ -48,7 +48,7 @@ class AddressPolicySpec : StringSpec() {
         "an injected client keeps the default settings and refuses a loopback address" {
             // a local server that would answer: only the policy can make the fetch fail
             val requests = AtomicInteger()
-            val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
             server.createContext("/") { exchange ->
                 requests.incrementAndGet()
                 val body = "ok".toByteArray()

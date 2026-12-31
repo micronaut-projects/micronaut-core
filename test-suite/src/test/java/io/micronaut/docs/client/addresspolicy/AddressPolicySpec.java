@@ -64,7 +64,7 @@ class AddressPolicySpec {
     void anInjectedClientKeepsTheDefaultSettingsAndRefusesALoopbackAddress() throws IOException {
         // a local server that would answer: only the policy can make the fetch fail
         var requests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             requests.incrementAndGet();
             byte[] body = "ok".getBytes(StandardCharsets.UTF_8);

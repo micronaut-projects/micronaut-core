@@ -114,6 +114,12 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                         promise.tryFailure(future.cause());
                     }
                 });
+                promise.addListener(future -> {
+                    if (future.isCancelled()) {
+                        // the lookup only observes its own promise: a cancelled caller must free its place in the queue
+                        all.cancel(false);
+                    }
+                });
                 doResolveAll(address, all);
             }
 

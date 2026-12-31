@@ -47,7 +47,7 @@ import java.util.List;
  * TLS: a plain HTTP URL can name port 443. To require HTTPS, check the scheme of the URL, and of
  * any redirect target, before the request.</p>
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Experimental
 @FunctionalInterface

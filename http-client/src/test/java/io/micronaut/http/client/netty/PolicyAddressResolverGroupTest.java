@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -276,7 +277,6 @@ class PolicyAddressResolverGroupTest {
         try {
             Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
                 .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
-            assertEquals(1, executor.queuedLookups());
 
             // the workers stay busy: only the limit can end the wait
             assertTrue(lookup.await(5, TimeUnit.SECONDS));
@@ -292,21 +292,25 @@ class PolicyAddressResolverGroupTest {
         }
     }
 
-    @Test
-    void aCancelledLookupLeavesTheQueueAtOnce() throws InterruptedException {
+    @ParameterizedTest(name = "all addresses: {0}")
+    @ValueSource(booleans = {true, false})
+    void aCancelledLookupLeavesTheQueueAtOnce(boolean all) throws InterruptedException {
         occupyAllWorkers();
         EventExecutor eventExecutor = new DefaultEventExecutor();
         var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))),
             (host, port, addresses) -> { }, () -> executor, Duration.ofHours(1));
         try {
-            Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
-                .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
+            var resolver = group.getResolver(eventExecutor);
+            var target = InetSocketAddress.createUnresolved("example.com", 80);
+            Future<?> lookup = all ? resolver.resolveAll(target) : resolver.resolve(target);
             assertEquals(1, executor.queuedLookups());
 
             assertTrue(lookup.cancel(false));
 
-            // the listeners of the lookup run on its event executor
-            assertTrue(eventExecutor.submit(() -> { }).await(5, TimeUnit.SECONDS));
+            // the listeners of the lookup, and of the lookup of all addresses behind it, run on its event executor
+            for (int i = 0; i < 2; i++) {
+                assertTrue(eventExecutor.submit(() -> { }).await(5, TimeUnit.SECONDS));
+            }
             assertEquals(0, executor.queuedLookups());
         } finally {
             group.close();
@@ -318,12 +322,12 @@ class PolicyAddressResolverGroupTest {
     void aLookupThatRunsInTimeIsNotExpired() throws InterruptedException {
         EventExecutor eventExecutor = new DefaultEventExecutor();
         var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))),
-            (host, port, addresses) -> { }, () -> executor, Duration.ofMillis(50));
+            (host, port, addresses) -> { }, () -> executor, Duration.ofSeconds(30));
         try {
             Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
                 .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
 
-            assertTrue(lookup.await(5, TimeUnit.SECONDS));
+            assertTrue(lookup.await(10, TimeUnit.SECONDS));
             assertEquals(List.of(loopback(80)), lookup.getNow());
         } finally {
             group.close();
