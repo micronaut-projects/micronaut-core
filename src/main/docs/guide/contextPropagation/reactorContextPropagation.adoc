@@ -14,7 +14,24 @@ To enable it, include the dependency:
 
 dependency:context-propagation[groupId="io.micrometer",scope="compile"]
 
+The integration is part of the `micronaut-reactor` module, so that module has to be on the classpath too:
+
+dependency:micronaut-reactor[scope="compile", groupId="io.micronaut.reactor"]
+
 After that, all the thread-local propagated elements can restore their thread-local value.
+
+This matters whenever a reactive chain continues on a thread that Micronaut Framework doesn't manage. For example, when the future passed to `Mono.fromFuture(future)` isn't complete yet, the following operators run on the thread that completes it, which can belong to a third-party library. If that thread has no request context, `ServerRequestContext.currentRequest()` is empty in those operators. With Micrometer Context Propagation, the request is available.
+
+Without the dependency, read the request from Reactor's context, which holds it regardless of the thread:
+
+[source,java]
+----
+Mono.fromFuture(future)
+    .flatMap(value -> Mono.deferContextual(contextView -> {
+        HttpRequest<?> request = ServerRequestContext.currentRequest(contextView).orElseThrow();
+        return Mono.just(value + request.getPath());
+    }));
+----
 
 NOTE: The thread-local values are read-only. To modify them, the `PropagatedContext` instance needs to be changed and put into the Reactor's context.
 

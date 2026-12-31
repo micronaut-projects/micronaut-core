@@ -791,11 +791,14 @@ abstract class MultiplexedServerHandler {
             // note: if the stream is already finished (e.g. reset by the peer), writeFull and
             // writeStreaming release/cancel the body.
 
-            if (!connection.ctx().executor().inEventLoop() && body instanceof AvailableByteBody available) {
+            // a buffered body with trailers, e.g. a buffered request body sent back, is streamed:
+            // the trailers end the stream, see writeEnd
+            AvailableByteBody full = body instanceof AvailableByteBody available && !NettyByteBodyFactory.hasTrailers(available) ? available : null;
+            if (!connection.ctx().executor().inEventLoop() && full != null) {
                 // e.g. a blocking route. The bytes are read here, so that a failure to read them
                 // reaches the caller, which answers with an error response instead
                 prepareHeaders(response, body);
-                ByteBuf content = NettyByteBodyFactory.toByteBuf(available);
+                ByteBuf content = NettyByteBodyFactory.toByteBuf(full);
                 try {
                     connection.ctx().executor().execute(() -> writeFullClaimed(response, content));
                 } catch (Throwable t) {
@@ -824,8 +827,8 @@ abstract class MultiplexedServerHandler {
             prepareHeaders(response, body);
 
             NettyByteBodyFactory byteBodyFactory = byteBodyFactory();
-            if (body instanceof AvailableByteBody available) {
-                writeFull(response, NettyByteBodyFactory.toByteBuf(available));
+            if (full != null) {
+                writeFull(response, NettyByteBodyFactory.toByteBuf(full));
             } else {
                 StreamingNettyByteBody snbb = byteBodyFactory.toStreaming(body);
                 ResponseStreamer consumer = new ResponseStreamer(response, snbb, snbb.expectedLength().orElse(-1));

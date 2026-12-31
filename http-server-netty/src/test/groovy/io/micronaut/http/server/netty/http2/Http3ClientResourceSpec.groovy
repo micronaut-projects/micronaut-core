@@ -46,6 +46,9 @@ class Http3ClientResourceSpec extends Specification {
         // warm up the connection
         client.toBlocking().retrieve("/h3-limit/slow")
         def os = (com.sun.management.OperatingSystemMXBean) ManagementFactory.operatingSystemMXBean
+        // not Reactor's shared boundedElastic threads: they would keep this spec's leak detection
+        // scope, and a later test class allocating on them would fail once the scope is closed
+        def callers = Schedulers.newBoundedElastic(8, Integer.MAX_VALUE, 'h3-limit-caller')
 
         when:
         long cpuBefore = os.processCpuTime
@@ -53,7 +56,7 @@ class Http3ClientResourceSpec extends Specification {
         List<String> results = Flux.range(0, 8)
                 .flatMap({ i ->
                     Mono.fromCallable { client.toBlocking().retrieve("/h3-limit/slow") }
-                            .subscribeOn(Schedulers.boundedElastic())
+                            .subscribeOn(callers)
                             .onErrorResume { Mono.just("error: " + it) }
                 }, 8)
                 .collectList()
@@ -67,6 +70,7 @@ class Http3ClientResourceSpec extends Specification {
         cpuMs < 4000
 
         cleanup:
+        callers?.dispose()
         client?.close()
         clientCtx?.close()
         server?.close()

@@ -125,6 +125,10 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
     @Nullable
     private Replay replay;
     /**
+     * The trailers sent after the bytes of an available request body, empty if it carries none.
+     */
+    private HttpHeaders bufferedTrailers = EmptyHttpHeaders.INSTANCE;
+    /**
      * Set when the connection failed before the response and the request is sent again once the
      * dead connection is released, in {@link #finish}.
      */
@@ -188,7 +192,14 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                 if (plan.retryEligible()) {
                     // copy of the request body, kept so that the request can be sent again if the
                     // reused connection turns out to be closed already. An empty body needs no copy
-                    replay = new Replay(available.length() != 0 ? available.split() : null);
+                    replay = new Replay(available.length() != 0 || NettyByteBodyFactory.hasTrailers(available) ? available.split() : null);
+                }
+                // the trailers of a buffered body, e.g. one a relay buffered, are sent after its
+                // bytes; the plan made the request chunked for them. Read before the bytes are
+                // claimed, so that invalid trailers fail before there is a buffer to release
+                HttpHeaders trailers = NettyByteBodyFactory.trailersToSend(available);
+                if (trailers != null) {
+                    bufferedTrailers = trailers;
                 }
                 body = new OutgoingBody.Buffered(NettyByteBodyFactory.toByteBuf(available));
             } else {
@@ -361,7 +372,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
                     nettyRequest.uri(),
                     buffered.buf(),
                     nettyRequest.headers(),
-                    EmptyHttpHeaders.INSTANCE
+                    bufferedTrailers
                 ), whenSent(requestWritePromise(channel, writeTracker, writeMark), uploadListener == null ? null : uploadListener.uploaded()));
             } else {
                 channel.writeAndFlush(nettyRequest, requestWritePromise(channel, writeTracker, writeMark));
@@ -465,7 +476,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
             case OutgoingBody.Buffered buffered -> {
                 upload = Upload.Written.INSTANCE;
                 uploadStarted(uploadListener);
-                poolHandle.channel().writeAndFlush(new DefaultLastHttpContent(buffered.buf())).addListener((ChannelFutureListener) future -> {
+                poolHandle.channel().writeAndFlush(new DefaultLastHttpContent(buffered.buf(), bufferedTrailers)).addListener((ChannelFutureListener) future -> {
                     if (!future.isSuccess()) {
                         requestWriteFailed(future.cause());
                     } else if (uploadListener != null) {
@@ -663,7 +674,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         if (!sink.isCancelled()) {
             // nobody takes the error of a cancelled exchange, e.g. its closed connection
             LoadBalancerSelection selection = plan.selection();
-            ServiceInstance instance = selection == null ? null : selection.instance();
+            ServiceInstance instance = selection == null ? null : selection.reportedInstance();
             HttpClientException failure = client.handleResponseError(plan.request(), instance, cause);
             if (NettyHttpClient.isReadTimeout(cause) && requestBodyOwedByCaller()) {
                 // the instance waited for the rest of the request, which the caller did not send.
@@ -704,6 +715,11 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         } else {
             // an exchange that ended without a response, e.g. cancelled, is released
             reportOnce(null);
+            LoadBalancerSelection selection = plan.selection();
+            if (selection != null) {
+                // the body ended or failed: the exchange is over
+                selection.end();
+            }
         }
         // the body is still held if the exchange failed before any response arrived
         stopUpload();
@@ -759,6 +775,11 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
     public void allowDiscard() {
         // the caller is done with the response before its body ended: the instance responded,
         // and what the connection does after that is not counted against it
+        LoadBalancerSelection selection = plan.selection();
+        if (selection != null && !reported && response instanceof Response.Receiving) {
+            // the exchange still ends with the body, in finish
+            selection.holdEnd();
+        }
         reportResponse();
         if (plan.closeOnDiscard() && response instanceof Response.Receiving) {
             // the caller asked not to drain the rest of the body; once the body ended, the

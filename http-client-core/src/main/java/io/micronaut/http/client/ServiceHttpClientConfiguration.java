@@ -441,6 +441,11 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         this.loadBalancerKeyHeader = loadBalancerKeyHeader;
     }
 
+    @Override
+    String concurrencyLimiterName() {
+        return serviceId;
+    }
+
     /**
      * What the load balancer of a service does when its health check finds every instance
      * unhealthy, see {@link #getHealthCheckAllUnhealthy()}.

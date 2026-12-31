@@ -23,6 +23,9 @@ default).
 * For HTTP/2.0, the maximum number of connections may not exceed `max-concurrent-http2-connections` (default: 1).
 * There will be at most as many pending connections as there are pending requests.
 
+These limits also apply to requests sent with the api:http.client.ProxyHttpClient[]. A proxied response occupies its
+HTTP/1.1 connection until its body has been received completely or is closed.
+
 The HTTP version is determined by any existing connections in the pool. If the pool is empty, both limits apply, so by
 default only one connection is opened at first. For HTTP/2.0, there is also a
 `max-concurrent-requests-per-http2-connection` setting that controls how many requests may run on the same HTTP/2.0
