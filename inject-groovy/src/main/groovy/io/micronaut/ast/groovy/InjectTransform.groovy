@@ -21,6 +21,7 @@ import io.micronaut.ast.groovy.utils.AstMessageUtils
 import io.micronaut.ast.groovy.visitor.GroovyNativeElement
 import io.micronaut.ast.groovy.visitor.GroovyVisitorContext
 import io.micronaut.core.annotation.Vetoed
+import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory
 import io.micronaut.inject.processing.definition.OutputObjectDef
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory
@@ -105,10 +106,7 @@ class InjectTransform implements ASTTransformation, CompilationUnitAware {
             try {
                 def classElement = groovyVisitorContext.getElementFactory().newClassElement(classNode, elementAnnotationMetadataFactory)
                 if (isNonStaticInner) {
-                    // No bean definition is written for an inner class, so report a class that is declared as a bean
-                    if (!classElement.hasAnnotation(Vetoed)) {
-                        BeanDefinitionCreatorFactory.validateNotInnerClass(classElement)
-                    }
+                    validateIgnoredInnerClass(classElement)
                     continue
                 }
                 DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(groovyVisitorContext)
@@ -122,6 +120,15 @@ class InjectTransform implements ASTTransformation, CompilationUnitAware {
         }
 
         groovyVisitorContext.finish()
+    }
+
+    /**
+     * No bean definition is written for an inner class, so report a class that is declared as a bean.
+     */
+    private static void validateIgnoredInnerClass(ClassElement classElement) {
+        if (!classElement.hasAnnotation(Vetoed)) {
+            BeanDefinitionCreatorFactory.validateNotInnerClass(classElement)
+        }
     }
 
     private static void write(OutputObjectDef outputObjectDef, SourceUnit source, VisitorContext visitorContext) {

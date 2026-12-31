@@ -9,7 +9,7 @@ Make the class a static nested class or a top-level class. In Kotlin, remove the
 
 The following inner classes still compile:
 
-* A class whose only injection points are fields and methods. In Java, an instance of it can be injected with `BeanContext.inject(..)`. The Groovy and Kotlin (KSP) processors skip such a class, as before.
+* A class that is only a bean because of its injected fields or methods, without a scope or another bean annotation. In Java, an instance of it can be injected with `BeanContext.inject(..)`. The Groovy and Kotlin (KSP) processors skip such a class, as before.
 * A test class annotated with `@MicronautTest` or JUnit's `@Nested`.
 * A Java class with a static ann:core.annotation.Creator[] method, unless it has AOP advice.
 
