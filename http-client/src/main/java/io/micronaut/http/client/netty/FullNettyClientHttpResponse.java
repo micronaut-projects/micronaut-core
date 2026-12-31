@@ -340,6 +340,7 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
                 for (Map.Entry<Argument, Optional> entry : convertedBodies.entrySet()) {
                     Argument existing = entry.getKey();
                     if (type.getType().isAssignableFrom(existing.getType())) {
+                        //noinspection unchecked
                         return entry.getValue();
                     }
                 }

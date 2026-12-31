@@ -328,6 +328,7 @@ record MethodFilter<T>(FilterOrder order,
             filterCondition = null;
         }
         FilterReturnHandler returnHandler = prepareReturnHandler(conversionService, returnType, isResponseFilter, continuationCreator != null, false);
+        //noinspection unchecked
         return new MethodFilter<>(
             order,
             bean,
