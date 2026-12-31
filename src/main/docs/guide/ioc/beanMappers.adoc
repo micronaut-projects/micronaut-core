@@ -42,12 +42,12 @@ The `from` member can be used to define either a property name on the source typ
 
 NOTE: A `@Mapping` definition is only needed if you need to apply a transformation for the mapping to be successful. Other properties will be automatically mapped and converted.
 
-The elements of a collection are converted too. For example, a `List<Product>` property maps onto a `List<ProductDTO>` property with the same name if a `@Mapper` method or a api:core.convert.TypeConverter[] exists that converts a `Product` to a `ProductDTO`. Elements that no converter exists for are copied as they are.
+The elements of a collection are converted too. For example, a `List<Product>` property maps onto a `List<ProductDTO>` property with the same name if a `@Mapper` method or a api:core.convert.TypeConverter[] exists that converts a `Product` to a `ProductDTO`. Elements that no converter exists for are copied as they are, unless a `format` is defined: a format requires the conversion. An element that fails to convert is an error, as it is for other properties.
 
 The original collection is copied, with its elements unconverted, in these cases:
 
 * The conflict strategy is `ERROR` and the `@Mapping` defines no `format`.
-* The target collection can't be created. This applies to a concrete type without a constructor that takes a collection, such as `ArrayBlockingQueue`, and to a sorted set whose converted elements are not `Comparable`.
+* The target collection can't be created. This applies to a concrete type without a constructor that takes a collection, such as `ArrayBlockingQueue`, and to a sorted set whose converted elements have no common natural order.
 
 You can retrieve from the context or inject a bean of type `ProductMappers`. Then, you can use the `toProductDTO` method  to map from the Product type to the ProductDTO type:
 

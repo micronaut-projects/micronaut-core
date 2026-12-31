@@ -35,7 +35,9 @@ import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.beans.exceptions.IntrospectionException;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
+import io.micronaut.core.convert.ConversionError;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.expressions.EvaluatedExpression;
 import io.micronaut.core.expressions.ExpressionEvaluationContext;
@@ -461,9 +463,15 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
         if (converted.isPresent()) {
             return converted.get();
         }
-        // canConvert doesn't see the converters of a formatting annotation: those report an error if they fail
-        if (context.getLastError().isPresent() || conversionService.canConvert(element.getClass(), context.getArgument().getType())) {
-            return conversionService.convertRequired(element, context);
+        ConversionError error = context.getLastError().orElse(null);
+        if (error != null) {
+            throw new ConversionErrorException(context.getArgument(), error);
+        }
+        // canConvert doesn't see the converters of a formatting annotation: with a format a conversion is required
+        if (context.getAnnotationMetadata().hasStereotype(Format.class)
+            || conversionService.canConvert(element.getClass(), context.getArgument().getType())) {
+            throw new ConversionErrorException(context.getArgument(),
+                new IllegalArgumentException("Cannot convert element of type [" + element.getClass() + "] to target type: " + context.getArgument().getType()));
         }
         return element;
     }
@@ -486,16 +494,15 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static Object toSortedSet(Collection<?> original, List<Object> elements) {
-        for (Object element : elements) {
-            if (element != null && !(element instanceof Comparable)) {
-                // the comparator of the original can't compare the converted elements
-                return original;
-            }
-        }
         // a null is only here if the original sorts it: keep it on the same side
         Comparator natural = Comparator.naturalOrder();
         TreeSet<Object> result = new TreeSet<>(elements.get(0) == null ? Comparator.nullsFirst(natural) : Comparator.nullsLast(natural));
-        result.addAll(elements);
+        try {
+            result.addAll(elements);
+        } catch (ClassCastException e) {
+            // the converted elements have no common natural order, and the comparator of the original can't compare them
+            return original;
+        }
         return result;
     }
 

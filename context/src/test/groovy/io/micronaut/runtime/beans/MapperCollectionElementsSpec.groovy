@@ -146,6 +146,35 @@ class MapperCollectionElementsSpec extends Specification {
         result.blocking.is(queue)
     }
 
+    void "a converter of a formatting annotation that fails is an error"() {
+        when:
+        mapper.toTargetFormatted(new ElementsSource(formatted: [new FormattedSource(null)]))
+
+        then:
+        thrown(ConversionErrorException)
+    }
+
+    void "a converter that fails is called once"() {
+        given:
+        def failing = new OtherSource(null)
+
+        when:
+        mapper.toTarget(new ElementsSource(converted: [failing]))
+
+        then:
+        thrown(ConversionErrorException)
+        failing.conversions == 1
+    }
+
+    void "a sorted set is kept if its converted elements have no common order"() {
+        given:
+        def sorted = new TreeSet<OtherSource>(Comparator.comparing((OtherSource o) -> o.name))
+        sorted.addAll([new OtherSource("1"), new OtherSource("22")])
+
+        expect:
+        mapper.toTarget(new ElementsSource(sortedNumbers: sorted)).sortedNumbers.is(sorted)
+    }
+
     void "elements are converted with explicit mappings"() {
         given:
         def source = new ElementsSource(numbers: ["1"], items: [new ItemSource("a")], amounts: [1.5d])
@@ -218,7 +247,16 @@ abstract class ElementsMapper {
 class OtherConverter implements TypeConverter<OtherSource, OtherTarget> {
     @Override
     Optional<OtherTarget> convert(OtherSource object, Class<OtherTarget> targetType, ConversionContext context) {
-        return Optional.of(new OtherTarget(object.name))
+        object.conversions++
+        return Optional.ofNullable(object.name).map(OtherTarget::new)
+    }
+}
+
+@Singleton
+class MixedNumberConverter implements TypeConverter<OtherSource, Number> {
+    @Override
+    Optional<Number> convert(OtherSource object, Class<Number> targetType, ConversionContext context) {
+        return Optional.of(object.name.length() == 1 ? Integer.valueOf(object.name) : Long.valueOf(object.name))
     }
 }
 
@@ -231,7 +269,8 @@ class FormattedConverter implements FormattingTypeConverter<FormattedSource, For
 
     @Override
     Optional<FormattedTarget> convert(FormattedSource object, Class<FormattedTarget> targetType, ConversionContext context) {
-        return Optional.of(new FormattedTarget(object.name + ":" + context.annotationMetadata.stringValue(Format).get()))
+        String format = context.annotationMetadata.stringValue(Format).get()
+        return Optional.ofNullable(object.name).map(name -> new FormattedTarget(name + ":" + format))
     }
 }
 
@@ -286,6 +325,7 @@ class ElementsSource {
     List<String> widened
     List<FormattedSource> formatted
     SortedSet<ItemSource> sortedItems
+    SortedSet<OtherSource> sortedNumbers
     java.util.concurrent.ArrayBlockingQueue<String> blocking
 }
 
@@ -306,6 +346,7 @@ class ElementsTarget {
     Collection<CharSequence> widened
     List<FormattedTarget> formattedTarget
     SortedSet<ItemTarget> sortedItems
+    SortedSet<Number> sortedNumbers
     java.util.concurrent.ArrayBlockingQueue<Integer> blocking
 }
 
@@ -330,6 +371,7 @@ class ItemTarget {
 @Introspected
 class OtherSource {
     final String name
+    int conversions
 
     OtherSource(String name) {
         this.name = name
