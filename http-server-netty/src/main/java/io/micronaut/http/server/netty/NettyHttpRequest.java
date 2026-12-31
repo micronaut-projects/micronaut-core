@@ -146,6 +146,11 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
      * Whether a listener exposes the default routes, set on the channel of the listener.
      */
     static final AttributeKey<Boolean> LISTENER_EXPOSES_DEFAULT_ROUTES = AttributeKey.valueOf("micronaut.listener.exposes-default-routes");
+    /**
+     * The random port ({@code -1} or {@code 0}) of the routes a listener was opened for, set on the
+     * channel of such a listener only.
+     */
+    static final AttributeKey<Integer> LISTENER_RANDOM_PORT = AttributeKey.valueOf("micronaut.listener.random-port");
     private static final Logger LOG = LoggerFactory.getLogger(NettyHttpRequest.class);
 
     /**
@@ -238,15 +243,17 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     private volatile NettyCookies nettyCookies;
     /**
      * Whether the request arrived through a server listener. The listener attributes
-     * ({@link io.micronaut.web.router.RouteAttributes#getListenerPort} and
+     * ({@link io.micronaut.web.router.RouteAttributes#getListenerPort},
+     * {@link io.micronaut.web.router.RouteAttributes#getListenerRandomPort} and
      * {@link io.micronaut.web.router.RouteAttributes#getListenerExposesDefaultRoutes}) are
-     * answered from this field and the two below while the attribute map does not exist, and are
+     * answered from this field and the three below while the attribute map does not exist, and are
      * copied into the map when it is created, which is then their only store. So a request that
      * sets no other attribute does not allocate the map for them.
      */
     private final boolean hasListener;
     private final boolean listenerExposesDefaultRoutes;
     private final int listenerPort;
+    private final @Nullable Integer listenerRandomPort;
     private final CloseableByteBody body;
     @Nullable
     private Object legacyBody;
@@ -316,10 +323,12 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             // the routes with an explicit port match it. A UNIX domain socket has none, and the
             // local address of a QUIC stream is not the address of its listener
             this.listenerPort = listener.localAddress() instanceof InetSocketAddress address ? address.getPort() : -1;
+            this.listenerRandomPort = listener.attr(LISTENER_RANDOM_PORT).get();
         } else {
             this.hasListener = false;
             this.listenerExposesDefaultRoutes = false;
             this.listenerPort = -1;
+            this.listenerRandomPort = null;
         }
     }
 
@@ -492,6 +501,9 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         if (key.equals(RouteAttributes.LISTENER_PORT)) {
             return listenerPort;
         }
+        if (key.equals(RouteAttributes.LISTENER_RANDOM_PORT)) {
+            return listenerRandomPort;
+        }
         if (key.equals(RouteAttributes.LISTENER_EXPOSES_DEFAULT_ROUTES)) {
             return listenerExposesDefaultRoutes;
         }
@@ -658,6 +670,9 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
                     if (hasListener) {
                         attributes.put(RouteAttributes.LISTENER_EXPOSES_DEFAULT_ROUTES, listenerExposesDefaultRoutes);
                         attributes.put(RouteAttributes.LISTENER_PORT, listenerPort);
+                        if (listenerRandomPort != null) {
+                            attributes.put(RouteAttributes.LISTENER_RANDOM_PORT, listenerRandomPort);
+                        }
                     }
                     this.attributes = attributes;
                 }

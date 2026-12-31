@@ -42,6 +42,13 @@ public final class RouteAttributes {
      */
     @Internal
     public static final String LISTENER_PORT = "micronaut.router.listener-port";
+    /**
+     * Request attribute holding the port of the routes that the listener that received the request
+     * was opened for, when that is a random port ({@code -1} or {@code 0}). Read through
+     * {@link #getListenerRandomPort}.
+     */
+    @Internal
+    public static final String LISTENER_RANDOM_PORT = "micronaut.router.listener-random-port";
 
     private RouteAttributes() {
     }
@@ -95,6 +102,21 @@ public final class RouteAttributes {
     @Internal
     public static void setListenerPort(HttpRequest<?> request, int port) {
         request.setAttribute(LISTENER_PORT, port);
+    }
+
+    /**
+     * The random port, {@code -1} or {@code 0}, of the routes that the server listener that
+     * received the request was opened for. Those routes match this value, as {@link #getListenerPort}
+     * is the port the listener was bound to.
+     *
+     * @param request The request
+     * @return The port as the routes declare it, empty if the listener was not opened for the
+     * routes of a random port
+     * @since 5.3.4
+     */
+    @Internal
+    public static Optional<Integer> getListenerRandomPort(HttpRequest<?> request) {
+        return request.getAttribute(LISTENER_RANDOM_PORT, Integer.class);
     }
 
     /**
@@ -256,6 +278,23 @@ public final class RouteAttributes {
      */
     public static void setHeadBody(HttpResponse<?> response, Object body) {
         response.setAttribute(HttpAttributes.HEAD_BODY, body);
+    }
+
+    /**
+     * Whether the request was received on the port of a route. A route with a random port
+     * ({@code -1} or {@code 0}) is only served by the listener the server opened for it, not by
+     * another listener without a known port, such as a UNIX domain socket.
+     *
+     * @param request   The request
+     * @param routePort The port of the route
+     * @return Whether the route is exposed on the listener that received the request
+     */
+    static boolean isReceivedOnPort(HttpRequest<?> request, int routePort) {
+        if (routePort == -1 || routePort == 0) {
+            // getAttribute(name) without a type: the typed lookup allocates a conversion context
+            return request.getAttribute(LISTENER_RANDOM_PORT).orElse(null) instanceof Integer port && port == routePort;
+        }
+        return getServerPort(request) == routePort;
     }
 
     /**
