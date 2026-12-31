@@ -215,6 +215,44 @@ class Config {
         ]
     }
 
+    void "test a placeholder that stands for a map replaces the map of a lower source"() {
+        given:
+        ApplicationContext context = ApplicationContext.builder()
+                .propertySources(
+                        PropertySource.of('low', low as Map<String, Object>, 1),
+                        PropertySource.of('high', [defaults: [port: 9090]] + high as Map<String, Object>, 2))
+                .start()
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, Integer)).get() == ['server.port': 9090]
+
+        cleanup:
+        context.close()
+
+        where:
+        low                                  | high
+        ['my.map': [server: [port: 8080]]]   | ['my.map': [server: '${defaults}']]
+        ['my.map.server': [port: 8080]]      | ['my.map.server': '${defaults}']
+        ['my.map.server.port': 8080]         | ['my.map.server': '${defaults}']
+    }
+
+    void "test the default key format"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(configuration as Map<String, Object>)
+
+        expect:
+        context.getProperty('my.map', Argument.mapOf(String, String)).get() == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        configuration                              || expected
+        ['my.map.nested.some_key': 'a']            || ['nested.some-key': 'a']
+        ['my.map.nested': [some_key: 'a']]         || ['nested.some_key': 'a']
+        ['my.map': [nested: [some_key: 'a']]]      || ['nested.some_key': 'a']
+    }
+
     void "test a map that holds a placeholder for itself does not expand forever"() {
         given:
         ApplicationContext context = ApplicationContext.run([

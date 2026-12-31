@@ -115,7 +115,7 @@ To resolve a flattened map containing only the properties below `jpa.default.pro
 Map<String, String> jpaProperties;
 ----
 
-The injected map will contain the keys `hibernate.hbm2ddl.auto` and `hibernate.show_sql` and their values. Without `keyFormat = StringConvention.RAW` the keys are in kebab case, so the second one would be `hibernate.show-sql`.
+The injected map will contain the keys `hibernate.hbm2ddl.auto` and `hibernate.show_sql` and their values. Without `keyFormat = StringConvention.RAW` the keys are in kebab case, so the second one would be `hibernate.show-sql`. The keys of a map that a property source holds as a single value, such as a `Map` passed to `ApplicationContext.run`, keep their spelling unless a `keyFormat` is declared.
 
 A map is flattened when its values are of a simple type, that is a string, number, boolean, enum or another common type such as `Duration` or `URI`. A map with other values, such as `Map<String, Object>`, contains nested maps instead: here the key `hibernate` with a map of its properties.
 

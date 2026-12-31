@@ -1263,8 +1263,9 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             // a key at the top is kept as it is, since it may not be a string
             Object leafKey = path.isEmpty() ? key : path + key;
             Object leaf = value;
-            // the catalog only holds the values of string keys
-            if (key instanceof CharSequence && !(leaf instanceof Map) && entries != null) {
+            // The catalog only holds the values of string keys, and none of the map a placeholder stands for:
+            // what it has under such a name can be from a map that the placeholder has replaced.
+            if (key instanceof CharSequence && expanding.isEmpty() && !(leaf instanceof Map) && entries != null) {
                 DefaultPropertyEntry entry = entries.get(name + '.' + leafKey);
                 if (entry != null) {
                     leaf = entry.value();
