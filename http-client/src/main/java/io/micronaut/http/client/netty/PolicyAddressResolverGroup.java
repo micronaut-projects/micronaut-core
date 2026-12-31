@@ -96,8 +96,6 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
 
     @Override
     protected AddressResolver<InetSocketAddress> newResolver(EventExecutor executor) {
-        // the delegate closes its resolvers
-        //noinspection AutoCloseableResource
         AddressResolver<?> resolver = delegate.getResolver(executor);
         return new AbstractAddressResolver<>(executor, InetSocketAddress.class) {
             @Override
