@@ -157,14 +157,16 @@ public class UnprocessedRequestException extends HttpClientException {
 
     /**
      * Whether an exception means the request was not sent to any server, so that it can be sent
-     * again without a server processing it twice: this exception, or
-     * {@link NoAvailableServiceException}.
+     * again without a server processing it twice: this exception,
+     * {@link NoAvailableServiceException}, or {@link ConcurrencyLimitExceededException}, which
+     * rejects an exchange over the concurrency limit of its service before it is sent.
      *
      * @param throwable The exception
      * @return Whether the request was not processed by a server
      */
     public static boolean isUnprocessed(@Nullable Throwable throwable) {
-        return throwable instanceof UnprocessedRequestException || throwable instanceof NoAvailableServiceException;
+        return throwable instanceof UnprocessedRequestException || throwable instanceof NoAvailableServiceException
+            || throwable instanceof ConcurrencyLimitExceededException;
     }
 
     /**

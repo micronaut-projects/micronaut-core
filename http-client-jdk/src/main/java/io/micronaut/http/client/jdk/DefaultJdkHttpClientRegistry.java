@@ -62,6 +62,7 @@ import io.micronaut.http.codec.MediaTypeCodec;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
 import io.micronaut.http.filter.HttpClientFilterResolver;
 import io.micronaut.inject.InjectionPoint;
+import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.json.JsonFeatures;
 import io.micronaut.json.JsonMapper;
@@ -382,6 +383,12 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
                 beanContext,
                 annotationMetadata
             );
+            if (clientId != null) {
+                // the cap of a service is shared by all its clients, whatever their configuration
+                beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
+                    .ifPresent(client::useConcurrencyLimiter);
+            }
 
             final JsonFeatures jsonFeatures = clientKey.jsonFeatures;
             if (jsonFeatures != null) {
