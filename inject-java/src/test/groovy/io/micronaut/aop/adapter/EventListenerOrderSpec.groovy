@@ -133,6 +133,28 @@ class G implements Ordered {
         'interface Shop { void ship(); default String getOrder() { return "none"; } }' | 'void send() { Ev.LOG.add("called"); }'                    | 'none'
     }
 
+    void "a #modifier getOrder method of the adapted interface does not hide the order of the bean"() {
+        given:
+        ApplicationContext context = contextWith([
+            '@io.micronaut.aop.Adapter(Shop.class) @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @interface ShopMethod {}',
+            "interface Shop { void ship(); $modifier int getOrder() { return 7; } }",
+            '@Singleton class G implements Ordered { public int getOrder() { return 5; } @ShopMethod void send() { } }'
+        ])
+
+        when:
+        def adapter = context.getBean(context.classLoader.loadClass('test.Shop'))
+
+        then:
+        adapter instanceof Ordered
+        ((Ordered) adapter).order == 5
+
+        cleanup:
+        context.close()
+
+        where:
+        modifier << ['static', 'private']
+    }
+
     void "the Ordered interface of the bean wins over its annotation"() {
         given:
         ApplicationContext context = contextWith([

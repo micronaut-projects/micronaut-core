@@ -23,7 +23,6 @@ import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.Qualifier;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.order.Ordered;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
@@ -113,8 +112,8 @@ final class AdapterIntroduction implements MethodInterceptor<Object, Object> {
     private static <T> int readOrder(BeanContext beanContext, Class<T> beanType, @Nullable Qualifier<T> qualifier) {
         BeanRegistration<T> registration = beanContext.getBeanRegistration(beanContext.getBeanDefinition(beanType, qualifier));
         try {
-            // A bean that replaces the adapted one is not necessarily ordered
-            return registration.bean() instanceof Ordered ordered ? ordered.getOrder() : 0;
+            // The order that the container sorts the bean by
+            return registration.getOrder();
         } finally {
             if (registration.hasOwnLifecycle()) {
                 // An instance of a prototype that was created to read the order only

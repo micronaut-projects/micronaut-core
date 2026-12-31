@@ -838,8 +838,9 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         if (interfaceToAdapt.isAssignable(Ordered.class)) {
             return isGetOrder(targetMethod);
         }
-        return interfaceToAdapt.getEnclosedElements(ElementQuery.ALL_METHODS).stream()
-            .anyMatch(DeclaredBeanElementCreator::isGetOrder);
+        // The adapter does not inherit the static and private methods of the interface
+        return interfaceToAdapt.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance()).stream()
+            .anyMatch(method -> !method.isPrivate() && isGetOrder(method));
     }
 
     private static boolean isGetOrder(MethodElement method) {
