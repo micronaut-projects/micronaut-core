@@ -42,6 +42,8 @@ The `from` member can be used to define either a property name on the source typ
 
 NOTE: A `@Mapping` definition is only needed if you need to apply a transformation for the mapping to be successful. Other properties will be automatically mapped and converted.
 
+The elements of a collection are converted too. For example, a `List<Product>` property maps onto a `List<ProductDTO>` property with the same name if a `@Mapper` method or a api:core.convert.TypeConverter[] exists that converts a `Product` to a `ProductDTO`. Elements that no converter exists for are copied as they are, and so are all elements if the conflict strategy is `ERROR`.
+
 You can retrieve from the context or inject a bean of type `ProductMappers`. Then, you can use the `toProductDTO` method  to map from the Product type to the ProductDTO type:
 
 snippet::io.micronaut.docs.ioc.mappers.MappersSpec[tags="mappers", indent="0"]

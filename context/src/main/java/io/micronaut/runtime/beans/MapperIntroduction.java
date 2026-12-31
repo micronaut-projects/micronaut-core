@@ -40,6 +40,7 @@ import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.expressions.EvaluatedExpression;
 import io.micronaut.core.expressions.ExpressionEvaluationContext;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
@@ -52,8 +53,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -261,7 +266,7 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                                 ExpressionEvaluationContext evaluationContext = (ExpressionEvaluationContext) expressionEvaluationContext;
                                 if (ObjectUtils.coerceToBoolean(evaluatedCondition.evaluate(evaluationContext))) {
                                     Object v = evaluatedExpression.evaluate(evaluationContext);
-                                    handleValue(i, argument, defaultValue, finalConversionContext, builder, v, null, object);
+                                    handleValue(i, argument, defaultValue, finalConversionContext, builder, v, null, null, object);
                                 } else if (defaultValue != null) {
                                     builder.with(i, argument, defaultValue, to, object);
                                 }
@@ -272,7 +277,7 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                             (object, builder) -> {
                                 ExpressionEvaluationContext evaluationContext = (ExpressionEvaluationContext) expressionEvaluationContext;
                                 Object v = evaluatedExpression.evaluate(evaluationContext);
-                                handleValue(i, argument, defaultValue, finalConversionContext, builder, v, null, object);
+                                handleValue(i, argument, defaultValue, finalConversionContext, builder, v, null, null, object);
                             }
                         ));
                     }
@@ -290,12 +295,12 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                             BeanProperty<Object, Object> fromProperty = fromIntrospection.getRequiredProperty(propertyName, Object.class);
                             customMappers.put(to, (expressionEvaluationContext -> (object, builder) -> {
                                 Object result = fromProperty.get(object);
-                                handleValue(i, argument, defaultValue, finalConversionContext, builder, result, finalPropertyName, object);
+                                handleValue(i, argument, defaultValue, finalConversionContext, builder, result, fromProperty.asArgument(), finalPropertyName, object);
                             }));
                         } else if (isMap) {
                             customMappers.put(to, (expressionEvaluationContext -> (object, builder) -> {
                                 Object result = ((Map<String, Object>) object).get(finalPropertyName);
-                                handleValue(i, argument, defaultValue, finalConversionContext, builder, result, finalPropertyName, object);
+                                handleValue(i, argument, defaultValue, finalConversionContext, builder, result, null, finalPropertyName, object);
                             }));
                         }
                     }
@@ -339,6 +344,9 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                 Argument<Object> argument = (Argument<Object>) builder.getBuilderArguments()[i];
                 Object propertyValue = property.get(object);
                 if (argument.isInstance(propertyValue)) {
+                    if (conflictStrategy != Mapper.ConflictStrategy.ERROR) {
+                        propertyValue = convertElements(propertyValue, property.asArgument(), argument, argument.getAnnotationMetadata());
+                    }
                     builder.with(i, argument, propertyValue, property.getName(), object);
                 } else if (conflictStrategy == Mapper.ConflictStrategy.CONVERT) {
                     builder.convert(i, ConversionContext.of(argument), propertyValue, conversionService, property.getName(), object);
@@ -377,7 +385,7 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
         return mapStrategy;
     }
 
-    private void handleValue(int index, Argument<Object> argument, Object defaultValue, ArgumentConversionContext<Object> conversionContext, MappingBuilder<Object> builder, Object value, String mappedPropertyName, Object owner) {
+    private void handleValue(int index, Argument<Object> argument, Object defaultValue, ArgumentConversionContext<Object> conversionContext, MappingBuilder<Object> builder, Object value, @Nullable Argument<?> valueType, String mappedPropertyName, Object owner) {
         if (value == null) {
             if (defaultValue != null) {
                 builder.with(index, argument, defaultValue, mappedPropertyName, owner);
@@ -385,12 +393,74 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                 builder.with(index, argument, null, mappedPropertyName, owner);
             }
         } else if (argument.isInstance(value)) {
-            builder.with(index, argument, value, mappedPropertyName, owner);
+            Object mapped = conversionContext == null ? value : convertElements(value, valueType, argument, conversionContext.getAnnotationMetadata());
+            builder.with(index, argument, mapped, mappedPropertyName, owner);
         } else if (conversionContext != null) {
             builder.convert(index, conversionContext, value, conversionService, mappedPropertyName, owner);
         } else {
             throw new IllegalArgumentException("Cannot map invalid value [" + value + "] to type: " + argument);
         }
+    }
+
+    /**
+     * Converts the elements of a collection that is already an instance of the target type, but whose
+     * elements may not be of the target element type.
+     *
+     * <p>Null elements, and elements that no converter exists for, are kept as they are. The given
+     * collection is returned if there is nothing to convert.</p>
+     *
+     * @param value The value
+     * @param valueType The declared type of the value, or null if unknown
+     * @param argument The target argument
+     * @param annotationMetadata The annotation metadata to convert the elements with
+     * @return The value to map
+     */
+    private Object convertElements(Object value, @Nullable Argument<?> valueType, Argument<?> argument, AnnotationMetadata annotationMetadata) {
+        if (!(value instanceof Collection<?> collection)
+            || argument.getTypeParameters().length != 1
+            // don't iterate without a need: the collection may be large or loaded lazily
+            || argument.equalsType(valueType)) {
+            return value;
+        }
+        Argument<?> elementArgument = argument.getTypeParameters()[0];
+        Class<?> elementType = elementArgument.getType();
+        if (elementType == Object.class) {
+            return value;
+        }
+        ArgumentConversionContext<?> elementContext = null;
+        List<Object> elements = new ArrayList<>(collection.size());
+        boolean changed = false;
+        for (Object element : collection) {
+            Object converted = element;
+            if (elementType.isInstance(element)) {
+                converted = convertElements(element, null, elementArgument, annotationMetadata);
+            } else if (element != null && conversionService.canConvert(element.getClass(), elementType)) {
+                if (elementContext == null) {
+                    elementContext = ConversionContext.of(elementArgument)
+                        .with(new AnnotationMetadataHierarchy(annotationMetadata, elementArgument.getAnnotationMetadata()));
+                }
+                converted = conversionService.convertRequired(element, elementContext);
+            }
+            changed |= converted != element;
+            elements.add(converted);
+        }
+        return changed ? toCollection(collection, elements, argument.getType()) : value;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object toCollection(Collection<?> original, List<Object> elements, Class<?> targetType) {
+        Collection<Object> result = original instanceof Set ? new LinkedHashSet<>(elements) : elements;
+        if (targetType.isInstance(result)) {
+            return result;
+        }
+        if (targetType.isAssignableFrom(TreeSet.class)) {
+            return new TreeSet<>(elements);
+        }
+        if (targetType.isAssignableFrom(LinkedList.class)) {
+            return new LinkedList<>(elements);
+        }
+        // a collection type that can't be created keeps the original
+        return CollectionUtils.convertCollection((Class) targetType, result).orElse(original);
     }
 
     private <I, O> void processCustomMappers(I input, MapStrategy mapStrategy, MappingBuilder<O> builder) {
@@ -495,6 +565,10 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                         Argument<Object> argument = arguments[i];
                         Object value = beanProperty.get(input);
                         if (value == null || argument.isInstance(value)) {
+                            // the strategy of the method: the default map strategy converts even if the method declares ERROR
+                            if (this.conflictStrategy != Mapper.ConflictStrategy.ERROR) {
+                                value = convertElements(value, beanProperty.asArgument(), argument, argument.getAnnotationMetadata());
+                            }
                             builder.with(i, argument, value, propertyName, input);
                         } else if (conflictStrategy == Mapper.ConflictStrategy.CONVERT) {
                             ArgumentConversionContext<Object> conversionContext = ConversionContext.of(argument);
@@ -522,6 +596,9 @@ final class MapperIntroduction implements MethodInterceptor<Object, Object> {
                 if (i > -1) {
                     Argument<Object> argument = arguments[i];
                     if (conflictStrategy == Mapper.ConflictStrategy.CONVERT) {
+                        if (this.conflictStrategy != Mapper.ConflictStrategy.ERROR && argument.isInstance(value)) {
+                            value = convertElements(value, null, argument, argument.getAnnotationMetadata());
+                        }
                         builder.convert(i, ConversionContext.of(argument), value, conversionService, key, input);
                     } else {
                         builder.with(i, argument, value, key, input);
