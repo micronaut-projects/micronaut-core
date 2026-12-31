@@ -23,6 +23,8 @@ snippet::io.micronaut.docs.replaces.MockBookService[tags="class",indent=0, title
 
 A replacement also satisfies the qualifiers declared by the bean it replaces, so an injection point such as `@Named("jdbc") BookService` resolves to the replacement of a bean named `jdbc` without the replacement repeating the qualifier.
 
+This also means that `@Replaces` with only a type replaces _every_ bean of that type, including the beans that declare a qualifier such as `@Named`. To replace only some of them, limit the annotation with its `named`, `qualifier` or `factory` member. See <<replacesNamedBeans, Replacing a Bean but Keeping Named Beans>> for an example.
+
 A bean can replace a bean that itself replaces a wider type. If `A` declares `@Replaces(B.class)` and `B` declares `@Replaces(SomeInterface.class)` then `A` is the only remaining bean, even if `A` also implements `SomeInterface`. Beans that replace the same target remain candidates alongside each other, so use ann:context.annotation.Primary[] or ann:core.annotation.Order[] to choose between them.
 
 === Factory Replacement
@@ -44,6 +46,23 @@ To replace one or more factory methods but retain the rest, apply the `@Replaces
 snippet::io.micronaut.docs.replaces.TextBookFactory[tags="class",indent=0, title="TextBookFactory"]
 
 The `BookFactory#novel()` method will not be replaced because the TextBook class is defined in the annotation.
+
+[[replacesNamedBeans]]
+=== Replacing a Bean but Keeping Named Beans
+
+A common case is a library that provides a default bean which you want to replace, while your application also defines a named bean of the same type. For example, consider this factory from a library:
+
+snippet::io.micronaut.docs.replaces.named.LibraryRateLimitFactory[tags="class",indent=0, title="LibraryRateLimitFactory"]
+
+If the application declared its own default with `@Replaces(RateLimit.class)`, that bean would replace all other `RateLimit` beans, including the application's own named ones, and `@Named("search") RateLimit` would resolve to the replacement. Use the `factory` member to replace only the bean that comes from the library:
+
+snippet::io.micronaut.docs.replaces.named.RateLimitFactory[tags="class",indent=0, title="RateLimitFactory"]
+
+<1> The named bean is not replaced, because it does not come from `LibraryRateLimitFactory`
+<2> Two `RateLimit` beans remain, so ann:context.annotation.Primary[] selects the one to use for injection points without a qualifier
+<3> Only the `RateLimit` beans that `LibraryRateLimitFactory` creates are replaced
+
+NOTE: The `factory` member selects all beans of the type that the factory creates, whether they are named or not.
 
 === Default Implementation
 

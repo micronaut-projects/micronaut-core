@@ -602,6 +602,70 @@ class C implements Thing {
         context.close()
     }
 
+    void "test a replacement without a qualifier also replaces named beans unless limited to a factory"() {
+        given:
+        ApplicationContext context = buildContext("""
+package test;
+
+import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Primary;
+import io.micronaut.context.annotation.Replaces;
+import jakarta.inject.Named;
+import jakarta.inject.Singleton;
+
+record Limit(String id) {
+}
+
+@Factory
+class LibraryFactory {
+    @Singleton
+    Limit library() {
+        return new Limit("library");
+    }
+}
+
+@Factory
+class MyFactory {
+    @Singleton
+    @Named("search")
+    Limit search() {
+        return new Limit("search");
+    }
+
+    @Singleton
+    $annotations
+    Limit replacement() {
+        return new Limit("replacement");
+    }
+}
+""")
+        def type = context.classLoader.loadClass("test.Limit")
+
+        expect:
+        context.getBean(type, Qualifiers.byName("search")).id() == named
+        context.getBeansOfType(type)*.id() as Set == all as Set
+
+        when:
+        def unqualified = null
+        try {
+            unqualified = context.getBean(type).id()
+        } catch (NonUniqueBeanException ignored) {
+            // more than one candidate and none of them is primary
+        }
+
+        then:
+        unqualified == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        annotations                                                               | named         | expected      | all
+        "@Replaces(Limit.class)"                                                  | "replacement" | "replacement" | ["replacement"]
+        "@Replaces(value = Limit.class, factory = LibraryFactory.class)"          | "search"      | null          | ["search", "replacement"]
+        "@Primary @Replaces(value = Limit.class, factory = LibraryFactory.class)" | "search"      | "replacement" | ["search", "replacement"]
+    }
+
     void "test a bean named by the replaces annotation resolves to its replacement"() {
         given:
         ApplicationContext context = ApplicationContext.run(['spec.name':'ReplacesSpec'])
