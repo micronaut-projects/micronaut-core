@@ -40,7 +40,9 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  *
  * <ul>
  *     <li>{@link HttpRequest} or {@link MutableHttpRequest}, to access the request</li>
- *     <li>{@link HttpResponse} or {@link MutableHttpResponse}, to access the response</li>
+ *     <li>{@link HttpResponse} or {@link MutableHttpResponse}, to access the response.
+ *     Changes to a {@link MutableHttpResponse} are kept without returning it. An HTTP client decodes
+ *     the body after the filters, so a client filter can correct a {@code Content-Type}</li>
  *     <li>A {@link Throwable} type, to handle an error. If there is an error in the downstream
  *     filters, it is processed by the upstream response filters. Any response filter that does not
  *     declare a {@link Throwable} parameter of a matching type is skipped. If instead there is no

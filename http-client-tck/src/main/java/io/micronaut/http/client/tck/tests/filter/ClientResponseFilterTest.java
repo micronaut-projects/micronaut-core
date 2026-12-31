@@ -32,7 +32,6 @@ import io.micronaut.http.tck.HttpResponseAssertion;
 import io.micronaut.http.tck.TestScenario;
 import jakarta.inject.Singleton;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
@@ -110,7 +109,6 @@ public class ClientResponseFilterTest {
     }
 
     @Test
-    @Disabled // mutable response parameter is not currently supported by the client
     public void responseFilterMutableResponseParameter() throws IOException {
         TestScenario.builder()
             .specName(SPEC_NAME)

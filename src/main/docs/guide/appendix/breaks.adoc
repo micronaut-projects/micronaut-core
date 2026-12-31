@@ -1,6 +1,10 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== HTTP client bodies are decoded after the client filters (5.4)
+
+The Netty HTTP client now decodes the body of a response after the client filters ran, or when a filter reads it, so that a filter can correct the headers it is decoded with. A body that cannot be decoded still fails the exchange with the same `HttpClientResponseException`, but client filters no longer see that failure unless one of them reads the body: a response filter is called with the response, and a response filter with a `Throwable` parameter is not called with the decoding failure. The decoding of JSON streams changed in the same way: a response whose `Content-Type` has no reader of its elements reaches the filters before the exchange fails, for the JDK client as well.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

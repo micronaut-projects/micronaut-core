@@ -22,6 +22,24 @@ snippet::io.micronaut.docs.client.ThirdPartyClientFilterSpec[tags="bintrayFilter
 
 Now when you invoke the `bintrayService.fetchRepositories()` method, the `Authorization` HTTP header is included in the request.
 
+=== Changing the Response in a ClientFilter
+
+A client response filter can declare a api:http.MutableHttpResponse[] parameter, and a request filter a `FilterContinuation<MutableHttpResponse<?>>`, to change the response in place. The body is decoded into the type the caller asked for after the filters ran, so a filter can correct the `Content-Type` of a service that sends the wrong one:
+
+[source,java]
+----
+@ClientFilter("/legacy/**")
+class ContentTypeFilter {
+
+    @ResponseFilter
+    void correctContentType(MutableHttpResponse<?> response) {
+        response.contentType(MediaType.APPLICATION_JSON_TYPE);
+    }
+}
+----
+
+The same applies to JSON streams and server-sent events. A filter that calls `getBody()` or `body()` decodes the body at that point, with the headers the response has then. A response with an error status is an exception for client filters, see <<filters, HTTP Filters>>, so these filters are not called for it.
+
 === Injecting Another Client into a ClientFilter
 
 To create an link:{micronautreactorapi}/io/micronaut/reactor/http/client/ReactorHttpClient.html[ReactorHttpClient], the Micronaut framework needs to resolve all `ClientFilter` beans, which creates a circular dependency when injecting another link:{micronautreactorapi}/io/micronaut/reactor/http/client/ReactorHttpClient.html[ReactorHttpClient] or a `@Client` bean into an instance of a `ClientFilter`.
