@@ -74,6 +74,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class AsyncRequestBodyTest {
     public static final String SPEC_NAME = "HandlerRouteAsyncRequestBodyTest";
     private static final int BUFFER_LIMIT = 256 * 1024;
+    /**
+     * A limit that a body can exceed and still arrive with the head of its request. A server may refuse a body for its
+     * declared length and close the connection without reading it: a client that is still sending then fails to write,
+     * and may not see the response.
+     */
+    private static final int SMALL_BUFFER_LIMIT = 4096;
     private static final String FILTER_BODY = "async-request-filter-body";
 
     @Test
@@ -158,18 +164,25 @@ public class AsyncRequestBodyTest {
 
     @Test
     void theBufferLimitAppliesOnlyToWhatIsDecodedInMemory() throws IOException {
-        try (ServerUnderTest server = server()) {
+        try (ServerUnderTest server = server(SMALL_BUFFER_LIMIT)) {
+            // the bodies that are refused are small, see SMALL_BUFFER_LIMIT, and the ones that are read are large
+            String fits = "x".repeat(SMALL_BUFFER_LIMIT);
+            String exceeds = fits + "x";
             String large = "x".repeat(16 * BUFFER_LIMIT);
             assertEquals(HttpStatus.REQUEST_ENTITY_TOO_LARGE,
-                call(server, HttpRequest.POST("/fn/async-body/text", large).contentType(MediaType.TEXT_PLAIN_TYPE)).status());
+                call(server, HttpRequest.POST("/fn/async-body/text", exceeds).contentType(MediaType.TEXT_PLAIN_TYPE)).status());
+            assertEquals(fits, call(server, HttpRequest.POST("/fn/async-body/text", fits).contentType(MediaType.TEXT_PLAIN_TYPE)).body());
             assertEquals("small", call(server, HttpRequest.POST("/fn/async-body/text", "small").contentType(MediaType.TEXT_PLAIN_TYPE)).body());
             // a file and elements are not limited by the buffer; the bytes are, even with a larger limit of the handler
             assertEquals(String.valueOf(large.length()),
                 call(server, HttpRequest.POST("/fn/async-body/file", large).contentType(MediaType.TEXT_PLAIN_TYPE)).body());
             assertEquals(HttpStatus.REQUEST_ENTITY_TOO_LARGE,
-                call(server, HttpRequest.POST("/fn/async-body/bytes/" + (32 * BUFFER_LIMIT), large).contentType(MediaType.TEXT_PLAIN_TYPE)).status());
+                call(server, HttpRequest.POST("/fn/async-body/bytes/" + (32 * BUFFER_LIMIT), exceeds).contentType(MediaType.TEXT_PLAIN_TYPE)).status());
+            assertEquals(String.valueOf(fits.length()),
+                call(server, HttpRequest.POST("/fn/async-body/bytes/" + (32 * BUFFER_LIMIT), fits).contentType(MediaType.TEXT_PLAIN_TYPE)).body());
+            // the smaller limit of the handler applies to a body within the limit of the server
             assertEquals(HttpStatus.REQUEST_ENTITY_TOO_LARGE,
-                call(server, HttpRequest.POST("/fn/async-body/bytes/100", large).contentType(MediaType.TEXT_PLAIN_TYPE)).status());
+                call(server, HttpRequest.POST("/fn/async-body/bytes/100", "x".repeat(101)).contentType(MediaType.TEXT_PLAIN_TYPE)).status());
             StringJoiner items = new StringJoiner(",", "[", "]");
             for (int i = 0; i < 2048; i++) {
                 items.add("{\"name\":\"item-" + "x".repeat(1000) + i + "\"}");
@@ -284,7 +297,11 @@ public class AsyncRequestBodyTest {
     }
 
     private static ServerUnderTest server() {
-        return ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME, Map.of("micronaut.server.max-request-buffer-size", BUFFER_LIMIT));
+        return server(BUFFER_LIMIT);
+    }
+
+    private static ServerUnderTest server(int bufferLimit) {
+        return ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME, Map.of("micronaut.server.max-request-buffer-size", bufferLimit));
     }
 
     private static Path temporaryFile() {

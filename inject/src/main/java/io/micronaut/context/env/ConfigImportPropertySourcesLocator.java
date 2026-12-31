@@ -74,6 +74,9 @@ public final class ConfigImportPropertySourcesLocator implements PropertySources
 
     @Override
     public Collection<PropertySource> load(Environment environment) {
+        if (propertySourceImporterSupplier == null && !hasAnyConfigImportKey(environment)) {
+            return List.of();
+        }
         Collection<PropertySourceImporter<?>> importers;
         if (propertySourceImporterSupplier != null) {
             importers = propertySourceImporterSupplier.get();
@@ -96,6 +99,19 @@ public final class ConfigImportPropertySourcesLocator implements PropertySources
             }
         }
         return result;
+    }
+
+    private static boolean hasAnyConfigImportKey(Environment environment) {
+        for (PropertySource propertySource : environment.getPropertySources()) {
+            if (propertySource instanceof ImportCapablePropertySource) {
+                for (String key : propertySource) {
+                    if (key.startsWith(MICRONAUT_CONFIG_PREFIX)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     @Override

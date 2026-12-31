@@ -33,6 +33,9 @@ public class ServerSslConfiguration extends SslConfiguration {
      */
     public static final String PREFIX = "micronaut.server.ssl";
 
+    private @Nullable KeyStoreConfiguration inheritedKeyStore;
+    private @Nullable TrustStoreConfiguration inheritedTrustStore;
+
     private @Nullable String contextName;
 
     /**
@@ -50,6 +53,8 @@ public class ServerSslConfiguration extends SslConfiguration {
             DefaultSslConfiguration.DefaultKeyStoreConfiguration defaultKeyStoreConfiguration,
             SslConfiguration.TrustStoreConfiguration defaultTrustStoreConfiguration) {
         readExisting(defaultSslConfiguration, defaultKeyConfiguration, defaultKeyStoreConfiguration, defaultTrustStoreConfiguration);
+        this.inheritedKeyStore = defaultKeyStoreConfiguration;
+        this.inheritedTrustStore = defaultTrustStoreConfiguration;
     }
 
     /**
@@ -95,7 +100,8 @@ public class ServerSslConfiguration extends SslConfiguration {
     }
 
     /**
-     * Sets the key store.
+     * Sets the key store. Without a path, the store of {@code micronaut.ssl} stays in use, and
+     * the settings given here take precedence over its other settings.
      *
      * @param keyStoreConfiguration The key store configuration
      */
@@ -103,12 +109,16 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setKeyStore(@Nullable DefaultKeyStoreConfiguration keyStoreConfiguration) {
         if (keyStoreConfiguration != null) {
+            if (inheritedKeyStore != null) {
+                keyStoreConfiguration.inheritFrom(inheritedKeyStore);
+            }
             super.setKeyStore(keyStoreConfiguration);
         }
     }
 
     /**
-     * Sets trust store configuration.
+     * Sets trust store configuration. Without a path, the store of {@code micronaut.ssl} stays in use, and
+     * the settings given here take precedence over its other settings.
      *
      * @param trustStore The trust store configuration
      */
@@ -116,6 +126,9 @@ public class ServerSslConfiguration extends SslConfiguration {
     @SuppressWarnings("unused")
     void setTrustStore(@Nullable DefaultTrustStoreConfiguration trustStore) {
         if (trustStore != null) {
+            if (inheritedTrustStore != null) {
+                trustStore.inheritFrom(inheritedTrustStore);
+            }
             super.setTrustStore(trustStore);
         }
     }

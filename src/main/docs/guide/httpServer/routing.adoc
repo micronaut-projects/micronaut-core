@@ -175,7 +175,7 @@ NOTE: Route validation is more complicated with multiple templates. If a variabl
 
 == Building Routes Programmatically
 
-[.lang-java.lang-groovy.lang-kotlin]
+[.lang-java.lang-groovy.lang-kotlin.lang-scala]
 --
 If you prefer to not use annotations and instead declare all routes in code then never fear, the Micronaut framework has a flexible link:{api}/io/micronaut/web/router/RouteBuilder.html[RouteBuilder] API that makes it a breeze to define routes programmatically.
 
@@ -184,7 +184,7 @@ To start, subclass link:{api}/io/micronaut/web/router/DefaultRouteBuilder.html[D
 
 snippet::io.micronaut.docs.server.routes.MyRoutes[tags="imports,class", indent=0, title="URI Variables Example"]
 
-[.lang-java.lang-groovy.lang-kotlin]
+[.lang-java.lang-groovy.lang-kotlin.lang-scala]
 --
 <1> Route definitions should subclass link:{api}/io/micronaut/web/router/DefaultRouteBuilder.html[DefaultRouteBuilder]
 <2> Use `@Inject` to inject a method with the controller to route to

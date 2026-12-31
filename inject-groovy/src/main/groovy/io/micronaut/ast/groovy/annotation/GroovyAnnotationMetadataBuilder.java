@@ -762,8 +762,15 @@ public class GroovyAnnotationMetadataBuilder extends AbstractAnnotationMetadataB
         Map<String, Expression> members = annotationMirror.getMembers();
         var values = new LinkedHashMap<MethodNode, Object>();
         ClassNode annotationClassNode = annotationMirror.getClassNode();
-        members.forEach((key, value) ->
-            values.put(annotationClassNode.getMethods(key).get(0), value));
+        members.forEach((key, value) -> {
+            // Groovy only checks the members in a later phase, so one the annotation doesn't declare is left for the
+            // compiler to report: a misspelled member, or that of an annotation collector used where Groovy doesn't
+            // expand it, such as on a type argument.
+            List<MethodNode> methods = annotationClassNode.getMethods(key);
+            if (!methods.isEmpty()) {
+                values.put(methods.get(0), value);
+            }
+        });
         return values;
     }
 

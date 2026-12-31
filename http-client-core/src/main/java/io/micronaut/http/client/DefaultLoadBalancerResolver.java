@@ -29,6 +29,7 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.http.client.limit.PermitHandOff;
 import io.micronaut.http.client.loadbalance.HealthCheckProber;
 import io.micronaut.scheduling.TaskScheduler;
 import jakarta.annotation.PreDestroy;
@@ -237,6 +238,9 @@ public class DefaultLoadBalancerResolver implements LoadBalancerResolver {
                 .filter(info -> !info.isEmpty())
                 .ifPresent(info -> request.getHeaders().auth(info));
         }
+        // a probe must not be rejected by the concurrency limit of a busy service, and the
+        // instance counted unhealthy
+        request.setAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT, true);
         return Mono.from(httpClient.exchange(request))
             .map(response -> response.code() < 300)
             .onErrorResume(HttpClientResponseException.class, e -> Mono.just(e.code() < 300));

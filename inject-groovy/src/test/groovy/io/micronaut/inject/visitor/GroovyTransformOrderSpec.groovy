@@ -18,6 +18,7 @@ package io.micronaut.inject.visitor
 import io.micronaut.ast.groovy.TypeElementVisitorTransform
 import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
 import org.codehaus.groovy.control.MultipleCompilationErrorsException
+import spock.lang.Issue
 
 /**
  * Groovy applies the local AST transforms of a phase (records, {@code @TupleConstructor}, {@code @Canonical},
@@ -111,6 +112,68 @@ class Svc { Dep dep }
 
         cleanup:
         context.close()
+    }
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/7220')
+    void "the members of an annotation collector are passed on to the annotations it stands for"() {
+        given: 'includeNames is a member of @ToString, which @Immutable and @Canonical collect'
+        def context = buildContext('''
+package transformorder
+
+import groovy.transform.*
+import jakarta.inject.Named
+import jakarta.inject.Singleton
+
+@AnnotationCollector([Singleton, Named])
+@interface NamedSingleton {}
+
+@Immutable(includeNames = true)
+@CompileStatic
+class MyImmutable { String firstName; String lastName }
+
+@Canonical(includeNames = true)
+class MyCanonical { String firstName }
+
+@NamedSingleton('foo')
+class Svc {}
+''')
+        def immutable = context.classLoader.loadClass('transformorder.MyImmutable')
+        def canonical = context.classLoader.loadClass('transformorder.MyCanonical')
+
+        expect:
+        immutable.newInstance('Ada', 'Lovelace').toString() == 'transformorder.MyImmutable(firstName:Ada, lastName:Lovelace)'
+        canonical.newInstance('Ada').toString() == 'transformorder.MyCanonical(firstName:Ada)'
+        context.getBeanDefinition(context.classLoader.loadClass('transformorder.Svc')).stringValue('jakarta.inject.Named').get() == 'foo'
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/7220')
+    void "Groovy reports a member the annotation does not declare: #source"() {
+        when:
+        buildClassLoader("""
+package transformorder
+
+import groovy.transform.AnnotationCollector
+import io.micronaut.context.annotation.Executable
+import jakarta.inject.Named
+import jakarta.inject.Singleton
+
+@AnnotationCollector([Named])
+@interface NameAlias {}
+
+$source
+""")
+
+        then: 'a compilation error at the annotation instead of a compiler crash'
+        def e = thrown(MultipleCompilationErrorsException)
+        e.message.contains("'$member' is not part of the annotation $annotation")
+
+        where:
+        source                                                                            | member  | annotation
+        '@Singleton @Named(nme = "x") class Svc {}'                                       | 'nme'   | 'Named'
+        '@Singleton class Svc { @Executable List<@NameAlias("x") String> names() { [] } }' | 'value' | 'NameAlias'
     }
 
     void "visitors left on the thread by a failed compilation are replaced"() {
