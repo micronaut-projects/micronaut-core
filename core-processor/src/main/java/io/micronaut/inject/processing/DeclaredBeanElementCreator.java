@@ -65,7 +65,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -801,8 +800,12 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
 
         // The adapter is a bean of its own, so an @Order declared on the adapted method (which wins over one declared
         // on the class) has to be carried over for the adapter to be ordered, e.g. among event listeners
-        OptionalInt methodOrder = methodAnnotationMetadata.intValue(Order.class);
-        methodOrder.ifPresent(order -> finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(order)));
+        boolean hasMethodOrder = methodAnnotationMetadata.hasStereotype(Order.class);
+        if (hasMethodOrder) {
+            // An @Order without a value has no value in the metadata
+            int methodOrder = methodAnnotationMetadata.intValue(Order.class).orElse(0);
+            finalInterfaceToAdapt1.annotate(Order.class, builder -> builder.value(methodOrder));
+        }
 
         MutableAnnotationMetadata proxyAnnotationMetadata = MutableAnnotationMetadata.of(
             new AnnotationMetadataHierarchy(classElement, interfaceToAdapt)
@@ -825,7 +828,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         aopProxyWriter.implementInterface(interfaceToAdapt);
 
         // An @Order on the adapted method is more specific than the order of the bean
-        if (methodOrder.isEmpty() && classElement.isAssignable(Ordered.class) && !declaresOwnGetOrder(interfaceToAdapt, targetMethod)) {
+        if (!hasMethodOrder && classElement.isAssignable(Ordered.class) && !declaresOwnGetOrder(interfaceToAdapt, targetMethod)) {
             visitorContext.getClassElement(ORDERED_ADAPTER).ifPresent(aopProxyWriter::implementInterface);
         }
     }

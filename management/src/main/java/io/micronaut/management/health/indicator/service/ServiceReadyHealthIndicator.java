@@ -88,7 +88,7 @@ public class ServiceReadyHealthIndicator implements HealthIndicator {
      * @param event The event
      */
     @EventListener
-    @Order(0) // the order of the indicator is not that of its listeners
+    @Order // none, instead of the order of the indicator
     void onServiceStarted(ServiceReadyEvent event) {
         serviceReady = true;
     }
@@ -99,7 +99,7 @@ public class ServiceReadyHealthIndicator implements HealthIndicator {
      * @param event The event
      */
     @EventListener
-    @Order(0) // the order of the indicator is not that of its listeners
+    @Order // none, instead of the order of the indicator
     void onServerStarted(ServerStartupEvent event) {
         if (!isService) {
             serviceReady = true;

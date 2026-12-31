@@ -60,6 +60,22 @@ class EventListenerOrderSpec extends AbstractTypeElementSpec {
         context.close()
     }
 
+    void "an order without a value on the listener method wins over that of the bean"() {
+        given:
+        ApplicationContext context = contextWith([
+            ORDERED_10,
+            '@Singleton class G implements Ordered { public int getOrder() { return 40; } @EventListener @Order void on(Ev e) { Ev.LOG.add("interface"); } }',
+            '@Singleton @Order(50) class H { @EventListener @Order void on(Ev e) { Ev.LOG.add("annotation"); } }'
+        ])
+
+        expect:
+        publish(context).sort(false) == ['10', 'annotation', 'interface']
+        publish(context)[2] == '10'
+
+        cleanup:
+        context.close()
+    }
+
     void "an order composed into an annotation of the listener method wins over that of the bean"() {
         given:
         ApplicationContext context = contextWith([
