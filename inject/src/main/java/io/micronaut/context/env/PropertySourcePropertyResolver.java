@@ -938,6 +938,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                     value = resolvePlaceHoldersIfNecessary(currentState, value, name, lookupRevision);
                     cache(currentState.placeholderResolutionCache, name, value, lookupRevision);
                 }
+                if (value instanceof Map<?, ?> map && isMapOfSimpleValues(conversionContext.getArgument())
+                    && mapTransformation(conversionContext) != MapFormat.MapTransformation.NESTED) {
+                    value = flatten((Map<Object, Object>) map, null);
+                }
                 if (requiredType.isInstance(value) && !CollectionUtils.isIterableOrMap(requiredType)) {
                     converted = (Optional<T>) Optional.of(value);
                 } else {
@@ -1162,12 +1166,81 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         if (keyConvention == StringConvention.RAW) {
             entries = resolveEntriesForKey(name, false, PropertyCatalog.RAW);
         }
-        MapFormat.MapTransformation transformation = annotationMetadata.enumValue(
-                MapFormat.class,
-                "transformation",
-                MapFormat.MapTransformation.class)
-                .orElse(MapFormat.MapTransformation.NESTED);
+        MapFormat.MapTransformation transformation = mapTransformation(conversionContext);
+        if (transformation == null) {
+            if (isMapOfSimpleValues(conversionContext.getArgument())) {
+                // the values are converted with the map, which leaves out those that can't be
+                return flatten(
+                    resolveSubMap(name, entries, ConversionContext.MAP, keyConvention, MapFormat.MapTransformation.FLAT),
+                    keyConvention
+                );
+            }
+            transformation = MapFormat.MapTransformation.NESTED;
+        }
         return resolveSubMap(name, entries, conversionContext, keyConvention, transformation);
+    }
+
+    /**
+     * @param conversionContext The conversion context
+     * @return The transformation that {@link MapFormat} declares, or {@code null} if it declares none
+     */
+    private static MapFormat.@Nullable MapTransformation mapTransformation(ArgumentConversionContext<?> conversionContext) {
+        return conversionContext.getAnnotationMetadata()
+            .enumValue(MapFormat.class, "transformation", MapFormat.MapTransformation.class)
+            .orElse(null);
+    }
+
+    /**
+     * Whether the argument is a map whose values, such as strings or numbers, can't hold a nested map.
+     *
+     * @param argument The argument
+     * @return True if it is
+     */
+    private static boolean isMapOfSimpleValues(Argument<?> argument) {
+        if (!Map.class.isAssignableFrom(argument.getType())) {
+            return false;
+        }
+        Argument<?> valueArgument = argument.getTypeVariable("V").orElse(null);
+        if (valueArgument == null) {
+            return false;
+        }
+        Class<?> valueType = valueArgument.getType();
+        return valueType.isEnum() || ClassUtils.isJavaBasicType(valueType);
+    }
+
+    /**
+     * Replaces the maps among the values with their entries, so that {@code {foo={bar=1}}} becomes
+     * {@code {foo.bar=1}}. An entry of the map itself wins over a nested one with the same key.
+     *
+     * @param map           The map
+     * @param keyConvention The convention to apply to the nested keys
+     * @param <K>           The key type, {@link String} or a type that can hold one
+     * @return The flat map, which is the given one if it holds no maps
+     */
+    @SuppressWarnings("unchecked")
+    private static <K> Map<K, Object> flatten(Map<K, Object> map, @Nullable StringConvention keyConvention) {
+        boolean nestedValues = false;
+        for (Object value : map.values()) {
+            if (value instanceof Map) {
+                nestedValues = true;
+                break;
+            }
+        }
+        if (!nestedValues) {
+            return map;
+        }
+        Map<K, Object> flat = LinkedHashMap.newLinkedHashMap(map.size());
+        map.forEach((key, value) -> {
+            if (value instanceof Map<?, ?> nested) {
+                flatten((Map<Object, Object>) nested, null).forEach((nestedKey, nestedValue) -> {
+                    String suffix = String.valueOf(nestedKey);
+                    flat.putIfAbsent((K) (key + "." + (keyConvention != null ? keyConvention.format(suffix) : suffix)), nestedValue);
+                });
+            } else {
+                flat.put(key, value);
+            }
+        });
+        return flat;
     }
 
     private Map<String, Object> resolveSubMap(ResolverState resolverState, String name, Map<String, DefaultPropertyEntry> entries, ArgumentConversionContext<?> conversionContext) {
