@@ -1361,7 +1361,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     private <B> ExecutionFlow<HttpResponse<BodyElements<Event<B>>>> exchangeEventStreamFlow(PropagatedContext propagatedContext, MutableHttpRequest<?> request, Argument<B> eventType, Argument<?> errorType) {
         EventStreams.acceptEvents(request);
         return exchangeElementsFlow(propagatedContext, request, errorType, true,
-            (req, response) -> EventStreams.response(response, handlerRegistry, eventType, sizeLimits().maxBufferSize(), this::decorate, EventStreams.state(req)), DeferredDecoding::elements, false);
+            (req, response) -> EventStreams.response(response, handlerRegistry, eventType, sizeLimits().maxBufferSize(), this::decorate, EventStreams.state(req)), new DeferredDecoding.ElementsType<>(), false);
     }
 
     /**
@@ -1494,7 +1494,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             PieceReader<O> pieceReader = PieceReaders.open(reader, type, mediaType, headers, maxElementSize);
             CloseableByteBody body = response.byteBody().move();
             return ElementsResponse.of(response, new ByteBodyElements<>(body, pieceReader, Function.identity(), true));
-        }, DeferredDecoding::elements, false);
+        }, new DeferredDecoding.ElementsType<>(), false);
     }
 
     /**
@@ -1525,7 +1525,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                                                                                 Argument<?> errorType,
                                                                                 boolean bufferErrorBody,
                                                                                 BiFunction<HttpRequest<?>, ByteBodyHttpResponse<?>, HttpResponse<BodyElements<T>>> elements,
-                                                                                @Nullable Function<DeferredDecoding<BodyElements<T>>, BodyElements<T>> deferred,
+                                                                                DeferredDecoding.@Nullable BodyType<BodyElements<T>> deferred,
                                                                                 boolean allowReplacement) {
         return exchangeStreamingFlow(propagatedContext, mutableRequest, errorType, bufferErrorBody, elements,
             BodyElements.class, () -> {
@@ -1546,7 +1546,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param bodyType          The type of the streamed body
      * @param empty             The streamed body of a response without one
      * @param close             Closes a response that nobody takes
-     * @param deferred          The body the filters see of a body that is decoded per the headers
+     * @param deferred          The type of a body that is decoded per the headers
      *                          of the response, once the filters ran, or {@code null} for a body
      *                          that does not depend on the headers
      * @param allowReplacement  Whether a filter may replace the body with one of another type
@@ -1561,7 +1561,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                                                                     Class<?> bodyType,
                                                                     Supplier<T> empty,
                                                                     Consumer<HttpResponse<T>> close,
-                                                                    @Nullable Function<DeferredDecoding<T>, T> deferred,
+                                                                    DeferredDecoding.@Nullable BodyType<T> deferred,
                                                                     boolean allowReplacement) {
         // the last response with elements, closed if a filter replaces it
         AtomicReference<@Nullable HttpResponse<T>> created = new AtomicReference<>();
@@ -1594,9 +1594,9 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     if (deferred == null) {
                         withElements = elements.apply(req, resp);
                     } else {
-                        DeferredDecoding<T> decoder = new DeferredDecoding<>(resp, bytes -> elements.apply(req, bytes), close);
+                        DeferredDecoding<T> decoder = new DeferredDecoding<>(resp, bytes -> elements.apply(req, bytes), close, deferred);
                         decoding.set(decoder);
-                        withElements = new ElementResponse<>(resp, deferred.apply(decoder), decoder::close);
+                        withElements = decoder.deferredResponse();
                     }
                     created.set(withElements);
                     return ExecutionFlow.just(withElements);
@@ -1624,12 +1624,8 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             DeferredDecoding<T> decoder = decoding.get();
             if (decoder != null) {
                 // the filters ran, and may have changed the headers the body is decoded with
-                decoder.filtered(response);
-                HttpResponse<T> seen = created.get();
-                // a filter may have wrapped the body: it is decoded once the wrapper reads it
-                if (seen != null && seen.body() == result.body()) {
-                    result = propagatedContext.propagate(decoder::decode);
-                }
+                HttpResponse<T> filtered = result;
+                result = propagatedContext.propagate(() -> decoder.filteredResponse(filtered));
             }
             // Ownership has reached the caller; exchange failure cleanup must no longer own it.
             created.set(null);
@@ -1786,7 +1782,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     : reader.readChunked(type, mediaType, response.getHeaders(), input, sizeLimits().maxBufferSize());
                 // nobody reads the elements of a response that is discarded: they release the body
                 return new ElementResponse<>(response, decoded, () -> cancelUnread(decoded));
-            }, Publisher.class, Flux::empty, response -> ((ElementResponse<?>) response).close(), decoding -> Flux.defer(decoding::body), false), propagatedContext)
+            }, Publisher.class, Flux::empty, response -> ((ElementResponse<?>) response).close(), new DeferredDecoding.PublisherType<>(), false), propagatedContext)
             .flatMapMany(response -> Flux.from(Objects.requireNonNull(response.body()))));
     }
 

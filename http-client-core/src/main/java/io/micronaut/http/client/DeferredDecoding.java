@@ -19,11 +19,17 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.ByteBodyHttpResponseWrapper;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.BodyElements;
+import io.micronaut.http.body.stream.ReleasingBodyElements;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -31,7 +37,7 @@ import java.util.function.Function;
 /**
  * The decoding of a streamed body once the client filters ran, with the headers they left, e.g. a
  * corrected {@code Content-Type}. A filter that reads the elements itself starts the decoding
- * with the received headers.
+ * with the headers the response has at that point.
  *
  * @param <T> The type of the decoded body, e.g. {@link BodyElements}
  * @since 5.4.0
@@ -42,45 +48,90 @@ final class DeferredDecoding<T> {
     private final ByteBodyHttpResponse<?> received;
     private final Function<ByteBodyHttpResponse<?>, HttpResponse<T>> decoder;
     private final Consumer<HttpResponse<T>> close;
+    private final BodyType<T> type;
+    /**
+     * The body the filters see until the body is decoded.
+     */
+    private final T deferred;
     /**
      * The response with the status and the headers to decode with.
      */
     private HttpResponse<?> response;
     private @Nullable HttpResponse<T> decoded;
-    private @Nullable RuntimeException failure;
+    private @Nullable Throwable failure;
+    /**
+     * A reader took the decoded body over, and releases it.
+     */
+    private boolean taken;
     private boolean closed;
 
     /**
      * @param received The received response, whose bytes this takes over
      * @param decoder  Decodes the bytes of a response, which it takes over
      * @param close    Closes a decoded response that nobody takes
+     * @param type     The type of the body
      */
     DeferredDecoding(ByteBodyHttpResponse<?> received,
                      Function<ByteBodyHttpResponse<?>, HttpResponse<T>> decoder,
-                     Consumer<HttpResponse<T>> close) {
+                     Consumer<HttpResponse<T>> close,
+                     BodyType<T> type) {
         this.received = received;
         this.response = received;
         this.decoder = decoder;
         this.close = close;
+        this.type = type;
+        this.deferred = type.defer(this);
     }
 
     /**
-     * The filters ran: decode the body with the response they left.
+     * @return The response the filters see. The body is decoded with the headers of its mutable
+     * copy, once there is one
+     */
+    HttpResponse<T> deferredResponse() {
+        return new ElementResponse<>(received, deferred, this::close) {
+            @Override
+            public MutableHttpResponse<?> toMutableResponse() {
+                MutableHttpResponse<?> mutable = super.toMutableResponse();
+                decodeWith(mutable);
+                return mutable;
+            }
+        };
+    }
+
+    /**
+     * The filters ran.
      *
      * @param filtered The response after the filters
+     * @return The response with the decoded body, or with the body a filter replaced it with
      */
-    synchronized void filtered(HttpResponse<?> filtered) {
-        response = filtered;
+    HttpResponse<T> filteredResponse(HttpResponse<T> filtered) {
+        decodeWith(filtered);
+        T body = Objects.requireNonNull(filtered.body(), "The response has no body");
+        if (body == deferred) {
+            return new ElementResponse<>(filtered, body(), this::close);
+        }
+        // the replacement may wrap the deferred body, which is decoded when it is read, or not:
+        // then it is released with the replacement
+        return new ElementResponse<>(filtered, type.releasing(body, this::close), () -> {
+            if (body instanceof BodyElements<?> elements) {
+                elements.close();
+            }
+            close();
+        });
+    }
+
+    private synchronized void decodeWith(HttpResponse<?> changed) {
+        response = changed;
     }
 
     /**
      * Decode the body, unless it was decoded already.
      *
-     * @return The response with the decoded body
+     * @return The decoded body
      */
-    synchronized HttpResponse<T> decode() {
-        if (failure != null) {
-            throw failure;
+    private synchronized T body() {
+        if (failure instanceof RuntimeException e) {
+            throw e;
         }
         HttpResponse<T> result = decoded;
         if (result == null) {
@@ -97,18 +148,30 @@ final class DeferredDecoding<T> {
             }
             decoded = result;
         }
-        return result;
+        return Objects.requireNonNull(result.body(), "The response has no body");
     }
 
     /**
-     * @return The decoded body
+     * @return The decoded body for a reader that releases it
      */
-    T body() {
-        return Objects.requireNonNull(decode().body(), "The response has no body");
+    private synchronized T take() {
+        T body = body();
+        taken = true;
+        return body;
     }
 
     private synchronized @Nullable T decodedBody() {
         return decoded == null ? null : decoded.body();
+    }
+
+    /**
+     * @return Why the body will not be decoded, or {@code null} if it was, or still can be
+     */
+    private synchronized @Nullable Throwable failure() {
+        if (failure == null && closed && decoded == null) {
+            failure = new CancellationException("The response was closed");
+        }
+        return failure;
     }
 
     /**
@@ -119,22 +182,66 @@ final class DeferredDecoding<T> {
             return;
         }
         closed = true;
-        if (decoded != null) {
-            close.accept(decoded);
-        } else {
+        if (decoded == null) {
             received.close();
+        } else if (!taken) {
+            close.accept(decoded);
         }
     }
 
     /**
-     * The elements of a body that is not decoded yet.
+     * How a type of body is deferred.
      *
-     * @param decoding The decoding of the elements
-     * @param <E>      The type of an element
-     * @return The elements
+     * @param <T> The type of the body
      */
-    static <E> BodyElements<E> elements(DeferredDecoding<BodyElements<E>> decoding) {
-        return new DeferredElements<>(decoding);
+    interface BodyType<T> {
+
+        /**
+         * @param decoding The decoding
+         * @return The body that decodes when it is read
+         */
+        T defer(DeferredDecoding<T> decoding);
+
+        /**
+         * @param replacement The body a filter replaced the deferred body with
+         * @param release     Releases the deferred body
+         * @return The replacement, which releases the deferred body once it ended
+         */
+        T releasing(T replacement, Runnable release);
+    }
+
+    /**
+     * The elements of a body, pulled one at a time.
+     *
+     * @param <E> The type of an element
+     */
+    static final class ElementsType<E> implements BodyType<BodyElements<E>> {
+        @Override
+        public BodyElements<E> defer(DeferredDecoding<BodyElements<E>> decoding) {
+            return new DeferredElements<>(decoding);
+        }
+
+        @Override
+        public BodyElements<E> releasing(BodyElements<E> replacement, Runnable release) {
+            return ReleasingBodyElements.onClose(replacement, release);
+        }
+    }
+
+    /**
+     * The publisher of the elements of a body.
+     *
+     * @param <E> The type of an element
+     */
+    static final class PublisherType<E> implements BodyType<Publisher<? extends E>> {
+        @Override
+        public Publisher<? extends E> defer(DeferredDecoding<Publisher<? extends E>> decoding) {
+            return Flux.defer(decoding::take);
+        }
+
+        @Override
+        public Publisher<? extends E> releasing(Publisher<? extends E> replacement, Runnable release) {
+            return Flux.from(replacement).doFinally(signal -> release.run());
+        }
     }
 
     /**
@@ -144,7 +251,18 @@ final class DeferredDecoding<T> {
     private record DeferredElements<E>(DeferredDecoding<BodyElements<E>> decoding) implements BodyElements<E> {
         @Override
         public CompletionStage<Optional<E>> next() {
-            return decoding.body().next();
+            BodyElements<E> elements;
+            try {
+                elements = decoding.body();
+            } catch (RuntimeException e) {
+                Throwable failure = decoding.failure();
+                if (failure instanceof CancellationException) {
+                    // closed, see BodyElements.next()
+                    throw new IllegalStateException("The elements were closed", failure);
+                }
+                return CompletableFuture.failedStage(e);
+            }
+            return elements.next();
         }
 
         @Override
@@ -156,13 +274,16 @@ final class DeferredDecoding<T> {
         @Override
         public State state() {
             BodyElements<E> elements = decoding.decodedBody();
-            return elements == null ? State.PENDING : elements.state();
+            if (elements != null) {
+                return elements.state();
+            }
+            return decoding.failure() == null ? State.PENDING : State.FAILED;
         }
 
         @Override
         public @Nullable Throwable failure() {
             BodyElements<E> elements = decoding.decodedBody();
-            return elements == null ? null : elements.failure();
+            return elements == null ? decoding.failure() : elements.failure();
         }
 
         @Override

@@ -18,6 +18,7 @@ package io.micronaut.http.client.internal;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.value.MutableConvertibleValues;
+import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpHeaders;
@@ -26,6 +27,7 @@ import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -34,7 +36,8 @@ import java.util.function.Function;
 
 /**
  * The bytes of the mutable copy of a response that was read whole. The body is decoded per the
- * {@code Content-Type} the copy has when the body is read, so that a client filter can correct it.
+ * headers the copy has when the body is read, so that a client filter can correct them. A body that
+ * was decoded already is kept until the {@code Content-Type} changes.
  *
  * @param <B> The body type
  * @since 5.4.0
@@ -45,6 +48,9 @@ public final class RedecodedResponse<B> implements ByteBodyHttpResponse<B> {
     private final HttpResponse<B> received;
     private final CloseableByteBody bytes;
     private final Function<HttpHeaders, HttpResponse<B>> withHeaders;
+    /**
+     * The headers of the mutable copy.
+     */
     private HttpHeaders headers;
     /**
      * The response that decodes the body, and the content type it decodes it with.
@@ -63,22 +69,26 @@ public final class RedecodedResponse<B> implements ByteBodyHttpResponse<B> {
 
     /**
      * @param received    The received response
-     * @param bytes       The bytes of its body, which the mutable response takes over
-     * @param withHeaders The received response, decoding its body with other headers
+     * @param bytes       The bytes of its body, which are not changed
+     * @param withHeaders The received response, decoding its body with the current values of other
+     *                    headers. It may keep what was decoded for the same {@code Content-Type}
      * @param <B>         The body type
      * @return The mutable copy of the response
      */
-    public static <B> MutableHttpResponse<?> mutable(HttpResponse<B> received, CloseableByteBody bytes, Function<HttpHeaders, HttpResponse<B>> withHeaders) {
-        RedecodedResponse<B> response = new RedecodedResponse<>(received, bytes, withHeaders);
+    public static <B> MutableHttpResponse<?> mutable(HttpResponse<B> received, byte[] bytes, Function<HttpHeaders, HttpResponse<B>> withHeaders) {
+        // not leak tracked: the caller of a client does not close a response that was read whole
+        CloseableByteBody body = AvailableByteArrayBody.create(ReadBufferFactory.getUntrackedJdkFactory().adapt(bytes));
+        RedecodedResponse<B> response = new RedecodedResponse<>(received, body, withHeaders);
         MutableHttpResponse<?> mutable = MutableByteBodyHttpResponse.of(response);
         response.headers = mutable.getHeaders();
+        response.current = withHeaders.apply(response.headers);
         return mutable;
     }
 
     private synchronized HttpResponse<B> current() {
         String contentType = headers.get(HttpHeaders.CONTENT_TYPE);
         if (!Objects.equals(contentType, currentContentType)) {
-            current = Objects.equals(contentType, received.getHeaders().get(HttpHeaders.CONTENT_TYPE)) ? received : withHeaders.apply(headers);
+            current = withHeaders.apply(headers);
             currentContentType = contentType;
         }
         return current;

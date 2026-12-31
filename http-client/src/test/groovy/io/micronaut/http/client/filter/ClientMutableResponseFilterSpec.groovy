@@ -4,17 +4,21 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.type.Argument
+import io.micronaut.core.type.Headers
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpResponse
 import io.micronaut.http.annotation.ClientFilter
+import io.micronaut.http.annotation.Consumes
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.Header
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ResponseFilter
+import io.micronaut.http.body.BodyElements
+import io.micronaut.http.body.TypedMessageBodyReader
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.RawHttpClient
 import io.micronaut.http.client.StreamingHttpClient
@@ -28,6 +32,7 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.scheduling.TaskExecutors
 import io.micronaut.scheduling.annotation.ExecuteOn
 import org.reactivestreams.Publisher
+import jakarta.inject.Singleton
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
@@ -35,6 +40,7 @@ import spock.lang.Issue
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 /**
@@ -126,15 +132,96 @@ class ClientMutableResponseFilterSpec extends Specification {
         elements.close()
     }
 
-    void "a JSON stream that no filter corrects fails"() {
+    void "the only connection is released: #fix"(String fix, boolean fails) {
+        given:
+        def ctx = ApplicationContext.run([
+                'spec.name'                                                 : SPEC,
+                'micronaut.http.client.pool.max-concurrent-http1-connections': 1,
+                'micronaut.http.client.pool.acquire-timeout'                : '3s',
+                'micronaut.http.client.read-timeout'                        : '10s'
+        ])
+        StreamingHttpClient single = ctx.createBean(StreamingHttpClient, server.URL)
+        def request = HttpRequest.GET("/mutable-filter/large-stream?fix=$fix")
+
         when:
-        Flux.from(streaming.jsonStream(HttpRequest.GET('/mutable-filter/broken-stream?fix=argument-only-header'), Item)).collectList().block()
+        def error = null
+        def names = null
+        try {
+            names = Flux.from(single.jsonStream(request, Item)).collectList().block()*.name
+        } catch (Exception e) {
+            error = e
+        }
+
+        then:
+        (error != null) == fails
+        fails || names == ['replaced']
+
+        and:
+        single.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
+
+        when:
+        def elements = null
+        def asyncError = null
+        try {
+            elements = single.toAsyncStreaming().jsonStream(request, Argument.of(Item)).toCompletableFuture().get()
+        } catch (Exception e) {
+            asyncError = e
+        }
+        def element = elements?.next()?.toCompletableFuture()?.get()
+        elements?.close()
+
+        then:
+        (asyncError != null) == fails
+        fails || element.get().name == 'replaced'
+        single.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
+
+        cleanup:
+        single.close()
+        ctx.close()
+
+        where:
+        fix              | fails
+        'none'           | true
+        'replace-stream' | false
+    }
+
+    void "a filter corrects the headers and reads the first element itself"() {
+        given:
+        SseClient sse = server.applicationContext.createBean(SseClient, server.URL)
+
+        when:
+        def response = sse.toAsyncStreaming().exchangeEventStream(HttpRequest.GET('/mutable-filter/broken-events?fix=events-read'), Argument.of(Item), HttpClient.DEFAULT_ERROR_TYPE).toCompletableFuture().get()
+
+        then:
+        response.header('x-first') == 'a'
+        response.header('x-added') == 'events-read'
+        response.body().next().toCompletableFuture().get().get().data.name == 'b'
+
+        cleanup:
+        response?.body()?.close()
+        sse.close()
+    }
+
+    void "a filter that reads elements without a reader gets a failed stage"() {
+        given:
+        ResponseFilters filters = server.applicationContext.getBean(ResponseFilters)
+
+        when:
+        streaming.toAsyncStreaming().jsonStream(HttpRequest.GET('/mutable-filter/broken-stream?fix=read-fails'), Argument.of(Item)).toCompletableFuture().get()
 
         then:
         thrown(Exception)
+        filters.failedStage
+        filters.state == BodyElements.State.FAILED
+        filters.failure != null
+    }
 
-        and: 'the connection is not leaked'
-        client.toBlocking().retrieve('/mutable-filter/json?fix=argument', Item).name == 'a'
+    void "a reader sees the other headers a filter changed, also after the body was read as another type"() {
+        expect:
+        client.toBlocking().retrieve("/mutable-filter/custom?fix=$fix", Custom).suffix == 'changed'
+
+        where:
+        fix << ['suffix', 'read-then-suffix']
     }
 
     void "events are decoded per the content type the filter set"() {
@@ -192,6 +279,21 @@ class ClientMutableResponseFilterSpec extends Specification {
         }
     }
 
+    static class Custom {
+        String suffix
+    }
+
+    @Requires(property = 'spec.name', value = SPEC)
+    @Singleton
+    @Consumes('application/x-custom')
+    static class CustomReader implements TypedMessageBodyReader<Custom> {
+        Argument<Custom> getType() { Argument.of(Custom) }
+
+        Custom read(Argument<Custom> type, MediaType mediaType, Headers httpHeaders, InputStream inputStream) {
+            new Custom(suffix: httpHeaders.get('x-suffix'))
+        }
+    }
+
     @Requires(property = 'spec.name', value = SPEC)
     @Client('/mutable-filter')
     static interface ItemClient {
@@ -223,6 +325,12 @@ class ClientMutableResponseFilterSpec extends Specification {
         @Get(value = '/broken-stream', produces = 'application/x-broken')
         String brokenStream() { '{"name":"a"}\n{"name":"b"}' }
 
+        @Get(value = '/large-stream', produces = 'application/x-broken')
+        String largeStream() { '{"name":"a"}\n' * 200_000 }
+
+        @Get(value = '/custom', produces = 'application/x-custom')
+        HttpResponse<String> custom() { HttpResponse.ok('body').header('x-suffix', 'received') }
+
         @Get(value = '/broken-events', produces = MediaType.ALL)
         HttpResponse<String> brokenEvents() {
             HttpResponse.ok('data: {"name":"a"}\n\ndata: {"name":"b"}\n\n').contentType('application/x-broken')
@@ -238,12 +346,40 @@ class ClientMutableResponseFilterSpec extends Specification {
             response.headers.set(HttpHeaders.CONTENT_TYPE, type)
         }
 
+        boolean failedStage
+        BodyElements.State state
+        Throwable failure
+
         @ResponseFilter
         void argument(HttpRequest<?> request, MutableHttpResponse<?> response) {
             switch (request.parameters.get('fix')) {
                 case 'argument': fix('argument', response); break
                 case 'stream': fix('stream', response, MediaType.APPLICATION_JSON_STREAM); break
                 case 'events': fix('events', response, MediaType.TEXT_EVENT_STREAM); break
+                case 'suffix': response.headers.set('x-suffix', 'changed'); break
+                case 'read-then-suffix':
+                    assert response.getBody(String).get() == 'body'
+                    response.headers.set('x-suffix', 'changed')
+                    break
+                case 'replace-stream':
+                    if (response.body() instanceof BodyElements) {
+                        def items = [new Item(name: 'replaced')].iterator()
+                        response.body(BodyElements.of { CompletableFuture.completedStage(items.hasNext() ? Optional.of(items.next()) : Optional.empty()) })
+                    } else {
+                        response.body(Flux.just(new Item(name: 'replaced')))
+                    }
+                    break
+                case 'events-read':
+                    fix('events', response, MediaType.TEXT_EVENT_STREAM)
+                    def first = response.body().next().toCompletableFuture().get().get()
+                    response.header('x-first', first.data.name)
+                    response.headers.set('x-added', 'events-read')
+                    break
+                case 'read-fails':
+                    failedStage = response.body().next().toCompletableFuture().isCompletedExceptionally()
+                    state = response.body().state()
+                    failure = response.body().failure()
+                    break
                 case 'replace': response.status(202).body(new Item(name: 'replaced')); break
                 case 'read-then-fix':
                     assert response.body() == null

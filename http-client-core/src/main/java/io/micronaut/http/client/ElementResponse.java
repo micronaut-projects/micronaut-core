@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * @since 5.3.0
  */
 @Internal
-final class ElementResponse<T> implements HttpResponse<T>, AutoCloseable {
+class ElementResponse<T> implements HttpResponse<T>, AutoCloseable {
 
     private final HttpResponse<?> response;
     private final @Nullable T element;
