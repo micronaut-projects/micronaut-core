@@ -76,6 +76,7 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         setDnsResolutionMode(source.getDnsResolutionMode());
         setAddressResolverGroupName(source.getAddressResolverGroupName());
         setProxyType(source.getProxyType());
+        setProxyMode(source.getProxyMode());
         setProxyAddress(source.getProxyAddress().orElse(null));
         setProxySelector(source.getProxySelector().orElse(null));
         setSslConfiguration(SslConfiguration.copyOf(source.getSslConfiguration()));

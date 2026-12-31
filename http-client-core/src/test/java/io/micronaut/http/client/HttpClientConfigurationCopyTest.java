@@ -349,6 +349,11 @@ class HttpClientConfigurationCopyTest {
             }
 
             @Override
+            public HttpProxyMode getProxyMode() {
+                return HttpProxyMode.FORWARD;
+            }
+
+            @Override
             public Optional<SocketAddress> getProxyAddress() {
                 return Optional.of(proxyAddress);
             }

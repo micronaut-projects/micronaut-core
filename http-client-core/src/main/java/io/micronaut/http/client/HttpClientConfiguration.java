@@ -411,7 +411,7 @@ public abstract class HttpClientConfiguration {
      *
      * @return A mutable copy of the HTTP client settings
      * @see #HttpClientConfiguration(HttpClientConfiguration)
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Experimental
     public HttpClientConfiguration copy() {

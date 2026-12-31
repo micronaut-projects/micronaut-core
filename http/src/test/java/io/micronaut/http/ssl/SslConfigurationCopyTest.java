@@ -49,6 +49,7 @@ class SslConfigurationCopyTest {
         var source = new ClientSslConfiguration();
         source.setInsecureTrustAllCertificates(true);
         source.setEndpointIdentification(false);
+        source.setAllowMissingCloseNotify(true);
         source.setHostnameVerifier(verifier);
         source.setSslContext(context);
         configureCommonSettings(source);
@@ -57,6 +58,7 @@ class SslConfigurationCopyTest {
 
         assertTrue(copy.isInsecureTrustAllCertificates());
         assertFalse(copy.isEndpointIdentification());
+        assertTrue(copy.isAllowMissingCloseNotify());
         assertSame(verifier, copy.getHostnameVerifier());
         assertSame(context, copy.getSslContext());
         assertCommonSettingsCopied(source, copy);
@@ -155,6 +157,7 @@ class SslConfigurationCopyTest {
         var source = new ClientSslConfiguration();
         source.setInsecureTrustAllCertificates(true);
         source.setEndpointIdentification(false);
+        source.setAllowMissingCloseNotify(true);
         source.setHostnameVerifier((host, session) -> true);
         source.setSslContext(SSLContext.getDefault());
         configureCommonSettings(source);

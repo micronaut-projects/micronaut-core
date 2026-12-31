@@ -426,7 +426,7 @@ public class SslConfiguration implements Toggleable {
      *
      * @param source The TLS settings to copy
      * @return An independent configuration using the same SSL context and hostname verifier
-     * @since 5.3.3
+     * @since 5.3.4
      */
     @Internal
     public static SslConfiguration copyOf(SslConfiguration source) {
@@ -435,6 +435,7 @@ public class SslConfiguration implements Toggleable {
             ClientSslConfiguration target = new ClientSslConfiguration();
             target.setInsecureTrustAllCertificates(client.isInsecureTrustAllCertificates());
             target.setEndpointIdentification(client.isEndpointIdentification());
+            target.setAllowMissingCloseNotify(client.isAllowMissingCloseNotify());
             target.setHostnameVerifier(client.getHostnameVerifier());
             copy = target;
         } else {
