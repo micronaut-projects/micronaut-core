@@ -500,6 +500,11 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     }
 
     @Override
+    protected void decodeBody(HttpResponse<?> response) {
+        response.getBody();
+    }
+
+    @Override
     protected ExecutionFlow<? extends HttpResponse<?>> streamingErrorResponse(Argument<?> errorType, NettyClientByteBodyResponse response, CloseableAvailableByteBody body) {
         return fullResponse(errorType, errorType, response, body, true);
     }
@@ -525,8 +530,13 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
         try {
             boolean convertBodyWithBodyType = convertsWithBodyType(fullHttpResponse.status().code(), bodyType, errorType);
+            if (convertBodyWithBodyType && !streamingError) {
+                // decoded when it is read, at the latest once the client filters ran: a filter may
+                // correct the headers it is decoded with
+                return ExecutionFlow.just(new FullNettyClientHttpResponse<>(fullHttpResponse, handlerRegistry, bodyType, conversionService,
+                    (failure, message) -> decodingFailure(failure, message, errorType)));
+            }
             FullNettyClientHttpResponse<O> response = new FullNettyClientHttpResponse<>(fullHttpResponse, handlerRegistry, bodyType, convertBodyWithBodyType || streamingError, conversionService);
-
             if (convertBodyWithBodyType) {
                 return ExecutionFlow.just(response);
             } else { // error flow
@@ -541,26 +551,40 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         } catch (HttpClientResponseException t) {
             return ExecutionFlow.error(t);
         } catch (Exception t) {
-            FullNettyClientHttpResponse<Object> response = new FullNettyClientHttpResponse<>(
-                fullHttpResponse,
-                handlerRegistry,
-                null,
-                false,
-                conversionService
-            );
-            HttpClientResponseException clientResponseError = decorate(new HttpClientResponseException(
-                "Error decoding HTTP response body: " + t.getMessage(),
-                t,
-                response,
-                new HttpClientErrorDecoder() {
-                    @Override
-                    public Argument<?> getErrorType(MediaType mediaType) {
-                        return errorType;
-                    }
-                }
-            ));
-            return ExecutionFlow.error(clientResponseError);
+            return ExecutionFlow.error(decodingFailure(t, fullHttpResponse, errorType));
         }
+    }
+
+    /**
+     * The failure to decode the body of a response.
+     *
+     * @param failure          The failure
+     * @param fullHttpResponse The response
+     * @param errorType        The error type
+     * @return The failure of the exchange
+     */
+    private HttpClientResponseException decodingFailure(Exception failure, FullHttpResponse fullHttpResponse, Argument<?> errorType) {
+        if (failure instanceof HttpClientResponseException responseException) {
+            return responseException;
+        }
+        FullNettyClientHttpResponse<Object> response = new FullNettyClientHttpResponse<>(
+            fullHttpResponse,
+            handlerRegistry,
+            null,
+            false,
+            conversionService
+        );
+        return decorate(new HttpClientResponseException(
+            "Error decoding HTTP response body: " + failure.getMessage(),
+            failure,
+            response,
+            new HttpClientErrorDecoder() {
+                @Override
+                public Argument<?> getErrorType(MediaType mediaType) {
+                    return errorType;
+                }
+            }
+        ));
     }
 
     @Override

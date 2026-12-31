@@ -26,11 +26,10 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
-import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpResponse;
-import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
+import io.micronaut.http.client.internal.RedecodedResponse;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.cookie.Cookies;
 import io.micronaut.http.netty.NettyHttpHeaders;
@@ -40,6 +39,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.DefaultHttpHeadersFactory;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.FullHttpResponse;
@@ -57,6 +57,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 
 /**
  * Wraps a Netty {@link FullHttpResponse} for consumption by the {@link io.micronaut.http.client.HttpClient}.
@@ -72,14 +73,30 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
     private static final byte[] EMPTY_BYTES = new byte[0];
 
     private final NettyHttpHeaders headers;
+    /**
+     * The headers the body is decoded with: those of this response, or of its mutable copy.
+     */
+    private final HttpHeaders decodingHeaders;
     private final NettyCookies nettyCookies;
     private final MutableConvertibleValues<Object> attributes;
     private final io.netty.handler.codec.http.HttpResponse nettyHttpResponse;
     private final ByteBuf unpooledContent;
     private final Map<Argument, Optional> convertedBodies = new ConcurrentHashMap<>();
     private final MessageBodyHandlerRegistry handlerRegistry;
+    /**
+     * The type the body is decoded into when it is read, or {@code null} if it is not decoded.
+     */
     @Nullable
-    private final B body;
+    private final Argument<B> decodedType;
+    /**
+     * The failure to report when the body cannot be decoded into the {@link #decodedType}.
+     */
+    private final @Nullable BiFunction<Exception, FullHttpResponse, RuntimeException> decodingFailure;
+    /**
+     * The body decoded into the {@link #decodedType}, set before {@link #bodyDecoded}.
+     */
+    private @Nullable B body;
+    private volatile boolean bodyDecoded;
     private final ConversionService conversionService;
 
     /**
@@ -97,8 +114,45 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         boolean convertBody,
         ConversionService conversionService
     ) {
+        this(fullHttpResponse, handlerRegistry, conversionService, decodedType(bodyType, convertBody), null);
+        // decoded right away
+        getBody();
+    }
+
+    /**
+     * A response whose body is decoded into the body type when it is read first.
+     *
+     * @param fullHttpResponse  The full Http response
+     * @param handlerRegistry   The message body handler registry
+     * @param bodyType          The body type
+     * @param conversionService The conversion service
+     * @param decodingFailure   The failure to report when the body cannot be decoded into the body type
+     */
+    FullNettyClientHttpResponse(
+        FullHttpResponse fullHttpResponse,
+        MessageBodyHandlerRegistry handlerRegistry,
+        @Nullable
+        Argument<B> bodyType,
+        ConversionService conversionService,
+        BiFunction<Exception, FullHttpResponse, RuntimeException> decodingFailure
+    ) {
+        this(fullHttpResponse, handlerRegistry, conversionService, decodedType(bodyType, true), decodingFailure);
+    }
+
+    private FullNettyClientHttpResponse(
+        FullHttpResponse fullHttpResponse,
+        MessageBodyHandlerRegistry handlerRegistry,
+        ConversionService conversionService,
+        @Nullable
+        Argument<B> decodedType,
+        @Nullable
+        BiFunction<Exception, FullHttpResponse, RuntimeException> decodingFailure
+    ) {
+        this.decodedType = decodedType;
+        this.decodingFailure = decodingFailure;
         this.conversionService = conversionService;
         this.headers = new NettyHttpHeaders(fullHttpResponse.headers(), conversionService);
+        this.decodingHeaders = headers;
         this.attributes = new MutableConvertibleValuesMap<>();
         this.nettyHttpResponse = fullHttpResponse;
         if (fullHttpResponse instanceof DetachedFullHttpResponse) {
@@ -111,22 +165,28 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         }
         this.handlerRegistry = handlerRegistry;
         this.nettyCookies = new NettyCookies(fullHttpResponse.headers(), conversionService);
-        Class<?> rawBodyType = bodyType != null ? bodyType.getType() : null;
-        if (rawBodyType != null && !HttpStatus.class.isAssignableFrom(rawBodyType)) {
-            Objects.requireNonNull(bodyType);
-            if (HttpResponse.class.isAssignableFrom(bodyType.getType())) {
-                Optional<Argument<?>> responseBodyType = bodyType.getFirstTypeVariable();
-                if (responseBodyType.isPresent()) {
-                    var finalResponseBodyType = (Argument<B>) responseBodyType.get();
-                    this.body = convertBody || isParseableBodyType(finalResponseBodyType.getType()) ? getBody(finalResponseBodyType).orElse(null) : null;
-                } else {
-                    this.body = null;
-                }
-            } else {
-                this.body = convertBody || isParseableBodyType(rawBodyType) ? getBody(bodyType).orElse(null) : null;
-            }
-        } else {
-            this.body = null;
+    }
+
+    /**
+     * The given response, decoding its body with the current values of other headers. What it
+     * decoded already is kept for the same {@code Content-Type}.
+     *
+     * @param received        The response
+     * @param decodingHeaders The headers
+     */
+    private FullNettyClientHttpResponse(FullNettyClientHttpResponse<B> received, HttpHeaders decodingHeaders) {
+        this.headers = received.headers;
+        this.decodingHeaders = decodingHeaders;
+        this.nettyCookies = received.nettyCookies;
+        this.attributes = received.attributes;
+        this.nettyHttpResponse = received.nettyHttpResponse;
+        this.unpooledContent = received.unpooledContent;
+        this.handlerRegistry = received.handlerRegistry;
+        this.conversionService = received.conversionService;
+        this.decodedType = received.decodedType;
+        this.decodingFailure = received.decodingFailure;
+        if (Objects.equals(headers.get(HttpHeaders.CONTENT_TYPE), decodingHeaders.get(HttpHeaders.CONTENT_TYPE))) {
+            this.convertedBodies.putAll(received.convertedBodies);
         }
     }
 
@@ -190,6 +250,10 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
 
     @Override
     public Optional<B> getBody() {
+        if (!bodyDecoded) {
+            body = decodedType == null ? null : getBody(decodedType).orElse(null);
+            bodyDecoded = true;
+        }
         return Optional.ofNullable(body);
     }
 
@@ -212,6 +276,18 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
             return Optional.empty();
         }
 
+        if (decodingFailure == null || !type.equals(decodedType)) {
+            return decodeBody(type);
+        }
+        try {
+            return decodeBody(type);
+        } catch (Exception e) {
+            throw decodingFailure.apply(e, toDecodedResponse());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> Optional<T> decodeBody(Argument<T> type) {
         Optional<T> result = convertedBodies.computeIfAbsent(type, argument -> {
             final boolean isOptional = argument.getType() == Optional.class;
             final Argument finalArgument = isOptional ? argument.getFirstTypeVariable().orElse(argument) : argument;
@@ -240,7 +316,18 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         return result;
     }
 
-    private boolean isParseableBodyType(Class<?> rawBodyType) {
+    @SuppressWarnings("unchecked")
+    private static <B> @Nullable Argument<B> decodedType(@Nullable Argument<B> bodyType, boolean convertBody) {
+        if (bodyType == null || HttpStatus.class.isAssignableFrom(bodyType.getType())) {
+            return null;
+        }
+        Argument<B> type = HttpResponse.class.isAssignableFrom(bodyType.getType())
+            ? (Argument<B>) bodyType.getFirstTypeVariable().orElse(null)
+            : bodyType;
+        return type != null && (convertBody || isParseableBodyType(type.getType())) ? type : null;
+    }
+
+    private static boolean isParseableBodyType(Class<?> rawBodyType) {
         return CharSequence.class.isAssignableFrom(rawBodyType) || Map.class.isAssignableFrom(rawBodyType);
     }
 
@@ -253,6 +340,7 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
                 for (Map.Entry<Argument, Optional> entry : convertedBodies.entrySet()) {
                     Argument existing = entry.getKey();
                     if (type.getType().isAssignableFrom(existing.getType())) {
+                        //noinspection unchecked
                         return entry.getValue();
                     }
                 }
@@ -260,14 +348,14 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
             return Optional.empty();
         }
         // All content operation should call slice to prevent reading the buffer completely
-        Optional<MediaType> contentType = getContentType();
+        Optional<MediaType> contentType = decodingHeaders.contentType();
         if (contentType.isPresent()) {
             Optional<MessageBodyReader<T>> reader = handlerRegistry.findReader(type, List.of(contentType.get()));
             if (reader.isPresent()) {
                 MessageBodyReader<T> r = reader.get();
                 MediaType ct = contentType.get();
                 if (r.isReadable(type, ct)) {
-                    return Optional.ofNullable(r.read(type, ct, headers, NettyByteBufferFactory.DEFAULT.wrap(unpooledContent.slice())));
+                    return Optional.ofNullable(r.read(type, ct, decodingHeaders, NettyByteBufferFactory.DEFAULT.wrap(unpooledContent.slice())));
                 }
             }
         } else if (LOG.isTraceEnabled()) {
@@ -326,6 +414,21 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
     }
 
     /**
+     * @return This response with the headers its body is decoded with
+     */
+    private FullHttpResponse toDecodedResponse() {
+        FullHttpResponse response = toFullHttpResponse();
+        if (decodingHeaders == headers) {
+            return response;
+        }
+        var changed = DefaultHttpHeadersFactory.headersFactory().withValidation(false).newHeaders();
+        decodingHeaders.forEach((name, values) -> changed.add(name, values));
+        var copy = new DefaultFullHttpResponse(response.protocolVersion(), response.status(), response.content(), changed, response.trailingHeaders());
+        copy.setDecoderResult(response.decoderResult());
+        return copy;
+    }
+
+    /**
      * {@inheritDoc}
      * <p>The original Netty response is released by the client once this object is built, so
      * this returns {@link #toFullHttpResponse()}, whose content is backed by the copied body.
@@ -339,13 +442,14 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
      * {@inheritDoc}
      * <p>The returned response keeps a copy of the received body bytes, so they can still be read
      * or converted (e.g. the body of an error response that was not converted to the expected
-     * type), and are relayed unchanged if the response is returned by a server. Setting an object
-     * body replaces the bytes.
+     * type), and are relayed unchanged if the response is returned by a server. The body is decoded
+     * per the headers the returned response has when the body is read. Setting an object body
+     * replaces the bytes.
      */
     @Override
     public MutableHttpResponse<?> toMutableResponse() {
         byte[] bytes = ByteBufUtil.getBytes(unpooledContent, unpooledContent.readerIndex(), unpooledContent.readableBytes(), true);
-        return MutableByteBodyHttpResponse.of(this, ByteBodyFactory.createDefault(NettyByteBufferFactory.DEFAULT).adapt(bytes));
+        return RedecodedResponse.mutable(this, bytes, newHeaders -> new FullNettyClientHttpResponse<>(this, newHeaders));
     }
 
     @Override

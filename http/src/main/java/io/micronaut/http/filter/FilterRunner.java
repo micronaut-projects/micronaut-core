@@ -623,7 +623,7 @@ public class FilterRunner {
             return;
         }
         MutableHttpResponse<?> holder = holderOf(next);
-        BodyElements<?> replacement = holder != null && holder.body() instanceof BodyElements<?> other ? other : null;
+        BodyElements<?> replacement = elementsHeldBy(holder);
         if (replacement == elements) {
             return;
         }
@@ -659,8 +659,15 @@ public class FilterRunner {
      * @return The elements, or {@code null}
      */
     private static @Nullable BodyElements<?> elementsOf(@Nullable HttpResponse<?> response) {
-        MutableHttpResponse<?> holder = holderOf(response);
-        return holder != null && holder.body() instanceof BodyElements<?> elements ? elements : null;
+        return elementsHeldBy(holderOf(response));
+    }
+
+    private static @Nullable BodyElements<?> elementsHeldBy(@Nullable MutableHttpResponse<?> holder) {
+        if (holder == null || holder instanceof ByteBodyHttpResponse<?> byteBodyResponse && byteBodyResponse.hasByteBody()) {
+            // the body is still its bytes: reading it may decode it, before all filters ran
+            return null;
+        }
+        return holder.body() instanceof BodyElements<?> elements ? elements : null;
     }
 
     /**

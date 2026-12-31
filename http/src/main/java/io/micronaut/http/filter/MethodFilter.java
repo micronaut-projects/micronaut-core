@@ -91,6 +91,8 @@ import java.util.function.Supplier;
  * @param isReactive          Is the filter method reactive, either by its return type or its continuation
  * @param mutableRequestIndex The index of the {@link MutableHttpRequest} argument of a request
  *                            filter without a continuation, or {@code -1}
+ * @param mutableResponse     Whether the filter method is given a {@link MutableHttpResponse}, as
+ *                            an argument or from its continuation
  * @param bodyIndexes         The indexes of the {@link AsyncRequestBody}, {@link FormParts},
  *                            {@link FormPart} and {@code Optional<FormPart>} arguments, released
  *                            when the filter method completed, or {@code null}
@@ -118,6 +120,7 @@ record MethodFilter<T>(FilterOrder order,
                        @Nullable Executor executor,
                        boolean isReactive,
                        int mutableRequestIndex,
+                       boolean mutableResponse,
                        int @Nullable [] bodyIndexes) implements InternalHttpFilter {
 
     private static final Predicate<FilterMethodContext> FILTER_CONDITION_ALWAYS_TRUE = runner -> true;
@@ -172,6 +175,7 @@ record MethodFilter<T>(FilterOrder order,
         boolean reactiveContinuation = false;
         String resultContinuationType = null;
         int mutableRequestIndex = -1;
+        boolean mutableResponse = false;
         int[] bodyIndexes = null;
         for (int i = 0; i < arguments.length; i++) {
             Argument<?> argument = arguments[i];
@@ -196,6 +200,7 @@ record MethodFilter<T>(FilterOrder order,
                 if (!isResponseFilter) {
                     throw new IllegalArgumentException("Filter is called before the response is known, can't have a response argument");
                 }
+                mutableResponse |= !argumentType.isAssignableFrom(HttpResponse.class);
                 fulfilled[i] = ctx -> ctx.response;
             } else if (Throwable.class.isAssignableFrom(argumentType)) {
                 if (!isResponseFilter) {
@@ -254,6 +259,9 @@ record MethodFilter<T>(FilterOrder order,
                 } else {
                     throw new IllegalArgumentException("Unsupported continuation type: " + continuationReturnType);
                 }
+                boolean deferredResponse = isExecutionFlow(continuationReturnType) || isStage(continuationReturnType) || isReactive(continuationReturnType);
+                Class<?> responseType = (deferredResponse ? continuationReturnType.getWrappedType() : continuationReturnType).getType();
+                mutableResponse = !responseType.isAssignableFrom(HttpResponse.class);
             } else if (argumentType == MutablePropagatedContext.class) {
                 fulfilled[i] = ctx -> ctx.mutablePropagatedContext;
             } else {
@@ -320,6 +328,7 @@ record MethodFilter<T>(FilterOrder order,
             filterCondition = null;
         }
         FilterReturnHandler returnHandler = prepareReturnHandler(conversionService, returnType, isResponseFilter, continuationCreator != null, false);
+        //noinspection unchecked
         return new MethodFilter<>(
             order,
             bean,
@@ -336,6 +345,7 @@ record MethodFilter<T>(FilterOrder order,
             executor,
             isReactive(returnType) || reactiveContinuation,
             isResponseFilter || continuationCreator != null ? -1 : mutableRequestIndex,
+            mutableResponse,
             bodyIndexes
         );
     }
@@ -482,6 +492,13 @@ record MethodFilter<T>(FilterOrder order,
         if (continuationCreator != null) {
             return ExecutionFlow.error(new IllegalStateException("Response filter cannot have a continuation!"));
         }
+        if (mutableResponse) {
+            try {
+                context = withMutableResponse(context);
+            } catch (Throwable e) {
+                return ExecutionFlow.error(e);
+            }
+        }
         FilterMethodContext filterMethodContext = new FilterMethodContext(
             MutablePropagatedContext.of(context.propagatedContext()),
             context.request(),
@@ -489,6 +506,19 @@ record MethodFilter<T>(FilterOrder order,
             exceptionToFilter,
             null);
         return filter(context, filterMethodContext, null, false);
+    }
+
+    /**
+     * Replace a response that is not mutable, e.g. one an HTTP client received, with its mutable
+     * copy, see {@link HttpResponse#toMutableResponse()}: a filter that changes the copy in place
+     * does not have to return it.
+     *
+     * @param context The context
+     * @return The context with a mutable response, or the same context
+     */
+    private static FilterContext withMutableResponse(FilterContext context) {
+        HttpResponse<?> response = context.response();
+        return response == null || response instanceof MutableHttpResponse<?> ? context : context.withResponse(response.toMutableResponse());
     }
 
     @Override
@@ -499,7 +529,10 @@ record MethodFilter<T>(FilterOrder order,
     private InternalFilterContinuation<?> createContinuation(Function<FilterContext, ExecutionFlow<FilterContext>> downstream,
                                                              FilterContext filterContext,
                                                              MutablePropagatedContext mutablePropagatedContext) {
-        return Objects.requireNonNull(continuationCreator, "Continuation creator is required").create(downstream, filterContext, mutablePropagatedContext);
+        Function<FilterContext, ExecutionFlow<FilterContext>> next = mutableResponse
+            ? context -> downstream.apply(context).map(MethodFilter::withMutableResponse)
+            : downstream;
+        return Objects.requireNonNull(continuationCreator, "Continuation creator is required").create(next, filterContext, mutablePropagatedContext);
     }
 
     private ExecutionFlow<FilterContext> filter(

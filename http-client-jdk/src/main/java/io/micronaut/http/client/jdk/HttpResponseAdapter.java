@@ -22,13 +22,13 @@ import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.core.type.Argument;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
-import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpResponse;
-import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
+import io.micronaut.http.client.internal.RedecodedResponse;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.codec.MediaTypeCodec;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
@@ -95,11 +95,20 @@ public class HttpResponseAdapter<O> extends BaseHttpResponseAdapter<byte[], O> {
      * {@inheritDoc}
      * <p>The returned response keeps a copy of the received body bytes, so they can still be read
      * or converted (e.g. the body of an error response that was not converted to the expected
-     * type). Setting an object body replaces the bytes.
+     * type). The body is decoded per the headers the returned response has when the body is read. Setting an object body replaces the bytes.
      */
     @Override
     public MutableHttpResponse<?> toMutableResponse() {
-        return MutableByteBodyHttpResponse.of(this, ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE).adapt(httpResponse.body().clone()));
+        return RedecodedResponse.mutable(
+            this,
+            httpResponse.body().clone(),
+            headers -> new HttpResponseAdapter<>(httpResponse, bodyType, conversionService, mediaTypeCodecRegistry, messageBodyHandlerRegistry) {
+                @Override
+                public HttpHeaders getHeaders() {
+                    return headers;
+                }
+            }
+        );
     }
 
     private <T> Optional<T> convertBytes(@Nullable MediaType contentType, byte[] bytes, Argument<T> type) {
