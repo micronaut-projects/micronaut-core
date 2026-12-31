@@ -115,6 +115,13 @@ class IsolatedHttpClientConfigurationTest {
     }
 
     @Test
+    void keepsTheDefaultPoolIdleTimeoutOfTheSource() {
+        var copy = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
+
+        assertEquals(Optional.of(Duration.ofSeconds(60)), copy.getConnectionPoolIdleTimeout(), "pool idle timeout");
+    }
+
+    @Test
     void closesIdleConnectionsWhenTheSourceSetsNoPoolIdleTimeout() {
         var source = new DefaultHttpClientConfiguration();
         source.setConnectionPoolIdleTimeout(null);

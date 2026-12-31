@@ -89,18 +89,26 @@ class IsolatedJdkClientTest {
         ProxySelector previous = ProxySelector.getDefault();
         // a proxy nothing listens on: a client that used it would fail to connect
         ProxySelector.setDefault(ProxySelector.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1)));
-        var settings = new DefaultHttpClientConfiguration();
-        settings.setFollowRedirects(true);
+        DefaultJdkHttpClient closed;
+        try {
+            var settings = new DefaultHttpClientConfiguration();
+            settings.setFollowRedirects(true);
+            closed = checkClientOutsideAnApplication(settings);
+        } finally {
+            ProxySelector.setDefault(previous);
+        }
+        assertTrue(closed.transport().client.awaitTermination(Duration.ofSeconds(5)), "closing the client terminates its transport");
+    }
+
+    private DefaultJdkHttpClient checkClientOutsideAnApplication(DefaultHttpClientConfiguration settings) {
         var isolated = assertInstanceOf(DefaultJdkHttpClient.class, HttpClient.createIsolated(settings));
         try (isolated; var second = (DefaultJdkHttpClient) new JdkHttpClientFactory().createIsolatedClient(new DefaultHttpClientConfiguration())) {
             assertFalse(isolated.getConfiguration().isFollowRedirects(), "ignores the redirect setting");
             assertEquals("direct", isolated.toBlocking().retrieve(url), "ignores the JVM proxy selector");
             assertSame(isolated.getMessageBodyHandlerRegistry(), second.getMessageBodyHandlerRegistry(), "isolated clients share the handlers");
             assertFalse(isolated.getMessageBodyHandlerRegistry() instanceof ContextlessMessageBodyHandlerRegistry, "shared registry is read-only");
-        } finally {
-            ProxySelector.setDefault(previous);
         }
-        assertTrue(isolated.transport().client.awaitTermination(Duration.ofSeconds(5)), "closing the client terminates its transport");
+        return isolated;
     }
 
     @Test
