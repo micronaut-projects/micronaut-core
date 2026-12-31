@@ -105,15 +105,18 @@ jpa:
         show_sql: true
 ----
 
-To resolve a flattened map containing only the properties starting with `hibernate`, use `@Property`, for example:
+To resolve a flattened map containing only the properties below `jpa.default.properties`, use `@Property`, for example:
 
 .Using `@Property`
 [source,java]
 ----
 @Property(name = "jpa.default.properties")
+@MapFormat(keyFormat = StringConvention.RAW)
 Map<String, String> jpaProperties;
 ----
 
-The injected map will contain the keys `hibernate.hbm2ddl.auto` and `hibernate.show_sql` and their values.
+The injected map will contain the keys `hibernate.hbm2ddl.auto` and `hibernate.show_sql` and their values. Without `keyFormat = StringConvention.RAW` the keys are in kebab case, so the second one would be `hibernate.show-sql`. The keys of a map that a property source holds as a single value, such as a `Map` passed to `ApplicationContext.run`, keep their spelling unless a `keyFormat` is declared.
+
+A map is flattened when its values are of a simple type, that is a string, number, boolean, enum or another common type such as `Duration` or `URI`. A map with other values, such as `Map<String, Object>`, contains nested maps instead: here the key `hibernate` with a map of its properties.
 
 TIP: The ann:io.micronaut.core.convert.format.MapFormat[] annotation can be used to customize the injected map depending on whether you want nested keys or flat keys, and it allows customization of the key style via the api:io.micronaut.core.naming.conventions.StringConvention[] enum.

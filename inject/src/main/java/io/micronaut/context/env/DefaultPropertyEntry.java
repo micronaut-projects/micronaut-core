@@ -18,19 +18,30 @@ package io.micronaut.context.env;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 /**
  * A property entry models
  *
  * @param property The normalized property key
  * @param value    The property value
  * @param raw      The raw property key that originated the property
- * @param origin
+ * @param origin   The origin of the property source
+ * @param order    The position among all properties written, by which a later write is told from an earlier one;
+ *                 the values of a map that is written have the position of the map
  */
 @Experimental
 record DefaultPropertyEntry(
     String property,
     @Nullable Object value,
     String raw,
-    PropertySource.Origin origin
+    PropertySource.Origin origin,
+    long order
 ) implements PropertyEntry {
+
+    private static final AtomicLong WRITES = new AtomicLong();
+
+    DefaultPropertyEntry(String property, @Nullable Object value, String raw, PropertySource.Origin origin) {
+        this(property, value, raw, origin, WRITES.incrementAndGet());
+    }
 }

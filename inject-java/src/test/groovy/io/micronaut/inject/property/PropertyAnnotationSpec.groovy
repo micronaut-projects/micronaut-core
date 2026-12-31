@@ -124,7 +124,7 @@ class Test {
         fieldInjectedBean.str == 'foo'
         fieldInjectedBean.values == ['one':'one', 'one.two':'two']
         fieldInjectedBean.multiMap == ['one':['one', 'two', 'three'], 'two':['two']]
-        fieldInjectedBean.defaultInject == ['one':'one']
+        fieldInjectedBean.defaultInject == ['one':'one', 'one.two':'two']
     }
 
     void "test a class with only a property annotation is a bean and injected"() {

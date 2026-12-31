@@ -38,6 +38,10 @@ import java.lang.annotation.Target;
 public @interface MapFormat {
 
     /**
+     * The map transformation to apply. If it is not declared, a map whose values are of a simple type, such as
+     * {@code Map<String, String>}, is {@link MapTransformation#FLAT flat} since 5.4, as its values can't hold
+     * a nested map. Any other map is {@link MapTransformation#NESTED nested}.
+     *
      * @return The map transformation to apply
      */
     MapTransformation transformation() default MapTransformation.NESTED;

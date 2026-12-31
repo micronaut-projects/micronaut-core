@@ -1,6 +1,12 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Configuration maps of simple values are flattened (5.4)
+
+A configuration map whose values are of a simple type, such as `Map<String, String>`, `Map<String, Integer>` or a map of enums, now contains nested properties under flat keys, whether it is injected with ann:context.annotation.Property[], bound to a ann:context.annotation.ConfigurationProperties[] class or read with `getProperty`. With `my.map.one=1` and `my.map.nested.two=2`, a `Map<String, Integer>` for `my.map` contains `one` and `nested.two`. Previously the nested properties were lost: they were left out, or, for strings in an application without a JSON module, became the text of a map under the key `nested`.
+
+Maps with other values, such as `Map<String, Object>`, a map of lists or a map of your own types, stay nested. To restore the previous behaviour for a map, annotate it with `@MapFormat(transformation = MapFormat.MapTransformation.NESTED)`. See <<valueAnnotation, Configuration Injection>>.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
