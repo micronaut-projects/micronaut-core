@@ -34,15 +34,18 @@ class Outer {
         e.message.contains('Class [test.Outer$Inner] cannot be a bean because it is a non-static inner class')
 
         where:
-        description                | code
-        'a singleton'              | '@jakarta.inject.Singleton class Inner {}'
-        'an injected singleton'    | '@jakarta.inject.Singleton class Inner { @jakarta.inject.Inject Inner(Runnable r) {} }'
-        'a qualified bean'         | '@jakarta.inject.Named("inner") class Inner {}'
-        'an executable bean'       | '@io.micronaut.context.annotation.Executable class Inner { public void run() {} }'
-        'a factory'                | '@io.micronaut.context.annotation.Factory class Inner { @jakarta.inject.Singleton StringBuilder builder() { return new StringBuilder(); } }'
-        'configuration properties' | '@io.micronaut.context.annotation.ConfigurationProperties("inner") class Inner { private String name; public String getName() { return name; } public void setName(String name) { this.name = name; } }'
-        'an advised bean'          | '@io.micronaut.aop.Logged class Inner { public void run() {} }'
-        'an introduced bean'       | '@io.micronaut.aop.introduction.Stub @jakarta.inject.Singleton abstract class Inner { public abstract String run(); }'
+        description                                          | code
+        'a singleton'                                        | '@jakarta.inject.Singleton class Inner {}'
+        'an injected singleton'                              | '@jakarta.inject.Singleton class Inner { @jakarta.inject.Inject Inner(Runnable r) {} }'
+        'a bean by its injected constructor'                 | 'class Inner { @jakarta.inject.Inject Inner(Runnable r) {} }'
+        'an advised bean with a static creator'              | '@io.micronaut.aop.Logged class Inner { public void run() {} @io.micronaut.core.annotation.Creator static Inner create() { return new Outer().new Inner(); } }'
+        'a bean with an advised method and a static creator' | '@jakarta.inject.Singleton class Inner { @io.micronaut.aop.Logged public void run() {} @io.micronaut.core.annotation.Creator static Inner create() { return new Outer().new Inner(); } }'
+        'a qualified bean'                                   | '@jakarta.inject.Named("inner") class Inner {}'
+        'an executable bean'                                 | '@io.micronaut.context.annotation.Executable class Inner { public void run() {} }'
+        'a factory'                                          | '@io.micronaut.context.annotation.Factory class Inner { @jakarta.inject.Singleton StringBuilder builder() { return new StringBuilder(); } }'
+        'configuration properties'                           | '@io.micronaut.context.annotation.ConfigurationProperties("inner") class Inner { private String name; public String getName() { return name; } public void setName(String name) { this.name = name; } }'
+        'an advised bean'                                    | '@io.micronaut.aop.Logged class Inner { public void run() {} }'
+        'an introduced bean'                                 | '@io.micronaut.aop.introduction.Stub @jakarta.inject.Singleton abstract class Inner { public abstract String run(); }'
     }
 
     void "an inner class with only injected members can be injected"() {
@@ -77,6 +80,26 @@ class Outer {
 
         cleanup:
         context.close()
+    }
+
+    void "an inner class with only injected members and an advised method compiles"() {
+        when:
+        buildClassLoader('test.Outer', '''
+package test;
+
+class Outer {
+    class Inner {
+        @jakarta.inject.Inject Runnable runnable;
+
+        @io.micronaut.aop.Logged
+        public void run() {
+        }
+    }
+}
+''')
+
+        then:
+        noExceptionThrown()
     }
 
     void "an inner test class annotated with #annotation compiles"() {
