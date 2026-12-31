@@ -11,19 +11,10 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.micronaut.build.shared.settings' version '8.2.5'
+    id 'io.micronaut.build.shared.settings' version '8.4.0'
 }
-enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
-dependencyResolutionManagement {
-    repositories {
-        maven {
-            name = providers.gradleProperty('mavenCentralMirrorName').get()
-            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
-        }
-        mavenCentral()
-    }
-}
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 rootProject.name = 'micronaut-parent'
 
@@ -101,6 +92,7 @@ include "test-suite-kotlinx-reactor"
 include "test-suite-groovy"
 include "test-suite-python"
 include "test-suite-python-corpus"
+include "test-suite-scala"
 include "test-suite-dev-python"
 include "test-suite-logback"
 include "test-suite-logback-external-configuration"

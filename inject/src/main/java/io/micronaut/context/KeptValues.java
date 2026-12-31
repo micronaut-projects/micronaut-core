@@ -56,28 +56,60 @@ final class KeptValues {
     /**
      * A value kept by {@code getCachedValue}.
      */
-    static final int VALUE = 0;
+    static final byte VALUE = 0;
     /**
      * An annotation value kept by {@code getCachedAnnotationValue}.
      */
-    static final int ANNOTATION_VALUE = 1;
+    static final byte ANNOTATION_VALUE = 1;
     /**
      * An annotation kept by {@code getCachedAnnotation}.
      */
-    static final int ANNOTATION = 2;
+    static final byte ANNOTATION = 2;
     /**
      * A value kept by {@code getCachedUnevaluatedValue}.
      */
-    static final int UNEVALUATED_VALUE = 3;
+    static final byte UNEVALUATED_VALUE = 3;
 
     /**
      * Stands for a kept {@code null}, so that {@code null} means "not kept" in {@link #find}.
      */
     private static final Object NULL_VALUE = new Object();
-    private static final int HEADER = 2;
-    private static final int ENTRY = 3;
 
     private KeptValues() {
+    }
+
+    /**
+     * Immutable snapshot of kept values for a token and revision. Stores the first entry inline
+     * without boxing primitive revision or kind values, and overflows additional entries into an array.
+     */
+    static final class Snapshot {
+        final long revision;
+        final @Nullable Object token;
+        final Object key0;
+        final byte kind0;
+        final Object value0;
+        final Entry @Nullable [] extra;
+
+        Snapshot(long revision, @Nullable Object token, Object key0, byte kind0, Object value0, Entry @Nullable [] extra) {
+            this.revision = revision;
+            this.token = token;
+            this.key0 = key0;
+            this.kind0 = kind0;
+            this.value0 = value0;
+            this.extra = extra;
+        }
+    }
+
+    private static final class Entry {
+        final Object key;
+        final byte kind;
+        final Object value;
+
+        Entry(Object key, byte kind, Object value) {
+            this.key = key;
+            this.kind = kind;
+            this.value = value;
+        }
     }
 
     /**
@@ -110,18 +142,24 @@ final class KeptValues {
     /**
      * Finds a kept value.
      *
-     * @param values   The kept values, or {@code null}
+     * @param values   The kept values snapshot, or {@code null}
      * @param token    The token the value was computed for, compared by identity
      * @param revision The revision the value was computed for
      * @param key      The key
      * @param kind     The kind of value
      * @return The kept value, masked, or {@code null} when none is kept
      */
-    static @Nullable Object find(Object @Nullable [] values, @Nullable Object token, long revision, Object key, int kind) {
-        if (values != null && values[1] == token && (long) values[0] == revision) {
-            for (int i = HEADER; i < values.length; i += ENTRY) {
-                if (values[i] == key && (int) values[i + 1] == kind) {
-                    return values[i + 2];
+    static @Nullable Object find(@Nullable Snapshot values, @Nullable Object token, long revision, Object key, byte kind) {
+        if (values != null && values.token == token && values.revision == revision) {
+            if (values.key0 == key && values.kind0 == kind) {
+                return values.value0;
+            }
+            Entry[] extra = values.extra;
+            if (extra != null) {
+                for (Entry entry : extra) {
+                    if (entry.key == key && entry.kind == kind) {
+                        return entry.value;
+                    }
                 }
             }
         }
@@ -132,23 +170,28 @@ final class KeptValues {
      * The values with one more, dropping the values of another token or revision. Called under the lock of the
      * owner, once {@link #find} has not found the key.
      *
-     * @param values   The kept values, or {@code null}
+     * @param values   The kept values snapshot, or {@code null}
      * @param token    The token the value was computed for
      * @param revision The revision the value was computed for
      * @param key      The key
      * @param kind     The kind of value
      * @param value    The value, masked
-     * @return The new values, to publish
+     * @return The new snapshot, to publish
      */
-    static Object[] with(Object @Nullable [] values, @Nullable Object token, long revision, Object key, int kind, Object value) {
-        if (values == null || values[1] != token || (long) values[0] != revision) {
-            return new Object[] {revision, token, key, kind, value};
+    static Snapshot with(@Nullable Snapshot values, @Nullable Object token, long revision, Object key, byte kind, Object value) {
+        if (values == null || values.token != token || values.revision != revision) {
+            return new Snapshot(revision, token, key, kind, value, null);
         }
-        Object[] newValues = Arrays.copyOf(values, values.length + ENTRY);
-        newValues[values.length] = key;
-        newValues[values.length + 1] = kind;
-        newValues[values.length + 2] = value;
-        return newValues;
+        Entry newEntry = new Entry(key, kind, value);
+        Entry[] oldExtra = values.extra;
+        Entry[] newExtra;
+        if (oldExtra == null) {
+            newExtra = new Entry[] {newEntry};
+        } else {
+            newExtra = Arrays.copyOf(oldExtra, oldExtra.length + 1);
+            newExtra[oldExtra.length] = newEntry;
+        }
+        return new Snapshot(revision, token, values.key0, values.kind0, values.value0, newExtra);
     }
 
     /**

@@ -2,7 +2,7 @@ The following sections walk you through a Quick Start on how to use the Micronau
 
 Before getting started ensure you have a Java 8 or higher JDK installed.
 
-[.lang-java.lang-groovy.lang-kotlin]
+[.lang-java.lang-groovy.lang-kotlin.lang-scala]
 --
 It is recommended that you use a <<ideSetup,suitable IDE>> such as IntelliJ IDEA.
 --

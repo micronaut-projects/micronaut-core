@@ -179,6 +179,8 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
             parent.conversionService,
             parent.informationalServiceId
         );
+        // the copy competes with its parent for the permits of the service
+        useConcurrencyLimiter(parent.concurrencyLimiter());
         this.transport = transport;
         this.asyncClient = super.toAsyncStreaming();
     }

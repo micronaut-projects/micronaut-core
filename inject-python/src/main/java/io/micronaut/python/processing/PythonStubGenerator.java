@@ -1214,7 +1214,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 if (interfaceMethod.hasDeclaredStereotype(InterceptorBinding.class) || bridgeMethod.hasDeclaredStereotype(InterceptorBinding.class)) {
                     isAopProxy = true;
                 }
-                ClassElement returnTypeOverride = resolveInterfaceBridgeReturnType(interfaceMethod, anInterface);
+                ClassElement returnTypeOverride = resolveInterfaceBridgeReturnType(interfaceMethod, anInterface, element);
                 if (returnTypeOverride == null && bridgeMethod != interfaceMethod) {
                     returnTypeOverride = resolveDeclaredBridgeReturnType(bridgeMethod, interfaceMethod);
                 }
@@ -3162,9 +3162,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return TypeDef.wildcard();
         }
         if (anInterface instanceof GenericPlaceholderElement placeholder) {
+            // The argument of a variable is written in the variables of the class the stub is for, so it is rendered
+            // as it is: resolving it against the same arguments would replace a variable of the class that shares the
+            // name of a variable of the interface (B to String for accept(A) of class C(Top[Optional[B], str],
+            // Generic[B]) declared by Top[A, B]), or replace a variable with itself forever (A to Optional<A>).
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, typeArgument, signatureTypeArguments);
+                return sourceSignatureType(resolvedTypeArgument, typeArgument, Map.of());
             }
             if (isMethodTypeVariable(placeholder)) {
                 return TypeDef.variable(placeholder.getVariableName());
@@ -3243,7 +3247,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         if (signatureType instanceof GenericPlaceholderElement placeholder) {
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, false, signatureTypeArguments);
+                return sourceSignatureType(resolvedTypeArgument, false, Map.of());
             }
             if (isMethodTypeVariable(placeholder)) {
                 return TypeDef.variable(placeholder.getVariableName());
@@ -4241,6 +4245,16 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
 
     private static boolean isMethodTypeVariable(GenericPlaceholderElement placeholder) {
         return placeholder.getDeclaringElement().filter(MethodElement.class::isInstance).isPresent();
+    }
+
+    /**
+     * Whether a placeholder is a type variable of the class the stub is generated for: a resolved interface
+     * method is already written in those variables.
+     */
+    private static boolean isOwnerTypeVariable(GenericPlaceholderElement placeholder, ClassElement owner) {
+        return placeholder.getDeclaringElement()
+            .filter(declaringElement -> declaringElement instanceof ClassElement declaringClass && declaringClass.getName().equals(owner.getName()))
+            .isPresent();
     }
 
     /**
@@ -6989,7 +7003,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         }
     }
 
-    private static @Nullable ClassElement resolveInterfaceBridgeReturnType(MethodElement method, ClassElement anInterface) {
+    private static @Nullable ClassElement resolveInterfaceBridgeReturnType(MethodElement method, ClassElement anInterface, ClassElement owner) {
         Map<String, ClassElement> typeArguments = anInterface.getTypeArguments();
         if (typeArguments.isEmpty()) {
             return null;
@@ -7007,12 +7021,12 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 return ClassElement.of(Class.class, AnnotationMetadata.EMPTY_METADATA, Map.of("T", annotationType));
             }
         }
-        ClassElement resolvedReturnType = resolveInterfaceType(genericReturnType, typeArguments);
+        ClassElement resolvedReturnType = resolveInterfaceType(genericReturnType, typeArguments, owner);
         if (resolvedReturnType != null) {
             return resolvedReturnType;
         }
         if (genericReturnType instanceof GenericPlaceholderElement placeholder) {
-            if (isMethodTypeVariable(placeholder) || isResolvedPlaceholder(placeholder)) {
+            if (isMethodTypeVariable(placeholder) || isResolvedPlaceholder(placeholder) || isOwnerTypeVariable(placeholder, owner)) {
                 return null;
             }
             return typeArguments.get(placeholder.getVariableName());
@@ -7042,13 +7056,16 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return annotationType;
     }
 
-    private static @Nullable ClassElement resolveInterfaceType(ClassElement type, Map<String, ClassElement> interfaceTypeArguments) {
+    private static @Nullable ClassElement resolveInterfaceType(ClassElement type, Map<String, ClassElement> interfaceTypeArguments, ClassElement owner) {
         if (type instanceof GenericPlaceholderElement placeholder) {
             // A method type variable (<R> R findOne(...)) stays a variable, and a placeholder the
             // element model already resolved against its declaring type (the T of ArgumentBinder<T, S>
             // bound to Object through AnnotatedArgumentBinder<A, Object, S>) keeps that resolution; the
-            // arguments of the implemented interface only answer for its own, unresolved variables.
-            if (isMethodTypeVariable(placeholder) || isResolvedPlaceholder(placeholder)) {
+            // arguments of the implemented interface only answer for its own, unresolved variables. A variable of
+            // the implementing class (the T of Optional<T> in the top() of class F(Top[Optional[T]], Generic[T]))
+            // is already what the stub declares: resolving it by name would substitute the interface argument
+            // into itself (Optional<Optional<T>>) or into a variable that happens to share its name.
+            if (isMethodTypeVariable(placeholder) || isResolvedPlaceholder(placeholder) || isOwnerTypeVariable(placeholder, owner)) {
                 return null;
             }
             return interfaceTypeArguments.get(placeholder.getVariableName());
@@ -7061,12 +7078,12 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         boolean resolvedAny = false;
         for (Map.Entry<String, ClassElement> entry : typeArguments.entrySet()) {
             ClassElement typeArgument = entry.getValue();
-            ClassElement resolvedTypeArgument = resolveInterfaceType(typeArgument, interfaceTypeArguments);
+            ClassElement resolvedTypeArgument = resolveInterfaceType(typeArgument, interfaceTypeArguments, owner);
             if (resolvedTypeArgument == null
                 && typeArguments.size() == 1
                 && interfaceTypeArguments.size() == 1
                 && Object.class.getName().equals(typeArgument.getName())
-                && !(typeArgument instanceof GenericPlaceholderElement placeholder && (isMethodTypeVariable(placeholder) || isResolvedPlaceholder(placeholder)))) {
+                && !(typeArgument instanceof GenericPlaceholderElement placeholder && (isMethodTypeVariable(placeholder) || isResolvedPlaceholder(placeholder) || isOwnerTypeVariable(placeholder, owner)))) {
                 resolvedTypeArgument = interfaceTypeArguments.values().iterator().next();
             }
             if (resolvedTypeArgument == null) {

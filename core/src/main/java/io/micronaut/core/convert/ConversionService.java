@@ -197,11 +197,15 @@ public interface ConversionService {
      */
     default <T> T convertRequired(@Nullable Object value, ArgumentConversionContext<T> context) {
         Argument<T> argument = context.getArgument();
-        return convert(
+        Optional<T> result = convert(
             value,
             argument.getType(),
             context
-        ).orElseThrow(() -> newConversionError(context, argument, value));
+        );
+        if (result.isPresent()) {
+            return result.get();
+        }
+        throw newConversionError(context, argument, value);
     }
 
     private static <T> ConversionErrorException newConversionError(ArgumentConversionContext<T> context, Argument<T> argument, @Nullable Object value) {

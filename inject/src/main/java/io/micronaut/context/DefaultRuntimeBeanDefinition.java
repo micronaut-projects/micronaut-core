@@ -90,7 +90,7 @@ sealed class DefaultRuntimeBeanDefinition<T> extends AbstractBeanContextConditio
      * laid out as {@link KeptValues} describes. {@code null} until a value is kept.
      */
     @SuppressWarnings("java:S3077") // never modified once published: volatile publishes it
-    private volatile Object @Nullable [] cachedValues;
+    private volatile KeptValues.@Nullable Snapshot cachedValues;
 
     DefaultRuntimeBeanDefinition(Argument<T> beanType,
                                  Function<RuntimeBeanDefinition.CreationContext, T> beanFactory,
@@ -249,7 +249,7 @@ sealed class DefaultRuntimeBeanDefinition<T> extends AbstractBeanContextConditio
         return (V) cachedValue(key, KeptValues.UNEVALUATED_VALUE, factory);
     }
 
-    private @Nullable Object cachedValue(Class<?> key, int kind, Function<? super BeanDefinition<T>, ?> factory) {
+    private @Nullable Object cachedValue(Class<?> key, byte kind, Function<? super BeanDefinition<T>, ?> factory) {
         Object kept = KeptValues.find(cachedValues, null, 0, key, kind);
         if (kept == null) {
             kept = keep(key, kind, KeptValues.mask(factory.apply(this)));
@@ -257,8 +257,8 @@ sealed class DefaultRuntimeBeanDefinition<T> extends AbstractBeanContextConditio
         return KeptValues.unmask(kept);
     }
 
-    private synchronized Object keep(Class<?> key, int kind, Object value) {
-        Object[] values = cachedValues;
+    private synchronized Object keep(Class<?> key, byte kind, Object value) {
+        KeptValues.Snapshot values = cachedValues;
         Object kept = KeptValues.find(values, null, 0, key, kind);
         if (kept != null) {
             return kept;

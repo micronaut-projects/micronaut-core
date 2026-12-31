@@ -42,7 +42,7 @@ public final class DefaultBeanResolutionContext extends AbstractBeanResolutionCo
     private volatile boolean closed;
     @Nullable
     private List<BeanRegistration<?>> required;
-    private final Map<BeanIdentifier, BeanRegistration<?>> beansInCreation = new ConcurrentHashMap<>(5);
+    private @Nullable Map<BeanIdentifier, BeanRegistration<?>> beansInCreation;
 
     /**
      * @param context        The bean context
@@ -146,22 +146,32 @@ public final class DefaultBeanResolutionContext extends AbstractBeanResolutionCo
     @Override
     public void close() {
         closed = true;
-        beansInCreation.clear();
+        if (beansInCreation != null) {
+            beansInCreation.clear();
+        }
     }
 
     @Override
     public <T> void addInFlightBean(BeanIdentifier beanIdentifier, BeanRegistration<T> beanRegistration) {
+        if (beansInCreation == null) {
+            beansInCreation = new ConcurrentHashMap<>(5);
+        }
         beansInCreation.put(beanIdentifier, beanRegistration);
     }
 
     @Override
     public void removeInFlightBean(BeanIdentifier beanIdentifier) {
-        beansInCreation.remove(beanIdentifier);
+        if (beansInCreation != null) {
+            beansInCreation.remove(beanIdentifier);
+        }
     }
 
     @Nullable
     @Override
     public <T> BeanRegistration<T> getInFlightBean(BeanIdentifier beanIdentifier) {
+        if (beansInCreation == null) {
+            return null;
+        }
         //noinspection unchecked
         return (BeanRegistration<T>) beansInCreation.get(beanIdentifier);
     }
