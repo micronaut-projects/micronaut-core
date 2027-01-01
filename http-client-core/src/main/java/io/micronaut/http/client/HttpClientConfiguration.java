@@ -334,7 +334,9 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Copy constructor.
+     * Copies the top-level settings, for a subclass. Collections and nested objects, such as the
+     * channel options and the TLS settings, are shared, not copied, and the pool, HTTP/2 and
+     * WebSocket compression settings are not copied. Use {@link #copy()} for an independent copy.
      *
      * @param copy The client configuration to copy settings from
      */
@@ -403,6 +405,36 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * Returns an independent, mutable copy of the common client settings, for building a
+     * programmatic client without changing this configuration. This API is experimental and may
+     * change in a future release.
+     * <p>
+     * The copy has its own connection pool, HTTP/2, WebSocket compression and TLS settings. It
+     * shares external objects: the SSL context, hostname verifier and proxy selector. It keeps the
+     * thread factory class and the name of the event loop group, not running threads: clients of the
+     * same application that name the same group share it, while a client created with
+     * {@link HttpClient#create(java.net.URL, HttpClientConfiguration)} starts threads of its own.
+     * The copy has the same limit of concurrent requests, but counts its requests separately.
+     * The channel options map is copied, but its values are shared, so
+     * mutating an option value changes both configurations. Proxy credentials are copied only when
+     * set explicitly; credentials from system properties are read by the copy itself, for its own
+     * proxy type.
+     * <p>
+     * The copy is a plain {@code HttpClientConfiguration}: service settings, such as URLs, the
+     * context path and health checks, and implementation-specific settings, such as
+     * {@code micronaut.http.client.jdk.*}, are not copied. The copy is not bound to configuration,
+     * so later configuration changes do not reach it.
+     *
+     * @return A mutable copy of the HTTP client settings
+     * @see #HttpClientConfiguration(HttpClientConfiguration)
+     * @since 5.3.4
+     */
+    @Experimental
+    public HttpClientConfiguration copy() {
+        return new HttpClientConfigurationCopy(this);
+    }
+
+    /**
      * The HTTP version to use. Defaults to {@link HttpVersion#HTTP_1_1}.
      * @return The http version
      * @deprecated There are now separate settings for HTTP and HTTPS connections. To configure
@@ -427,6 +459,16 @@ public abstract class HttpClientConfiguration {
         if (httpVersion != null) {
             this.httpVersion = httpVersion;
         }
+    }
+
+    /**
+     * Sets the legacy HTTP version as is. Unlike {@link #setHttpVersion(HttpVersion)}, this also
+     * clears it, so that a copy can match a source without one.
+     *
+     * @param httpVersion The http version, or {@code null} for none
+     */
+    final void copyHttpVersion(@Nullable HttpVersion httpVersion) {
+        this.httpVersion = httpVersion;
     }
 
     /**
@@ -1000,7 +1042,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param threadFactory The thread factory
      */
-    public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
+    public void setThreadFactory(@Nullable Class<? extends ThreadFactory> threadFactory) {
         this.threadFactory = threadFactory;
     }
 
@@ -1210,7 +1252,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param proxyAddress The proxy address
      */
-    public void setProxyAddress(SocketAddress proxyAddress) {
+    public void setProxyAddress(@Nullable SocketAddress proxyAddress) {
         this.proxyAddress = proxyAddress;
     }
 
@@ -1308,7 +1350,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param proxySelector The proxy selector to use
      */
-    public void setProxySelector(ProxySelector proxySelector) {
+    public void setProxySelector(@Nullable ProxySelector proxySelector) {
         this.proxySelector = proxySelector;
     }
 
@@ -1550,7 +1592,7 @@ public abstract class HttpClientConfiguration {
      * @param pcapLoggingPathPattern The path pattern, or {@code null} to disable logging.
      */
     @Internal
-    public void setPcapLoggingPathPattern(String pcapLoggingPathPattern) {
+    public void setPcapLoggingPathPattern(@Nullable String pcapLoggingPathPattern) {
         this.pcapLoggingPathPattern = pcapLoggingPathPattern;
     }
 
@@ -1599,19 +1641,18 @@ public abstract class HttpClientConfiguration {
          */
         protected ConnectionPoolConfiguration(@Nullable ConnectionPoolConfiguration copy) {
             if (copy != null) {
-                this.maxPendingConnections = copy.maxPendingConnections;
-                this.maxConcurrentRequestsPerHttp2Connection = copy.maxConcurrentRequestsPerHttp2Connection;
-                this.maxConcurrentHttp1Connections = copy.maxConcurrentHttp1Connections;
-                this.maxConcurrentHttp2Connections = copy.maxConcurrentHttp2Connections;
-                this.maxPendingAcquires = copy.maxPendingAcquires;
-                this.acquireTimeout = copy.acquireTimeout;
-                this.enabled = copy.enabled;
-                if (copy.connectionLocality != null) {
-                    this.connectionLocality = copy.connectionLocality;
-                }
-                if (copy.version != null) {
-                    this.version = copy.version;
-                }
+                this.maxPendingConnections = copy.getMaxPendingConnections();
+                this.maxConcurrentRequestsPerHttp2Connection = copy.getMaxConcurrentRequestsPerHttp2Connection();
+                this.maxConcurrentHttp1Connections = copy.getMaxConcurrentHttp1Connections();
+                this.maxConcurrentHttp2Connections = copy.getMaxConcurrentHttp2Connections();
+                this.maxPendingAcquires = copy.getMaxPendingAcquires();
+                this.acquireTimeout = copy.getAcquireTimeout().orElse(null);
+                this.enabled = copy.isEnabled();
+                // code without null checks can still set these to null
+                //noinspection DataFlowIssue
+                this.connectionLocality = Objects.requireNonNullElse(copy.getConnectionLocality(), this.connectionLocality);
+                //noinspection DataFlowIssue
+                this.version = Objects.requireNonNullElse(copy.getVersion(), this.version);
             }
         }
 
@@ -1951,12 +1992,12 @@ public abstract class HttpClientConfiguration {
          */
         protected Http2ClientConfiguration(@Nullable Http2ClientConfiguration copy) {
             if (copy != null) {
-                this.pingIntervalRead = copy.pingIntervalRead;
-                this.pingIntervalWrite = copy.pingIntervalWrite;
-                this.pingIntervalIdle = copy.pingIntervalIdle;
-                this.maxHeaderListSize = copy.maxHeaderListSize;
-                this.initialWindowSize = copy.initialWindowSize;
-                this.initialConnectionWindowSize = copy.initialConnectionWindowSize;
+                this.pingIntervalRead = copy.getPingIntervalRead();
+                this.pingIntervalWrite = copy.getPingIntervalWrite();
+                this.pingIntervalIdle = copy.getPingIntervalIdle();
+                this.maxHeaderListSize = copy.getMaxHeaderListSize();
+                this.initialWindowSize = copy.getInitialWindowSize();
+                this.initialConnectionWindowSize = copy.getInitialConnectionWindowSize();
             }
         }
 
