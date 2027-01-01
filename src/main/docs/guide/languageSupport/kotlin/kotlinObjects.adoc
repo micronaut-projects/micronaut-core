@@ -1,0 +1,27 @@
+With KSP, a Kotlin `object` can be a bean, a `@Factory`, a `@ConfigurationProperties` class or an `@Introspected` type. The framework does not create an instance: the bean is the `INSTANCE` that Kotlin creates.
+
+[source, kotlin]
+----
+@Singleton
+object Greeter {
+    @Inject
+    lateinit var messages: MessageSource
+}
+----
+
+An `object` without a scope is a `@Singleton`. Any other scope, `@EachBean`, `@EachProperty`, and configuration nested in an `@EachProperty` class are compilation errors, because they need more than one instance.
+
+WARNING: The JVM has one instance of an `object` for each class loader, not one for each api:context.ApplicationContext[]. If two contexts use the same class loader, for example in tests, both inject into the same instance, and the second context replaces the dependencies and configuration that the first one set.
+
+If each context needs its own instance, declare a class instead, or produce the bean from a `@Factory` method. The factory can itself be an `object`:
+
+[source, kotlin]
+----
+@Factory
+object GreeterFactory {
+    @Singleton
+    fun greeter(messages: MessageSource): Greeter = Greeter(messages) // <1>
+}
+----
+
+<1> Here `Greeter` is a class. Each context calls the method and gets its own instance.

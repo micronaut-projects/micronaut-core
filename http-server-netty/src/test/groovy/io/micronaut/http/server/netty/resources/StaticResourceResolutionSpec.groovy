@@ -44,7 +44,7 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
     static {
         tempFile = File.createTempFile("staticResourceResolutionSpec", ".html")
         tempFile.write("<html><head></head><body>HTML Page from static file</body></html>")
-        tempSubDir = new File(tempFile.getParentFile(), "doesntexist")
+        tempSubDir = new File(tempFile.getParentFile(), tempFile.getName() + "-doesntexist")
     }
 
     @Override
@@ -55,6 +55,7 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
     @Override
     void cleanupSpec() {
         tempFile.delete()
+        tempSubDir.deleteDir()
     }
 
     void "test resources from the file system are returned"() {
@@ -71,6 +72,22 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
         response.header(CACHE_CONTROL) == "private, max-age=60"
         response.headers.getDate(LAST_MODIFIED) == ZonedDateTime.ofInstant(Instant.ofEpochMilli(tempFile.lastModified()), ZoneId.of("GMT")).truncatedTo(ChronoUnit.SECONDS)
         response.body() == "<html><head></head><body>HTML Page from static file</body></html>"
+    }
+
+    void "test a name the file system does not allow is not found"() {
+        given: "a server of its own, because a location is looked up once and other tests create theirs later"
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.router.static-resources.default.paths': ['file:' + tempFile.parent]], Environment.TEST)
+
+        when: "the name has a NUL character, which no file system allows"
+        def connection = (HttpURLConnection) new URL(server.URL, "/a%00.html").openConnection()
+
+        then:
+        connection.responseCode == 404
+
+        cleanup:
+        connection?.disconnect()
+        server.close()
     }
 
     void "test resources from the classpath are returned"() {
@@ -129,6 +146,33 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
         response.header(CACHE_CONTROL) == "private, max-age=60"
         response.headers.getDate(LAST_MODIFIED) == ZonedDateTime.ofInstant(Instant.ofEpochMilli(file.lastModified()), ZoneId.of("GMT")).truncatedTo(ChronoUnit.SECONDS)
         response.body() == "<html><head></head><body>HTML Page created after start</body></html>"
+    }
+
+    void "test a directory created after a request missed it is served"() {
+        given:
+        File dir = new File(tempFile.parentFile, tempFile.name + "-created-later")
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.router.static-resources.default.paths': ['file:' + dir.absolutePath]], Environment.TEST)
+        HttpClient client = server.applicationContext.createBean(HttpClient, server.URL)
+
+        when:
+        client.toBlocking().exchange('/late.html', String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.NOT_FOUND
+
+        when:
+        dir.mkdir()
+        new File(dir, "late.html").text = "created later"
+
+        then:
+        client.toBlocking().retrieve('/late.html') == "created later"
+
+        cleanup:
+        client?.close()
+        server?.close()
+        dir?.deleteDir()
     }
 
     void "test resources with configured mapping"() {

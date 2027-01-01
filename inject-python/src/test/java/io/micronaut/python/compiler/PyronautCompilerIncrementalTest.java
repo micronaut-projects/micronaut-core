@@ -16,6 +16,7 @@
 package io.micronaut.python.compiler;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import io.micronaut.python.processing.PythonAnnotationProcessor;
 import io.micronaut.python.processing.PythonAstParser;
@@ -42,6 +43,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -458,6 +460,40 @@ final class PyronautCompilerIncrementalTest {
         compileJava(sources, output, cache);
 
         assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(betaClass));
+    }
+
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void tracksJavaSourcesDeclaringAnonymousAndLocalClasses(@TempDir Path directory) throws Exception {
+        Path sources = Files.createDirectories(directory.resolve("sources"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = Files.writeString(sources.resolve("Alpha.java"), """
+            public class Alpha {
+                static final Object ANONYMOUS = new Object() {};
+                static class Member {}
+                Object local() {
+                    class Local {}
+                    return new Local();
+                }
+            }
+            """);
+        Files.writeString(sources.resolve("Beta.java"), "public class Beta {}\n");
+
+        compileJava(sources, output, cache);
+
+        assertEquals(
+            Set.of("Alpha.class", "Alpha$1.class", "Alpha$1Local.class", "Alpha$Member.class"),
+            sourceOutputs(cache, "Alpha.java")
+        );
+        assertEquals(Set.of("Beta.class"), sourceOutputs(cache, "Beta.java"));
+
+        assertTrue(Files.deleteIfExists(alpha));
+        compileJava(sources, output, cache);
+
+        assertFalse(Files.exists(output.resolve("Alpha$1.class")));
+        assertFalse(Files.exists(output.resolve("Alpha$1Local.class")));
+        assertTrue(Files.isRegularFile(output.resolve("Beta.class")));
     }
 
     @Test

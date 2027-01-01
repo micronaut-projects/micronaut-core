@@ -138,6 +138,7 @@ httpServer:
   consumesAnnotation: Accepted Request Content-Type
   reactiveServer:
     title: Reactive HTTP Request Processing
+    choosingReturnType: Choosing a Return Type
     bodyAnnotation: Using the @Body Annotation
     reactiveResponses: Reactive Responses
   asyncRequestBody: Reading the Body Asynchronously
@@ -299,6 +300,7 @@ httpClient:
     clientRetry: Retry and Circuit Breaker
     clientFallback: Client Fallbacks
   clientFilter: HTTP Client Filters
+  clientConcurrencyLimit: Limiting Concurrent Requests
   clientHttp2: HTTP/2 Support
   clientHttp3: HTTP/3 Support
   clientSample: HTTP Client Sample
@@ -429,10 +431,13 @@ languageSupport:
     kaptintellij: Kotlin, Kapt and IntelliJ
     gradlekapt: Incremental Annotation Processing with Gradle and Kapt
     openandaop: Kotlin and AOP Advice
+    kotlinObjects: Kotlin Objects as Beans
     kotlinretainparamnames: Kotlin and Retaining Parameter Names
     coroutines: Coroutines Support
     coroutineTracingContextPropagation: Coroutine Tracing Context Propagation
+    coroutineBuilderContextPropagation: Request Context in Coroutine Builders
     kotlinContextPropagation: Reactive Context Propagation
+  scala: Micronaut for Scala
   graal:
     title: Micronaut for GraalVM
     graalServices: Microservices as GraalVM native images

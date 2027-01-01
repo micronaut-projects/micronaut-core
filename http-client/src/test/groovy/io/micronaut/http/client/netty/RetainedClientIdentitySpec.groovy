@@ -1,6 +1,7 @@
 package io.micronaut.http.client.netty
 
 import io.micronaut.http.client.DefaultHttpClientConfiguration
+import io.micronaut.http.client.HttpClientAddressPolicy
 import io.micronaut.http.client.HttpClientConfiguration
 import io.micronaut.http.client.LoadBalancer
 import io.micronaut.http.ssl.ClientSslConfiguration
@@ -72,6 +73,8 @@ class RetainedClientIdentitySpec extends Specification {
         lax.sslConfiguration = new ClientSslConfiguration(insecureTrustAllCertificates: true)
         def noHostnameCheck = new DefaultHttpClientConfiguration()
         ((ClientSslConfiguration) noHostnameCheck.sslConfiguration).endpointIdentification = false
+        def noCloseNotify = new DefaultHttpClientConfiguration()
+        ((ClientSslConfiguration) noCloseNotify.sslConfiguration).allowMissingCloseNotify = true
         def protocols = new DefaultHttpClientConfiguration()
         protocols.sslConfiguration.protocols = ['TLSv1.3'] as String[]
         def roundRobin = new DefaultHttpClientConfiguration()
@@ -82,7 +85,7 @@ class RetainedClientIdentitySpec extends Specification {
 
         then:
         identity(new DefaultHttpClientConfiguration()) == strict
-        [identity(lax), identity(noHostnameCheck), identity(protocols), identity(roundRobin)].every { it != strict }
+        [identity(lax), identity(noHostnameCheck), identity(noCloseNotify), identity(protocols), identity(roundRobin)].every { it != strict }
 
         when: 'another instance, with a key of its own'
         retained = new RecordingConnections()
@@ -109,6 +112,7 @@ class RetainedClientIdentitySpec extends Specification {
         'proxy selector'    | { DefaultHttpClientConfiguration c -> c.proxySelector = ProxySelector.getDefault() }
         'proxy address'     | { DefaultHttpClientConfiguration c -> c.proxyType = Proxy.Type.HTTP; c.proxyAddress = new InetSocketAddress('127.0.0.1', 1) }
         'trust store'       | { DefaultHttpClientConfiguration c -> trustStore(c) }
+        'address policy'    | { DefaultHttpClientConfiguration c -> c.addressPolicy = HttpClientAddressPolicy.publicAddresses() }
         'PEM key'           | { DefaultHttpClientConfiguration c -> c.sslConfiguration.keyStore.keyPath = 'file:' + certificate.privateKey().path; c.sslConfiguration.keyStore.certificatePath = 'file:' + certificate.certificate().path }
     }
 

@@ -29,7 +29,9 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.reflect.InstantiationUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.SupplierUtil;
+import io.micronaut.http.client.HttpClientAddressPolicy;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.HttpProxyMode;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.exceptions.UnprocessedRequestException;
 import io.micronaut.http.client.exceptions.HttpClientException;
@@ -68,6 +70,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.MultithreadEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
+import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.HttpClientCodec;
@@ -82,6 +85,7 @@ import io.netty.handler.codec.http.HttpScheme;
 import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http2.Http2ClientUpgradeCodec;
+import io.netty.handler.codec.http2.Http2CodecUtil;
 import io.netty.handler.codec.http2.Http2FrameCodec;
 import io.netty.handler.codec.http2.Http2FrameCodecBuilder;
 import io.netty.handler.codec.http2.Http2FrameLogger;
@@ -113,6 +117,7 @@ import io.netty.handler.proxy.HttpProxyHandler;
 import io.netty.handler.proxy.Socks5ProxyHandler;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
+import io.netty.handler.ssl.SslCloseCompletionEvent;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
@@ -155,6 +160,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashSet;
@@ -165,6 +171,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -192,14 +200,41 @@ import java.util.function.Supplier;
 public class ConnectionManager {
 
     /**
-     * The maximum number of lookups of the HTTP/3 alternatives that run at once: a lookup blocks on the JDK
+     * The maximum number of policy and HTTP/3 alternative lookups that run at once: a lookup blocks on the JDK
      * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
      */
-    private static final int MAX_RESOLUTION_THREADS = 8;
+    static final int MAX_RESOLUTION_THREADS = 8;
+    /**
+     * The maximum number of address policy lookups that wait for a worker. A connection beyond it fails
+     * at once, so that a burst of slow lookups cannot queue connections without limit.
+     */
+    static final int MAX_PENDING_RESOLUTIONS = 64;
+    /**
+     * How long an address policy lookup waits for a worker when neither the acquire timeout of the
+     * pool nor the connect timeout is set to a positive duration: the connect timeout of Netty.
+     */
+    static final Duration DEFAULT_LOOKUP_QUEUE_WAIT = Duration.ofSeconds(30);
+    /**
+     * When the client sends this many RST_STREAM frames on one HTTP/2 connection within
+     * {@link #HTTP2_RESET_WINDOW_NANOS}, the connection is retired: new requests go to another
+     * connection, and the requests still running on it may finish. Servers close connections
+     * that send too many resets (rapid reset protection, netty's server default is 200 per
+     * 30s), which would fail all other requests on the shared connection. The budget is chosen
+     * for netty's defaults and leaves room for the resets of the streams that are still running
+     * when the connection is retired (netty's default MAX_CONCURRENT_STREAMS is 100).
+     */
+    private static final int HTTP2_RESET_BUDGET = 50;
+    private static final long HTTP2_RESET_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
     private static final String HANDLER_ALT_SVC = "alt-svc";
+    /**
+     * Rewrites the requests of a connection to an HTTP proxy in the forward mode, see
+     * {@link ForwardProxyRequestHandler}.
+     */
+    private static final String HANDLER_HTTP_PROXY_FORWARD = "http-proxy-forward";
+    private static final String WEBSOCKET_OPEN_ERROR = "Error opening WebSocket client session: ";
     /**
      * The state of a QUIC connection to an {@code Alt-Svc} alternative.
      */
@@ -219,7 +254,6 @@ public class ConnectionManager {
         ChannelPipelineCustomizer.HANDLER_HTTP_CLIENT_CODEC,
         ChannelPipelineCustomizer.HANDLER_HTTP_DECODER,
         ChannelPipelineCustomizer.HANDLER_READ_TIMEOUT,
-        ChannelPipelineCustomizer.HANDLER_IDLE_STATE,
         HANDLER_CONNECTION_CLEANER,
         HANDLER_UNSOLICITED_BYTES,
         HANDLER_UNSOLICITED_MESSAGES,
@@ -261,10 +295,15 @@ public class ConnectionManager {
 
     private final AddressResolverGroup<?> resolverGroup;
     /**
-     * Runs the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
+     * Whether {@link #resolverGroup} checks every new connection against the
+     * {@link HttpClientConfiguration#getAddressPolicy() address policy}.
+     */
+    private final boolean addressPolicy;
+    /**
+     * Runs policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
-    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>(new ResolutionExecutor());
+    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>();
     /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
@@ -336,7 +375,12 @@ public class ConnectionManager {
         this.log = from.log;
         this.group = from.group;
         this.shutdownGroup = from.shutdownGroup;
-        this.resolverGroup = from.resolverGroup;
+        this.addressPolicy = from.addressPolicy;
+        // the policy group of the copy runs its lookups on the executor of the copy
+        this.resolverGroup = from.resolverGroup instanceof PolicyAddressResolverGroup guarded
+            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), this::lookupExecutor, guarded.maxQueueWait())
+            : from.resolverGroup;
+        this.resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = from.resolverGroupMode;
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
@@ -373,6 +417,10 @@ public class ConnectionManager {
         this.zlibCodecFactory = builder.zlibCodecFactory;
         this.httpVersion = builder.explicitHttpVersion == null ? HttpVersionSelection.forClientConfiguration(configuration) : builder.explicitHttpVersion;
         this.log = log;
+        HttpClientAddressPolicy policy = configuration.getAddressPolicy();
+        if (policy != null) {
+            requireDirectResolvedConnections(configuration, httpVersion, builder.resolverGroup != null);
+        }
         this.threadFactory = builder.threadFactory == null ? new DefaultThreadFactory(MultithreadEventLoopGroup.class) : builder.threadFactory;
         this.socketChannelFactory = builder.socketChannelFactory;
         this.udpChannelFactory = builder.udpChannelFactory;
@@ -408,9 +456,14 @@ public class ConnectionManager {
             shutdownGroup = true;
         }
 
-        this.resolverGroup = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        this.addressPolicy = policy != null;
+        this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
+            resolver, policy, this::lookupExecutor, maxLookupQueueWait(configuration));
+        resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
-        this.retainedConnections = builder.retainedConnections;
+        // A retained connection could have been opened without this policy.
+        this.retainedConnections = policy == null ? builder.retainedConnections : null;
 
         // also computes retainedClient
         refresh();
@@ -551,6 +604,15 @@ public class ConnectionManager {
     }
 
     /**
+     * Returns the group that resolves the addresses of this client, for tests.
+     *
+     * @return the resolver group
+     */
+    AddressResolverGroup<?> getResolverGroup() {
+        return resolverGroup;
+    }
+
+    /**
      * For testing.
      *
      * @return Connected channels in all pools
@@ -615,7 +677,7 @@ public class ConnectionManager {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
             if (lookupExecutor().isShutdown()) {
-                resolutionExecutor.set(new ResolutionExecutor());
+                resolutionExecutor.set(newResolutionExecutor());
             }
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
@@ -625,7 +687,52 @@ public class ConnectionManager {
         }
     }
 
-    private ResolutionExecutor lookupExecutor() {
+    /**
+     * Rejects the settings that would let a connection bypass the address policy: a proxy, HTTP/3 or
+     * Alt-Svc alternatives, or a transport that resolves the host itself.
+     */
+    private static void requireDirectResolvedConnections(HttpClientConfiguration configuration, HttpVersionSelection httpVersion, boolean customResolver) {
+        if (configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
+            || configuration.getProxyType() != Proxy.Type.DIRECT) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with a proxy: remove proxy-type, proxy-address and proxy-selector");
+        }
+        if (httpVersion.isHttp3()) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with HTTP/3: remove h3 from alpn-modes");
+        }
+        if (configuration.isFollowAltSvc()) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with Alt-Svc: disable follow-alt-svc");
+        }
+        if (!customResolver && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP) {
+            throw new ConfigurationException("An HTTP client address policy requires DNS resolution: use a dns-resolution-mode other than NOOP or an address-resolver-group-name");
+        }
+    }
+
+    /**
+     * How long an address policy lookup may wait for a worker: the acquire timeout of the pool, after
+     * which the request gives up, else the connect timeout, else {@link #DEFAULT_LOOKUP_QUEUE_WAIT}.
+     * A timeout of zero or less disables that timeout, but the wait for a worker keeps the default
+     * limit, so that a queue of slow lookups always drains.
+     */
+    static Duration maxLookupQueueWait(HttpClientConfiguration configuration) {
+        return configuration.getConnectionPoolConfiguration().getAcquireTimeout()
+            .filter(ConnectionManager::isPositive)
+            .or(() -> configuration.getConnectTimeout().filter(ConnectionManager::isPositive))
+            .orElse(DEFAULT_LOOKUP_QUEUE_WAIT);
+    }
+
+    private static boolean isPositive(Duration timeout) {
+        return !timeout.isNegative() && !timeout.isZero();
+    }
+
+    private boolean hasAddressPolicy() {
+        return addressPolicy;
+    }
+
+    private ResolutionExecutor newResolutionExecutor() {
+        return hasAddressPolicy() ? ResolutionExecutor.forConnections() : ResolutionExecutor.forAlternatives();
+    }
+
+    final ResolutionExecutor lookupExecutor() {
         return Objects.requireNonNull(resolutionExecutor.get());
     }
 
@@ -722,10 +829,15 @@ public class ConnectionManager {
                 quicContextLoaded = false;
             }
             sslContextWrapperProxy.clear();
+            AddressResolverGroup<?> delegate = resolverGroup;
+            if (resolverGroup instanceof PolicyAddressResolverGroup guarded) {
+                guarded.close();
+                delegate = guarded.delegate();
+            }
             if (resolverGroupMode == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN) {
                 // Only the round-robin group is allocated by this client. The DEFAULT and NOOP groups are
                 // Netty singletons shared with other clients, and a group given to the builder belongs to its owner
-                resolverGroup.close();
+                delegate.close();
             }
             // the lookup executor is created by this client, see start()
             lookupExecutor().shutdown();
@@ -937,14 +1049,34 @@ public class ConnectionManager {
         String host = requestKey.getHost();
         int port = requestKey.getPort();
         Bootstrap localBootstrap = Objects.requireNonNull(bootstrap).clone();
-        Proxy proxy = configuration.resolveProxy(requestKey.isSecure(), host, port);
-        if (proxy.type() != Proxy.Type.DIRECT) {
-            localBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
+        // resolved once per connection: the initializer sets the pipeline up for this same proxy,
+        // even if a proxy selector would answer differently by then
+        Proxy proxy = resolveProxy(requestKey.isSecure(), host, port);
+        channelInitializer.proxy = proxy;
+        if (isForwarding(proxy)) {
+            // the connection goes to the proxy itself, whose address is resolved as that of a target
+            if (resolverGroup == NoopAddressResolverGroup.INSTANCE) {
+                // the no-op resolver leaves the address to the transport, which does not resolve
+                // it: resolve the proxy with the JDK, like the DEFAULT mode, on the event loop of
+                // the connection
+                localBootstrap.resolver(DefaultAddressResolverGroup.INSTANCE);
+            }
+            localBootstrap.remoteAddress(proxy.address());
+        } else {
+            if (proxy.type() != Proxy.Type.DIRECT) {
+                // the proxy handler connects to the proxy, and the proxy resolves the target
+                localBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
+            }
+            localBootstrap.remoteAddress(host, port);
         }
         localBootstrap.handler(channelInitializer)
-            .remoteAddress(host, port)
             .group(eventLoop);
         channelInitializer.bootstrappedCustomizer = clientCustomizer.specializeForBootstrap(localBootstrap);
+        if (hasAddressPolicy()) {
+            // Validate even literals. A bootstrap customizer cannot substitute a different
+            // destination or resolver after the client selects its policy.
+            localBootstrap.remoteAddress(InetSocketAddress.createUnresolved(host, port)).resolver(resolverGroup);
+        }
         return localBootstrap.connect();
     }
 
@@ -1009,6 +1141,11 @@ public class ConnectionManager {
      * @return A mono that will complete once the channel is ready for transmission
      */
     final ExecutionFlow<PoolHandle> connect(NettyHttpClient.RequestKey requestKey, @Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler, boolean allowAlternative) {
+        // allowAlternative is false exactly for a request that asks to switch protocols
+        HttpClientException unsupported = checkForwarding(requestKey, allowAlternative ? ForwardingUse.REQUEST : ForwardingUse.UPGRADE);
+        if (unsupported != null) {
+            return ExecutionFlow.error(unsupported);
+        }
         AltSvcCache.Route route = allowAlternative ? altSvcRoute(requestKey) : null;
         if (route != null) {
             return connectAlternative(route, blockHint, preferredScheduler);
@@ -1243,6 +1380,11 @@ public class ConnectionManager {
      * cancelled before that, the channel is closed
      */
     final ExecutionFlow<@Nullable Void> connectForWebsocket(NettyHttpClient.RequestKey requestKey, NettyWebSocketClientHandler<?> handler) {
+        HttpClientException unsupported = checkForwarding(requestKey, ForwardingUse.WEBSOCKET);
+        if (unsupported != null) {
+            // a local failure, like one of the pipeline setup: not a connect failure of the instance
+            return ExecutionFlow.error(new WebSocketSessionException(WEBSOCKET_OPEN_ERROR + unsupported.getMessage(), unsupported));
+        }
         DelayedExecutionFlow<@Nullable Void> initial = DelayedExecutionFlow.create();
 
         ChannelFuture connectFuture = doConnect(requestKey, new CustomizerAwareInitializer() {
@@ -1251,7 +1393,7 @@ public class ConnectionManager {
                 addLogHandler(ch);
 
                 try {
-                    configureProxy(ch.pipeline(), requestKey.isSecure(), requestKey.getHost(), requestKey.getPort());
+                    configureProxy(ch.pipeline(), proxy, false);
                     SslContext sslContext = buildWebsocketSslContext(requestKey);
                     if (sslContext != null) {
                         try {
@@ -1262,7 +1404,7 @@ public class ConnectionManager {
                     }
                 } catch (Throwable e) {
                     // report the failure instead of letting the channel close with a generic error
-                    initial.tryCompleteExceptionally(new WebSocketSessionException("Error opening WebSocket client session: " + describe(e), e));
+                    initial.tryCompleteExceptionally(new WebSocketSessionException(WEBSOCKET_OPEN_ERROR + describe(e), e));
                     ch.close();
                     return;
                 }
@@ -1294,7 +1436,7 @@ public class ConnectionManager {
                         return;
                     }
                 } catch (Throwable e) {
-                    initial.tryCompleteExceptionally(new WebSocketSessionException("Error opening WebSocket client session: " + describe(e), e));
+                    initial.tryCompleteExceptionally(new WebSocketSessionException(WEBSOCKET_OPEN_ERROR + describe(e), e));
                 }
                 // failed
                 ch.close();
@@ -1309,10 +1451,30 @@ public class ConnectionManager {
         return initial;
     }
 
-    private void configureProxy(ChannelPipeline pipeline, boolean secure, String host, int port) {
+    private Proxy resolveProxy(boolean secure, String host, int port) {
         Proxy proxy = configuration.resolveProxy(secure, host, port);
+        if (hasAddressPolicy() && proxy.type() != Proxy.Type.DIRECT) {
+            throw new ConfigurationException("An HTTP client address policy cannot be enforced through a proxy");
+        }
+        return proxy;
+    }
+
+    /**
+     * Adds the handlers of the proxy that the connection goes through, if any.
+     *
+     * @param pipeline    The pipeline
+     * @param proxy       The proxy, as resolved by {@link #doConnect}
+     * @param forwardable Whether the connection can be forwarded by an HTTP proxy in the forward
+     *                    mode: a plaintext HTTP/1.1 connection that is not for a websocket. When it
+     *                    cannot, but the proxy is one, the setup fails: the request was checked
+     *                    against an earlier answer of the proxy selector
+     */
+    private void configureProxy(ChannelPipeline pipeline, Proxy proxy, boolean forwardable) {
         if (Proxy.NO_PROXY.equals(proxy)) {
             return;
+        }
+        if (isForwarding(proxy) && !forwardable) {
+            throw decorate(new HttpClientException("Cannot open this connection through an HTTP proxy in the forward proxy mode, which only supports http requests over HTTP/1.1. The proxy selector chose the proxy after the request was checked against another choice"));
         }
         Proxy.Type proxyType = proxy.type();
         SocketAddress proxyAddress = proxy.address();
@@ -1323,9 +1485,16 @@ public class ConnectionManager {
             if (proxyType == Proxy.Type.HTTP) {
                 addProxySslHandler(pipeline, isa);
             }
+            if (isForwarding(proxy)) {
+                // the connection goes to the proxy itself, see doConnect. The requests are
+                // rewritten once the HTTP codec is in place, see addForwardProxyHandler
+                return;
+            }
             if (isa.isUnresolved()) {
                 proxyAddress = new InetSocketAddress(isa.getHostString(), isa.getPort());
             }
+        } else if (isForwarding(proxy)) {
+            return;
         }
 
         if (StringUtils.isNotEmpty(username) && StringUtils.isNotEmpty(password)) {
@@ -1351,6 +1520,90 @@ public class ConnectionManager {
                     // no-op
             }
         }
+    }
+
+    /**
+     * @param proxy The proxy that a target is connected to through
+     * @return Whether requests are forwarded to this proxy, as opposed to tunnelled through it
+     * with {@code CONNECT}: it is an HTTP proxy, and the {@link HttpClientConfiguration#getProxyMode() proxy mode}
+     * is {@link HttpProxyMode#FORWARD}
+     */
+    private boolean isForwarding(Proxy proxy) {
+        return proxy.type() == Proxy.Type.HTTP && configuration.getProxyMode() == HttpProxyMode.FORWARD;
+    }
+
+    /**
+     * Checks that a request to the given target can be sent, when it goes through an HTTP proxy
+     * in the forward mode: the forward mode only supports {@code http} requests over HTTP/1.1
+     * that do not switch protocols. A target that the proxy selector connects to directly or
+     * through a SOCKS proxy is not affected. An {@code https} request of an HTTP/3 client is not
+     * checked here: opening its connection fails when any proxy applies.
+     *
+     * @param requestKey The target
+     * @param use        What the connection is for
+     * @return The failure of the request, or {@code null} if it can be sent
+     */
+    private @Nullable HttpClientException checkForwarding(NettyHttpClient.RequestKey requestKey, ForwardingUse use) {
+        if (configuration.getProxyMode() != HttpProxyMode.FORWARD
+            // sent over QUIC: opening the connection fails if a proxy applies, in either proxy mode
+            || requestKey.isSecure() && httpVersion.isHttp3() && use != ForwardingUse.WEBSOCKET
+            || !isForwarding(configuration.resolveProxy(requestKey.isSecure(), requestKey.getHost(), requestKey.getPort()))) {
+            return null;
+        }
+        String what;
+        if (use == ForwardingUse.WEBSOCKET) {
+            what = "Cannot open a " + (requestKey.isSecure() ? "wss" : "ws") + " websocket";
+        } else if (requestKey.isSecure()) {
+            what = "Cannot send an https request";
+        } else if (use == ForwardingUse.UPGRADE) {
+            what = "Cannot send a request that asks to switch protocols";
+        } else if (httpVersion.getPlaintextMode() != HttpVersionSelection.PlaintextMode.HTTP_1) {
+            what = "Cannot send an http request over HTTP/2 without TLS (" + httpVersion.getPlaintextMode() + ")";
+        } else {
+            return null;
+        }
+        return decorate(new HttpClientException(what + " through an HTTP proxy in the forward proxy mode, which only supports http requests over HTTP/1.1. Use the tunnel proxy mode instead"));
+    }
+
+    /**
+     * What a connection is for, see {@link #checkForwarding}.
+     */
+    private enum ForwardingUse {
+        /**
+         * A request.
+         */
+        REQUEST,
+        /**
+         * A request that asks to switch protocols.
+         */
+        UPGRADE,
+        /**
+         * A websocket.
+         */
+        WEBSOCKET,
+    }
+
+    /**
+     * Adds the {@link ForwardProxyRequestHandler} to a plaintext HTTP/1.1 connection, when it
+     * goes to an HTTP proxy in the forward mode. Must be called after the HTTP codec is added.
+     *
+     * @param pipeline   The pipeline
+     * @param requestKey The target
+     * @param proxy      The proxy, as resolved by {@link #doConnect}
+     */
+    private void addForwardProxyHandler(ChannelPipeline pipeline, NettyHttpClient.RequestKey requestKey, Proxy proxy) {
+        if (requestKey.isSecure() || !isForwarding(proxy)) {
+            return;
+        }
+        String username = configuration.getProxyUsername().orElse(null);
+        String password = configuration.getProxyPassword().orElse(null);
+        String authorization = null;
+        if (StringUtils.isNotEmpty(username) && StringUtils.isNotEmpty(password)) {
+            // like the CONNECT request of the HttpProxyHandler
+            authorization = "Basic " + Base64.getEncoder().encodeToString((username + ':' + password).getBytes(StandardCharsets.UTF_8));
+        }
+        pipeline.addAfter(ChannelPipelineCustomizer.HANDLER_HTTP_CLIENT_CODEC, HANDLER_HTTP_PROXY_FORWARD,
+            new ForwardProxyRequestHandler(ForwardProxyRequestHandler.origin(requestKey), authorization));
     }
 
     /**
@@ -1726,6 +1979,10 @@ public class ConnectionManager {
     abstract static class CustomizerAwareInitializer extends ChannelInitializer<Channel> {
         @Nullable
         NettyClientCustomizer bootstrappedCustomizer;
+        /**
+         * The proxy the connection goes through, set by {@link #doConnect}.
+         */
+        Proxy proxy = Proxy.NO_PROXY;
 
         @Override
         public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
@@ -1769,7 +2026,7 @@ public class ConnectionManager {
 
             insertPcapLoggingHandlerLazy(ch, "outer");
 
-            configureProxy(ch.pipeline(), true, host, port);
+            configureProxy(ch.pipeline(), proxy, false);
 
             SslContext sslContext = this.sslContext.get();
             if (sslContext != null) {
@@ -1850,7 +2107,7 @@ public class ConnectionManager {
 
             insertPcapLoggingHandlerLazy(ch, "outer");
 
-            configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
+            configureProxy(ch.pipeline(), proxy, false);
 
             Http2FrameCodec frameCodec = makeFrameCodec();
 
@@ -1908,7 +2165,7 @@ public class ConnectionManager {
 
             insertPcapLoggingHandlerLazy(ch, "outer");
 
-            configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
+            configureProxy(ch.pipeline(), proxy, false);
             addFrameCodec(ch.pipeline(), makeFrameCodec());
             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
             initHttp2(pool, ch, connectionCustomizer, true);
@@ -2401,6 +2658,11 @@ public class ConnectionManager {
             CustomizerAwareInitializer initializer;
             if (requestKey.isSecure()) {
                 if (httpVersion.isHttp3() || altSvcRoute != null) {
+                    // QUIC cannot be tunneled through an HTTP or SOCKS proxy. Fail instead of connecting
+                    // directly. An Alt-Svc route is only picked when no proxy applies.
+                    if (altSvcRoute == null && configuration.resolveProxy(true, requestKey.getHost(), requestKey.getPort()).type() != Proxy.Type.DIRECT) {
+                        throw decorate(new HttpClientException("HTTP/3 is not supported through a proxy, but a proxy is configured for " + requestKey.getHost() + ":" + requestKey.getPort()));
+                    }
                     Http3ChannelInitializer channelInitializer = altSvcRoute == null ?
                         new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort()) :
                         new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort(),
@@ -2426,8 +2688,9 @@ public class ConnectionManager {
                         @Override
                         protected void initChannel(Channel ch) throws Exception {
                             insertPcapLoggingHandlerLazy(ch, "outer");
-                            configureProxy(ch.pipeline(), false, requestKey.getHost(), requestKey.getPort());
+                            configureProxy(ch.pipeline(), proxy, true);
                             initHttp1(ch);
+                            addForwardProxyHandler(ch.pipeline(), requestKey, proxy);
                             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_ACTIVITY_LISTENER, new ActivityHandler() {
                                 @Override
                                 public void channelActive0(ChannelHandlerContext ctx) throws Exception {
@@ -2505,6 +2768,17 @@ public class ConnectionManager {
             @Nullable
             ScheduledFuture<?> ttlFuture;
             volatile boolean windDownConnection = false;
+            /**
+             * {@link io.netty.util.concurrent.Ticker} time at which the last request on this
+             * connection finished, or the connection was established if there was no request yet.
+             * Used for the pool idle timeout.
+             */
+            private volatile long idleSince;
+            /**
+             * The next scheduled pool idle timeout check.
+             */
+            @Nullable
+            private ScheduledFuture<?> idleFuture;
 
             @Nullable
             private ReadTimeoutHandler readTimeoutHandler;
@@ -2585,17 +2859,18 @@ public class ConnectionManager {
                         this.readTimeoutHandler = readTimeoutHandler;
                         channel.pipeline().addBefore(before, ChannelPipelineCustomizer.HANDLER_READ_TIMEOUT, readTimeoutHandler);
                     });
-                // pool idle timeout happens *outside* a request
+                // pool idle timeout happens *outside* a request. It counts from the end of the last
+                // request and not from the last read: reads between requests, e.g. HTTP/2 pings, do
+                // not make the connection any less idle
                 configuration.getConnectionPoolIdleTimeout()
-                    .ifPresent(dur -> channel.pipeline().addBefore(before, ChannelPipelineCustomizer.HANDLER_IDLE_STATE, new ReadTimeoutHandler(dur.toNanos(), TimeUnit.NANOSECONDS) {
-                        @Override
-                        protected void readTimedOut(ChannelHandlerContext ctx) {
-                            if (!hasLiveRequests()) {
-                                windDownConnection = true;
-                                ctx.close();
-                            }
-                        }
-                    }));
+                    .filter(Duration::isPositive)
+                    .ifPresent(dur -> {
+                        // same minimum as netty's idle handlers, so that a tiny timeout does not
+                        // keep the event loop busy with checks while a request is running
+                        long timeoutNanos = Math.max(dur.toNanos(), TimeUnit.MILLISECONDS.toNanos(1));
+                        markIdle();
+                        scheduleIdleCheck(timeoutNanos, timeoutNanos);
+                    });
                 configuration.getConnectTtl().ifPresent(ttl ->
                     ttlFuture = eventLoop.schedule(this::windDownConnection, ttl.toNanos(), TimeUnit.NANOSECONDS));
                 channel.pipeline().addBefore(before, HANDLER_CONNECTION_CLEANER, new ChannelInboundHandlerAdapter() {
@@ -2618,6 +2893,40 @@ public class ConnectionManager {
                         }
                     }
                 });
+            }
+
+            /**
+             * Record that a running request on this connection finished. Must be called before the
+             * request is no longer counted by {@link #hasLiveRequests()}.
+             */
+            final void markIdle() {
+                idleSince = eventLoop.ticker().nanoTime();
+            }
+
+            private void scheduleIdleCheck(long timeoutNanos, long delayNanos) {
+                idleFuture = eventLoop.schedule(() -> checkIdle(timeoutNanos), delayNanos, TimeUnit.NANOSECONDS);
+            }
+
+            /**
+             * <b>Called on event loop only.</b> Close this connection if it has been idle for the
+             * pool idle timeout, otherwise check again when it could expire next. There is one such
+             * task per connection, so that requests do not need to schedule or cancel anything.
+             *
+             * @param timeoutNanos The pool idle timeout
+             */
+            private void checkIdle(long timeoutNanos) {
+                if (!channel.isOpen()) {
+                    return;
+                }
+                long delayNanos = timeoutNanos;
+                if (!hasLiveRequests()) {
+                    delayNanos -= eventLoop.ticker().nanoTime() - idleSince;
+                    if (delayNanos <= 0) {
+                        windDownConnection();
+                        return;
+                    }
+                }
+                scheduleIdleCheck(timeoutNanos, delayNanos);
             }
 
             /**
@@ -2678,6 +2987,9 @@ public class ConnectionManager {
                 if (ttlFuture != null) {
                     ttlFuture.cancel(false);
                 }
+                if (idleFuture != null) {
+                    idleFuture.cancel(false);
+                }
                 windDownConnection = true;
             }
         }
@@ -2685,6 +2997,8 @@ public class ConnectionManager {
         final class Http1ConnectionHolder extends ConnectionHolder {
             private final Pool.Http1PoolEntry poolEntry;
             private final Http1ResponseHandler responseHandler = new Http1ResponseHandler();
+            private final boolean allowMissingCloseNotify =
+                configuration.getSslConfiguration() instanceof AbstractClientSslConfiguration ssl && ssl.isAllowMissingCloseNotify();
             private volatile boolean hasLiveRequest = false;
             /**
              * The identity of the settings this connection was made with, or under which it was taken back, or
@@ -2790,6 +3104,7 @@ public class ConnectionManager {
                             }
                         }
                         if (!windDownConnection) {
+                            markIdle();
                             hasLiveRequest = false;
                             poolEntry.markAvailable();
                         } else {
@@ -2941,7 +3256,8 @@ public class ConnectionManager {
             /**
              * The {@link UnsolicitedDataHandler} in front of the codec, which also tracks the reads,
              * so that a request given this connection during a read only starts after it, see
-             * {@link #dispatch0}.
+             * {@link #dispatch0}, and fails a response body that the end of the TLS connection cuts
+             * off, before the codec sees that end.
              */
             private final class UnsolicitedBytesHandler extends UnsolicitedDataHandler {
                 @Override
@@ -2964,6 +3280,25 @@ public class ConnectionManager {
                     ctx.fireChannelInactive();
                 }
 
+                @Override
+                public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                    // A body without Content-Length or chunked encoding ends with the connection,
+                    // and only the close_notify tells a complete body from one that was cut off
+                    // (RFC 9112 section 9.8). The connection ends with a failed close event of the
+                    // SslHandler, or, with ChannelOption.ALLOW_HALF_CLOSURE, with the shutdown of
+                    // its input. On either, the codec would end the body successfully next.
+                    // With TLS to a proxy, the close event may be the one of the proxy connection,
+                    // so the state of the TLS connection to the server decides
+                    boolean ended = evt instanceof ChannelInputShutdownEvent
+                        || evt instanceof SslCloseCompletionEvent closeEvent && !closeEvent.isSuccess();
+                    if (ended && !allowMissingCloseNotify
+                        && ctx.pipeline().get(ChannelPipelineCustomizer.HANDLER_SSL) instanceof SslHandler sslHandler
+                        && !sslHandler.sslCloseFuture().isSuccess()) {
+                        responseHandler.tlsCutOff();
+                    }
+                    ctx.fireUserEventTriggered(evt);
+                }
+
                 private void dispatchDeferred() {
                     Pool.@Nullable PendingRequest sink = dispatchAfterRead;
                     if (sink == null) {
@@ -2984,6 +3319,12 @@ public class ConnectionManager {
             private final Pool.Http2PoolEntry poolEntry;
             private final AtomicInteger liveRequests = new AtomicInteger(0);
             private final Http2StreamLimit streamLimit = new Http2StreamLimit(configuration.getConnectionPoolConfiguration().getMaxConcurrentRequestsPerHttp2Connection());
+            /**
+             * Ring buffer of the send times of the last {@link #HTTP2_RESET_BUDGET} RST_STREAM
+             * frames, including the current one. Only accessed on the event loop.
+             */
+            private long @Nullable [] resetTimes;
+            private int resetIndex;
 
             Http2ConnectionHolder(Channel channel, NettyClientCustomizer customizer) {
                 super(channel, customizer);
@@ -3057,6 +3398,39 @@ public class ConnectionManager {
                 channel.close();
             }
 
+            /**
+             * Called on the event loop when the client resets a stream of this connection, i.e.
+             * closes it before the exchange is complete, e.g. because the exchange was abandoned,
+             * cancelled or timed out. If this is the {@link #HTTP2_RESET_BUDGET}th reset within
+             * the window, retire this connection: stop dispatching new requests to it, close it
+             * once the running requests are done, and let the pool open a replacement if it needs
+             * one. This makes it less likely that the server's reset limit is reached while other
+             * requests use the connection.
+             * <p>
+             * The additional RST_STREAM frames that netty sends for each DATA frame that arrives
+             * after a stream was reset are not counted on purpose: there can be dozens for one
+             * abandoned response, and netty servers don't count them either.
+             */
+            void onStreamReset() {
+                long now = eventLoop.ticker().nanoTime();
+                long[] times = resetTimes;
+                if (times == null) {
+                    times = new long[HTTP2_RESET_BUDGET];
+                    Arrays.fill(times, now - HTTP2_RESET_WINDOW_NANOS);
+                    resetTimes = times;
+                }
+                times[resetIndex] = now;
+                resetIndex = (resetIndex + 1) % times.length;
+                // the oldest of the last HTTP2_RESET_BUDGET resets, including this one
+                long oldest = times[resetIndex];
+                // Pool40 (deprecated) counts a connection toward the limits until it is closed. New
+                // requests would have to wait for the running ones, so keep the connection there
+                if (now - oldest < HTTP2_RESET_WINDOW_NANOS && !windDownConnection && pool instanceof Pool49) {
+                    log.debug("Sent {} HTTP/2 stream resets on connection {} within {}s, retiring it", HTTP2_RESET_BUDGET, channel, TimeUnit.NANOSECONDS.toSeconds(HTTP2_RESET_WINDOW_NANOS));
+                    windDownConnection();
+                }
+            }
+
             @Override
             final void dispatch0(Pool.PendingRequest sink) {
                 if (!channel.isActive() || windDownConnection) {
@@ -3073,8 +3447,9 @@ public class ConnectionManager {
                         ChannelPipeline streamPipeline = streamChannel.pipeline();
                         configuration.getReadTimeout().ifPresent(timeout ->
                             streamPipeline.addLast(ChannelPipelineCustomizer.HANDLER_READ_TIMEOUT, new StreamReadTimeoutHandler(timeout, this)));
+                        StreamResetHandler resetHandler = new StreamResetHandler();
                         streamPipeline
-                            .addLast(new StreamResetHandler())
+                            .addLast(resetHandler)
                             .addLast(new ChannelOutboundHandlerAdapter() {
                                 @Override
                                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
@@ -3094,9 +3469,13 @@ public class ConnectionManager {
                         Http1ResponseHandler responseHandler = new Http1ResponseHandler();
                         streamPipeline.addLast(ChannelPipelineCustomizer.HANDLER_MICRONAUT_HTTP_RESPONSE, responseHandler);
                         PoolHandle ph = new PoolHandle(true, streamChannel, responseHandler, writeTracker(streamChannel)) {
+                            private boolean tainted;
+
                             @Override
                             public void taint() {
-                                // do nothing, we don't reuse stream channels
+                                // we don't reuse stream channels, but closing one before the
+                                // exchange is complete resets the stream
+                                tainted = true;
                                 touch();
                             }
 
@@ -3104,7 +3483,16 @@ public class ConnectionManager {
                             public void release() {
                                 super.release();
                                 streamChannel.close();
+                                markIdle();
                                 int newCount = liveRequests.decrementAndGet();
+                                // only count resets that the server counts too: not if the server
+                                // reset the stream first, or if the request was never written (the
+                                // stream has no id then)
+                                if (tainted && !resetHandler.isResetReceived() &&
+                                    streamChannel instanceof Http2StreamChannel http2Stream && Http2CodecUtil.isStreamIdValid(http2Stream.stream().id())) {
+                                    // may wind down this connection
+                                    onStreamReset();
+                                }
                                 if (windDownConnection && newCount <= 0) {
                                     Http2ConnectionHolder.this.channel.close();
                                 } else if (!windDownConnection) {
@@ -3127,6 +3515,7 @@ public class ConnectionManager {
                         emitPoolHandle(sink, ph);
                     } else {
                         log.debug("Failed to open http2 stream", future.cause());
+                        markIdle();
                         liveRequests.decrementAndGet();
                         // the connection refused a stream, e.g. because the QUIC stream limit of
                         // the peer is used up. Make sure the request isn't dispatched to this
@@ -3518,16 +3907,35 @@ public class ConnectionManager {
     }
 
     /**
-     * The pool of daemon threads for the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}:
-     * a lookup that finds no thread free is rejected rather than queued. The connection manager shuts it down.
+     * Primary connections can wait for a worker in a bounded queue. HTTP/3 alternatives
+     * instead fall back to the origin immediately if all workers are busy. Shutting down fails
+     * the connections whose lookups are still queued.
      */
-    private static final class ResolutionExecutor {
-        private final ThreadPoolExecutor executor = new ThreadPoolExecutor(0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS,
-            new SynchronousQueue<>(), runnable -> {
+    static final class ResolutionExecutor {
+        private final ThreadPoolExecutor executor;
+
+        private ResolutionExecutor(int coreThreads, BlockingQueue<Runnable> queue) {
+            executor = new ThreadPoolExecutor(coreThreads, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS, queue, runnable -> {
                 Thread thread = new Thread(runnable, "micronaut-http-resolver");
                 thread.setDaemon(true);
                 return thread;
             });
+            executor.allowCoreThreadTimeOut(true);
+        }
+
+        /**
+         * @return An executor for address policy lookups, where a connection waits for a free worker
+         */
+        static ResolutionExecutor forConnections() {
+            return new ResolutionExecutor(MAX_RESOLUTION_THREADS, new ArrayBlockingQueue<>(MAX_PENDING_RESOLUTIONS));
+        }
+
+        /**
+         * @return An executor for HTTP/3 alternative lookups, which rejects a lookup when every worker is busy
+         */
+        static ResolutionExecutor forAlternatives() {
+            return new ResolutionExecutor(0, new SynchronousQueue<>());
+        }
 
         void execute(Runnable task) {
             executor.execute(task);
@@ -3537,8 +3945,24 @@ public class ConnectionManager {
             return executor.isShutdown();
         }
 
+        int queuedLookups() {
+            return executor.getQueue().size();
+        }
+
+        /**
+         * @param task A task passed to {@link #execute(Runnable)}
+         * @return Whether the task was still waiting for a worker and is now removed from the queue
+         */
+        boolean remove(Runnable task) {
+            return executor.remove(task);
+        }
+
         void shutdown() {
-            executor.shutdownNow();
+            for (Runnable discarded : executor.shutdownNow()) {
+                if (discarded instanceof PolicyAddressResolverGroup.PendingLookup lookup) {
+                    lookup.abandon();
+                }
+            }
         }
     }
 }

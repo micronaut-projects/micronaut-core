@@ -1,3 +1,14 @@
-The Micronaut framework supports CORS (link:https://www.w3.org/TR/cors/[Cross Origin Resource Sharing]) out of the box. By default, CORS requests are rejected.
+The Micronaut framework supports CORS (link:https://www.w3.org/TR/cors/[Cross Origin Resource Sharing]) out of the box. By default, no other origin is granted access.
+
+The `micronaut.server.cors.enabled` property decides whether <<corsConfiguration, the configurations>> in `micronaut.server.cors.configurations` are used:
+
+* `false` (the default): they are ignored, even if they name the origin of the request. Unless a `@CrossOrigin` annotation allows the origin, the responses have no `Access-Control-Allow-Origin` header, so a browser does not let a page of another origin read them, and preflight requests are not granted.
+* `true`: they apply to every route, and the origins they allow are granted access. If there are no `configurations`, see <<corsConfiguration, CORS via Configuration>> for which origins are allowed.
+
+The property does not turn the following on or off:
+
+* The ann:http.server.cors.CrossOrigin[] annotation grants access to the routes it is on; see <<annotationBasedCors, Annotation-based CORS Configuration>>.
+* The protection of `localhost` answers a request to `localhost` or another loopback address with `403 Forbidden` if its `Origin` is not local. This is why a request you send to your own machine with the `Origin` of another site is rejected with CORS disabled, and also with CORS enabled for any origin. To grant the origin access, set `enabled: true` and allow it by name or regular expression. Setting `micronaut.server.cors.localhost-pass-through` to `true` turns the protection off for every origin, but does not grant any of them access to the responses.
+* The origin check answers other requests with `403 Forbidden`, such as those from other origins to the management endpoints; see <<corsOriginCheck, Requests from Other Origins>>.
 
 TIP: See the guide for https://guides.micronaut.io/latest/micronaut-cors.html[Configure CORS in a Micronaut Application] to learn more.

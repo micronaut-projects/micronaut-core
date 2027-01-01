@@ -24,6 +24,7 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.UpgradedHttpResponse;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -94,6 +96,37 @@ class UpgradeRelayTest {
 
             // the client closes: the upstream connection is closed too
             socket.close();
+            Assertions.assertTrue(upstream.closed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "The upstream connection was not closed");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"same", "wrapper", "mutable", "other"})
+    void aSwitchThatTheRouteRebuiltIsRelayed(String rebuild) throws Exception {
+        try (EchoUpstream upstream = new EchoUpstream();
+             EmbeddedServer server = server(upstream);
+             Socket socket = connect(server)) {
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            out.write(("GET /upgrade-relay?rebuild=" + rebuild + " HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            Assertions.assertTrue(readHead(in).startsWith("HTTP/1.1 101 "));
+
+            boolean other = rebuild.equals("other");
+            if (other) {
+                Assertions.assertEquals("OTHER", readExactly(in, 5));
+            }
+            out.write("hello".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            if (!other) {
+                Assertions.assertEquals("HELLO", readExactly(in, 5));
+            }
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+            while (upstream.bytesReceived.get() < 5 && System.nanoTime() < end) {
+                Thread.sleep(20);
+            }
+            socket.close();
+            Assertions.assertEquals(5, upstream.bytesReceived.get());
             Assertions.assertTrue(upstream.closed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "The upstream connection was not closed");
         }
     }
@@ -332,7 +365,18 @@ class UpgradeRelayTest {
             if (query != null && query.contains("activity=true")) {
                 options = options.toBuilder().activityTimeout(Duration.ofSeconds(30)).build();
             }
-            return Mono.from(client.exchange(outbound, request.byteBody().move(), null, options));
+            return Mono.from(client.exchange(outbound, request.byteBody().move(), null, options))
+                .map(response -> rebuild(response, request.getParameters().get("rebuild", String.class, "same")));
+        }
+
+        private static HttpResponse<?> rebuild(HttpResponse<?> response, String rebuild) {
+            return switch (rebuild) {
+                case "wrapper" -> new HttpResponseWrapper<>(response);
+                case "mutable" -> new HttpResponseWrapper<>(response).toMutableResponse();
+                case "other" -> MutableByteBodyHttpResponse.of(response, ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE)
+                    .adapt(Flux.concat(Flux.just(ReadBufferFactory.getJdkFactory().copyOf("OTHER", StandardCharsets.US_ASCII)), Flux.never())));
+                default -> response;
+            };
         }
     }
 

@@ -34,8 +34,16 @@ public abstract class AbstractClientSslConfiguration extends SslConfiguration {
      */
     public static final boolean DEFAULT_ENDPOINT_IDENTIFICATION = true;
 
+    /**
+     * The default value of {@link #isAllowMissingCloseNotify()}.
+     *
+     * @since 5.3.4
+     */
+    public static final boolean DEFAULT_ALLOW_MISSING_CLOSE_NOTIFY = false;
+
     private boolean insecureTrustAllCertificates;
     private boolean endpointIdentification = DEFAULT_ENDPOINT_IDENTIFICATION;
+    private boolean allowMissingCloseNotify = DEFAULT_ALLOW_MISSING_CLOSE_NOTIFY;
     private @Nullable HostnameVerifier hostnameVerifier;
 
     /**
@@ -78,6 +86,29 @@ public abstract class AbstractClientSslConfiguration extends SslConfiguration {
      */
     public void setEndpointIdentification(boolean endpointIdentification) {
         this.endpointIdentification = endpointIdentification;
+    }
+
+    /**
+     * @return Whether an HTTP/1.1 response body that ends with the connection is accepted when the server does not
+     * send a TLS {@code close_notify} alert. Default value ({@value #DEFAULT_ALLOW_MISSING_CLOSE_NOTIFY}).
+     * @since 5.3.4
+     */
+    public boolean isAllowMissingCloseNotify() {
+        return allowMissingCloseNotify;
+    }
+
+    /**
+     * Whether an HTTP/1.1 response body that has neither a {@code Content-Length} nor chunked encoding, and so ends
+     * with the connection, is accepted when the server closes the connection without a TLS {@code close_notify} alert.
+     * Such a body cannot be told apart from one that was cut off, so by default it fails. Only enable this for a
+     * server that is known to leave out the alert. Only supported by the Netty client, and has no effect on the
+     * connection to a proxy. Default value ({@value #DEFAULT_ALLOW_MISSING_CLOSE_NOTIFY}).
+     *
+     * @param allowMissingCloseNotify Whether a response body may end without a TLS {@code close_notify}
+     * @since 5.3.4
+     */
+    public void setAllowMissingCloseNotify(boolean allowMissingCloseNotify) {
+        this.allowMissingCloseNotify = allowMissingCloseNotify;
     }
 
     /**

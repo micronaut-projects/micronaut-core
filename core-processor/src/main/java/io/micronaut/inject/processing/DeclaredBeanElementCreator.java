@@ -299,22 +299,48 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
      */
     protected boolean visitProperty(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, PropertyElement propertyElement) {
         boolean claimed = false;
+        // An accessor that is only executable doesn't replace the injection of the field
+        boolean visitField = true;
         Optional<? extends MemberElement> writeMember = propertyElement.getWriteMember();
         if (writeMember.isPresent()) {
             claimed |= visitPropertyWriteElement(beanDefinitionBuilder, propertyElement, writeMember.get());
+            visitField = !claimed || isExecutableAccessor(writeMember.get()) && !isInjectedSetter(writeMember.get());
         }
         Optional<? extends MemberElement> readMember = propertyElement.getReadMember();
         if (readMember.isPresent()) {
             boolean readElementClaimed = visitPropertyReadElement(beanDefinitionBuilder, propertyElement, readMember.get());
             claimed |= readElementClaimed;
+            visitField &= !readElementClaimed || isExecutableAccessor(readMember.get());
         }
         // Process property's field if no methods were processed
         Optional<FieldElement> field = propertyElement.getField();
-        if (!claimed && field.isPresent()) {
+        // The accessor of a bean producing field has already produced the bean
+        if (visitField && field.isPresent() && !(claimed && field.get().hasDeclaredStereotype(Bean.class))) {
             FieldElement writeElement = field.get();
-            claimed = visitField(beanDefinitionBuilder, writeElement);
+            claimed |= visitField(beanDefinitionBuilder, writeElement);
         }
         return claimed;
+    }
+
+    /**
+     * Whether the accessor is synthetic, for example of a Kotlin property, and is itself annotated with
+     * {@link Executable}. The annotations of the property's field are merged into its accessors, so an annotation
+     * that has {@link Executable} as a stereotype doesn't count, as it can come from the field. The accessor of a
+     * Kotlin property declares {@link Executable} if such an annotation is on the accessor itself.
+     *
+     * @param accessor The getter or setter
+     * @return true if it is
+     */
+    protected static boolean isExecutableAccessor(MemberElement accessor) {
+        return accessor instanceof MethodElement methodElement
+            && methodElement.isSynthetic()
+            && methodElement.getMethodAnnotationMetadata().hasDeclaredAnnotation(Executable.class);
+    }
+
+    private boolean isInjectedSetter(MemberElement setter) {
+        return isInjectPointMethod(setter)
+            || setter instanceof MethodElement methodElement
+            && methodElement.getMethodAnnotationMetadata().hasStereotype(AnnotationUtil.QUALIFIER);
     }
 
     /**
@@ -392,11 +418,17 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         makeInterceptedForValidationIfNeeded(setter);
         if (visitInjectAndLifecycleMethod(beanDefinitionBuilder, setter)) {
             makeInterceptedForValidationIfNeeded(setter);
+            if (isExecutableAccessor(setter)) {
+                visitExecutableMethod(beanDefinitionBuilder, setter);
+            }
             return true;
         } else if (!setter.isStatic() && setter.getMethodAnnotationMetadata().hasStereotype(AnnotationUtil.QUALIFIER)) {
             staticMethodCheck(setter);
             // TODO: Require @ReflectiveAccess for private methods in Micronaut 4
             visitMethodInjectionPoint(beanDefinitionBuilder, setter);
+            if (isExecutableAccessor(setter)) {
+                visitExecutableMethod(beanDefinitionBuilder, setter);
+            }
             return true;
         }
         return visitAopAndExecutableMethod(beanDefinitionBuilder, setter);
@@ -680,9 +712,12 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         if (!methodElement.hasStereotype(Executable.class)) {
             return false;
         }
-        if (methodElement.isSynthetic()) {
-            // Synthetic methods cannot be executable as @Executable cannot be put on a field
+        if (methodElement.isSynthetic() && !isExecutableAccessor(methodElement)) {
             return false;
+        }
+        if (methodElement.isSynthetic() && methodElement.isNullable()) {
+            // Unlike a method, the accessor of a property isn't annotated as nullable itself
+            methodElement.annotate(AnnotationUtil.NULLABLE);
         }
         if (methodElement.getMethodAnnotationMetadata().hasStereotype(Executable.class)) {
             // @Executable annotated on the method

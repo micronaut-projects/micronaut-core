@@ -21,10 +21,14 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.http.HttpHeaders;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import io.micronaut.core.convert.format.ReadableBytes;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.HttpVersion;
+import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
+import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.logging.LogLevel;
@@ -80,10 +84,11 @@ public abstract class HttpClientConfiguration {
     public static final long DEFAULT_READ_IDLE_TIMEOUT_MINUTES = 5;
 
     /**
-     * The default pool idle timeout in seconds.
+     * The default pool idle timeout in seconds. A pooled connection that has had no request for
+     * this time is closed.
      */
     @SuppressWarnings("WeakerAccess")
-    public static final long DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS = 0;
+    public static final long DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS = 60;
 
     /**
      * The default shutdown timeout in millis.
@@ -179,10 +184,11 @@ public abstract class HttpClientConfiguration {
     @SuppressWarnings("WeakerAccess")
     public static final boolean DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS = false;
 
+    private static final Logger LOG = LoggerFactory.getLogger(HttpClientConfiguration.class);
+
     private Map<String, Object> channelOptions = Collections.emptyMap();
 
-    @Nullable
-    private Integer numOfThreads = null;
+    private @Nullable Integer numOfThreads = null;
 
     /**
      * The thread factory to use for creating threads.
@@ -212,13 +218,23 @@ public abstract class HttpClientConfiguration {
     private Duration readIdleTimeout = Duration.of(DEFAULT_READ_IDLE_TIMEOUT_MINUTES, ChronoUnit.MINUTES);
 
     @Nullable
-    private Duration connectionPoolIdleTimeout = DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS == 0 ? null : Duration.ofSeconds(DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS);
+    private Duration connectionPoolIdleTimeout = Duration.ofSeconds(DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS);
 
     @Nullable
     private Duration shutdownQuietPeriod = Duration.ofMillis(DEFAULT_SHUTDOWN_QUIET_PERIOD_MILLISECONDS);
 
     @Nullable
     private Duration shutdownTimeout = Duration.ofMillis(DEFAULT_SHUTDOWN_TIMEOUT_MILLISECONDS);
+
+    private int maxConcurrentRequests;
+
+    @Nullable
+    private ClientConcurrencyLimiter concurrencyLimiter;
+
+    private boolean concurrencyLimitUsed;
+
+    /** Guards the limit and its limiter; a private monitor, not that of this public bean. */
+    private final Object concurrencyLimitLock = new Object();
 
     private int maxContentLength = DEFAULT_MAX_CONTENT_LENGTH;
 
@@ -230,20 +246,17 @@ public abstract class HttpClientConfiguration {
 
     private Proxy.Type proxyType = Proxy.Type.DIRECT;
 
-    @Nullable
-    private SocketAddress proxyAddress;
+    private @Nullable SocketAddress proxyAddress;
 
-    @Nullable
-    private String proxyUsername;
+    private @Nullable String proxyUsername;
 
-    @Nullable
-    private String proxyPassword;
+    private @Nullable String proxyPassword;
 
-    @Nullable
-    private ProxySelector proxySelector;
+    private @Nullable ProxySelector proxySelector;
 
-    @Nullable
-    private SslConfiguration proxySslConfiguration;
+    private @Nullable SslConfiguration proxySslConfiguration;
+
+    private HttpProxyMode proxyMode = HttpProxyMode.TUNNEL;
 
     private Charset defaultCharset = StandardCharsets.UTF_8;
 
@@ -276,8 +289,7 @@ public abstract class HttpClientConfiguration {
 
     private SslConfiguration sslConfiguration = new ClientSslConfiguration();
 
-    @Nullable
-    private String loggerName;
+    private @Nullable String loggerName;
 
     private String eventLoopGroup = "default";
 
@@ -301,11 +313,10 @@ public abstract class HttpClientConfiguration {
 
     private DnsResolutionMode dnsResolutionMode = DEFAULT_DNS_RESOLUTION_MODE;
 
-    @Nullable
-    private String addressResolverGroupName = null;
+    private @Nullable String addressResolverGroupName = null;
+    private @Nullable HttpClientAddressPolicy addressPolicy;
 
-    @Nullable
-    private String pcapLoggingPathPattern = null;
+    private @Nullable String pcapLoggingPathPattern = null;
 
     /**
      * Default constructor.
@@ -323,10 +334,14 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Copy constructor.
+     * Copies the top-level settings, for a subclass. Collections and nested objects, such as the
+     * channel options and the TLS settings, are shared, not copied, and the pool, HTTP/2 and
+     * WebSocket compression settings are not copied. Use {@link #copy()} for an independent copy.
      *
      * @param copy The client configuration to copy settings from
      */
+    // the limiter is not copied: a copy has the same limit, with permits of its own
+    @SuppressWarnings("CopyConstructorMissesField")
     public HttpClientConfiguration(@Nullable HttpClientConfiguration copy) {
         if (copy != null) {
             this.channelOptions = copy.channelOptions;
@@ -347,6 +362,7 @@ public abstract class HttpClientConfiguration {
             this.maxRedirects = copy.maxRedirects;
             this.logLevel = copy.logLevel;
             this.loggerName = copy.loggerName;
+            this.maxConcurrentRequests = copy.maxConcurrentRequests;
             this.maxContentLength = copy.maxContentLength;
             this.maxHeaderSize = copy.maxHeaderSize;
             this.maxInitialLineLength = copy.maxInitialLineLength;
@@ -357,6 +373,7 @@ public abstract class HttpClientConfiguration {
             this.proxyType = copy.proxyType;
             this.proxyUsername = copy.proxyUsername;
             this.proxySslConfiguration = copy.proxySslConfiguration;
+            this.proxyMode = copy.proxyMode;
             this.requestTimeout = copy.requestTimeout;
             this.readIdleTimeout = copy.readIdleTimeout;
             this.connectionPoolIdleTimeout = copy.connectionPoolIdleTimeout;
@@ -382,8 +399,39 @@ public abstract class HttpClientConfiguration {
                 this.dnsResolutionMode = copy.dnsResolutionMode;
             }
             this.addressResolverGroupName = copy.addressResolverGroupName;
+            this.addressPolicy = copy.addressPolicy;
             this.pcapLoggingPathPattern = copy.pcapLoggingPathPattern;
         }
+    }
+
+    /**
+     * Returns an independent, mutable copy of the common client settings, for building a
+     * programmatic client without changing this configuration. This API is experimental and may
+     * change in a future release.
+     * <p>
+     * The copy has its own connection pool, HTTP/2, WebSocket compression and TLS settings. It
+     * shares external objects: the SSL context, hostname verifier and proxy selector. It keeps the
+     * thread factory class and the name of the event loop group, not running threads: clients of the
+     * same application that name the same group share it, while a client created with
+     * {@link HttpClient#create(java.net.URL, HttpClientConfiguration)} starts threads of its own.
+     * The copy has the same limit of concurrent requests, but counts its requests separately.
+     * The channel options map is copied, but its values are shared, so
+     * mutating an option value changes both configurations. Proxy credentials are copied only when
+     * set explicitly; credentials from system properties are read by the copy itself, for its own
+     * proxy type.
+     * <p>
+     * The copy is a plain {@code HttpClientConfiguration}: service settings, such as URLs, the
+     * context path and health checks, and implementation-specific settings, such as
+     * {@code micronaut.http.client.jdk.*}, are not copied. The copy is not bound to configuration,
+     * so later configuration changes do not reach it.
+     *
+     * @return A mutable copy of the HTTP client settings
+     * @see #HttpClientConfiguration(HttpClientConfiguration)
+     * @since 5.3.4
+     */
+    @Experimental
+    public HttpClientConfiguration copy() {
+        return new HttpClientConfigurationCopy(this);
     }
 
     /**
@@ -411,6 +459,16 @@ public abstract class HttpClientConfiguration {
         if (httpVersion != null) {
             this.httpVersion = httpVersion;
         }
+    }
+
+    /**
+     * Sets the legacy HTTP version as is. Unlike {@link #setHttpVersion(HttpVersion)}, this also
+     * clears it, so that a copy can match a source without one.
+     *
+     * @param httpVersion The http version, or {@code null} for none
+     */
+    final void copyHttpVersion(@Nullable HttpVersion httpVersion) {
+        this.httpVersion = httpVersion;
     }
 
     /**
@@ -799,7 +857,10 @@ public abstract class HttpClientConfiguration {
     /**
      * [available in the Netty HTTP client].
      *
-     * @return The idle timeout for connection in the client connection pool. Defaults to 0.
+     * @return The idle timeout for connections in the client connection pool. A connection is
+     * closed once it has had no running request for this time, counted from the end of the last
+     * request. Defaults to 60 seconds. {@code null}, zero or a negative value disables the
+     * timeout.
      */
     public Optional<Duration> getConnectionPoolIdleTimeout() {
         return Optional.ofNullable(connectionPoolIdleTimeout);
@@ -921,7 +982,9 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Sets the idle timeout for connection in the client connection pool. Defaults to 0.
+     * Sets the idle timeout for connections in the client connection pool. A connection is closed
+     * once it has had no running request for this time, counted from the end of the last request.
+     * Defaults to 60 seconds. {@code null}, zero or a negative value disables the timeout.
      *
      * @param connectionPoolIdleTimeout The connection pool idle timeout
      */
@@ -979,8 +1042,104 @@ public abstract class HttpClientConfiguration {
      *
      * @param threadFactory The thread factory
      */
-    public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
+    public void setThreadFactory(@Nullable Class<? extends ThreadFactory> threadFactory) {
         this.threadFactory = threadFactory;
+    }
+
+    /**
+     * The maximum number of exchanges in flight across all clients using this configuration,
+     * including requests to different hosts and over many connections and HTTP/2 streams. An
+     * exchange is counted from the selection of an instance until its response body is done,
+     * also through the redirects it follows, and requests with an absolute URI count too. An
+     * exchange over the limit fails immediately with a {@link ConcurrencyLimitExceededException}.
+     * Each {@link ServiceHttpClientConfiguration service} inherits the limit of the default
+     * configuration with permits of its own, and can override it; {@code 0} disables it.
+     *
+     * @return The maximum number of exchanges in flight, or {@code 0} (the default) for no limit
+     * @since 5.3.4
+     */
+    @Experimental
+    public int getMaxConcurrentRequests() {
+        return maxConcurrentRequests;
+    }
+
+    /**
+     * Sets the maximum number of requests in flight at once for the clients using this
+     * configuration (experimental). A request over the limit fails immediately with a
+     * ConcurrencyLimitExceededException, without waiting. 0 disables the limit. Services inherit
+     * micronaut.http.client.max-concurrent-requests and count their requests separately. Once a
+     * client uses the configuration, a change is ignored with a warning until a restart.
+     * Default value (0).
+     *
+     * <p>A different limit set after a client was created with this configuration, or after
+     * {@link #getConcurrencyLimiter()} was called, does not apply: the clients hold the limiter.
+     * It is logged and ignored rather than thrown, so that a configuration refresh that changes
+     * the limit still refreshes the other configuration beans. In particular, a limit set on a
+     * configuration whose clients were created without one is ignored: those clients stay
+     * unlimited, and the change is logged as an error.</p>
+     *
+     * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
+     * @throws IllegalArgumentException If the limit is negative
+     * @since 5.3.4
+     */
+    @Experimental
+    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
+        if (maxConcurrentRequests < 0) {
+            throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
+        }
+        synchronized (concurrencyLimitLock) {
+            if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
+                // clients hold the limiter: a different limit would not apply to all of them. A
+                // refresh binds through this setter too, and an exception would stop it from
+                // refreshing the configuration beans after this one
+                if (this.maxConcurrentRequests == 0) {
+                    // a limit meant to protect stays off: louder than another change
+                    LOG.error("The limit of {} for max-concurrent-requests of [{}] is ignored and its clients stay unlimited: "
+                        + "they were created before the limit was set. Restart the application to apply it, or set the limit before creating clients.",
+                        maxConcurrentRequests, concurrencyLimiterName());
+                } else {
+                    LOG.warn("The change of max-concurrent-requests of [{}] from {} to {} is ignored: clients already use the limit. "
+                        + "Restart the application to apply it, or set the limit before creating clients.",
+                        concurrencyLimiterName(), this.maxConcurrentRequests, maxConcurrentRequests);
+                }
+                return;
+            }
+            this.maxConcurrentRequests = maxConcurrentRequests;
+        }
+    }
+
+    /**
+     * Returns the limiter that counts the requests in flight of this configuration, or
+     * {@code null} if there is no limit. Calling it fixes the limit, even when it is {@code 0}:
+     * {@link #setMaxConcurrentRequests(int)} ignores a change after that. The clients created with
+     * this configuration share the limiter. A {@link ServiceHttpClientConfiguration service}
+     * inherits the limit of the default configuration with a limiter of its own.
+     *
+     * <p>The limiter of a service configuration is named after the service id. Every other
+     * configuration names its limiter {@code default}, so limiters of different non-service
+     * configurations cannot be told apart by name.</p>
+     *
+     * @return The limiter, or {@code null} if there is no limit
+     * @since 5.3.4
+     */
+    @Experimental
+    public @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
+        synchronized (concurrencyLimitLock) {
+            concurrencyLimitUsed = true;
+            if (concurrencyLimiter == null && maxConcurrentRequests > 0) {
+                concurrencyLimiter = new ClientConcurrencyLimiter(concurrencyLimiterName(), maxConcurrentRequests);
+            }
+            return concurrencyLimiter;
+        }
+    }
+
+    /**
+     * Service configurations override this to identify their limiter in metrics and exceptions.
+     *
+     * @return The name of this configuration's limiter
+     */
+    String concurrencyLimiterName() {
+        return "default";
     }
 
     /**
@@ -1093,7 +1252,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param proxyAddress The proxy address
      */
-    public void setProxyAddress(SocketAddress proxyAddress) {
+    public void setProxyAddress(@Nullable SocketAddress proxyAddress) {
         this.proxyAddress = proxyAddress;
     }
 
@@ -1165,12 +1324,33 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * How the client sends requests through an HTTP proxy, see {@link HttpProxyMode}. Default:
+     * {@link HttpProxyMode#TUNNEL}. [available in the Netty HTTP client].
+     *
+     * @return The proxy mode
+     * @since 5.3.4
+     */
+    public HttpProxyMode getProxyMode() {
+        return proxyMode;
+    }
+
+    /**
+     * Sets how the client sends requests through an HTTP proxy. See {@link #getProxyMode()}.
+     *
+     * @param proxyMode The proxy mode
+     * @since 5.3.4
+     */
+    public void setProxyMode(HttpProxyMode proxyMode) {
+        this.proxyMode = Objects.requireNonNull(proxyMode, "proxyMode");
+    }
+
+    /**
      * Sets the proxy selector.
      * ProxySelector decides what proxy to use and take precedence over {@link #setProxyAddress(SocketAddress)} and {@link #setProxyType(Proxy.Type)}.
      *
      * @param proxySelector The proxy selector to use
      */
-    public void setProxySelector(ProxySelector proxySelector) {
+    public void setProxySelector(@Nullable ProxySelector proxySelector) {
         this.proxySelector = proxySelector;
     }
 
@@ -1321,6 +1501,25 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * @return The address policy for new connections, or {@code null} for unrestricted access
+     * @since 5.3.4
+     */
+    @Experimental
+    public @Nullable HttpClientAddressPolicy getAddressPolicy() {
+        return addressPolicy;
+    }
+
+    /**
+     * Set in code only. The client reads it once when it is created; later changes do not affect it.
+     * @param addressPolicy The policy to apply before connecting, or {@code null} to disable it
+     * @since 5.3.4
+     */
+    @Experimental
+    public void setAddressPolicy(@Nullable HttpClientAddressPolicy addressPolicy) {
+        this.addressPolicy = addressPolicy;
+    }
+
+    /**
      * Configure how DNS records are resolved. Ignored if {@link #getAddressResolverGroupName()} is
      * non-null. This option is specific to the netty client.
      *
@@ -1393,7 +1592,7 @@ public abstract class HttpClientConfiguration {
      * @param pcapLoggingPathPattern The path pattern, or {@code null} to disable logging.
      */
     @Internal
-    public void setPcapLoggingPathPattern(String pcapLoggingPathPattern) {
+    public void setPcapLoggingPathPattern(@Nullable String pcapLoggingPathPattern) {
         this.pcapLoggingPathPattern = pcapLoggingPathPattern;
     }
 
@@ -1442,19 +1641,18 @@ public abstract class HttpClientConfiguration {
          */
         protected ConnectionPoolConfiguration(@Nullable ConnectionPoolConfiguration copy) {
             if (copy != null) {
-                this.maxPendingConnections = copy.maxPendingConnections;
-                this.maxConcurrentRequestsPerHttp2Connection = copy.maxConcurrentRequestsPerHttp2Connection;
-                this.maxConcurrentHttp1Connections = copy.maxConcurrentHttp1Connections;
-                this.maxConcurrentHttp2Connections = copy.maxConcurrentHttp2Connections;
-                this.maxPendingAcquires = copy.maxPendingAcquires;
-                this.acquireTimeout = copy.acquireTimeout;
-                this.enabled = copy.enabled;
-                if (copy.connectionLocality != null) {
-                    this.connectionLocality = copy.connectionLocality;
-                }
-                if (copy.version != null) {
-                    this.version = copy.version;
-                }
+                this.maxPendingConnections = copy.getMaxPendingConnections();
+                this.maxConcurrentRequestsPerHttp2Connection = copy.getMaxConcurrentRequestsPerHttp2Connection();
+                this.maxConcurrentHttp1Connections = copy.getMaxConcurrentHttp1Connections();
+                this.maxConcurrentHttp2Connections = copy.getMaxConcurrentHttp2Connections();
+                this.maxPendingAcquires = copy.getMaxPendingAcquires();
+                this.acquireTimeout = copy.getAcquireTimeout().orElse(null);
+                this.enabled = copy.isEnabled();
+                // code without null checks can still set these to null
+                //noinspection DataFlowIssue
+                this.connectionLocality = Objects.requireNonNullElse(copy.getConnectionLocality(), this.connectionLocality);
+                //noinspection DataFlowIssue
+                this.version = Objects.requireNonNullElse(copy.getVersion(), this.version);
             }
         }
 
@@ -1794,12 +1992,12 @@ public abstract class HttpClientConfiguration {
          */
         protected Http2ClientConfiguration(@Nullable Http2ClientConfiguration copy) {
             if (copy != null) {
-                this.pingIntervalRead = copy.pingIntervalRead;
-                this.pingIntervalWrite = copy.pingIntervalWrite;
-                this.pingIntervalIdle = copy.pingIntervalIdle;
-                this.maxHeaderListSize = copy.maxHeaderListSize;
-                this.initialWindowSize = copy.initialWindowSize;
-                this.initialConnectionWindowSize = copy.initialConnectionWindowSize;
+                this.pingIntervalRead = copy.getPingIntervalRead();
+                this.pingIntervalWrite = copy.getPingIntervalWrite();
+                this.pingIntervalIdle = copy.getPingIntervalIdle();
+                this.maxHeaderListSize = copy.getMaxHeaderListSize();
+                this.initialWindowSize = copy.getInitialWindowSize();
+                this.initialConnectionWindowSize = copy.getInitialConnectionWindowSize();
             }
         }
 

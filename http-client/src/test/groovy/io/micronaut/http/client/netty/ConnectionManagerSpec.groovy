@@ -782,6 +782,85 @@ class ConnectionManagerSpec extends Specification {
         ctx.close()
     }
 
+    def 'http1 connection not reused after a successful CONNECT'() {
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1()
+        def conn2 = new EmbeddedTestConnectionHttp1()
+        conn2.setupHttp1()
+        patch(client, conn1, conn2)
+
+        when:
+        def connectFuture = Mono.from(client.exchange(HttpRequest.create(io.micronaut.http.HttpMethod.CONNECT, conn1.scheme + '://example.com/foo'))).toFuture()
+        conn1.advance()
+        io.netty.handler.codec.http.HttpRequest connectRequest = conn1.serverChannel.readInbound()
+        def connectTail = conn1.serverChannel.readInbound()
+        // a 200 to CONNECT with no body bytes: the client codec now passes all bytes through raw
+        conn1.respondOk()
+        conn1.advance()
+
+        then:
+        connectRequest.method() == HttpMethod.CONNECT
+        connectTail == null || connectTail instanceof LastHttpContent
+        connectFuture.get().status() == HttpStatus.OK
+        // the connection is closed instead of returned to the pool
+        !conn1.clientChannel.isOpen()
+
+        when:
+        // the next exchange uses a new connection
+        conn2.testExchangeResponse(conn2.testExchangeRequest(client))
+
+        then:
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http1 connection not reused after a protocol switch'() {
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn1 = new EmbeddedTestConnectionHttp1()
+        conn1.setupHttp1()
+        def conn2 = new EmbeddedTestConnectionHttp1()
+        conn2.setupHttp1()
+        patch(client, conn1, conn2)
+
+        when:
+        def upgradeFuture = Mono.from(client.exchange(conn1.scheme + '://example.com/foo')).toFuture()
+        conn1.advance()
+        io.netty.handler.codec.http.HttpRequest upgradeRequest = conn1.serverChannel.readInbound()
+        def upgradeTail = conn1.serverChannel.readInbound()
+        // a 101 with an Upgrade header: the client codec now passes all bytes through raw
+        def response = new DefaultFullHttpResponse(io.netty.handler.codec.http.HttpVersion.HTTP_1_1, HttpResponseStatus.SWITCHING_PROTOCOLS)
+        response.headers().add('upgrade', 'foo')
+        response.headers().add('connection', 'upgrade')
+        conn1.serverChannel.writeOutbound(response)
+        conn1.advance()
+
+        then:
+        upgradeRequest.method() == HttpMethod.GET
+        upgradeTail == null || upgradeTail instanceof LastHttpContent
+        upgradeFuture.get().status() == HttpStatus.SWITCHING_PROTOCOLS
+        // the connection is closed instead of returned to the pool
+        !conn1.clientChannel.isOpen()
+
+        when:
+        // the next exchange uses a new connection
+        conn2.testExchangeResponse(conn2.testExchangeRequest(client))
+
+        then:
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
     def 'http1 tls works after client refresh'() {
         def ctx = ApplicationContext.run([
                 'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
@@ -1187,6 +1266,177 @@ class ConnectionManagerSpec extends Specification {
         cleanup:
         client.close()
         ctx.close()
+    }
+
+    def 'http1 pool timeout defaults to 60s'() {
+        given:
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(59, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'pool timeout counts from the end of the last request'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(4, TimeUnit.SECONDS)
+        conn.advance()
+        def r2 = conn.testExchangeRequest(client)
+        // t=5: the first check sees the running request, the next one is due at t=10
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        // t=7: the request ends
+        conn.clientChannel.advanceTimeBy(2, TimeUnit.SECONDS)
+        conn.advance()
+        conn.testExchangeResponse(r2)
+        // t=11: the check at t=10 did not close the connection
+        conn.clientChannel.advanceTimeBy(3, TimeUnit.SECONDS)
+        conn.advance()
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'tiny pool timeout is checked at most once per millisecond'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '1ns',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        def r1 = conn.testExchangeRequest(client)
+        conn.testExchangeResponse(r1)
+        conn.clientChannel.advanceTimeBy(999, TimeUnit.MICROSECONDS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.MICROSECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'zero pool timeout disables the idle timeout'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '0s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.DAYS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http2 pool timeout does not depend on pings, pings=#pings'(boolean pings) {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.connection-pool-idle-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp2()
+        conn.setupHttp2Tls()
+        patch(client, conn)
+
+        when:
+        def r1 = conn.testExchangeRequest(client)
+        conn.exchangeSettings()
+        conn.testExchangeResponse(r1)
+        for (int i = 0; i < 4; i++) {
+            conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+            if (pings) {
+                conn.serverChannel.writeAndFlush(new DefaultHttp2PingFrame(i))
+            }
+            conn.advance()
+        }
+        then:
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+
+        where:
+        pings << [true, false]
     }
 
     @Unroll
@@ -1858,6 +2108,59 @@ class ConnectionManagerSpec extends Specification {
         cleanup:
         client.close()
         ctx.close()
+    }
+
+    def 'http2 connection is retired after 50 resets within 30s, not when they are spread out (pause #pause)'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp2()
+        conn.setupHttp2Tls()
+        patch(client, conn)
+
+        def first = conn.testExchangeRequest(client)
+        conn.exchangeSettings()
+        conn.testExchangeResponse(first)
+
+        when: 'requests are cancelled before the response'
+        49.times {
+            def request = Mono.from(client.exchange('https://example.com/cancelled')).subscribe()
+            conn.advance()
+            request.dispose()
+            conn.advance()
+        }
+        then: 'the connection is still open'
+        conn.clientChannel.isActive()
+
+        when:
+        conn.clientChannel.advanceTimeBy(pause, TimeUnit.SECONDS)
+        def last = Mono.from(client.exchange('https://example.com/cancelled')).subscribe()
+        conn.advance()
+        last.dispose()
+        conn.advance()
+        def resets = 0
+        for (def msg = conn.serverChannel.readInbound(); msg != null; msg = conn.serverChannel.readInbound()) {
+            if (msg instanceof Http2ResetFrame) {
+                resets++
+            }
+        }
+        then:
+        resets == 50
+        conn.clientChannel.isActive() == stillOpen
+
+        cleanup:
+        client.close()
+        ctx.close()
+
+        where:
+        pause | stillOpen
+        0     | false
+        29    | false
+        30    | true
     }
 
     def 'http2 goaway before next request opens a new connection'() {

@@ -213,7 +213,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
             }
         }
         // fallback to less sophisticated approach
-        if (path.indexOf('.') == -1) {
+        if (path.indexOf('.') == -1 && !isNativeImageResource(url)) {
             return Optional.empty();
         }
         final URL u = getResource(path).orElse(null);
@@ -277,6 +277,16 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         } finally {
             jarFile.close();
         }
+    }
+
+    /**
+     * Whether the URL names a resource that is embedded in a native image. The stream of a directory lists its files.
+     *
+     * @param url The URL the class loader resolved
+     * @return True if the resource is embedded in a native image
+     */
+    private static boolean isNativeImageResource(URL url) {
+        return "resource".equals(url.getProtocol());
     }
 
     /**
@@ -439,8 +449,13 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
     @SuppressWarnings("ConstantConditions")
     private boolean isDirectory(String path) {
         return getIsDirectoryCache().computeIfAbsent(path, s -> {
-            URL url = classLoader.getResource(prefixPath(path));
+            String name = prefixPath(path);
+            URL url = classLoader.getResource(name);
             if (url != null) {
+                if (isNativeImageResource(url)) {
+                    // a native image finds a name with a trailing slash only if it is a directory
+                    return name.isEmpty() || name.endsWith("/") || classLoader.getResource(name + "/") != null;
+                }
                 try {
                     URI uri = url.toURI();
                     Path pathObject;

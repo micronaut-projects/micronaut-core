@@ -35,6 +35,7 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.ThreadBoundPropagation;
 import io.micronaut.core.type.Argument;
@@ -51,11 +52,13 @@ import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.CustomHttpMethod;
 import io.micronaut.http.annotation.HttpMethodMapping;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.body.BodyElements;
+import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.client.AsyncHttpClient;
 import io.micronaut.http.client.BlockingHttpClient;
 import io.micronaut.http.client.ClientAttributes;
@@ -293,56 +296,56 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
                                          Class<?> declaringType) {
         try {
             RequestBinderResult binderResult = bindRequest(context, httpMethod, httpMethodName, clientMethod, interceptedMethod);
-            CompletableFuture<@Nullable Object> future = new CompletableFuture<>();
             if (binderResult.isError()) {
-                future.complete(binderResult.errorResult());
-            } else {
-                MutableHttpRequest<?> request = Objects.requireNonNull(binderResult.request());
-                boolean bodyElements = isBodyElements(valueType);
-                CompletionStage<?> responseStage = bodyElements
-                    ? httpClientElementsStage(httpClient, request, valueType, errorType)
-                    : httpClientResponseStage(httpClient.toAsync(), request, returnType, errorType, valueType);
-                if (bodyElements) {
-                    // cancelling the future of the method, e.g. a cancelled coroutine, cancels the
-                    // exchange, and the elements of a response that arrives anyway are closed
-                    future.whenComplete((result, throwable) -> {
-                        if (throwable instanceof CancellationException) {
-                            cancel(responseStage);
-                        }
-                    });
-                }
-                responseStage.whenComplete((result, throwable) -> {
-                    if (throwable != null) {
-                        Throwable cause = (throwable instanceof CompletionException completionException && completionException.getCause() != null)
-                            ? completionException.getCause()
-                            : throwable;
-                        if (LOG.isDebugEnabled()) {
-                            LOG.debug(HTTP_ERROR_RESPONSE_LOG_MESSAGE, declaringType.getName(), cause.getMessage(), cause);
-                        }
-                        if (cause instanceof HttpClientResponseException e && e.code() == HttpStatus.NOT_FOUND.getCode()) {
-                            if (bodyElements) {
-                                // no element, as a streaming publisher emits none
-                                BodyElements<Object> none = BodyElements.of(() -> CompletableFuture.completedStage(Optional.empty()));
-                                future.complete(HttpResponse.class.isAssignableFrom(reactiveValueType) ? ElementsResponse.of(e.getResponse(), none) : none);
-                                return;
-                            } else if (reactiveValueType == Optional.class) {
-                                future.complete(Optional.empty());
-                                return;
-                            } else if (HttpResponse.class.isAssignableFrom(reactiveValueType)) {
-                                future.complete(e.getResponse());
-                                return;
-                            } else {
-                                future.complete(null);
-                                return;
-                            }
-                        }
-                        future.completeExceptionally(cause);
-                    } else if (!future.complete(result) && result != null && bodyElements) {
-                        // cancelled meanwhile: nobody reads the elements
-                        closeElements(result);
+                // already the failed stage that the method returns
+                return binderResult.errorResult();
+            }
+            CompletableFuture<@Nullable Object> future = new CompletableFuture<>();
+            MutableHttpRequest<?> request = Objects.requireNonNull(binderResult.request());
+            boolean bodyElements = isBodyElements(valueType);
+            CompletionStage<?> responseStage = bodyElements
+                ? httpClientElementsStage(httpClient, request, valueType, errorType)
+                : httpClientResponseStage(httpClient.toAsync(), request, returnType, errorType, valueType);
+            if (bodyElements) {
+                // cancelling the future of the method, e.g. a cancelled coroutine, cancels the
+                // exchange, and the elements of a response that arrives anyway are closed
+                future.whenComplete((result, throwable) -> {
+                    if (throwable instanceof CancellationException) {
+                        cancel(responseStage);
                     }
                 });
             }
+            responseStage.whenComplete((result, throwable) -> {
+                if (throwable != null) {
+                    Throwable cause = (throwable instanceof CompletionException completionException && completionException.getCause() != null)
+                        ? completionException.getCause()
+                        : throwable;
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug(HTTP_ERROR_RESPONSE_LOG_MESSAGE, declaringType.getName(), cause.getMessage(), cause);
+                    }
+                    if (cause instanceof HttpClientResponseException e && e.code() == HttpStatus.NOT_FOUND.getCode()) {
+                        if (bodyElements) {
+                            // no element, as a streaming publisher emits none
+                            BodyElements<Object> none = BodyElements.of(() -> CompletableFuture.completedStage(Optional.empty()));
+                            future.complete(HttpResponse.class.isAssignableFrom(reactiveValueType) ? ElementsResponse.of(e.getResponse(), none) : none);
+                            return;
+                        } else if (reactiveValueType == Optional.class) {
+                            future.complete(Optional.empty());
+                            return;
+                        } else if (HttpResponse.class.isAssignableFrom(reactiveValueType)) {
+                            future.complete(e.getResponse());
+                            return;
+                        } else {
+                            future.complete(null);
+                            return;
+                        }
+                    }
+                    future.completeExceptionally(cause);
+                } else if (!future.complete(result) && result != null && bodyElements) {
+                    // cancelled meanwhile: nobody reads the elements
+                    closeElements(result);
+                }
+            });
             return interceptedMethod.handleResult(future);
         } catch (Exception e) {
             return interceptedMethod.handleException(e);
@@ -396,7 +399,66 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
                                             ClientMethod clientMethod,
                                             InterceptedMethod interceptedMethod) {
         MutableHttpRequest<?> request = HttpRequest.create(httpMethod, "", httpMethodName);
+        RequestBinderResult result;
+        try {
+            result = bindRequest(context, httpMethod, clientMethod, interceptedMethod, request);
+        } catch (RuntimeException e) {
+            discardBody(context, request);
+            throw e;
+        }
+        if (result.isError()) {
+            discardBody(context, request);
+        }
+        return result;
+    }
 
+    /**
+     * Release the body of a request that could not be bound. The client never sees such a request,
+     * so it can't release the body.
+     */
+    private void discardBody(MethodInvocationContext<Object, Object> context, MutableHttpRequest<?> request) {
+        if (!HttpMethod.permitsRequestBody(request.getMethod())) {
+            return;
+        }
+        Object body = request.getBody().orElse(null);
+        if (body == null) {
+            // binding failed before it reached the body argument
+            body = findBodyArgument(context);
+        }
+        try {
+            if (body instanceof CloseableByteBody byteBody) {
+                byteBody.close();
+            } else if (body instanceof ReferenceCounted referenceCounted) {
+                referenceCounted.release();
+            } else if (body != null
+                && conversionService.convert(body, ByteBuffer.class).orElse(null) instanceof ReferenceCounted referenceCounted) {
+                // the converter wraps a Netty ByteBuf without a copy
+                referenceCounted.release();
+            }
+        } catch (RuntimeException e) {
+            // for example a retry of the call with a body that is already released. The binding
+            // failure is what the caller needs to see
+            LOG.debug("Failed to release the body of a request that could not be bound", e);
+        }
+    }
+
+    @Nullable
+    private static Object findBodyArgument(MethodInvocationContext<Object, Object> context) {
+        Argument<?>[] arguments = context.getArguments();
+        Object[] values = context.getParameterValues();
+        for (int i = 0; i < arguments.length; i++) {
+            if (arguments[i].getAnnotationMetadata().hasAnnotation(Body.class)) {
+                return values[i] instanceof Optional<?> optional ? optional.orElse(null) : values[i];
+            }
+        }
+        return null;
+    }
+
+    private RequestBinderResult bindRequest(MethodInvocationContext<Object, Object> context,
+                                            HttpMethod httpMethod,
+                                            ClientMethod clientMethod,
+                                            InterceptedMethod interceptedMethod,
+                                            MutableHttpRequest<?> request) {
         UriBinding uriBinding = clientMethod.uriBinding();
         UriMatchTemplate uriTemplate = uriBinding.uriTemplate();
 

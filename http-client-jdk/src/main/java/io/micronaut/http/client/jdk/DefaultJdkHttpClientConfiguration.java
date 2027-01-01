@@ -39,7 +39,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @since 5.3.0
  */
-@ConfigurationProperties(DefaultHttpClientConfiguration.PREFIX)
+@ConfigurationProperties(value = DefaultHttpClientConfiguration.PREFIX, excludes = "addressPolicy")
 @BootstrapContextCompatible
 @Experimental
 public class DefaultJdkHttpClientConfiguration extends HttpClientConfiguration implements JdkHttpClientConfiguration {
