@@ -101,10 +101,15 @@ class CustomMediaTypeTest {
 
     @Test
     void aliasesAreNotExpanded() {
-        HttpRequest<String> request = HttpRequest.POST("/shelf/prices", "a: &a [1, 2]\nb: [*a, *a]\n")
-            .contentType(MediaType.APPLICATION_YAML_TYPE);
+        HttpRequest<String> withoutAlias = HttpRequest.POST("/shelf/numbers", "a: [1, 2]\nb: [1, 2]\n")
+            .contentType(MediaType.APPLICATION_YAML_TYPE)
+            .accept(MediaType.TEXT_PLAIN_TYPE);
+        HttpRequest<String> withAlias = HttpRequest.POST("/shelf/numbers", "a: &a [1, 2]\nb: *a\n")
+            .contentType(MediaType.APPLICATION_YAML_TYPE)
+            .accept(MediaType.TEXT_PLAIN_TYPE);
 
-        var e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking().exchange(request));
+        assertEquals("4 numbers", client.toBlocking().retrieve(withoutAlias));
+        var e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking().retrieve(withAlias));
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
     }
 
@@ -181,6 +186,11 @@ class CustomMediaTypeTest {
         @Post(value = "/prices", consumes = MediaType.APPLICATION_YAML)
         Map<String, BigDecimal> prices(@Body Map<String, BigDecimal> prices) {
             return prices;
+        }
+
+        @Post(value = "/numbers", consumes = MediaType.APPLICATION_YAML, produces = MediaType.TEXT_PLAIN)
+        String numbers(@Body Map<String, List<Integer>> numbers) {
+            return numbers.values().stream().mapToInt(List::size).sum() + " numbers";
         }
 
         @Get("/raw")

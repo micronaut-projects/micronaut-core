@@ -14,6 +14,13 @@ The following handler adds support for `application/yaml`. It uses the YAML supp
 
 dependency:jackson-dataformat-yaml[groupId="tools.jackson.dataformat"]
 
+[.lang-scala]
+--
+NOTE: To read and write Scala case classes, also add the Jackson module for Scala, which the mapper finds on the classpath:
+
+dependency:tools.jackson.module:jackson-module-scala_3[]
+--
+
 snippet::io.micronaut.docs.server.mediatypes.YamlMessageHandler[tags="imports,clazz", indent=0, title="A handler for YAML"]
 
 <1> The media types that the handler reads
