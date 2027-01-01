@@ -2300,7 +2300,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             Argument<T1> propertyType,
             String propertyPath) {
         if (context instanceof PropertyResolver propertyResolver) {
-            String valString = resolveKey(resolutionContext, propertyResolver, propertyPath, ConfigurationKeys.isMultiValue(propertyType));
+            String valString = resolveKey(resolutionContext, propertyResolver, propertyPath, propertyType);
 
             return propertyResolver.getProperty(valString, ConversionContext.of(propertyType));
         }
@@ -2767,7 +2767,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             return valueAnnStr;
         }
         String valString = getProperty(resolutionContext, parentAnnotationMetadata, argument.getAnnotationMetadata());
-        return resolveKey(resolutionContext, resolutionContext.getPropertyResolver(), valString, ConfigurationKeys.isMultiValue(argument));
+        return resolveKey(resolutionContext, resolutionContext.getPropertyResolver(), valString, argument);
     }
 
     private String getProperty(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, AnnotationMetadata annotationMetadata) {
@@ -2790,7 +2790,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         if (propertyResolver != null && isConfigurationReader()) {
             // The context substitutes the wildcards itself, so it gets the property with them. Only the last segment of
             // the key can be spelled in another way, and that one is never a wildcard.
-            String key = resolveKey(resolutionContext, propertyResolver, property, ConfigurationKeys.isMultiValue(argument));
+            String key = resolveKey(resolutionContext, propertyResolver, property, argument);
             property = property.substring(0, property.lastIndexOf('.') + 1) + key.substring(key.lastIndexOf('.') + 1);
             if (cliProperty != null) {
                 cliProperty = ConfigurationKeys.resolve(propertyResolver, cliProperty, false);
@@ -2808,6 +2808,14 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         String key = substituteWildCards(resolutionContext, property);
         if (propertyResolver != null && isConfigurationReader()) {
             return ConfigurationKeys.resolve(propertyResolver, key, multiValue);
+        }
+        return key;
+    }
+
+    private String resolveKey(BeanResolutionContext resolutionContext, @Nullable PropertyResolver propertyResolver, String property, Argument<?> argument) {
+        String key = substituteWildCards(resolutionContext, property);
+        if (propertyResolver != null && isConfigurationReader()) {
+            return ConfigurationKeys.resolve(propertyResolver, resolutionContext.getContext().getConversionService(), key, argument);
         }
         return key;
     }

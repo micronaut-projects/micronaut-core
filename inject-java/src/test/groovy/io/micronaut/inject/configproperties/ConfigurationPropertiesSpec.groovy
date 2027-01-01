@@ -17,8 +17,12 @@ package io.micronaut.inject.configproperties
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.BeanProperties
+import io.micronaut.context.env.ConfigurationKeys
 import io.micronaut.context.env.PropertySource
+import io.micronaut.context.env.PropertySourcePropertyResolver
+import io.micronaut.core.convert.DefaultMutableConversionService
 import io.micronaut.core.convert.MutableConversionService
+import io.micronaut.core.type.Argument
 import io.micronaut.core.util.CollectionUtils
 import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Issue
@@ -302,6 +306,28 @@ class ConfigurationPropertiesSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "test keys below the property name only hide an object with a separated number if it can be converted from a map"() {
+        given: 'a conversion service without the converters of the JSON support'
+        def conversionService = new DefaultMutableConversionService()
+        def resolver = new PropertySourcePropertyResolver(conversionService, false)
+        resolver.addPropertySource(PropertySource.of([
+                'configuration.endpoint1.host': 'primary',
+                'configuration.endpoint-1': new DigitsConfigurationRecord.Endpoint('secondary'),
+        ]))
+        def argument = Argument.of(DigitsConfigurationRecord.Endpoint)
+
+        expect:
+        ConfigurationKeys.resolve(resolver, conversionService, 'configuration.endpoint1', argument) == 'configuration.endpoint-1'
+
+        when:
+        conversionService.addConverter(Map, DigitsConfigurationRecord.Endpoint, { Map map ->
+            new DigitsConfigurationRecord.Endpoint(map.host as String)
+        } as Function)
+
+        then:
+        ConfigurationKeys.resolve(resolver, conversionService, 'configuration.endpoint1', argument) == 'configuration.endpoint1'
     }
 
     void "test the number of the command line option #option is not separated"() {

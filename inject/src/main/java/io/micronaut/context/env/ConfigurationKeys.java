@@ -16,9 +16,9 @@
 package io.micronaut.context.env;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.value.PropertyResolver;
-import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -47,25 +47,31 @@ public final class ConfigurationKeys {
      * any can be separated: {@code oauth2Client1} is also found as {@code oauth2-client-1}. This is limited to the
      * first four numbers. A name without a prefix, such as a command line option, is kept.
      *
+     * @param propertyResolver  The property resolver
+     * @param conversionService The conversion service of the property resolver
+     * @param name              The name of the bean property, with its prefix
+     * @param argument          The bean property
+     * @return The name to look the value up with
+     */
+    public static String resolve(PropertyResolver propertyResolver, ConversionService conversionService, String name, Argument<?> argument) {
+        List<Integer> numbers = findNumbers(name);
+        return numbers.isEmpty() ? name : find(propertyResolver, name, numbers, isMultiValue(conversionService, argument));
+    }
+
+    /**
+     * Variant of {@link #resolve(PropertyResolver, ConversionService, String, Argument)} for a property whose type is not known.
+     *
      * @param propertyResolver The property resolver
      * @param name             The name of the bean property, with its prefix
-     * @param multiValue       Whether the value can also be configured with keys below the name, see {@link #isMultiValue}
+     * @param multiValue       Whether the value can also be configured with keys below the name
      * @return The name to look the value up with
      */
     public static String resolve(PropertyResolver propertyResolver, String name, boolean multiValue) {
         List<Integer> numbers = findNumbers(name);
-        if (numbers.isEmpty()) {
-            return name;
-        }
-        String key = find(propertyResolver, name, numbers, multiValue);
-        if (key == null && !multiValue) {
-            // The value can still be converted from the keys below the name
-            key = find(propertyResolver, name, numbers, true);
-        }
-        return key == null ? name : key;
+        return numbers.isEmpty() ? name : find(propertyResolver, name, numbers, multiValue);
     }
 
-    private static @Nullable String find(PropertyResolver propertyResolver, String name, List<Integer> numbers, boolean multiValue) {
+    private static String find(PropertyResolver propertyResolver, String name, List<Integer> numbers, boolean multiValue) {
         if (isConfigured(propertyResolver, name, multiValue)) {
             return name;
         }
@@ -77,20 +83,21 @@ public final class ConfigurationKeys {
                 return key;
             }
         }
-        return null;
+        return name;
     }
 
     /**
-     * Whether a value of this type can also be configured with keys below its name.
-     *
-     * @param argument The bean property
-     * @return true for maps, collections, arrays and the types of the application, which can have a converter from a
-     * map, also in an {@link java.util.Optional}
+     * Whether a value of this type can also be configured with keys below its name. Apart from maps, collections and
+     * arrays these are the types that {@link PropertySourcePropertyResolver} converts from a map.
      */
-    public static boolean isMultiValue(Argument<?> argument) {
+    private static boolean isMultiValue(ConversionService conversionService, Argument<?> argument) {
         Class<?> type = (argument.isOptional() ? argument.getFirstTypeVariable().orElse(argument) : argument).getType();
-        return Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray()
-            || !type.isPrimitive() && !type.isEnum() && !type.getName().startsWith("java.");
+        if (Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray()) {
+            return true;
+        }
+        // With JSON support everything can be converted from a map, but these types are configured with a single value
+        boolean singleValue = type.isPrimitive() || type.isEnum() || type.getName().startsWith("java.");
+        return !singleValue && PropertySourcePropertyResolver.isMapConvertible(conversionService, type);
     }
 
     private static boolean isConfigured(PropertyResolver propertyResolver, String name, boolean multiValue) {
