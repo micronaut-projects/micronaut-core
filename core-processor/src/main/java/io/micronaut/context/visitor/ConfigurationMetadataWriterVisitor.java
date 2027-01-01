@@ -176,7 +176,7 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                                     memberElement.getOwningType(),
                                     memberElement.getDeclaringType(),
                                     propertyElement.getGenericType(),
-                                    propertyElement.getName(),
+                                    propertyElement.stringValue(Bindable.class).filter(v -> !v.isEmpty()).orElse(propertyElement.getName()),
                                     getPropertyDocs(propertyElement),
                                     propertyElement.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null)
                                 );
@@ -333,13 +333,13 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                                                      ParameterElement parameter,
                                                      VisitorContext visitorContext) {
         if (ConfigurationReaderVisitor.isPropertyParameter(parameter, visitorContext)) {
-            PropertyMetadata pm = metadataBuilder.findProperty(declaringType.getName(), parameter.getName());
+            PropertyMetadata pm = metadataBuilder.findProperty(declaringType.getName(), parameter.stringValue(Bindable.class).filter(v -> !v.isEmpty()).orElse(parameter.getName()));
             if (pm == null) {
                 pm = metadataBuilder.visitProperty(
                     parameter.getMethodElement().getOwningType(),
                     parameter.getMethodElement().getDeclaringType(),
                     parameter.getGenericType(),
-                    parameter.getName(),
+                    parameter.stringValue(Bindable.class).filter(v -> !v.isEmpty()).orElse(parameter.getName()),
                     parameter.getDocumentation(true).orElse(null),
                     parameter.stringValue(Bindable.class, "defaultValue").orElse(null)
                 );
@@ -381,7 +381,7 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
     private void abstractGetMethod(MethodElement method, PropertyElement propertyElement, VisitorContext context) {
 
         boolean isPropertyParameter = isPropertyParameter(method.getGenericReturnType(), context);
-        final String propertyName = propertyElement.getName();
+        final String propertyName = method.stringValue(Bindable.class).filter(v -> !v.isEmpty()).orElse(propertyElement.getName());
         if (isPropertyParameter) {
             PropertyMetadata pm = metadataBuilder.findProperty(method.getOwningType().getName(), propertyName);
             if (pm == null) {
