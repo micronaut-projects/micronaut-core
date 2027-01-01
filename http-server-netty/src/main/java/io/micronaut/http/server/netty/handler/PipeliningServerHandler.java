@@ -2635,6 +2635,10 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         private final Runnable discard;
         private boolean done = false;
         /**
+         * {@code true} if the action threw: the request still has to be cleaned up.
+         */
+        private boolean failed = false;
+        /**
          * {@code true} while the action may run: not on the call stack of the write of another
          * request, whose context would be visible to the action.
          */
@@ -2675,7 +2679,27 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 return;
             }
             done = true;
-            action.run();
+            try {
+                action.run();
+            } catch (Throwable e) {
+                // no other response can take the place of the action. Closing the connection runs
+                // the discard callback and cleans the request up
+                LOG.warn("Failed to run the action that takes the place of a response, closing the connection", e);
+                failed = true;
+                try {
+                    requestHandler.responseFailed(outboundAccess.attachment, e);
+                } catch (Throwable t) {
+                    // the connection is closed in any case
+                    LOG.warn("Failed to report a failed response", t);
+                }
+                if (removed) {
+                    // the action removed this handler already, so the close does not reach it
+                    discardOnRemoval(this);
+                    requiredCtx().channel().close();
+                } else {
+                    flushAndClose();
+                }
+            }
         }
 
         /**
@@ -2703,11 +2727,15 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 // nothing is in flight anymore, e.g. for a graceful shutdown
                 outboundHandler = null;
             }
-            if (!done) {
+            if (!done || failed) {
                 done = true;
-                discard.run();
-                // the action did not run: the request is done with
-                markResponseWritten();
+                failed = false;
+                try {
+                    discard.run();
+                } finally {
+                    // the action did not run, or not to its end: the request is done with
+                    markResponseWritten();
+                }
             }
         }
 
@@ -3187,7 +3215,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
          * An action that runs in place of a response, see {@link OutboundAccess#runInResponseOrder}.
          *
          * @param action  The action
-         * @param discard Run instead of the action if it never runs
+         * @param discard Run instead of the action if it never runs, or after it if it throws
          */
         record Action(Runnable action, Runnable discard) implements ResponseCommand {
         }
