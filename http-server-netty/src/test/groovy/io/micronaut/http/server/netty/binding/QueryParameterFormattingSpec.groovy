@@ -18,6 +18,7 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.Unroll
 
+import java.time.Duration
 import java.util.UUID
 
 public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
@@ -74,9 +75,9 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         var e = thrown(HttpClientResponseException)
     }
 
-    void "test deep-object object conversion error returns bad request for #query"() {
+    void "test deep-object object conversion error returns bad request for #path?#query"() {
         when:
-        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, "/formatted/o/deep-error?$query")
+        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, "/formatted/o/$path?$query")
         Publisher<HttpResponse<?>> exchange = httpClient.exchange(req, String)
         Flux.from(exchange).blockFirst()
 
@@ -86,14 +87,15 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         e.response.getBody(String).orElse('').contains('Failed to convert argument [filter]')
 
         where:
-        query << [
-            'filter[id]=blah',
-            'filter[id]=blah&id=b1b2b3b4-0000-0000-0000-000000000000',
-            'filter[code]=AB',
-            'filter[other]=blah',
-            'filter[count]=abc',
-            'filter[letter]=AB',
-        ]
+        path            | query
+        'deep-error-id' | 'filter[id]=blah'
+        'deep-error-id' | 'filter[id]=blah&id=b1b2b3b4-0000-0000-0000-000000000000'
+        'deep-error'    | 'filter[id]=blah'
+        'deep-error'    | 'filter[code]=AB'
+        'deep-error'    | 'filter[other]=blah'
+        'deep-error'    | 'filter[count]=abc'
+        'deep-error'    | 'filter[letter]=AB'
+        'deep-error'    | 'filter[timeout]=abc'
     }
 
     void "test deep-object object members can be left out or empty"() {
@@ -101,10 +103,12 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         httpClient.toBlocking().retrieve("/formatted/o/deep-error?$query") == result
 
         where:
-        query                              | result
-        'filter[count]=3'                  | 'null null null 3 null'
-        'filter[code]=A&filter[count]=3'   | 'null A null 3 null'
-        'filter[code]=&filter[letter]=B'   | 'null null null 0 B'
+        query                               | result
+        'filter[count]=3'                   | 'null null null 3 null null'
+        'filter[code]=A&filter[count]=3'    | 'null A null 3 null null'
+        'filter[code]=&filter[letter]=B'    | 'null null null 0 B null'
+        'filter[timeout]=&filter[letter]=B' | 'null null null 0 B null'
+        'filter[timeout]=3s'                | 'null null null 0 null PT3S'
     }
 
     @Requires(property = 'spec.name', value = 'QueryParameterFormattingSpec')
@@ -187,7 +191,21 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
 
         @Get("o/deep-error")
         String deepObjectError(@QueryValue("filter") @Format("DEEP_OBJECT") RequestFilter filter) {
-            return "$filter.id $filter.code ${filter.other?.orElse(null)} $filter.count $filter.letter"
+            return "$filter.id $filter.code ${filter.other?.orElse(null)} $filter.count $filter.letter $filter.timeout"
+        }
+
+        @Get("o/deep-error-id")
+        String deepObjectErrorId(@QueryValue("filter") @Format("DEEP_OBJECT") IdFilter filter) {
+            return String.valueOf(filter.id)
+        }
+    }
+
+    @Introspected
+    static class IdFilter {
+        final UUID id
+
+        IdFilter(@Nullable UUID id) {
+            this.id = id
         }
     }
 
@@ -199,6 +217,8 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         int count
         @Nullable
         Character letter
+        @Nullable
+        Duration timeout
 
         RequestFilter(@Nullable UUID id, @Nullable Character code, @Nullable Optional<UUID> other) {
             this.id = id

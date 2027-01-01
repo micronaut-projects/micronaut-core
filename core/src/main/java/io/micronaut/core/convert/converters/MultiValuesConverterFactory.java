@@ -593,13 +593,17 @@ public class MultiValuesConverterFactory {
         }
 
         /**
-         * Converts the value of a member. A value that can't be converted is reported to the context of the object.
+         * Converts the value of a member. A value that can't be converted is reported to the context of the object, but
+         * an empty one is treated like a member that is left out.
          */
         private Optional<?> convertMember(ArgumentConversionContext<Object> context, Argument<?> member, @Nullable String value) {
             ArgumentConversionContext<?> memberContext = ConversionContext.of(member);
             Optional<?> converted = conversionService.convert(value, memberContext);
+            if (StringUtils.isEmpty(value)) {
+                return converted;
+            }
             memberContext.forEach(error -> context.reject(error.getOriginalValue().orElse(null), error.getCause()));
-            if (!context.hasErrors() && StringUtils.isNotEmpty(value)
+            if (!context.hasErrors()
                 && (converted.isEmpty() || converted.get() instanceof Optional<?> optional && optional.isEmpty())) {
                 // Not every converter reports an error
                 context.reject(value, new IllegalArgumentException("Cannot convert [" + value + "] to " + member.getTypeString(true) + " " + member.getName()));
