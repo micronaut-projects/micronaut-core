@@ -88,6 +88,10 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
                     beanDefinitionBuilder,
                     ConfigurationBuilderDefinition.of(classElement, propertyElement, visitorContext)
                 );
+                if (isExecutableAccessor(readMethod.get())) {
+                    visitExecutableMethod(beanDefinitionBuilder, readMethod.get());
+                }
+                visitExecutableSetter(beanDefinitionBuilder, propertyElement);
                 return true;
             }
             if (field.isPresent()) {
@@ -97,6 +101,7 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
                         beanDefinitionBuilder,
                         ConfigurationBuilderDefinition.of(classElement, propertyElement, visitorContext)
                     );
+                    visitExecutableSetter(beanDefinitionBuilder, propertyElement);
                     return true;
                 }
                 throw new ProcessingException(fieldElement, "ConfigurationBuilder applied to a non accessible (private or package-private/protected in a different package) field must have a corresponding non-private getter method.");
@@ -109,9 +114,17 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
                     claimed |= visitExecutableMethod(beanDefinitionBuilder, methodElement);
                 }
             }
+            claimed |= visitExecutableSetter(beanDefinitionBuilder, propertyElement);
             return claimed;
         }
         return false;
+    }
+
+    private boolean visitExecutableSetter(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, PropertyElement propertyElement) {
+        Optional<MethodElement> writeMethod = propertyElement.getWriteMethod();
+        return writeMethod.isPresent()
+            && isExecutableAccessor(writeMethod.get())
+            && visitExecutableMethod(beanDefinitionBuilder, writeMethod.get());
     }
 
     @Override

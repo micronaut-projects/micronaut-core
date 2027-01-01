@@ -80,7 +80,7 @@ internal class KotlinPropertyElement(
                         method,
                         elementAnnotationMetadataFactory,
                         visitorContext
-                    )
+                    ).also { it.declareExecutable() }
                 }
             }
     }
@@ -94,7 +94,7 @@ internal class KotlinPropertyElement(
                     this,
                     elementAnnotationMetadataFactory,
                     visitorContext
-                )
+                ).also { it.declareExecutable() }
             }
     }
 

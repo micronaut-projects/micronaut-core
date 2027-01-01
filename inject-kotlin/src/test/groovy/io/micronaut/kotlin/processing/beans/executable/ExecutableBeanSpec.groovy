@@ -15,6 +15,7 @@
  */
 package io.micronaut.kotlin.processing.beans.executable
 
+import io.micronaut.annotation.processing.test.KotlinCompiler
 import io.micronaut.context.annotation.BeanProperties
 import io.micronaut.context.annotation.Executable
 import io.micronaut.core.annotation.AnnotationUtil
@@ -161,6 +162,360 @@ class ExecutableBean1 {
         expect:
         definition != null
         definition.findMethod("round", float.class).get().returnType.type == Integer[].class
+    }
+
+    @Issue('#11867')
+    void "test executable annotation on kotlin getter and setter"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.FoobarSingleton','''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@jakarta.inject.Singleton
+class FoobarSingleton {
+
+    @get:Executable
+    @set:Executable
+    var counter: Int = 0
+
+    @Executable
+    fun getCounter2(): Int = counter
+
+    @Executable
+    fun counterGet(): Int = counter
+
+    @Executable
+    fun counterSet(value: Int) {
+        this.counter = value
+    }
+}
+''')
+
+        expect:
+        definition != null
+        definition.executableMethods.size() == 5
+        definition.executableMethods.any { it.methodName == "getCounter" && it.argumentTypes.length == 0 }
+        definition.executableMethods.any { it.methodName == "setCounter" && it.argumentTypes == [int] as Class[] }
+        definition.executableMethods.any { it.methodName == "getCounter2" && it.argumentTypes.length == 0 }
+        definition.executableMethods.any { it.methodName == "counterGet" && it.argumentTypes.length == 0 }
+        definition.executableMethods.any { it.methodName == "counterSet" && it.argumentTypes == [int] as Class[] }
+    }
+
+    @Issue('#11867')
+    void "test injection of a property with #accessors and #setter"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.FieldInjected',"""\
+package test
+
+import io.micronaut.context.annotation.Executable
+import jakarta.inject.Inject
+
+@jakarta.inject.Singleton
+class Dependency
+
+@jakarta.inject.Singleton
+class FieldInjected {
+
+    @field:Inject
+    $accessors
+    lateinit var dependency: Dependency
+        $setter
+}
+""")
+
+        expect:
+        definition.executableMethods*.methodName == executable
+        definition.injectedFields*.name == fields
+        definition.injectedMethods*.name == methods
+
+        where:
+        accessors         | setter        | executable        | fields         | methods
+        "@get:Executable" | "private set" | ["getDependency"] | ["dependency"] | []
+        "@get:Executable" | ""            | ["getDependency"] | []             | ["setDependency"]
+        "@set:Executable" | "private set" | []                | ["dependency"] | []
+        "@set:Executable" | ""            | ["setDependency"] | []             | ["setDependency"]
+    }
+
+    @Issue('#11867')
+    void "test executable setter of a configuration properties bean"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.ConfigurationProperties
+import io.micronaut.context.annotation.Executable
+
+@ConfigurationProperties("exec")
+class ExecConfig {
+
+    @get:Executable
+    @set:Executable
+    var name: String? = null
+}
+''', false, ['exec.name': 'bound'])
+        def type = context.classLoader.loadClass('test.ExecConfig')
+        BeanDefinition definition = context.getBeanDefinition(type)
+        def bean = context.getBean(type)
+
+        expect:
+        bean.name == 'bound'
+        definition.executableMethods*.methodName as Set == ["getName", "setName"] as Set
+
+        when:
+        definition.getRequiredMethod("setName", String).invoke(bean, "changed")
+
+        then:
+        bean.name == 'changed'
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
+    void "test a stereotype annotation of the field doesn't make the accessors executable"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.FieldAnnotated','''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@Executable
+@Target(AnnotationTarget.FIELD, AnnotationTarget.ANNOTATION_CLASS)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marked
+
+@jakarta.inject.Singleton
+class FieldAnnotated {
+
+    @field:Marked
+    var name: String = ""
+}
+''')
+
+        expect:
+        definition.executableMethods.empty
+    }
+
+    @Issue('#11867')
+    void "test the return type of an executable getter of a nullable property"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.NullableProperty','''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@jakarta.inject.Singleton
+class NullableProperty {
+
+    @get:Executable
+    @set:Executable
+    var name: String? = null
+
+    @get:Executable
+    val numbers: IntArray? = null
+
+    @get:Executable
+    val names: Array<String>? = null
+
+    @get:Executable
+    val nullableNames: Array<String?> = arrayOf()
+
+    @Executable
+    fun find(): String? = null
+}
+''')
+
+        expect:
+        definition.getRequiredMethod("find").returnType.asArgument().nullable
+        definition.getRequiredMethod("getName").returnType.asArgument().nullable
+        definition.getRequiredMethod("setName", String).arguments[0].nullable
+        definition.getRequiredMethod("getNumbers").returnType.asArgument().nullable
+        definition.getRequiredMethod("getNames").returnType.asArgument().nullable
+        !definition.getRequiredMethod("getNullableNames").returnType.asArgument().nullable
+    }
+
+    @Issue('#11867')
+    void "test a stereotype annotation of an accessor makes only the accessor executable"() {
+        given:
+        BeanDefinition definition = buildBeanDefinition('test.AccessorAnnotated','''\
+package test
+
+import io.micronaut.context.annotation.AliasFor
+import io.micronaut.context.annotation.Executable
+import io.micronaut.scheduling.annotation.Scheduled
+
+@Executable
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marked(
+    @get:AliasFor(annotation = Executable::class, member = "processOnStartup")
+    val startup: Boolean = false
+)
+
+@jakarta.inject.Singleton
+class AccessorAnnotated {
+
+    @get:Marked(startup = true)
+    val startup: String = ""
+
+    @get:Marked
+    var name: String = ""
+
+    @set:Marked
+    var size: Int = 0
+
+    @get:Scheduled(fixedRate = "1h")
+    val job: String = ""
+
+    @Marked
+    var other: String = ""
+}
+''')
+
+        expect:
+        definition.executableMethods*.methodName as Set == ['getStartup', 'getName', 'setSize', 'getJob'] as Set
+        definition.getRequiredMethod("getStartup").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
+        definition.getRequiredMethod("getJob").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
+        !definition.getRequiredMethod("getName").isTrue(Executable, Executable.MEMBER_PROCESS_ON_STARTUP)
+    }
+
+    @Issue('#11867')
+    void "test a factory field with an executable getter produces one bean"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Executable
+import io.micronaut.context.annotation.Factory
+
+class Service
+
+@Factory
+class ServiceFactory {
+
+    @field:Bean
+    @get:Executable
+    val service = Service()
+}
+''')
+
+        expect:
+        context.getBeanDefinitions(context.classLoader.loadClass('test.Service')).size() == 1
+        context.getBeanDefinition(context.classLoader.loadClass('test.ServiceFactory')).executableMethods*.methodName == ['getService']
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
+    void "test an executable produced type doesn't make the getter of the factory executable"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Executable
+import io.micronaut.context.annotation.Factory
+
+@Executable
+class ExecutableService {
+    fun run() {
+    }
+}
+
+@Factory
+class ExecutableServiceFactory {
+
+    @get:Bean
+    val service = ExecutableService()
+}
+''')
+
+        expect:
+        context.getBeanDefinition(context.classLoader.loadClass('test.ExecutableServiceFactory')).executableMethods.empty
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
+    void "test executable accessors of array properties"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.Executable
+
+@jakarta.inject.Singleton
+class ArrayProperties {
+
+    @get:Executable
+    @set:Executable
+    var boxed: Array<Int> = arrayOf()
+
+    @get:Executable
+    @set:Executable
+    var primitive: IntArray = intArrayOf()
+}
+''')
+        def type = context.classLoader.loadClass('test.ArrayProperties')
+        BeanDefinition definition = context.getBeanDefinition(type)
+        def bean = context.getBean(type)
+
+        when:
+        definition.getRequiredMethod("setBoxed", Integer[]).invoke(bean, [[1] as Integer[]] as Object[])
+        definition.getRequiredMethod("setPrimitive", int[]).invoke(bean, [[2] as int[]] as Object[])
+
+        then:
+        definition.getRequiredMethod("getBoxed").invoke(bean) == [1] as Integer[]
+        definition.getRequiredMethod("getPrimitive").invoke(bean) == [2] as int[]
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('#11867')
+    void "test executable accessors of a configuration builder property"() {
+        given:
+        def context = KotlinCompiler.buildContext('''\
+package test
+
+import io.micronaut.context.annotation.ConfigurationBuilder
+import io.micronaut.context.annotation.ConfigurationProperties
+import io.micronaut.context.annotation.Executable
+
+class Builder {
+    var host: String? = null
+}
+
+@ConfigurationProperties("exec")
+class BuilderConfig {
+
+    @ConfigurationBuilder
+    @get:Executable
+    @set:Executable
+    var builder: Builder = Builder()
+}
+''', false, ['exec.host': 'bound'])
+        def type = context.classLoader.loadClass('test.BuilderConfig')
+        def builderType = context.classLoader.loadClass('test.Builder')
+        BeanDefinition definition = context.getBeanDefinition(type)
+        def bean = context.getBean(type)
+        def other = builderType.getDeclaredConstructor().newInstance()
+
+        expect:
+        bean.builder.host == 'bound'
+        definition.executableMethods*.methodName as Set == ["getBuilder", "setBuilder"] as Set
+
+        when:
+        definition.getRequiredMethod("setBuilder", builderType).invoke(bean, other)
+
+        then:
+        bean.builder.is(other)
+
+        cleanup:
+        context.close()
     }
 
     @Issue('#2789')
