@@ -31,7 +31,20 @@ include::{testsuitekotlin}/server/suspend/SuspendController.kt[tags="suspendStat
 include::{testsuitekotlin}/server/suspend/SuspendController.kt[tags="suspendStatusDelayed", indent=0]
 ----
 
-You can also use `Flow` type for streaming server and client. A streaming controller can return `Flow`, for example:
+[[kotlinFlow]]
+==== Streaming with Flow
+
+You can also use `Flow` type for streaming server and client. To support `Flow`, the Micronaut framework needs both of these dependencies, whichever JSON library you use:
+
+dependency:micronaut-kotlin-runtime[groupId="io.micronaut.kotlin"]
+
+dependency:org.jetbrains.kotlinx:kotlinx-coroutines-reactive[]
+
+`micronaut-kotlin-runtime` converts between `Flow` and rs:Publisher[] with the help of `kotlinx-coroutines-reactive`, but doesn't bring that library in itself.
+
+With <<serializationUsingJacksonDatabind, Micronaut Jackson Databind>> you also need `org.jetbrains.kotlin:kotlin-reflect`. `micronaut-kotlin-runtime` adds the Jackson Kotlin module, which can't start without it.
+
+A streaming controller can return `Flow`, for example:
 
 .Streaming JSON on the Server with Flow
 [source, kotlin]
@@ -51,8 +64,31 @@ A streaming client can simply return a `Flow`, for example:
 .Streaming client with Flow
 [source, kotlin]
 ----
-include::{testsuitekotlin}/streaming/HeadlineFlowClient.kt[tags="imports,class, streamingWithFlow", indent=0]
+include::{testsuitekotlin}/streaming/HeadlineFlowClient.kt[tags="imports,class,streamingWithFlow", indent=0]
 ----
 
 <1> The `@Get` method is defined as processing responses of type `APPLICATION_JSON_STREAM`
 <2> The return type is `Flow`
+
+A `Flow` of api:http.sse.Event[] objects sends <<sse, Server Sent Events>>:
+
+.Server Sent Events with Flow
+[source, kotlin]
+----
+include::{testsuitekotlin}/server/sse/HeadlineFlowController.kt[tags="imports,class", indent=0]
+----
+
+<1> The response type is `text/event-stream`
+<2> The function returns a `Flow` of events. It is a regular function, because a `suspend` function that returns a `Flow` is not supported.
+<3> Each event is sent as soon as it is emitted, with its data written as JSON
+<4> The `flow` block can call `suspend` functions
+
+Only the emitted elements are written as JSON, never the `Flow` itself. With https://micronaut-projects.github.io/micronaut-serialization/latest/guide/index.html#quickStart[Micronaut Serialization], the class of the elements, such as `Headline`, has to be annotated with `@Serdeable`. `Event` needs nothing.
+
+[WARNING]
+====
+If one of the two dependencies is missing, the `Flow` can't be converted, and the error often points elsewhere:
+
+* Without `micronaut-kotlin-runtime`, the `Flow` itself is handed to the JSON library. Micronaut Serialization fails with `No serializable introspection present for type SafeFlow`. Don't follow its advice to import `SafeFlow` with `@SerdeImport`, add the dependency instead. Jackson Databind reports no error and writes the `Flow` as an empty object, `{}`.
+* Without `kotlinx-coroutines-reactive`, the request fails with a `NoClassDefFoundError` for `kotlinx/coroutines/reactive/ReactiveFlowKt`.
+====

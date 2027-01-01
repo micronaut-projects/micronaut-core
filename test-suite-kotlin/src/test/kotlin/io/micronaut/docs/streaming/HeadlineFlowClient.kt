@@ -31,4 +31,6 @@ interface HeadlineFlowClient {
     @Get(value = "/headlinesWithFlow", processes = [MediaType.APPLICATION_JSON_STREAM]) // <1>
     fun streamFlow(): Flow<Headline> // <2>
     // end::streamingWithFlow[]
+// tag::class[]
 }
+// end::class[]

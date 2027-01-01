@@ -32,6 +32,14 @@ dependencies {
     testImplementation(libs.managed.kotlinx.coroutines.rx2)
     testImplementation(libs.managed.kotlinx.coroutines.slf4j)
     testImplementation(libs.managed.kotlinx.coroutines.reactor)
+    testImplementation(libs.managed.kotlinx.coroutines.reactive)
+    // converts Kotlin Flow to and from Publisher
+    testRuntimeOnly(platform(libs.test.boms.micronaut.kotlin))
+    testRuntimeOnly(libs.micronaut.kotlin.runtime) {
+        exclude(group = "io.micronaut")
+        // the tests of this suite expect the behaviour of plain Jackson
+        exclude(group = "tools.jackson.module", module = "jackson-module-kotlin")
+    }
 
     // Adding these for now since micronaut-test isnt resolving correctly ... probably need to upgrade gradle there too
     testImplementation(libs.junit.jupiter.api)

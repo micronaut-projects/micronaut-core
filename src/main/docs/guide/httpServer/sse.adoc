@@ -30,3 +30,5 @@ The above example sends back a response of type `text/event-stream` and for each
 ----
 
 You can use the methods of the api:http.sse.Event[] interface to customize the Server Sent Event data sent back, including associating event ids, comments, retry timeouts, etc.
+
+TIP: In Kotlin, a controller can return a `Flow` of api:http.sse.Event[] objects instead of a rs:Publisher[]. This needs two additional dependencies, see <<kotlinFlow, Streaming with Flow>>.
