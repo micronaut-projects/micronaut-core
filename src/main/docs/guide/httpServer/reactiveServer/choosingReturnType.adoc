@@ -7,7 +7,7 @@ You don't need a reactive framework to use Micronaut. Choose the return type by 
 
 |Calls blocking code, such as JDBC or JPA, or has no need for asynchronous code
 |A plain type with `@ExecuteOn(TaskExecutors.BLOCKING)`
-|The `blocking` executor runs each call on a virtual thread, so the code can block and stays simple. See <<virtualThreads, Virtual Threads>>.
+|The method runs off the event loop, so the code can block and stays simple. By default, the `blocking` executor uses virtual threads when they are available. See <<virtualThreads, Virtual Threads>>.
 
 |Returns one result of an asynchronous call (Java, Groovy)
 |link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[CompletableFuture]
@@ -74,4 +74,4 @@ If a method only wraps blocking calls in a reactive type, return a plain type an
 
 == Mixing Types
 
-An application can use different types in different methods. A client and the controller it calls don't have to use the same type either, because the type isn't visible in the HTTP response: one that emits a single item, such as `Mono`, `Single` or `CompletableFuture`, gives the same response as the plain type. A type that can emit many items, such as `Flux`, is sent as a JSON array when the response is `application/json`.
+An application can use different types in different methods. A client and the controller it calls don't have to use the same type either, because the type isn't visible in the HTTP response: one that emits a single item, such as `Mono`, `Single` or `CompletableFuture`, gives the same response as the plain type. A type that can emit many items, such as `Flux`, is sent as a JSON array when the response is `application/json` and the items are values to encode. Raw chunks, such as `byte[]`, are sent one after the other as they are.
