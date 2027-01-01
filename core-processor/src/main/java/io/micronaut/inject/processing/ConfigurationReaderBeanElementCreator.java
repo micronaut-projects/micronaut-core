@@ -115,9 +115,14 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
             .isPresent();
     }
 
+    private static boolean bindsConfiguration(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasStereotype(Property.class) || annotationMetadata.hasStereotype(Value.class);
+    }
+
     @Override
     protected void visitMethodInjectionPoint(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, MethodElement methodElement) {
-        boundAfterConstruction |= methodElement.hasDeclaredStereotype(ConfigurationInject.class);
+        // the parameters that a @ConfigurationInject method binds were annotated with their property by the configuration visitor
+        boundAfterConstruction |= Arrays.stream(methodElement.getParameters()).anyMatch(ConfigurationReaderBeanElementCreator::bindsConfiguration);
         super.visitMethodInjectionPoint(beanDefinitionBuilder, methodElement);
     }
 
@@ -182,7 +187,7 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
             throw new ProcessingException(fieldElement, "ConfigurationBuilder applied to a non accessible (private or package-private/protected in a different package) field must have a corresponding non-private getter method.");
         }
         boolean claimed = super.visitField(beanDefinitionBuilder, fieldElement);
-        boundAfterConstruction |= claimed && (fieldElement.hasStereotype(Value.class) || fieldElement.hasStereotype(Property.class));
+        boundAfterConstruction |= claimed && bindsConfiguration(fieldElement);
         return claimed;
     }
 
@@ -247,7 +252,7 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
     }
 
     private void addConfigBuilder(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, ConfigurationBuilderDefinition builderDefinition) {
-        boundAfterConstruction = true;
+        boundAfterConstruction |= !builderDefinition.elements().isEmpty();
         switch (builderDefinition) {
             case ConfigurationBuilderOfFieldDefinition conf -> {
                 beanDefinitionBuilder.addFieldConfigurationBuilder(

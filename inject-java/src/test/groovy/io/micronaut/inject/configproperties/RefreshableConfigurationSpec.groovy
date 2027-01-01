@@ -31,6 +31,7 @@ import jakarta.inject.*;
         '@Property'      | '@Refreshable @ConfigurationProperties("c") class Config { @Property(name = "c.color") String color; }'
         'builder'        | '@Refreshable @ConfigurationProperties("c") class Config { @ConfigurationBuilder(prefixes = "with") final Target target = new Target(); } class Target { public void withColor(String c) { } }'
         'inject method'  | '@Refreshable @ConfigurationProperties("c") class Config { @ConfigurationInject void bind(String color) { } }'
+        'bound @Inject'  | '@Refreshable @ConfigurationProperties("c") class Config { @Inject void bind(@Property(name = "c.color") String color) { } }'
         '@EachProperty'  | '@Refreshable @EachProperty("c") class Config { private String color; public String getColor() { return color; } public void setColor(String c) { color = c; } }'
         'inherited'      | '@Refreshable @ConfigurationProperties("c") class Config extends Base { } class Base { private String color; public String getColor() { return color; } public void setColor(String c) { color = c; } }'
         'meta-annotated' | '@Live @ConfigurationProperties("c") class Config { private String color; public void setColor(String c) { color = c; } } @Refreshable @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @interface Live { }'
@@ -48,6 +49,8 @@ import jakarta.inject.*;
         'constructor with setter'  | '@Refreshable @ConfigurationProperties("c") class Config { private String color; @ConfigurationInject Config(String color) { this.color = color; } public String getColor() { return color; } public void setColor(String c) { color = c; } }'
         '@EachProperty record'     | '@Refreshable @EachProperty("c") record Config(@Parameter String name, String color) { }'
         'nothing bound'            | '@Refreshable @ConfigurationProperties("c") class Config { @Inject jakarta.inject.Provider<String> bean; }'
+        'method injects a bean'    | '@Refreshable @ConfigurationProperties("c") class Config { @ConfigurationInject void bind(Service service) { } } @Singleton class Service { }'
+        'builder without methods'  | '@Refreshable @ConfigurationProperties("c") class Config { @ConfigurationBuilder(prefixes = "with") final Target target = new Target(); } class Target { public void setColor(String c) { } }'
         'abstract'                 | '@Refreshable @ConfigurationProperties("c") abstract class Config { private String color; public String getColor() { return color; } public void setColor(String c) { color = c; } }'
     }
 
