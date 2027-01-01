@@ -2,6 +2,7 @@ package io.micronaut.websocket
 
 import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.Blocking
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.scheduling.TaskExecutors
 import io.micronaut.scheduling.annotation.ExecuteOn
@@ -78,6 +79,7 @@ class WebsocketExecuteOnSpec extends Specification {
         "sync"      | _
         "reactive"  | _
         "async"     | _
+        "blocking"  | _
     }
 
     @Unroll
@@ -125,12 +127,50 @@ class WebsocketExecuteOnSpec extends Specification {
         "sync"      | _
         "reactive"  | _
         "async"     | _
+        "blocking"  | _
     }
 
     @Requires(property = "spec.name", value = "WebsocketExecuteOnSpec")
     @ServerWebSocket("/echo/sync")
     @ExecuteOn(TaskExecutors.BLOCKING)
     static class SynchronousEchoServerWebSocket {
+
+        @Inject
+        WebSocketBroadcaster broadcaster
+
+        @OnOpen
+        void onOpen(WebSocketSession session) {
+            broadcaster.broadcastSync(JOINED.formatted(Thread.currentThread().getName()), isValid(session))
+        }
+
+        @OnMessage
+        void onMessage(String message, WebSocketSession session) {
+            if (message == ERROR_MESSAGE) {
+                throw new IllegalStateException("this should be handled")
+            }
+            broadcaster.broadcastSync((message + ECHO).formatted(Thread.currentThread().getName()), isValid(session))
+        }
+
+        @OnClose
+        void onClose(WebSocketSession session) {
+            broadcaster.broadcastSync(DISCONNECTED.formatted(Thread.currentThread().getName()), isValid(session))
+        }
+
+        @OnError
+        void handleError(IllegalStateException ex) {
+            LOG.info("Handling error from error handler")
+            broadcaster.broadcastSync(ERROR_RESPONSE.formatted(Thread.currentThread().getName()))
+        }
+
+        private static Predicate<WebSocketSession> isValid(WebSocketSession session) {
+            return { s -> s == session }
+        }
+    }
+
+    @Requires(property = "spec.name", value = "WebsocketExecuteOnSpec")
+    @ServerWebSocket("/echo/blocking")
+    @Blocking
+    static class BlockingEchoServerWebSocket {
 
         @Inject
         WebSocketBroadcaster broadcaster

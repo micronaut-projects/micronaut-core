@@ -34,6 +34,10 @@ public enum ThreadSelection {
     /**
      * Manual selection leaves it up to the user code to spawn threads to run any blocking I/O operations. This could be
      * via an appropriate call to {@code subscribeOn(..)} or by using the {@link io.micronaut.scheduling.annotation.Async} annotation or whatever mechanism the user chooses to spawn the additional thread.
+     *
+     * <p>A method annotated with {@link io.micronaut.scheduling.annotation.ExecuteOn} runs on the executor it names and, since 5.4, a method annotated with
+     * {@link io.micronaut.core.annotation.Blocking}, and not with {@link io.micronaut.core.annotation.NonBlocking}, runs on the
+     * {@link io.micronaut.scheduling.TaskExecutors#BLOCKING blocking executor}.</p>
      */
     MANUAL,
     /**

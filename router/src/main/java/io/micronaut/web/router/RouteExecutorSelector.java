@@ -15,9 +15,11 @@
  */
 package io.micronaut.web.router;
 
+import io.micronaut.core.annotation.Blocking;
 import io.micronaut.core.execution.ImmediateExecutor;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.MethodReference;
+import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.scheduling.exceptions.SchedulerConfigurationException;
 import io.micronaut.scheduling.executor.ExecutorSelector;
 import io.micronaut.scheduling.executor.ThreadSelection;
@@ -62,16 +64,33 @@ final class RouteExecutorSelector implements ExecutorSelector {
             return Optional.of(select(name).orElseThrow(() -> new SchedulerConfigurationException(
                 this.method, RouteAssembly.NO_EXECUTOR + name)));
         }
-        if (eventLoop && threadSelection == ThreadSelection.AUTO) {
+        // the handler of a located route has the annotations it inherits, e.g. an @ExecuteOn of a group of its locator route
+        MethodReference<?, ?> annotated = method instanceof HandlerMethod<?> handler ? handler : this.method;
+        if (eventLoop && isNonBlockingHonoured(annotated, threadSelection)) {
             return Optional.empty();
         }
         if (executorSelector != null) {
-            // the handler of a located route has the annotations it inherits, e.g. an @ExecuteOn of a group of its locator route
-            MethodReference<?, ?> annotated = method instanceof HandlerMethod<?> handler ? handler : this.method;
             return executorSelector.select(annotated, threadSelection);
         } else {
             return Optional.empty();
         }
+    }
+
+    /**
+     * Whether a route that is declared non-blocking stays on the event loop: when the threads are
+     * selected automatically, or when only a {@code @Blocking} annotation of the route would
+     * move it to an executor.
+     *
+     * @param method          The handler of the route, with its annotations
+     * @param threadSelection The thread selection
+     * @return Whether no executor is selected
+     */
+    static boolean isNonBlockingHonoured(@Nullable MethodReference<?, ?> method, ThreadSelection threadSelection) {
+        return threadSelection == ThreadSelection.AUTO
+            || threadSelection == ThreadSelection.MANUAL
+            && method != null
+            && method.hasStereotype(Blocking.class)
+            && !method.hasStereotype(ExecuteOn.class);
     }
 
     @Override

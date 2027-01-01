@@ -20,6 +20,7 @@ import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ResponseFilter
 import io.micronaut.http.annotation.ServerFilter
+import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.filter.HttpServerFilter
 import io.micronaut.http.filter.ServerFilterChain
@@ -38,6 +39,9 @@ import reactor.core.publisher.Mono
 import spock.lang.Ignore
 import spock.lang.Specification
 
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
@@ -95,7 +99,49 @@ class ThreadSelectionSpec extends Specification {
         ThreadSelection.AUTO     | LOOP                   | jdkSwitch(IO, VIRTUAL) | IO          | IO
         ThreadSelection.BLOCKING | jdkSwitch(IO, VIRTUAL) | jdkSwitch(IO, VIRTUAL) | IO          | IO
         ThreadSelection.IO       | IO                     | IO                     | IO          | IO
-        ThreadSelection.MANUAL   | LOOP                   | LOOP                   | IO          | IO
+        ThreadSelection.MANUAL   | LOOP                   | jdkSwitch(IO, VIRTUAL) | IO          | IO
+    }
+
+    void "test @Blocking selects the blocking executor #config"() {
+        given:
+        EmbeddedServer embeddedServer = ApplicationContext.run(EmbeddedServer, ['spec': getClass().getSimpleName()] + config)
+        def client = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL).toBlocking()
+
+        expect: "on a controller, a method and a meta-annotation"
+        [
+            '/blocking-type/plain', '/blocking-type/reactive', '/blocking-type/stream', '/blocking-type/future', '/blocking-type/response',
+            '/blocking-method/blocking', '/blocking-method/meta'
+        ].every {
+            assert client.retrieve(it).contains(VIRTUAL): it
+            true
+        }
+
+        and: "@NonBlocking and @ExecuteOn are more specific"
+        client.retrieve('/blocking-type/non-blocking').contains(LOOP)
+        client.retrieve('/blocking-type/execute-on').contains(IO)
+
+        and: "other methods are not affected"
+        client.retrieve('/blocking-method/reactive').contains(LOOP)
+
+        and: "server filters"
+        with(client.exchange('/blocking-method/filtered')) {
+            header('X-Blocking-Request-Filter').contains(VIRTUAL)
+            header('X-Blocking-Response-Filter').contains(VIRTUAL)
+        }
+
+        and: "exception handlers"
+        client.retrieve('/blocking-method/error').contains(VIRTUAL)
+
+        cleanup:
+        embeddedServer.close()
+
+        where:
+        config << [
+            [:],
+            ['micronaut.server.thread-selection': ThreadSelection.MANUAL],
+            ['micronaut.server.thread-selection': ThreadSelection.AUTO],
+            ['micronaut.server.thread-selection': ThreadSelection.MANUAL, 'micronaut.server.redispatch-non-blocking-only': false]
+        ]
     }
 
     void "test thread selection for exception handlers #strategy"() {
@@ -450,6 +496,114 @@ class ThreadSelectionSpec extends Specification {
         @RequestFilter
         HttpResponse<?> filter() {
             return HttpResponse.ok("ok").header("X-Request-Filter-Thread", Thread.currentThread().name)
+        }
+    }
+
+    @Requires(property = "spec", value = "ThreadSelectionSpec")
+    @Blocking
+    @Controller(value = "/blocking-type", produces = MediaType.TEXT_PLAIN)
+    static class BlockingTypeController {
+        @Get("/plain")
+        String plain() {
+            return Thread.currentThread().name
+        }
+
+        @Get("/reactive")
+        Mono<String> reactive() {
+            return Mono.fromCallable { Thread.currentThread().name }
+        }
+
+        @Get("/stream")
+        Flux<String> stream() {
+            return Flux.defer { Flux.just(Thread.currentThread().name) }
+        }
+
+        @Get("/future")
+        CompletableFuture<String> future() {
+            return CompletableFuture.completedFuture(Thread.currentThread().name)
+        }
+
+        @Get("/response")
+        HttpResponse<Mono<String>> response() {
+            return HttpResponse.ok(Mono.fromCallable { Thread.currentThread().name })
+        }
+
+        @NonBlocking
+        @Get("/non-blocking")
+        String nonBlocking() {
+            return Thread.currentThread().name
+        }
+
+        @ExecuteOn(TaskExecutors.IO)
+        @Get("/execute-on")
+        String executeOn() {
+            return Thread.currentThread().name
+        }
+    }
+
+    @Requires(property = "spec", value = "ThreadSelectionSpec")
+    @Controller(value = "/blocking-method", produces = MediaType.TEXT_PLAIN)
+    static class BlockingMethodController {
+        @Blocking
+        @Get("/blocking")
+        String blocking() {
+            return Thread.currentThread().name
+        }
+
+        @MetaBlocking
+        @Get("/meta")
+        String meta() {
+            return Thread.currentThread().name
+        }
+
+        @Get("/reactive")
+        Mono<String> reactive() {
+            return Mono.fromCallable { Thread.currentThread().name }
+        }
+
+        @Get("/filtered")
+        String filtered() {
+            return "ok"
+        }
+
+        @Get("/error")
+        Mono<String> error() {
+            return Mono.error(new MyBlockingException())
+        }
+    }
+
+    @Blocking
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface MetaBlocking {
+    }
+
+    @Requires(property = "spec", value = "ThreadSelectionSpec")
+    @Blocking
+    @ServerFilter("/blocking-method/filtered")
+    static class BlockingServerFilter {
+        @RequestFilter
+        void request(HttpRequest<?> request) {
+            request.setAttribute("filterThread", Thread.currentThread().name)
+        }
+
+        @ResponseFilter
+        void response(HttpRequest<?> request, MutableHttpResponse<?> response) {
+            response.header("X-Blocking-Request-Filter", request.getAttribute("filterThread", String).get())
+            response.header("X-Blocking-Response-Filter", Thread.currentThread().name)
+        }
+    }
+
+    static class MyBlockingException extends RuntimeException {
+    }
+
+    @Requires(property = "spec", value = "ThreadSelectionSpec")
+    @Singleton
+    static class MyBlockingExceptionHandler implements ExceptionHandler<MyBlockingException, HttpResponse> {
+
+        @Override
+        @Blocking
+        HttpResponse handle(HttpRequest request, MyBlockingException exception) {
+            return HttpResponse.ok(Thread.currentThread().name)
         }
     }
 

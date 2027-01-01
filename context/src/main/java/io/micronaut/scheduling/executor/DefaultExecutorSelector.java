@@ -105,6 +105,9 @@ public class DefaultExecutorSelector implements ExecutorSelector {
             return Optional.of(ioExecutor.get());
         } else if (threadSelection == ThreadSelection.BLOCKING) {
             return Optional.of(blockingExecutor.get());
+        } else if (method != null && method.hasStereotype(Blocking.class) && !method.hasStereotype(NonBlocking.class)) {
+            // an explicit choice, which MANUAL honours like @ExecuteOn
+            return Optional.of(blockingExecutor.get());
         }
         return Optional.empty();
     }

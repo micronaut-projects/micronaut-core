@@ -1,6 +1,14 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== `@Blocking` is honoured with the default thread selection (5.4)
+
+The HTTP server now runs methods annotated with ann:core.annotation.Blocking[] on the `blocking` executor with the default `MANUAL` value of `micronaut.server.thread-selection` too. Previously, the annotation only had an effect with `AUTO`, and such a method ran on the event loop, which it blocked.
+
+This applies to the methods of controllers, server filters, exception handlers and WebSocket handlers that have the annotation, on the method or on its class, or that inherit it, for example from an interface. The `blocking` executor uses virtual threads when they are available, so these methods can now run concurrently on many threads rather than on the few threads of the event loop. Methods annotated with ann:scheduling.annotation.ExecuteOn[] still run on the executor they name.
+
+To keep a method on the event loop, remove `@Blocking`, or annotate the method with ann:core.annotation.NonBlocking[] if it inherits the annotation. See <<atBlocking, @Blocking>>.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
@@ -382,7 +390,7 @@ Micronaut 5 extends server `thread-selection` handling so that it applies not on
 
 As a result, applications that previously observed different threads for filters, event listeners, and controllers may now see those stages executed more consistently on the executor selected by the server configuration.
 
-The `micronaut.server.netty.redispatch-non-blocking-only` setting now controls whether Micronaut redispatches again after request processing has already moved from the initial non-blocking event-loop thread to a blocking-capable thread:
+The `micronaut.server.redispatch-non-blocking-only` setting now controls whether Micronaut redispatches again after request processing has already moved from the initial non-blocking event-loop thread to a blocking-capable thread:
 
 * `true` skips repeated redispatch once execution is already on a blocking-capable thread. This reduces executor hops and avoids creating additional virtual threads for every filter, event listener, and controller stage.
 * `false` applies the configured executor at each stage even if the current thread is already blocking-capable. This more closely matches the previous behavior, but may introduce more thread hops and, when using virtual threads, more virtual thread creation during one request.

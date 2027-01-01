@@ -17,6 +17,7 @@ package io.micronaut.http.server.executeon
 
 import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.Blocking
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.HttpClient
@@ -25,6 +26,7 @@ import io.micronaut.scheduling.TaskExecutors
 import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
+import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 
 /**
@@ -48,6 +50,12 @@ class SuspendExecuteOnTest {
     }
 
     @Test
+    fun `a suspend route honours Blocking`() {
+        val thread = threadFor("/marked-blocking")
+        Assertions.assertFalse(thread.contains("eventLoopGroup"), "a suspend route with @Blocking ran on $thread")
+    }
+
+    @Test
     fun `a route without ExecuteOn is left on the event loop`() {
         assertOnEventLoop(threadFor("/without-execute-on"), "a suspend route with no executor")
     }
@@ -67,6 +75,10 @@ class SuspendExecuteOnTest {
         @Get("/blocking")
         @ExecuteOn(TaskExecutors.IO)
         fun blocking(): String = Thread.currentThread().name
+
+        @Get("/marked-blocking")
+        @Blocking
+        suspend fun markedBlocking(): String = Thread.currentThread().name
 
         @Get("/without-execute-on")
         suspend fun withoutExecuteOn(): String = Thread.currentThread().name

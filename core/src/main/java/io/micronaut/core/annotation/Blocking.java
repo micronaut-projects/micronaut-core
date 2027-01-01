@@ -24,6 +24,12 @@ import java.lang.annotation.Target;
 /**
  * A marker annotation for methods that are blocking.
  *
+ * <p>The HTTP server runs the methods of controllers, server filters, exception handlers and WebSocket
+ * handlers that have this annotation, on the method or on its class, on the {@code blocking} executor,
+ * unless {@code @ExecuteOn} names another one, the method is {@link NonBlocking}, or the thread selection
+ * of the server is {@code IO}. Before 5.4, the annotation had no effect with the default thread selection,
+ * {@code MANUAL}.</p>
+ *
  * @author Graeme Rocher
  * @since 1.0
  */

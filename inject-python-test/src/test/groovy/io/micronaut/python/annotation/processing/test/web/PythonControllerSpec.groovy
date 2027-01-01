@@ -189,6 +189,7 @@ class ReactiveController:
         def context = buildContext('''
 import java
 from java.lang import Thread
+from micronaut.core.annotation import Blocking
 from micronaut.http import HttpResponse, MediaType
 from micronaut.http.annotation import Controller, Get
 
@@ -205,6 +206,11 @@ class StreamedController:
     def publisher(self) -> Publisher[str]:
         return Flux.just(Thread.currentThread().getName())
 
+    @Blocking
+    @Get(value="/blocking", produces=MediaType.TEXT_PLAIN)
+    def blocking(self) -> Publisher[str]:
+        return Flux.just(Thread.currentThread().getName())
+
 ''', true)
 
         def embeddedServer = context.getBean(EmbeddedServer)
@@ -216,6 +222,11 @@ class StreamedController:
         expect: "the response wrapper is looked through, as DefaultExecutorSelector does for a Java route"
         selector.select(definition.getRequiredMethod("response"), ThreadSelection.MANUAL) == Optional.empty()
         selector.select(definition.getRequiredMethod("publisher"), ThreadSelection.MANUAL) == Optional.empty()
+
+        and: "@Blocking selects the io executor, as virtual threads of the blocking executor cannot run Python"
+        selector.select(definition.getRequiredMethod("blocking"), ThreadSelection.MANUAL) == selector.select("io")
+        selector.select(definition.getRequiredMethod("blocking"), ThreadSelection.AUTO) == selector.select("io")
+        client.toBlocking().retrieve("/streamed/blocking").startsWith("io-")
 
         and: "both routes run on the event loop, not on the io executor"
         !client.toBlocking().retrieve("/streamed/response").startsWith("io-")
