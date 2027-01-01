@@ -108,7 +108,14 @@ final class SingletonScope {
                     singletonsInCreationLocks.remove(identity, lock);
                     return existingRegistration;
                 }
-                BeanCreationWaitGraph.registerCreator(creationKey, current);
+                // Only the outermost creation of this singleton on this thread owns the creator entry: a factory
+                // that reenters the lookup of its own unpublished bean and catches the inner failure must not
+                // remove the entry while the outer invocation still holds the lock, or a later wait for a bean
+                // whose creator is blocked on this singleton would no longer see the cycle.
+                boolean outermostCreation = BeanCreationWaitGraph.creatorOf(creationKey) != current;
+                if (outermostCreation) {
+                    BeanCreationWaitGraph.registerCreator(creationKey, current);
+                }
                 try {
                     long shutdownPhase = beanContext.shutdownPhase();
                     BeanRegistration<T> newRegistration = beanContext.createRegistration(resolutionContext, beanType, qualifier, definition, false);
@@ -120,7 +127,9 @@ final class SingletonScope {
                     singletonsInCreationLocks.remove(identity, lock);
                     return newRegistration;
                 } finally {
-                    BeanCreationWaitGraph.finishCreation(creationKey, current);
+                    if (outermostCreation) {
+                        BeanCreationWaitGraph.finishCreation(creationKey, current);
+                    }
                 }
             }
         } finally {
