@@ -135,10 +135,11 @@ final class JavaWildcardElement extends JavaClassElement implements WildcardElem
 
     @Override
     public ClassElement withArrayDimensions(int arrayDimensions) {
-        if (arrayDimensions != 0) {
-            throw new UnsupportedOperationException("Can't create array of wildcard");
+        if (arrayDimensions == 0) {
+            return this;
         }
-        return this;
+        // A wildcard has no array type of its own: T[] read through ? extends Number is Number[]
+        return upperBound.withArrayDimensions(upperBound.getArrayDimensions() + arrayDimensions);
     }
 
     @Override
