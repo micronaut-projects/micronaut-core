@@ -82,6 +82,7 @@ public class ConfigurationMetadataBuilder {
     private final OriginatingElements originatingElements = OriginatingElements.of();
     private final List<PropertyMetadata> properties = new ArrayList<>();
     private final Map<String, PropertyMetadata> propertyIndex = new HashMap<>();
+    private final Map<String, PropertyMetadata> propertyPathIndex = new HashMap<>();
     private final List<ConfigurationMetadata> configurations = new ArrayList<>();
 
     /**
@@ -114,6 +115,19 @@ public class ConfigurationMetadataBuilder {
     @Nullable
     public PropertyMetadata findProperty(String declaringType, String name) {
         return propertyIndex.get(propertyKey(declaringType, name));
+    }
+
+    /**
+     * Finds a property already visited for the given declaring type and path.
+     *
+     * @param declaringType The declaring type name as recorded on the metadata
+     * @param path          The path of the property
+     * @return The property metadata, or {@code null} if none was visited
+     * @since 5.4.0
+     */
+    @Nullable
+    public PropertyMetadata findPropertyByPath(String declaringType, String path) {
+        return propertyPathIndex.get(propertyKey(declaringType, path));
     }
 
     private static String propertyKey(String declaringType, String name) {
@@ -257,6 +271,7 @@ public class ConfigurationMetadataBuilder {
         metadata.defaultValue = defaultValue;
         properties.add(metadata);
         propertyIndex.putIfAbsent(propertyKey(metadata.declaringType, name), metadata);
+        propertyPathIndex.putIfAbsent(propertyKey(metadata.declaringType, path), metadata);
         return metadata;
     }
 
@@ -299,6 +314,7 @@ public class ConfigurationMetadataBuilder {
     public static void reset() {
         INSTANCE.properties.clear();
         INSTANCE.propertyIndex.clear();
+        INSTANCE.propertyPathIndex.clear();
         INSTANCE.configurations.clear();
     }
 }

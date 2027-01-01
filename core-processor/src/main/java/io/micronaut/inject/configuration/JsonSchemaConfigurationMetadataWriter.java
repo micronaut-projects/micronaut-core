@@ -53,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -271,7 +272,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                                               @Nullable ClassElement classElement) {
         // Build nested property tree from matching properties
         Map<String, Object> tree = new LinkedHashMap<>();
-        Set<String> required = new java.util.LinkedHashSet<>();
+        Set<String> required = new LinkedHashSet<>();
         final String matchPrefix;
         if (containerMode == ContainerMode.MAP) {
             matchPrefix = basePrefix + ".*.";
@@ -360,7 +361,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             out.name("x-micronaut-path").value(pm.getPath());
             if (vc.hasVisitorContext()) {
                 if (classElement != null) {
-                    PropertyElement pe = findProperty(vc, classElement, currentKey, pm);
+                    PropertyElement pe = findProperty(vc, classElement, pm.getName());
                     if (pe != null) {
                         applyValidationConstraints(out, pe, currentKey, requiredOut);
                         if (!wroteDefault) {
@@ -385,6 +386,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                             out.name("deprecated").value(true);
                         }
                     }
+                    writeOtherConstraints(out, pm, vc, classElement, currentKey, requiredOut);
                 }
             }
             out.endObject();
@@ -393,7 +395,13 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             out.beginObject();
             out.name(ATTR_TYPE).value(OBJECT);
             out.name(ATTR_PROPERTIES);
-            emitProperties(out, vc, classElement, m, requiredOut);
+            Set<String> required = new LinkedHashSet<>();
+            emitProperties(out, vc, classElement, m, required);
+            emitRequired(out, required);
+            if (!required.isEmpty() && currentKey != null) {
+                // an object that holds a required property is required itself
+                requiredOut.add(currentKey);
+            }
             out.endObject();
         } else {
             // Should not happen; write permissive schema
@@ -401,10 +409,30 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         }
     }
 
+    /**
+     * Writes the constraints of the other properties that are bound to the same key, which a value has to satisfy too.
+     */
+    private void writeOtherConstraints(JsonWriter out, PropertyMetadata pm, TypeResolver vc, ClassElement classElement, @Nullable String currentKey, Set<String> requiredOut) {
+        List<PropertyElement> others = pm.getOtherNames().stream()
+            .map(name -> findProperty(vc, classElement, name))
+            .filter(Objects::nonNull)
+            .toList();
+        if (others.isEmpty()) {
+            return;
+        }
+        out.name("allOf").beginArray();
+        for (PropertyElement other : others) {
+            out.beginObject();
+            applyValidationConstraints(out, other, currentKey, requiredOut);
+            out.endObject();
+        }
+        out.endArray();
+    }
+
     @Nullable
-    private static PropertyElement findProperty(TypeResolver vc, ClassElement classElement, @Nullable String currentKey, PropertyMetadata pm) {
+    private static PropertyElement findProperty(TypeResolver vc, ClassElement classElement, String name) {
         return vc.beanProperties(classElement)
-            .stream().filter(p -> p.getName().equals(currentKey) || p.getName().equals(pm.getName()))
+            .stream().filter(p -> p.getName().equals(name))
             .findFirst().orElse(null);
     }
 
@@ -414,7 +442,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         ClassElement ce = vc.resolve(pm.getDeclaringType());
         PropertyElement pe = null;
         if (ce != null) {
-            pe = findProperty(vc, ce, null, pm);
+            pe = findProperty(vc, ce, pm.getName());
         }
         if (pe != null) {
             AllowedValuesSchema allowed = AllowedValuesSchema.of(pe, vc);

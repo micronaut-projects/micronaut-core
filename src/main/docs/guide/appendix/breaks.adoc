@@ -1,6 +1,12 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== The name in `@Bindable` is the configuration key of a property (5.4)
+
+The `value` of ann:core.bind.annotation.Bindable[] used to be ignored on the properties of ann:context.annotation.ConfigurationProperties[] and ann:context.annotation.EachProperty[] classes, where only `defaultValue` had an effect. It is now the name of the property in the configuration, on constructor parameters, record components, setters, fields and interface methods.
+
+With `@ConfigurationProperties("my.scanner")`, a constructor parameter `@Bindable("t") List<String> targets` is now read from `my.scanner.t`, and `my.scanner.targets` is no longer read. Rename the key in the configuration, or remove the name from the annotation to keep the previous key. The change applies to a class once it is compiled with Micronaut 5.4. See <<configurationPropertiesNames, Changing the Name of a Property>>.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

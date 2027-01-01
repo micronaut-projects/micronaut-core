@@ -154,6 +154,7 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.ast.beans.BeanElement;
 import io.micronaut.inject.ast.beans.BeanElementBuilder;
+import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.qualifiers.AnyQualifier;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -1831,7 +1832,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                 injectMethodSignature,
                 fieldElement.getGenericField(),
                 property,
-                fieldElement.getName()
+                ConfigurationUtils.getBoundName(fieldElement, fieldElement.getName())
             ).ifTrue(injectFieldStatement);
         }
         return injectFieldStatement;
@@ -3321,7 +3322,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                 injectMethodSignature.beanContext,
                 getFieldArgument(fieldElement, annotationMetadata, fieldIndex),
                 ExpressionDef.constant(value),
-                ExpressionDef.constant(getCliPrefix(fieldElement.getName()))
+                ExpressionDef.constant(getCliPrefix(ConfigurationUtils.getBoundName(fieldElement, fieldElement.getName())))
             ).cast(TypeDef.erasure(fieldElement.getType()));
     }
 
@@ -3884,7 +3885,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
             // 5th property value
             ExpressionDef.constant(value),
             // 6 cli property name
-            ExpressionDef.constant(getCliPrefix(entry.getName()))
+            ExpressionDef.constant(getCliPrefix(ConfigurationUtils.getBoundName(annotationMetadata, entry.getName())))
         ).cast(TypeDef.erasure(entry.getType()));
     }
 

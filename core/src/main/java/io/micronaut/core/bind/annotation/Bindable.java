@@ -41,6 +41,10 @@ public @interface Bindable {
     String NAME = Bindable.class.getName();
 
     /**
+     * The name of the bindable source. On a property of a configuration class, such as a constructor parameter, a
+     * setter or the method of an interface, it is the name of the property in the configuration, relative to the prefix
+     * of the class.
+     *
      * @return The name of the bindable source
      */
     String value() default "";

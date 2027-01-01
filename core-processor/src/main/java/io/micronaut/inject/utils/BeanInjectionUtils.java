@@ -48,6 +48,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
@@ -388,7 +389,7 @@ public class BeanInjectionUtils {
         return new BeanDefinitionInjectionPoint.PropertyInjectionPoint<>(
             genericType,
             annotationMetadata,
-            parameterName,
+            ConfigurationUtils.getBoundName(annotationMetadata, parameterName),
             findProperty(annotationMetadata)
                 .orElseThrow(() -> new ProcessingException(annotationMetadata instanceof Element element ? element : null, "Property [" + parameterName + "] injection requires a value"))
         );
