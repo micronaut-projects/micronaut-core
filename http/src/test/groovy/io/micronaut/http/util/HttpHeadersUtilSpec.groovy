@@ -236,6 +236,24 @@ class HttpHeadersUtilSpec extends Specification {
         "trailersx, xtrailers"       | []
     }
 
+    void "a Connection option removes the header it names, Content-Length and Host included"() {
+        given:
+        MutableHttpHeaders headers = HttpRequest.GET("/").headers
+        headers.add("Connection", "keep-alive, Content-Length, Host, X-Hop")
+        headers.add("Host", "upstream.example")
+        headers.add("Content-Length", "44")
+        headers.add("X-Hop", "1")
+        headers.add("Accept", "text/plain")
+
+        when:
+        HttpHeadersUtil.stripHopByHopHeaders(headers)
+
+        then:
+        // the host of the relayed request comes from the target URI and its framing from the body
+        // that is sent on, so neither is taken from the inbound headers
+        headers.names().toList().sort() == ["Accept"]
+    }
+
     void "the forwarding headers are kept when Connection lists them"() {
         given:
         MutableHttpHeaders headers = HttpRequest.GET("/").headers
