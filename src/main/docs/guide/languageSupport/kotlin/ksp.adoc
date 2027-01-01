@@ -68,4 +68,4 @@ include::test-suite-kotlin-ksp-all-open/build.gradle.kts[tags="allopen", indent=
 include::test-suite-kotlin-ksp-all-open/build.gradle.kts[tags="ksp", indent=0]
 ----
 
-NOTE: Kotlin All-Open plugin supports only class level annotations - it's not possible to open a class just by a method annotation
+NOTE: The Kotlin All-Open plugin only supports class-level annotations, it doesn't open a class because of a method annotation. If a class has an AOP annotation such as `@Retryable` only on a method, either declare the class and the method `open`, or add an annotation of the class, such as `jakarta.inject.Singleton`, to both configurations above. If you add it only to the `allopen` configuration, KSP fails with the error `Method defines AOP advice but is declared final`.

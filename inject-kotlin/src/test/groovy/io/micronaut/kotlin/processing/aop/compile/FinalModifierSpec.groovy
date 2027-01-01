@@ -223,6 +223,7 @@ open class MyBean(@Value("\\${foo.bar}") private val myValue: String) {
         e.message.contains 'Public method inherits AOP advice but is declared final.'
     }
 
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/9727')
     void "test final modifier on method with AOP advice on method doesn't compile"() {
         when:
         buildBeanDefinition('test.$MyBean' + BeanDefinitionWriter.CLASS_SUFFIX + BeanDefinitionWriter.PROXY_SUFFIX, '''
@@ -243,6 +244,8 @@ class MyBean(@Value("\\${foo.bar}") private val myValue: String) {
         then:
         def e = thrown(RuntimeException)
         e.message.contains 'Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.'
+        e.message.contains 'Declare both the class and the method open.'
+        e.message.contains 'kotlin.allopen.annotations'
     }
 
     @Issue('https://github.com/micronaut-projects/micronaut-core/issues/14268')

@@ -566,7 +566,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
             InterceptedMethodUtil.hasDeclaredAroundAdvice(methodAnnotationMetadata) && !classElement.isAbstract()) {
             if (methodElement.isFinal()) {
                 if (InterceptedMethodUtil.hasDeclaredAroundAdvice(methodAnnotationMetadata)) {
-                    throw new ProcessingException(methodElement, "Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.");
+                    throw new ProcessingException(methodElement, finalAdvisedMethodMessage(methodElement));
                 } else if (!methodElement.isSynthetic() && aopDefinedOnClassAndPublicMethod && isDeclaredInThisClass(methodElement)) {
                     throw new ProcessingException(methodElement, "Public method inherits AOP advice but is declared final. Either make the method non-public or apply AOP advice only to public methods declared on the class.");
                 }
@@ -581,6 +581,17 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
             return true;
         }
         return false;
+    }
+
+    private String finalAdvisedMethodMessage(MethodElement methodElement) {
+        String message = "Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.";
+        if (visitorContext.getLanguage() == VisitorContext.Language.KOTLIN && !methodElement.isPrivate()) {
+            // Nothing in the source says final: it is the Kotlin default, and all-open ignores method annotations
+            return message + " Kotlin classes and methods are final by default, and the all-open compiler plugin ignores annotations on methods."
+                + " Declare both the class and the method open. If the all-open plugin already opens the class through another annotation,"
+                + " pass the name of that annotation to KSP in the kotlin.allopen.annotations argument.";
+        }
+        return message;
     }
 
     protected void visitAroundMethod(ElementProxyBuilder<R> proxyBuilder, TypedElement beanType, MethodElement methodElement) {

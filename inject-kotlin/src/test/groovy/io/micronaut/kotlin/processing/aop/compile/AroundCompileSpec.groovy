@@ -686,6 +686,7 @@ annotation class TestAnn
         then:
         Throwable t = thrown()
         t.message.contains 'Method defines AOP advice but is declared final'
+        !t.message.contains('Declare both the class and the method open')
     }
 
     void 'test byte[] return compile'() {
