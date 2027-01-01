@@ -43,6 +43,7 @@ import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
+import io.micronaut.http.client.internal.AssumedContentType;
 import io.micronaut.http.client.jdk.cookie.CompositeCookieDecoder;
 import io.micronaut.http.client.jdk.cookie.NettyCookieDecoder;
 import io.micronaut.http.client.jdk.cookie.CookieDecoder;
@@ -355,30 +356,33 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
     protected <O, E> ExecutionFlow<? extends HttpResponse<O>> readFullResponse(JdkByteBodyResponse response,
                                                                               @Nullable Argument<O> bodyType,
                                                                               Argument<E> errorType,
-                                                                              Function<Throwable, Throwable> readFailure) {
+                                                                              Function<Throwable, Throwable> readFailure,
+                                                                              AssumedContentType assumed) {
         byte[] bytes = response.bytes();
         if (bytes == null) {
-            return super.readFullResponse(response, bodyType, errorType, readFailure);
+            return super.readFullResponse(response, bodyType, errorType, readFailure, assumed);
         }
-        return fullResponse(bodyType, errorType, response, bytes);
+        return fullResponse(bodyType, errorType, response, bytes, assumed);
     }
 
     @Override
     protected <O, E> ExecutionFlow<? extends HttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType,
                                                                            Argument<E> errorType,
                                                                            JdkByteBodyResponse response,
-                                                                           CloseableAvailableByteBody body) {
+                                                                           CloseableAvailableByteBody body,
+                                                                           AssumedContentType assumed) {
         byte[] bytes;
         try (body) {
             bytes = body.toByteArray();
         }
-        return fullResponse(bodyType, errorType, response, bytes);
+        return fullResponse(bodyType, errorType, response, bytes, assumed);
     }
 
     private <O, E> ExecutionFlow<? extends HttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType,
                                                                          Argument<E> errorType,
                                                                          JdkByteBodyResponse response,
-                                                                         byte[] bytes) {
+                                                                         byte[] bytes,
+                                                                         AssumedContentType assumed) {
         // the JDK client returns the response of an error status, decoded into the body type, when
         // it does not fail on an error status
         boolean error = response.code() >= 400 && configuration.isExceptionOnErrorStatus();
@@ -388,7 +392,8 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
             error && decodeErrorType ? null : bodyType,
             conversionService,
             mediaTypeCodecRegistry,
-            handlerRegistry
+            handlerRegistry,
+            assumed
         );
         if (!error) {
             return ExecutionFlow.just(full);

@@ -29,6 +29,7 @@ import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
+import io.micronaut.http.client.internal.AssumedContentType;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.codec.MediaTypeCodec;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
@@ -58,17 +59,20 @@ public class HttpResponseAdapter<O> extends BaseHttpResponseAdapter<byte[], O> {
     private final MediaTypeCodecRegistry mediaTypeCodecRegistry;
     @Nullable
     private final MessageBodyHandlerRegistry messageBodyHandlerRegistry;
+    private final AssumedContentType assumedContentType;
 
     public HttpResponseAdapter(java.net.http.HttpResponse<byte[]> httpResponse,
                                @Nullable Argument<O> bodyType,
                                ConversionService conversionService,
                                @Nullable MediaTypeCodecRegistry mediaTypeCodecRegistry,
                                @Nullable
-                               MessageBodyHandlerRegistry messageBodyHandlerRegistry) {
+                               MessageBodyHandlerRegistry messageBodyHandlerRegistry,
+                               AssumedContentType assumedContentType) {
         super(httpResponse, conversionService);
         this.bodyType = bodyType;
         this.mediaTypeCodecRegistry = mediaTypeCodecRegistry;
         this.messageBodyHandlerRegistry = messageBodyHandlerRegistry;
+        this.assumedContentType = assumedContentType;
     }
 
     @Override
@@ -109,6 +113,13 @@ public class HttpResponseAdapter<O> extends BaseHttpResponseAdapter<byte[], O> {
         if (type.getType().equals(byte[].class)) {
             return Optional.of((T) bytes);
         }
+        boolean simpleValue = AssumedContentType.isSimpleValue(type.getType());
+        if (!simpleValue) {
+            Optional<T> assumed = readAssumed(bytes, type);
+            if (assumed.isPresent()) {
+                return assumed;
+            }
+        }
         if (contentType != null) {
             if (CharSequence.class.isAssignableFrom(type.getType())) {
                 Charset charset = contentType.getCharset().orElse(StandardCharsets.UTF_8);
@@ -142,7 +153,15 @@ public class HttpResponseAdapter<O> extends BaseHttpResponseAdapter<byte[], O> {
             }
         }
         // last chance, try type conversion
-       return conversionService.convert(bytes, ConversionContext.of(type));
+        Optional<T> converted = conversionService.convert(bytes, ConversionContext.of(type));
+        return converted.isEmpty() && simpleValue ? readAssumed(bytes, type) : converted;
+    }
+
+    private <T> Optional<T> readAssumed(byte[] bytes, Argument<T> type) {
+        if (messageBodyHandlerRegistry == null) {
+            return Optional.empty();
+        }
+        return assumedContentType.read(messageBodyHandlerRegistry, type, getHeaders(), () -> ByteArrayBufferFactory.INSTANCE.wrap(bytes));
     }
 
     private <T> void logCodecError(@Nullable MediaType contentType, Argument<T> type, CodecException e) {

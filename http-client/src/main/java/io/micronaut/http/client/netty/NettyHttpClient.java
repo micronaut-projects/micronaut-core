@@ -63,6 +63,7 @@ import io.micronaut.http.client.AsyncProxyHttpClient;
 import io.micronaut.http.client.AsyncRawHttpClient;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.RawHttpClientSupport;
+import io.micronaut.http.client.internal.AssumedContentType;
 import io.micronaut.http.client.internal.RawHttpRequestWrapper;
 import io.micronaut.http.client.RawRequestOptions;
 import io.micronaut.http.client.internal.RawResponseFuture;
@@ -495,13 +496,13 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     }
 
     @Override
-    protected <O, E> ExecutionFlow<FullNettyClientHttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType, Argument<E> errorType, NettyClientByteBodyResponse resp, CloseableAvailableByteBody av) {
-        return fullResponse(bodyType, errorType, resp, av, false);
+    protected <O, E> ExecutionFlow<FullNettyClientHttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType, Argument<E> errorType, NettyClientByteBodyResponse resp, CloseableAvailableByteBody av, AssumedContentType assumed) {
+        return fullResponse(bodyType, errorType, resp, av, assumed, false);
     }
 
     @Override
-    protected ExecutionFlow<? extends HttpResponse<?>> streamingErrorResponse(Argument<?> errorType, NettyClientByteBodyResponse response, CloseableAvailableByteBody body) {
-        return fullResponse(errorType, errorType, response, body, true);
+    protected ExecutionFlow<? extends HttpResponse<?>> streamingErrorResponse(Argument<?> errorType, NettyClientByteBodyResponse response, CloseableAvailableByteBody body, AssumedContentType assumed) {
+        return fullResponse(errorType, errorType, response, body, assumed, true);
     }
 
     @Override
@@ -509,7 +510,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         return new NettyPiecesPublisher(Flux.from(NettyHttpResponseBuilder.toStreamResponse(response)).map(HttpContent::content));
     }
 
-    private <O, E> ExecutionFlow<FullNettyClientHttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType, Argument<E> errorType, NettyClientByteBodyResponse resp, CloseableAvailableByteBody av, boolean streamingError) {
+    private <O, E> ExecutionFlow<FullNettyClientHttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType, Argument<E> errorType, NettyClientByteBodyResponse resp, CloseableAvailableByteBody av, AssumedContentType assumed, boolean streamingError) {
         ByteBuf buf = NettyByteBodyFactory.toByteBuf(av);
         FullHttpResponse fullHttpResponse;
         try {
@@ -525,7 +526,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
         try {
             boolean convertBodyWithBodyType = convertsWithBodyType(fullHttpResponse.status().code(), bodyType, errorType);
-            FullNettyClientHttpResponse<O> response = new FullNettyClientHttpResponse<>(fullHttpResponse, handlerRegistry, bodyType, convertBodyWithBodyType || streamingError, conversionService);
+            FullNettyClientHttpResponse<O> response = new FullNettyClientHttpResponse<>(fullHttpResponse, handlerRegistry, bodyType, convertBodyWithBodyType || streamingError, conversionService, assumed);
 
             if (convertBodyWithBodyType) {
                 return ExecutionFlow.just(response);
@@ -535,7 +536,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
                 } catch (HttpClientResponseException t) {
                     return ExecutionFlow.error(t);
                 } catch (Exception t) {
-                    return ExecutionFlow.error(makeErrorBodyParseError(fullHttpResponse, t));
+                    return ExecutionFlow.error(makeErrorBodyParseError(fullHttpResponse, assumed, t));
                 }
             }
         } catch (HttpClientResponseException t) {
@@ -546,7 +547,8 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
                 handlerRegistry,
                 null,
                 false,
-                conversionService
+                conversionService,
+                assumed
             );
             HttpClientResponseException clientResponseError = decorate(new HttpClientResponseException(
                 "Error decoding HTTP response body: " + t.getMessage(),
@@ -1738,13 +1740,14 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     /**
      * Create a {@link HttpClientResponseException} if parsing of the HTTP error body failed.
      */
-    private HttpClientResponseException makeErrorBodyParseError(FullHttpResponse fullResponse, Throwable t) {
+    private HttpClientResponseException makeErrorBodyParseError(FullHttpResponse fullResponse, AssumedContentType assumed, Throwable t) {
         FullNettyClientHttpResponse<Object> errorResponse = new FullNettyClientHttpResponse<>(
             fullResponse,
             handlerRegistry,
             null,
             false,
-            conversionService
+            conversionService,
+            assumed
         );
         return decorate(new HttpClientResponseException(
             "Error decoding HTTP error response body: " + t.getMessage(),

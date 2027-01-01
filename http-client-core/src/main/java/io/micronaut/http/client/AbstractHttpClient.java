@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client;
 
+import io.micronaut.http.client.internal.AssumedContentType;
 import io.micronaut.http.client.internal.ElementsResponse;
 import io.micronaut.http.client.internal.ElementsStages;
 
@@ -292,6 +293,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param errorType The error type
      * @param response  The raw response
      * @param body      The body bytes, which this takes over
+     * @param assumed   What to read a body without a {@code Content-Type} as
      * @param <O>       The body type
      * @param <E>       The error type
      * @return The flow of the response, or of the error of an error status
@@ -299,7 +301,8 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     protected abstract <O, E> ExecutionFlow<? extends HttpResponse<O>> fullResponse(@Nullable Argument<O> bodyType,
                                                                                     Argument<E> errorType,
                                                                                     R response,
-                                                                                    CloseableAvailableByteBody body);
+                                                                                    CloseableAvailableByteBody body,
+                                                                                    AssumedContentType assumed);
 
     /**
      * @return The scheduler of the timeouts of the exchanges
@@ -1001,6 +1004,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param bodyType   The body type, or {@code null}
      * @param errorType  The error type
      * @param readFailure Maps a failure to read the body
+     * @param assumed    What to read a body without a {@code Content-Type} as
      * @param <O>        The body type
      * @param <E>        The error type
      * @return The flow of the response, or of the error of an error status
@@ -1008,10 +1012,11 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     protected <O, E> ExecutionFlow<? extends HttpResponse<O>> readFullResponse(R response,
                                                                               @Nullable Argument<O> bodyType,
                                                                               Argument<E> errorType,
-                                                                              Function<Throwable, Throwable> readFailure) {
+                                                                              Function<Throwable, Throwable> readFailure,
+                                                                              AssumedContentType assumed) {
         return InternalByteBody.bufferFlow(response.byteBody())
             .onErrorResume(t -> ExecutionFlow.error(readFailure.apply(t)))
-            .flatMap(av -> fullResponse(bodyType, errorType, response, av));
+            .flatMap(av -> fullResponse(bodyType, errorType, response, av, assumed));
     }
 
     // ---- errors
@@ -1128,12 +1133,13 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param errorType The error type
      * @param response  The raw response
      * @param body      The error body, which this takes over
+     * @param assumed   What to read a body without a {@code Content-Type} as
      * @return The flow of the failure
      */
-    private ExecutionFlow<HttpResponse<?>> errorStatusResponse(Argument<?> errorType, R response, CloseableAvailableByteBody body) {
+    private ExecutionFlow<HttpResponse<?>> errorStatusResponse(Argument<?> errorType, R response, CloseableAvailableByteBody body, AssumedContentType assumed) {
         // a transport may return the response of an error status of an exchange, e.g. when the
         // client does not fail on an error status: a stream fails in any case
-        return streamingErrorResponse(errorType, response, body)
+        return streamingErrorResponse(errorType, response, body, assumed)
             .flatMap(full -> ExecutionFlow.error(errorStatusException(errorType, full)));
     }
 
@@ -1243,7 +1249,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     return readFullResponse(resp, bodyType, errorType, t -> {
                         headersReceived.set(false);
                         return handleResponseError(mutableRequest, target.instance(), t);
-                    }).map(r -> {
+                    }, AssumedContentType.of(mutableRequest, req, resp)).map(r -> {
                         headersReceived.set(false);
                         return r;
                     });
@@ -1393,10 +1399,11 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param errorType The error body type
      * @param response The response
      * @param body The buffered body
+     * @param assumed What to read a body without a {@code Content-Type} as
      * @return The failed response flow
      */
-    protected ExecutionFlow<? extends HttpResponse<?>> streamingErrorResponse(Argument<?> errorType, R response, CloseableAvailableByteBody body) {
-        return fullResponse(null, errorType, response, body);
+    protected ExecutionFlow<? extends HttpResponse<?>> streamingErrorResponse(Argument<?> errorType, R response, CloseableAvailableByteBody body, AssumedContentType assumed) {
+        return fullResponse(null, errorType, response, body, assumed);
     }
 
     /**
@@ -1555,7 +1562,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     // the error body is decoded into the error type, as for exchange
                     return InternalByteBody.bufferFlow(resp.byteBody())
                         .onErrorResume(t -> ExecutionFlow.error(errorBodyFailure(resp, handleResponseError(mutableRequest, target.instance(), t))))
-                        .flatMap(av -> errorStatusResponse(errorType, resp, av));
+                        .flatMap(av -> errorStatusResponse(errorType, resp, av, AssumedContentType.of(mutableRequest, req, resp)));
                 }
                 if (!hasBody(resp)) {
                     // no element

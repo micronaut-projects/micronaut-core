@@ -84,7 +84,7 @@ public final class JacksonCoreParserFactory {
         } else if (byteBuf.readableBytes() <= COPY_LIMIT) {
             return factory.createParser(copy(byteBuf));
         } else {
-            return factory.createParser((InputStream) new ByteBufInputStream(byteBuf));
+            return factory.createParser(NettyStreams.open(byteBuf));
         }
     }
 
@@ -107,7 +107,7 @@ public final class JacksonCoreParserFactory {
         } else if (byteBuf.readableBytes() <= COPY_LIMIT) {
             return factory.createParser(readContext, copy(byteBuf));
         } else {
-            return factory.createParser(readContext, (InputStream) new ByteBufInputStream(byteBuf));
+            return factory.createParser(readContext, NettyStreams.open(byteBuf));
         }
     }
 
@@ -115,5 +115,15 @@ public final class JacksonCoreParserFactory {
         byte[] bytes = new byte[byteBuf.readableBytes()];
         byteBuf.getBytes(byteBuf.readerIndex(), bytes);
         return bytes;
+    }
+
+    /**
+     * Kept apart, so that verifying this class does not load {@link ByteBufInputStream}, which
+     * fails without Netty on the class path.
+     */
+    private static final class NettyStreams {
+        static InputStream open(ByteBuf byteBuf) {
+            return new ByteBufInputStream(byteBuf);
+        }
     }
 }
