@@ -34,7 +34,7 @@ include::{testsuitekotlin}/server/suspend/SuspendController.kt[tags="suspendStat
 [[kotlinFlow]]
 ==== Streaming with Flow
 
-You can also use `Flow` type for streaming server and client. To support `Flow`, the Micronaut framework needs both of these dependencies, whichever JSON library you use:
+You can also return a `Flow` from a controller or a declarative client to stream a response. To support this, the Micronaut framework needs both of these dependencies, whichever JSON library you use:
 
 dependency:micronaut-kotlin-runtime[groupId="io.micronaut.kotlin"]
 
@@ -83,7 +83,9 @@ include::{testsuitekotlin}/server/sse/HeadlineFlowController.kt[tags="imports,cl
 <3> Each event is sent as soon as it is emitted, with its data written as JSON
 <4> The `flow` block can call `suspend` functions
 
-Only the emitted elements are written as JSON, never the `Flow` itself. With https://micronaut-projects.github.io/micronaut-serialization/latest/guide/index.html#quickStart[Micronaut Serialization], the class of the elements, such as `Headline`, has to be annotated with `@Serdeable`. `Event` needs nothing.
+Only the emitted elements are written as JSON, never the `Flow` itself. With https://micronaut-projects.github.io/micronaut-serialization/latest/guide/index.html#quickStart[Micronaut Serialization], the class of the elements, such as `Headline`, has to be serializable. Annotate it with `@Serdeable`, or use `@SerdeImport` for a class that you can't change. `Event` needs nothing.
+
+NOTE: A `@Body` argument can't be a `Flow`. Declare it as a rs:Publisher[] and convert it with `asFlow()` from `kotlinx-coroutines-reactive`.
 
 [WARNING]
 ====
