@@ -117,7 +117,8 @@ enum Kind { ONE }
             enumeration: type.isEnum(),
             annotation: type instanceof AnnotationElement,
             dimensions: type.getArrayDimensions(),
-            tags: tagValues(type.getTypeAnnotationMetadata())
+            tags: tagValues(type.getTypeAnnotationMetadata()),
+            elementTags: tagValues((type.isArray() ? type.fromArray() : type).getTypeAnnotationMetadata())
         ])
     }
 
@@ -280,7 +281,10 @@ enum Kind { ONE }
         snapshot.returnTypes*.enumeration == [enumeration, enumeration]
         snapshot.returnTypes*.annotation == [annotation, annotation]
         snapshot.returnTypes*.dimensions == [dimensions, dimensions]
-        snapshot.returnTypes*.tags == [['shape'], ['shape']]
+        snapshot.returnTypes*.elementTags == [['shape'], ['shape']]
+
+        and: "an annotation written before an array type is on its element type, not on the array (JLS 9.7.4)"
+        snapshot.returnTypes*.tags == (dimensions == 0 ? [['shape'], ['shape']] : [[], []])
 
         and: "annotated primitive uses do not change the shared constant or a plain sibling"
         snapshot.plainRawShared

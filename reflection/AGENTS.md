@@ -85,8 +85,7 @@ order Gradle ran the specs in (micronaut-core#13017). A new spec should not buil
 annotation reflectively before the specs that compare that annotation's defaults have run; keep to fixtures of
 its own.
 
-Divergences known and recorded as pending or documented: see `OverriddenReturnParitySpec` (Groovy processor
-misses a method-position `TYPE_USE` annotation on the return type), `JavacBeanMetadataParitySpec` (a type-use
+Divergences known and recorded as pending or documented: see `JavacBeanMetadataParitySpec` (a type-use
 member written with its default), and the four `*ParitySpec`s ported from core's own suites
 (`AnnotationReflectionUtilsParitySpec`, `GenericTypeUtilsParitySpec`, `ArgumentOfTypeParitySpec`,
 `ReflectionUtilsParitySpec`).

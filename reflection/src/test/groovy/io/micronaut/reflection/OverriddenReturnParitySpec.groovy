@@ -117,6 +117,37 @@ class OverriddenReturnParitySpec extends AbstractTypeElementSpec {
         groovyReturn.getAnnotationMetadata().isEmpty()
     }
 
+    void "the #type return value of #method is described alike by either processor"() {
+        given:
+        BeanIntrospection<?> javaGenerated = javac()
+
+        expect: "what the Java processor answers: an annotation written before an array is on its component, and the"
+        and: "argument of a primitive is a shared constant, which carries none"
+        tags(methodOf(javaGenerated, method)) == [tag]
+        returnTags(javaGenerated, method) == expected
+
+        and: "and the Groovy processor answers the same"
+        tags(methodOf(generated, method)) == [tag]
+        returnTags(generated, method) == expected
+
+        where:
+        method   | type              | tag                    || expected
+        "count"  | "primitive"       | "from-primitive"       || [[]]
+        "unit"   | "enum"            | "from-enum"            || [["from-enum"]]
+        "names"  | "array"           | "from-array"           || [[], ["from-array"]]
+        "counts" | "primitive array" | "from-primitive-array" || [[], ["from-primitive-array"]]
+    }
+
+    /** The tags of the return value, followed by those of its component when it is an array. */
+    private static List<List<String>> returnTags(BeanIntrospection<?> introspection, String name) {
+        def argument = introspection.getBeanMethods().find { it.name == name }.getReturnType().asArgument()
+        def all = [tags(argument.getAnnotationMetadata())]
+        if (argument.type.isArray()) {
+            all << tags(argument.componentType().getAnnotationMetadata())
+        }
+        return all
+    }
+
     // --- the Java processor, over the same declarations compiled in memory
 
     private BeanIntrospection<?> javac() {
@@ -131,6 +162,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 interface ReturnDeclarer {
 
@@ -188,6 +220,30 @@ class OverriddenReturn extends AbstractReturnDeclarer implements ReturnDeclarer 
     @Executable
     @Tag("from-void")
     public void noValue() {
+    }
+
+    @Executable
+    @Tag("from-primitive")
+    public int count() {
+        return 0;
+    }
+
+    @Executable
+    @Tag("from-enum")
+    public TimeUnit unit() {
+        return null;
+    }
+
+    @Executable
+    @Tag("from-array")
+    public String[] names() {
+        return null;
+    }
+
+    @Executable
+    @Tag("from-primitive-array")
+    public int[] counts() {
+        return null;
     }
 }
 

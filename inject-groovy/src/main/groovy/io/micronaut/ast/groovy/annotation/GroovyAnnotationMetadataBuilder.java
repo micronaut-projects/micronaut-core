@@ -18,6 +18,7 @@ package io.micronaut.ast.groovy.annotation;
 import io.micronaut.ast.groovy.GroovyNativeElementHelper;
 import io.micronaut.ast.groovy.utils.AstMessageUtils;
 import io.micronaut.ast.groovy.utils.ExtendedParameter;
+import io.micronaut.ast.groovy.visitor.GroovyNativeElement;
 import io.micronaut.ast.groovy.visitor.GroovyVisitorContext;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
@@ -380,6 +381,20 @@ public class GroovyAnnotationMetadataBuilder extends AbstractAnnotationMetadataB
         }
         // ClassNode equality is by name; the annotations belong to this use of the type
         return lookupOrBuild(new TypeUseKey(classNode), annotatedNode);
+    }
+
+    /**
+     * Lookup or build the metadata of the given type annotations of a type use with an owner.
+     *
+     * @param typeUse The type use and its owner, which identify the metadata
+     * @param typeAnnotations The type annotations
+     * @return The annotation metadata
+     */
+    public CachedAnnotationMetadata lookupOrBuildForTypeAnnotations(GroovyNativeElement.ClassWithOwner typeUse,
+                                                                    List<AnnotationNode> typeAnnotations) {
+        var annotatedNode = new AnnotatedNode();
+        annotatedNode.addAnnotations(typeAnnotations);
+        return lookupOrBuild(typeUse, annotatedNode);
     }
 
     @Override

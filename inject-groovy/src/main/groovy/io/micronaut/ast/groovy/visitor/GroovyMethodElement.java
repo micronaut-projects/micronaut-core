@@ -232,7 +232,7 @@ public class GroovyMethodElement extends AbstractGroovyElement implements Method
     }
 
     private ClassElement newReturnType(Map<String, ClassElement> typeArguments) {
-        return newClassElement(new GroovyNativeElement.MethodReturn(methodNode), methodNode.getReturnType(), typeArguments);
+        return newClassElement(new GroovyNativeElement.MethodReturn(methodNode), methodNode.getReturnType(), typeArguments, methodNode);
     }
 
     @Override

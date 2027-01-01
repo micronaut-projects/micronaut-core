@@ -3,6 +3,8 @@ package io.micronaut.reflection
 import io.micronaut.context.annotation.Executable
 import io.micronaut.core.annotation.Introspected
 
+import java.util.concurrent.TimeUnit
+
 /**
  * A method declared by an interface and by a super class and overridden by the type, each level annotating the
  * method with an annotation whose target includes {@code TYPE_USE}, next to a method whose return type is
@@ -50,5 +52,29 @@ class OverriddenReturn extends AbstractReturnDeclarer implements ReturnDeclarer 
     @Executable
     @Tag("from-void")
     void noValue() {
+    }
+
+    @Executable
+    @Tag("from-primitive")
+    int count() {
+        return 0
+    }
+
+    @Executable
+    @Tag("from-enum")
+    TimeUnit unit() {
+        return null
+    }
+
+    @Executable
+    @Tag("from-array")
+    String[] names() {
+        return null
+    }
+
+    @Executable
+    @Tag("from-primitive-array")
+    int[] counts() {
+        return null
     }
 }
