@@ -288,11 +288,17 @@ class ConfigurationPropertiesSpec extends Specification {
                 'configuration-example.foo-123-bar': 3,
                 'configuration-example.map1.child': 'x',
                 'configuration-example.map-1': 'y',
+                'configuration-record[0].endpoint1.host': 'primary',
+                'configuration-record[0].endpoint-1': new DigitsConfigurationRecord.Endpoint('secondary'),
         ])
+        context.getBean(MutableConversionService).addConverter(Map, DigitsConfigurationRecord.Endpoint, { Map map ->
+            new DigitsConfigurationRecord.Endpoint(map.host as String)
+        } as Function)
 
         expect:
         context.getBean(DigitsConfigurationExample).foo123Bar == 3
         context.getBean(DigitsConfigurationExample).map1 == [child: 'x']
+        context.getBean(DigitsConfigurationRecord).endpoint1().host() == 'primary'
 
         cleanup:
         context.close()
