@@ -33,6 +33,10 @@ The above example prints: `"Ford Engine Starting V8 [rodLength=6.0]"`
 
 You can directly reference configuration properties in `@Requires` annotation to conditionally load beans using the following syntax: `@Requires(bean=Config.class, beanProperty="property", value="true")`
 
+When a <<refreshable, refresh>> changes the value of a property under the prefix, the setters and fields of the existing bean are bound again, so a bean that holds the configuration sees the new values the next time it calls a getter. Do not add ann:runtime.context.scope.Refreshable[] to the class, because it stops these updates, see <<refreshableConfiguration, Do not add `@Refreshable` to configuration>>.
+
+Removing a property is different, because binding again can't reset it to its default: the bean usually keeps the old value until a restart. The exception is <<devMode, development mode>>, where a refresh that detects the removed property replaces the bean, and the beans that received it, with new instances. A lookup then returns the default, but a reference that you already hold keeps the old value. This does not apply to a <<refreshEndpoint, forced refresh>>, or to a bean that a running server received.
+
 Note for more complex configurations you can structure ann:context.annotation.ConfigurationProperties[] beans through inheritance.
 
 For example creating a subclass of `EngineConfig` with `@ConfigurationProperties('bar')` will resolve all properties under the path `my.engine.bar`.
