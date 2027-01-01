@@ -583,15 +583,10 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
         return false;
     }
 
-    private String finalAdvisedMethodMessage(MethodElement methodElement) {
+    private static String finalAdvisedMethodMessage(MethodElement methodElement) {
         String message = "Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.";
-        if (visitorContext.getLanguage() == VisitorContext.Language.KOTLIN && !methodElement.isPrivate()) {
-            // Nothing in the source says final: it is the Kotlin default, and all-open ignores method annotations
-            return message + " Kotlin classes and methods are final by default, and the all-open compiler plugin ignores annotations on methods."
-                + " Declare both the class and the method open. If the all-open plugin already opens the class through another annotation,"
-                + " pass the name of that annotation to KSP in the kotlin.allopen.annotations argument.";
-        }
-        return message;
+        String hint = methodElement instanceof ImplicitlyFinalMethod method ? method.getNonFinalHint() : null;
+        return hint == null ? message : message + " " + hint;
     }
 
     protected void visitAroundMethod(ElementProxyBuilder<R> proxyBuilder, TypedElement beanType, MethodElement methodElement) {
