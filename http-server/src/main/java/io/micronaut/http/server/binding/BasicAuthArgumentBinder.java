@@ -17,12 +17,14 @@ package io.micronaut.http.server.binding;
 
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.BasicAuth;
 import io.micronaut.http.HttpHeaderValues;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.bind.binders.TypedRequestArgumentBinder;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -45,10 +47,15 @@ public class BasicAuthArgumentBinder implements TypedRequestArgumentBinder<Basic
 
     @Override
     public BindingResult<BasicAuth> bind(ArgumentConversionContext<BasicAuth> context, HttpRequest<?> source) {
-        final String authorization = source.getHeaders().get(HttpHeaders.AUTHORIZATION);
-        if (authorization != null && authorization.startsWith(HttpHeaderValues.AUTHORIZATION_PREFIX_BASIC)) {
-            String base64Credentials = authorization.substring(6);
-            byte[] credDecoded = Base64.getDecoder().decode(base64Credentials);
+        final String base64Credentials = basicCredentials(source.getHeaders().get(HttpHeaders.AUTHORIZATION));
+        if (base64Credentials != null) {
+            final byte[] credDecoded;
+            try {
+                credDecoded = Base64.getDecoder().decode(base64Credentials);
+            } catch (IllegalArgumentException e) {
+                // the credentials of the scheme are base64: a value that is not binds nothing, like another scheme
+                return BindingResult.EMPTY;
+            }
             String credentials = new String(credDecoded, StandardCharsets.UTF_8);
             // credentials = username:password
             final String[] values = credentials.split(":", 2);
@@ -57,5 +64,48 @@ public class BasicAuthArgumentBinder implements TypedRequestArgumentBinder<Basic
             }
         }
         return BindingResult.EMPTY;
+    }
+
+    /**
+     * The credentials of an {@code Authorization} header of the Basic scheme, or {@code null} when the header is
+     * absent or carries another scheme. The name of the scheme is case-insensitive and a space separates it from
+     * its credentials (RFC 9110, Section 11.1), so a value such as {@code BasicZm9vOmJhcg==} is not of this scheme.
+     *
+     * @param authorization The header, null when it is absent
+     * @return The base64 credentials, or null
+     */
+    @Nullable
+    private static String basicCredentials(@Nullable String authorization) {
+        final String scheme = HttpHeaderValues.AUTHORIZATION_PREFIX_BASIC;
+        if (authorization == null
+            || authorization.length() <= scheme.length()
+            || !startsWithIgnoringAsciiCase(authorization, scheme)
+            || authorization.charAt(scheme.length()) != ' ') {
+            return null;
+        }
+        // 1*SP separates the scheme from its credentials (RFC 9110, Section 11.4), so only spaces are skipped
+        return StringUtils.trimLeadingCharacter(authorization.substring(scheme.length() + 1), ' ');
+    }
+
+    /**
+     * Whether the value begins with the prefix, compared as the ASCII tokens that scheme names are. Unlike
+     * {@link String#regionMatches(boolean, int, String, int, int)}, which folds case over all of Unicode, it
+     * does not equate U+0131 or U+0130 with {@code i}.
+     *
+     * @param value  The value, at least as long as the prefix
+     * @param prefix The prefix
+     * @return Whether the value begins with it
+     */
+    private static boolean startsWithIgnoringAsciiCase(String value, String prefix) {
+        for (int i = 0; i < prefix.length(); i++) {
+            if (toLowerAscii(value.charAt(i)) != toLowerAscii(prefix.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char toLowerAscii(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c - 'A' + 'a') : c;
     }
 }
