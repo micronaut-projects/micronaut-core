@@ -225,8 +225,8 @@ public sealed interface RequestCondition {
      *
      * <p>The server resolves the address with its {@code HttpClientAddressResolver}, which trusts
      * the {@code X-Forwarded-For} and {@code Forwarded} headers of the request unless
-     * {@code micronaut.server.client-address-header} is configured: a client can then send any
-     * address. Use it behind a trusted proxy that sets the configured header, and
+     * {@code micronaut.server.client-address-header} or {@code micronaut.server.trusted-proxies}
+     * is configured: a client can then send any address. Use it behind a trusted proxy, and
      * {@link #peerAddress(String...)} for access control.</p>
      *
      * @param cidrs The ranges of addresses, at least one

@@ -104,12 +104,11 @@ public class ProxyHeaderParser {
                     forwardedPort = parsePort(portHeader);
                 }
             }
-            String forwardedForHeader = headers.get(X_FORWARDED_FOR);
-            if (forwardedForHeader != null) {
-                forwardedFor = Arrays.stream(forwardedForHeader.split(ELEMENT_DELIMITER))
-                        .map(String::trim)
-                        .collect(Collectors.toList());
-            }
+            // a proxy may add a header line of its own rather than extend the one it received
+            forwardedFor = headers.getAll(X_FORWARDED_FOR).stream()
+                    .flatMap(header -> Arrays.stream(header.split(ELEMENT_DELIMITER)))
+                    .map(String::trim)
+                    .collect(Collectors.toList());
         }
     }
 

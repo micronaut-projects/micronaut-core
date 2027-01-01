@@ -8,3 +8,29 @@ The default implementation resolves the client address in the following places i
 . The remote address on the request
 
 The first priority header name can be configured with `micronaut.server.client-address-header`.
+
+WARNING: By default, these headers are used whoever sent them, so a client that can reach the application directly, or through a proxy that only appends to them, can choose the address.
+
+To use a header only as far as proxies you trust vouch for it, list the address ranges of those proxies:
+
+[configuration]
+----
+micronaut:
+  server:
+    trusted-proxies:
+      - 10.0.0.0/8
+      - ::1
+----
+
+The client address is then resolved as follows:
+
+- A request that does not come from a trusted proxy, or whose peer address is not known, has the address of its peer. Its headers are ignored.
+- For a request from a trusted proxy, the entries of the `X-Forwarded-For` header are read from the last to the first. The client address is the first entry found that is not a trusted proxy, or the first entry of the header if all of them are.
+- An entry that is not an IP address, such as `unknown`, ends the search. The client address is then that of the last trusted proxy found.
+- Ports and brackets are removed from the address.
+
+If your proxies write another header, name it with `micronaut.server.client-address-header`, for example `Forwarded` or `X-Real-IP`. Only that header is read.
+
+If the connection uses the <<proxyProtocol, PROXY protocol>>, the client that it reports is the peer.
+
+NOTE: `micronaut.server.trusted-proxies` applies to api:http.server.util.HttpClientAddressResolver[] and the `remoteAddress` route condition. It does not apply to the <<accessLogger, access log>> or to <<hostResolution, host resolution>>.
