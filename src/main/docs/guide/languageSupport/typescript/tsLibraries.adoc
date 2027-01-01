@@ -1,0 +1,227 @@
+Many popular TypeScript libraries run on Micronaut unchanged. A library works if it needs only the JavaScript language, the <<tsRuntime, Web APIs>> of the runtime, and the six <<tsModules, built-in Node.js modules>>. A library that opens files or sockets through Node.js does not.
+
+To use one, install it with npm, pass `--node-modules` when you compile, and package it for the runtime as described in <<tsBuilding, Packaging npm packages>>.
+
+== Which libraries work
+
+Effect and Zod are part of Micronaut's own test suite. The other libraries in this table were each tried once, with the version shown, by running their main features on GraalJS:
+
+[cols="1,3,3"]
+|===
+|Purpose |Work |Notes
+
+|Effects and errors
+|Effect 4.2, neverthrow 8.2, fp-ts 2.16, true-myth 9.4, purify-ts 2.1
+|See <<tsEffect, Effect>>. Import the modules of fp-ts from `fp-ts/lib/Option`, not `fp-ts/Option`.
+
+|Schemas
+|Zod 4.6, Valibot 1.6, ArkType 3.0, Effect Schema, TypeBox 1.4, Yup 1.7, Superstruct 2.0, Ajv 8.21
+|Zod, Valibot, ArkType, Effect Schema, and Yup were tested with `@Checked` (see <<tsSchemas, Schemas and Web Responses>>). Call the others yourself.
+
+|Utilities
+|es-toolkit 1.54, Lodash 4.18, Remeda 2.62, Ramda 0.33, Immer 11.2, ts-pattern 5.9, p-limit 7.3, mitt 3.0
+|Lodash and Ramda need their `@types` packages.
+
+|Dates, numbers, and IDs
+|date-fns 4.4, Luxon 3.7, Day.js 1.11, decimal.js 10.6, bignumber.js 11.1, uuid 14.0, nanoid 6.0, superjson 2.2
+|`Intl` is available, with locales and time zones. nanoid needs a <<tsLibraryBuffer, global `Buffer`>>.
+
+|Streams and state
+|RxJS 7.8, XState 5.33
+|See <<tsRxJS, RxJS>>.
+
+|AI
+|`@anthropic-ai/sdk` 1.25, `openai` 7.82, Vercel AI SDK (`ai`) 7.1
+|Tried against a local server that answers as the services do, streaming included. See <<tsAiSdks, AI SDKs>>.
+
+|HTTP
+|ky 2.3, Hono 5.0
+|Both build on `fetch`, `Request`, and `Response`. A route can return what `app.fetch(request)` of a Hono application answers.
+
+|Text and data formats
+|Handlebars 4.7, Marked 18.4, yaml 2.9, GraphQL.js 17.2
+|
+
+|Tokens
+|jose 6.3
+|HMAC signatures such as `HS256` work. RSA and elliptic-curve keys do not, because `crypto.subtle` does not support them.
+|===
+
+These libraries do not work, or duplicate what Micronaut already does:
+
+[cols="2,3,3"]
+|===
+|Library |Why |Use instead
+
+|axios
+|The build selects its Node.js version, which needs `node:crypto`, `node:http`, and others
+|`fetch`, ky, or an injected `HttpClient`
+
+|pino, winston
+|Need `node:os` and other Node.js modules
+|`console` or `Logger` (see <<tsRuntime, Structured logging with `Logger`>>)
+
+|joi
+|Needs `node:url` and a global `Buffer`
+|Any schema library listed above
+
+|Database drivers and the ORMs that use them
+|Need Node.js sockets. Kysely and Drizzle can generate SQL, but have no driver to run it with
+|Micronaut Data, or JDBC through Java
+
+|InversifyJS and other dependency injection containers
+|Run, but know nothing of Micronaut's beans, scopes, and advice
+|Micronaut's own <<ioc, dependency injection>>
+|===
+
+The build warns about each file of a package that needs a missing Node.js module. A warning does not mean that the package fails: `openai`, `yaml`, and Effect all produce some, for features you may never use. A package fails only when a file that needs the module is loaded.
+
+[[tsEffect]]
+== Effect
+
+https://effect.website[Effect] describes a program as a value, with its errors and the services it needs in its type. Fibers, retries, timeouts, interruption, streams, schemas, and `FetchHttpClient` all work on Micronaut's event loops. Effect replaces none of Micronaut: let Micronaut create the beans and serve the routes, and use Effect for the logic between them.
+
+=== Returning effects from beans
+
+A bean can return an effect to other TypeScript beans:
+
+snippet::docs.effect.boxoffice[tags="office", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> Leave out the return type and TypeScript infers it, including the errors.
+<2> `Effect.tryPromise` turns a call of another bean into an effect. What the bean throws becomes an `UnknownError`, whose `cause` is the original error. To let an `@Error` method handle the original error by its class, keep it with `+Effect.tryPromise({ try: call, catch: (error) => error })+`.
+
+Run the effect where Micronaut calls you, in a route, a listener, or a scheduled method:
+
+snippet::docs.effect.boxoffice[tags="controller", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> `Effect.runPromise` starts the effect and returns a promise, so the event loop is never blocked.
+<2> Handles an error inside the effect.
+<3> An error that the effect does not handle rejects the promise, so an `@Error` method receives it like any other exception.
+
+=== Declaring errors
+
+Extend `Error` and add a `_tag` property, instead of extending `Data.TaggedError`:
+
+snippet::docs.effect.boxoffice[tags="error", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> `Effect.catchTag` finds the error by this property.
+
+Micronaut generates a Java exception for an exported class that extends `Error` directly (see <<tsExceptions, Exceptions>>). It does not do so for a class that extends `+Data.TaggedError(...)+`, because that base class is the result of a function call. Such errors still work inside an effect, but no `@Error` method or Java `catch` block can handle them by their class.
+
+=== Beans as services
+
+To give a program its services through layers, create a `ManagedRuntime` in a bean and build the layers from injected beans:
+
+snippet::docs.effect.exchange[tags="service", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> The service that the program asks for.
+<2> The layer answers with a Micronaut bean.
+<3> Runs the program with the services of the layer.
+<4> Releases what the layers acquired when the application stops.
+
+=== Calling beans that depend on the request
+
+A fiber that waits for another fiber can continue with the wrong request. If a fiber of request A waits for a `Semaphore`, `Queue`, `Deferred`, or similar object that a fiber of request B releases, it continues inside the task of request B. From then on `ServerRequestContext.currentRequest()` returns request B, and so does everything else in the propagated context, such as a transaction or the signed-in user. The compiler restores the context after each `await` in your own functions, but not in Effect, which is a package (see <<tsAsync, Propagated context across `await`>>).
+
+WARNING: Capture the context before you start an effect that shares such an object between requests, and call beans within it. Otherwise a request can act with the identity of another.
+
+`AsyncLocalStorage.snapshot()` captures the whole propagated context:
+
+snippet::docs.effect.reports[tags="imports,context", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> At most two reports are written at once on each event loop, so a request can wait for another.
+<2> Captures the context while the request is still the current one.
+<3> Calls the bean with that context, whichever fiber released the permit.
+
+If the effect only needs a value, such as a user name, read it before you start the effect and pass it as an argument or with `Effect.provideService`.
+
+=== State belongs to one event loop
+
+Every event loop has its own copy of a module and of a bean (see <<tsEventLoops, Event Loops and State>>). A `Semaphore`, `Ref`, `Cache`, `Queue`, `PubSub`, or `ManagedRuntime` that you keep in a field or a module variable therefore exists once per event loop. A semaphore with two permits on eight event loops allows sixteen calls at a time. If the whole application has to share it, keep it in a `@OneObject` bean and run the effects that use it in the methods of that bean.
+
+=== Schemas
+
+`Schema.toStandardSchemaV1` makes an Effect schema usable with `@Checked`:
+
+snippet::docs.effect.orders[tags="schema", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> Adds the Standard Schema interface.
+<2> A body that the schema refuses is answered with `400 Bad Request` and every issue found.
+
+=== Streams
+
+Return a stream as an `AsyncIterable`, which Java receives as a `Publisher`:
+
+snippet::docs.effect.orders[tags="stream", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> Requires a stream that needs no services. Provide them first with `Stream.provide`.
+
+=== Limitations
+
+* **Vitest**: A Vitest test file cannot load `effect` yet, directly or through a module it imports. It fails with `Cannot set property toJSON of [object Object] which has only a getter`. Test such code with a <<tsJUnitTests, JUnit-annotated test class>>. The application itself is not affected.
+* **Platform packages**: `@effect/platform-node` needs Node.js. Use Micronaut's HTTP server, and `FetchHttpClient` or an injected `HttpClient` to send requests.
+* **Loading time**: `effect` is a large package, and every event loop loads its own copy when it first needs it. Set `micronaut.typescript.warm-up` to `true` to load it at startup instead of during the first requests.
+
+[[tsZod]]
+== Zod and other schema libraries
+
+Zod, Valibot, and ArkType schemas work with `@Checked` as they are:
+
+snippet::docs.zod.drafts[tags="routes", indent=0, project="test-suite-typescript-libraries", source="main", language="typescript"]
+
+<1> The route receives the default where the body has no value.
+<2> A query value is text, which the schema converts to a number.
+
+See <<tsSchemas, Schemas and Web Responses>> for the errors, OpenAPI, and asynchronous schemas.
+
+[[tsRxJS]]
+== RxJS
+
+A Java `Publisher` is an async iterable in TypeScript, so `from` turns it into an `Observable`:
+
+[source,typescript]
+----
+import { from, lastValueFrom, map, toArray } from "rxjs";
+
+const titles = await lastValueFrom(from(publisher).pipe(map((book) => book.title), toArray()));
+----
+
+Return a promise from a route with `firstValueFrom` or `lastValueFrom`. Do not return the `Observable` itself: it is not converted to a `Publisher`, and the response is the JSON of its internal fields. It also has no backpressure, so prefer an `async *` generator to stream a response (see <<tsAsync, Promises and Blocking Calls>>).
+
+[[tsAiSdks]]
+== AI SDKs
+
+The SDKs of Anthropic and OpenAI and the Vercel AI SDK send their requests with `fetch`, and so through the Micronaut HTTP client. Add `micronaut-http-client` to the runtime classpath.
+
+The read timeout of that client applies to them, whatever timeout you set in the SDK. It is 10 seconds by default, which is short for a model that answers without streaming. Raise it:
+
+[configuration]
+----
+micronaut:
+  http:
+    client:
+      read-timeout: 5m
+----
+
+Pass the API key from Micronaut's configuration, for example with `@Value`, rather than leaving the SDK to read it from `process.env`.
+
+[[tsLibraryBuffer]]
+== Packages that expect a global `Buffer`
+
+Micronaut has `Buffer` in `node:buffer`, but not as a global. For a package that expects the global, such as nanoid, define it in a module of your own:
+
+[source,typescript]
+----
+import { Buffer } from "node:buffer";
+
+(globalThis as { Buffer?: unknown }).Buffer ??= Buffer;
+----
+
+Import that module before the package, as in `import "./buffer"`.
+
+== Trying another library
+
+. Install the package and compile. A missing type declaration is a compile error, which the `@types` package of the library usually fixes.
+. Read the warnings that packaging prints for it. A missing module in the file you import is a problem. One in a command-line tool or an optional feature is not.
+. Call the library from a test. A package that needs a missing module fails as it is loaded, with a message that names the module.
+. If the library keeps callbacks or promises that several requests share, capture the context with `AsyncLocalStorage.snapshot()` as shown for <<tsEffect, Effect>>.

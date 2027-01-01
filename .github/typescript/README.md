@@ -7,6 +7,7 @@ everything they depend on, by checksum:
 | --- | --- |
 | `@typescript/typescript-<os>-<cpu>` | The TypeScript 7 compiler, a native executable, one package for each platform |
 | `vitest` | The test files written against Vitest, which run in GraalJS |
+| `effect`, `zod` | The libraries whose examples the guide shows, tested in `test-suite-typescript-libraries` |
 | `react`, `react-dom`, `web-streams-polyfill` | The bundle of the tests that render a React page |
 | `@esbuild/<os>-<cpu>` | esbuild, a native executable, which writes that bundle |
 

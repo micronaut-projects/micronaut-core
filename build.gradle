@@ -46,6 +46,9 @@ def languageSnippetSources = files(
         // a snippet names a source of the tests, or with source="main" one of the application
         fileTree("test-suite-typescript/src") {
             include "main/typescript/**/*.ts", "test/typescript/**/*.ts"
+        },
+        fileTree("test-suite-typescript-libraries/src") {
+            include "main/typescript/**/*.ts", "test/typescript/**/*.ts"
         }
 )
 
@@ -113,6 +116,8 @@ def typescriptTestProjects = [
         ":micronaut-context-typescript-vitest",
         ":micronaut-http-browser-client",
         ":test-suite-typescript",
+        // the npm libraries the guide shows, which are among the packages the lock pins
+        ":test-suite-typescript-libraries",
         ":test-suite-dev-typescript",
         // its tests on the JVM: the native ones run in a job of the TypeScript workflow of their own
         ":test-suite-typescript-graalvm"

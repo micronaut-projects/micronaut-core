@@ -68,6 +68,20 @@ Compile tests in a second invocation of `TypeScriptCompile`:
 1. Pass `--tests-in` pointing to the test directory during the **main** compilation.
 2. Run a second compilation with `--sources` pointing to the test directories and `--classpath` containing the **application JAR** built from the main compilation's output (rather than loose class directories).
 
+== Packaging npm packages
+
+The compile tool reads the type declarations of npm packages but does not copy their JavaScript. If your sources import npm packages, write their modules to a directory with a second tool, `io.micronaut.typescript.tool.NpmPackages`. It needs the same classpath as the compile tool, and takes the `node_modules` directory, the output directory, and the names of the packages your sources import:
+
+[source,bash]
+----
+java -cp "$COMPILER_CLASSPATH" io.micronaut.typescript.tool.NpmPackages \
+    node_modules build/npm-modules effect zod
+----
+
+Add the output directory to the runtime classpath. The packages that the named ones depend on are included. The tool fails if a named package is not installed, and prints a warning for each file that needs a Node.js module the runtime does not have (see <<tsModules, npm packages>>).
+
+Without this step the application compiles, but fails when it loads the module with `Cannot find module 'effect'`.
+
 == Running the application
 
 Add `micronaut-context-typescript` to your runtime classpath:
