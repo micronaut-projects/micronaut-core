@@ -50,6 +50,7 @@ dependencies {
     }
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(libs.managed.groovy.templates)
+    testImplementation(libs.managed.snakeyaml)
 
     testImplementation(projects.micronautFunctionClient)
     testImplementation(projects.micronautFunctionWeb)

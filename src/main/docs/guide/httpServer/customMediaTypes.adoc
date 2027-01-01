@@ -1,0 +1,74 @@
+JSON and plain text are read and written out of the box. To support another format, register a bean that reads or writes its media type. The server and the HTTP client use the same beans, so a format is implemented once. Three interfaces are available:
+
+* api:http.body.MessageBodyReader[] reads a body. Its ann:http.annotation.Consumes[] annotation names the media types it reads.
+* api:http.body.MessageBodyWriter[] writes a body. Its ann:http.annotation.Produces[] annotation names the media types it writes.
+* api:http.body.MessageBodyHandler[] combines the two.
+
+TIP: If the body is JSON and only the name of the media type differs, no handler is needed. Add the type to the JSON codec configuration instead, see <<consumesAnnotation, Customizing Processed Content Types>>.
+
+NOTE: These interfaces are marked as experimental, so they can change in a minor release.
+
+=== Implementing a Message Body Handler
+
+The following handler adds support for `application/yaml`. It uses https://github.com/snakeyaml/snakeyaml[SnakeYAML] to parse and print the document, and the api:json.JsonMapper[] bean to convert between the parsed document and any type that can be read and written as JSON:
+
+snippet::io.micronaut.docs.server.mediatypes.YamlMessageHandler[tags="imports,clazz", indent=0, title="A handler for YAML"]
+
+<1> The media types that the handler reads
+<2> The media types that the handler writes
+<3> The type parameter makes the handler apply to every type
+<4> The input can come from the network, so a `SafeConstructor` is used, which does not create arbitrary Java types
+<5> A api:http.codec.CodecException[] thrown while reading a request body results in a `400 Bad Request` response
+<6> The writer sets the `Content-Type` header, unless it is already present
+<7> JSON is valid YAML, so the same parser reads the JSON form of the object
+
+A controller method that returns a `String`, or has a `String` parameter for the body, sends or receives the text unchanged. The handler is not involved.
+
+No further registration is needed. A controller selects the handler with the media types it consumes and produces:
+
+snippet::io.micronaut.docs.server.mediatypes.BookController[tags="imports,clazz", indent=0, title="Using the media type in a controller"]
+
+<1> The request body is read with the `MessageBodyReader` of this media type
+<2> The return value is written with the `MessageBodyWriter` of this media type
+
+In a declarative client the two annotations have the opposite roles, because the client writes the request and reads the response:
+
+snippet::io.micronaut.docs.server.mediatypes.BookClient[tags="imports,clazz", indent=0, title="Using the media type in a declarative client"]
+
+<1> The media type of the request body, which the client writes
+<2> The media type of the response body, which the client reads
+
+With the low-level client, set the media types with the `contentType` and `accept` methods of the request. The response is read according to its `Content-Type` header.
+
+=== How a Reader or Writer Is Selected
+
+A reader or writer is used when all of the following apply:
+
+* One of its media types matches that of the body. A bean without the `@Consumes` or `@Produces` annotation applies to every media type.
+* Its type argument fits the type of the body. A bean with a type parameter, such as `YamlMessageHandler<T>` above, fits every type. A `MessageBodyReader<Book>` reads `Book`, and a `MessageBodyWriter<Book>` writes `Book` and its subtypes. To read every type, declare a type parameter rather than `Object`, because a `MessageBodyReader<Object>` is not used to read a `Book`.
+* Its `isReadable` or `isWriteable` method returns `true`, which is the default. Override the method when the annotations and the type argument are not precise enough. The result of the lookup is cached for each combination of type and media types, so it must not depend on anything else.
+
+If several beans qualify, the one with the closest type argument is used. For example, a `MessageBodyWriter<Book>` for `application/json` replaces the JSON output for `Book` only. Among beans with the same type argument, use ann:core.annotation.Order[] to set the precedence. A lower value has a higher precedence.
+
+If no writer is found, the body cannot be encoded and a api:http.codec.CodecException[] with the message `No possible encoders found for media type` is thrown.
+
+=== Migrating a MediaTypeCodec
+
+Before Micronaut Framework 4, a custom format was added with a api:http.codec.MediaTypeCodec[] bean. The HTTP server and the default HTTP client, which is based on Netty, no longer use these beans to read and write HTTP bodies, so the codec has to be replaced with a `MessageBodyHandler`:
+
+[cols="1,1"]
+|===
+|`MediaTypeCodec` |`MessageBodyHandler`
+
+|`getMediaTypes()`
+|The `@Consumes` and `@Produces` annotations
+
+|`supportsType(type)`
+|`isReadable(type, mediaType)` and `isWriteable(type, mediaType)`
+
+|`decode(type, inputStream)`
+|`read(type, mediaType, httpHeaders, inputStream)`
+
+|`encode(object, outputStream)`
+|`writeTo(type, mediaType, object, outgoingHeaders, outputStream)`
+|===

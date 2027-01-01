@@ -38,6 +38,7 @@ dependencies {
     testRuntimeOnly(libs.jackson.module.scala)
     testImplementation(libs.managed.reactor)
     testImplementation(libs.managed.groovy.templates)
+    testImplementation(libs.managed.snakeyaml)
     testImplementation(libs.logbook.netty)
     testImplementation(platform(libs.test.boms.micronaut.validation))
     testImplementation(libs.micronaut.validation) {
