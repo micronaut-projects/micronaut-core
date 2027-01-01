@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.cookie.CookieComparator;
 import io.micronaut.http.cookie.SameSite;
+import io.micronaut.http.simple.cookies.SimpleCookie;
 import io.netty.handler.codec.http.cookie.DefaultCookie;
 
 import java.util.Locale;
@@ -196,5 +197,21 @@ public class NettyCookie implements Cookie {
     public int hashCode() {
         String domain = getDomain();
         return Objects.hash(getName(), getPath(), domain == null ? null : domain.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * The Netty cookie is not serializable, so this cookie is written as a {@link SimpleCookie}.
+     *
+     * @return The cookie to write in place of this one
+     */
+    private Object writeReplace() {
+        SimpleCookie cookie = new SimpleCookie(getName(), getValue());
+        cookie.domain(getDomain());
+        cookie.path(getPath());
+        cookie.maxAge(getMaxAge());
+        cookie.httpOnly(isHttpOnly());
+        cookie.secure(isSecure());
+        getSameSite().ifPresent(cookie::sameSite);
+        return cookie;
     }
 }

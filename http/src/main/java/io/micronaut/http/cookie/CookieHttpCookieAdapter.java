@@ -16,6 +16,7 @@
 package io.micronaut.http.cookie;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.simple.cookies.SimpleCookie;
 import org.jspecify.annotations.Nullable;
 import java.net.HttpCookie;
 import java.util.Optional;
@@ -124,5 +125,21 @@ class CookieHttpCookieAdapter implements Cookie {
     @Override
     public int compareTo(Cookie o) {
         return COMPARATOR.compare(this, o);
+    }
+
+    /**
+     * {@link HttpCookie} is not serializable, so this cookie is written as a {@link SimpleCookie}.
+     *
+     * @return The cookie to write in place of this one
+     */
+    private Object writeReplace() {
+        SimpleCookie cookie = new SimpleCookie(getName(), getValue());
+        cookie.domain(getDomain());
+        cookie.path(getPath());
+        cookie.maxAge(getMaxAge());
+        cookie.httpOnly(isHttpOnly());
+        cookie.secure(isSecure());
+        getSameSite().ifPresent(cookie::sameSite);
+        return cookie;
     }
 }
