@@ -86,7 +86,7 @@ Returning link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[Co
 Some services don't send a `Content-Type` header. The client then reads the body as the type that the request accepts: the `Accept` header that the client sends comes from the ann:http.annotation.Consumes[] annotation of the method or the interface, and is `application/json` by default. If the request accepts several types, they are tried in order of preference. Ranges such as `*/*` and types with a quality of `0` are ignored.
 
 * Raw types such as `String`, `byte[]` and `Object` are not decoded.
-* Simple values such as numbers, dates and enums are read as the accepted type if the client cannot convert the body directly. The Netty client converts plain text such as `2020-01-02`, the JDK client does not.
+* Simple values such as numbers, dates and enums are read as the accepted type if the client cannot convert the body directly. Whether plain text such as `2020-01-02` is converted depends on the client and the registered type converters: the Netty client converts it in an application that also has the Netty HTTP server.
 * A body that cannot be read as an accepted type is treated as a body of an unknown type: the body of an api:http.HttpResponse[] is usually empty, and a method that returns an object throws an api:http.client.exceptions.HttpClientResponseException[].
 
 This applies to declarative clients only. The low-level api:http.client.HttpClient[] doesn't assume a type for a response without a `Content-Type`.
