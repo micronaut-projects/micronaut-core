@@ -75,6 +75,7 @@ class IsolatedHttpClientConfigurationTest {
         source.setDecompressionEnabled(false);
         source.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN);
         source.setAddressResolverGroupName("checked");
+        source.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
         source.setEventLoopGroup("isolated");
         source.setLoggerName("application.client");
 
@@ -99,6 +100,7 @@ class IsolatedHttpClientConfigurationTest {
         assertFalse(copy.isDecompressionEnabled(), "decompression");
         assertEquals(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN, copy.getDnsResolutionMode(), "DNS resolution mode");
         assertEquals("checked", copy.getAddressResolverGroupName(), "address resolver group");
+        assertSame(HttpClientAddressPolicy.publicAddresses(), copy.getAddressPolicy(), "address policy");
         assertEquals("isolated", copy.getEventLoopGroup(), "event loop group");
         assertEquals(Optional.of("application.client"), copy.getLoggerName(), "logger name");
     }

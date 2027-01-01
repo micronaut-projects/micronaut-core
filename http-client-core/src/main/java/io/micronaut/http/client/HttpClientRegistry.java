@@ -46,7 +46,9 @@ public interface HttpClientRegistry<T extends HttpClient> {
      *
      * <p>The caller must validate destinations and close the client, or its blocking view, after
      * use. A destination validated before the request is resolved again when the client
-     * connects. Create a client once and reuse it, for example in a bean's constructor: a new
+     * connects: with the Netty client, set an
+     * {@link HttpClientConfiguration#setAddressPolicy(HttpClientAddressPolicy) address policy} to
+     * check the addresses it connects to. Create a client once and reuse it, for example in a bean's constructor: a new
      * client has no pooled connections or TLS sessions. Outside an application, use
      * {@link HttpClient#createIsolated(HttpClientConfiguration)}.</p>
      *
@@ -60,10 +62,11 @@ public interface HttpClientRegistry<T extends HttpClient> {
      *
      * @param configuration Source of timeout, response size, decompression, pool and logger name
      *                      settings, of the limit of concurrent requests, for which each
-     *                      isolated client counts its own requests, and of the Netty event loop
-     *                      group and address resolution settings. All other settings, including SSL, proxy and redirect
-     *                      settings, are ignored: use {@code -Djavax.net.ssl.trustStore} to change
-     *                      the trust store.
+     *                      isolated client counts its own requests, of the address policy, which
+     *                      the JDK client rejects, and of the Netty event loop group and address
+     *                      resolution settings. All other settings, including SSL, proxy and
+     *                      redirect settings, are ignored: use
+     *                      {@code -Djavax.net.ssl.trustStore} to change the trust store.
      * @return A new client with its own connections
      * @throws UnsupportedOperationException If this implementation does not support isolated clients
      * @since 5.3.4

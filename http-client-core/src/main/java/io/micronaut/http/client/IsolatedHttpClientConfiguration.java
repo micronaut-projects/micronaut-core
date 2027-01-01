@@ -88,6 +88,8 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         setDnsResolutionMode(source.getDnsResolutionMode());
         setAddressResolverGroupName(source.getAddressResolverGroupName());
         setEventLoopGroup(source.getEventLoopGroup());
+        // dropping the policy would connect to destinations the caller refuses
+        setAddressPolicy(source.getAddressPolicy());
         // diagnostics only: the logger the client logs its requests with
         setLoggerName(source.getLoggerName().orElse(null));
         frozen = true;
@@ -316,7 +318,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     }
 
     @Override
-    public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
+    public void setThreadFactory(@Nullable Class<? extends ThreadFactory> threadFactory) {
         throw rejected();
     }
 
@@ -356,7 +358,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     }
 
     @Override
-    public void setProxyAddress(SocketAddress proxyAddress) {
+    public void setProxyAddress(@Nullable SocketAddress proxyAddress) {
         throw rejected();
     }
 
@@ -381,7 +383,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     }
 
     @Override
-    public void setProxySelector(ProxySelector proxySelector) {
+    public void setProxySelector(@Nullable ProxySelector proxySelector) {
         throw rejected();
     }
 
@@ -418,7 +420,13 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     }
 
     @Override
-    public void setPcapLoggingPathPattern(String pcapLoggingPathPattern) {
+    public void setAddressPolicy(@Nullable HttpClientAddressPolicy addressPolicy) {
+        checkNotFrozen();
+        super.setAddressPolicy(addressPolicy);
+    }
+
+    @Override
+    public void setPcapLoggingPathPattern(@Nullable String pcapLoggingPathPattern) {
         throw rejected();
     }
 
