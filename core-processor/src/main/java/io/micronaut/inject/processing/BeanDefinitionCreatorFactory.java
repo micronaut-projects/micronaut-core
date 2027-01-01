@@ -72,7 +72,11 @@ public abstract class BeanDefinitionCreatorFactory {
     private static <R> List<R> produceInternal(ClassElement classElement, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder, VisitorContext visitorContext) {
         BeanInjectionUtils.validateBeanConstructor(classElement);
         return switch (selectCreator(classElement)) {
-            case CONFIGURATION_INTERFACE, INTRODUCTION_INTERFACE ->
+            case CONFIGURATION_INTERFACE -> {
+                ConfigurationReaderBeanElementCreator.warnIfRefreshable(classElement, visitorContext);
+                yield new IntroductionInterfaceBeanElementCreator<>(classElement, visitorContext, beanDefinitionBuilder).build();
+            }
+            case INTRODUCTION_INTERFACE ->
                 new IntroductionInterfaceBeanElementCreator<>(classElement, visitorContext, beanDefinitionBuilder).build();
             case CONFIGURATION ->
                 new ConfigurationReaderBeanElementCreator<>(classElement, visitorContext, beanDefinitionBuilder).build();

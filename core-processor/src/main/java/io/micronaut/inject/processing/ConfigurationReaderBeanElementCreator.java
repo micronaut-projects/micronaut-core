@@ -17,9 +17,12 @@ package io.micronaut.inject.processing;
 
 import io.micronaut.context.annotation.ConfigurationBuilder;
 import io.micronaut.context.annotation.ConfigurationInject;
+import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.annotation.ConfigurationReader;
+import io.micronaut.context.annotation.EachProperty;
 import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Property;
+import io.micronaut.context.annotation.Value;
 import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint;
 import io.micronaut.context.beans.definition.BeanDefinitionInjectionPoint.PropertyInjectionPoint;
 import io.micronaut.context.beans.definition.MethodDefinition;
@@ -59,12 +62,68 @@ import java.util.Optional;
 @Internal
 final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElementCreator<R> {
 
+    private static final String ANN_REFRESHABLE = "io.micronaut.runtime.context.scope.Refreshable";
+
+    /**
+     * Whether a setter, a field, a method or a builder binds configuration after the bean is constructed.
+     */
+    private boolean boundAfterConstruction;
+
     ConfigurationReaderBeanElementCreator(ClassElement classElement, VisitorContext visitorContext, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder) {
         super(classElement, visitorContext, false, beanDefinitionBuilder);
     }
 
     public static boolean isConfigurationProperties(ClassElement classElement) {
         return classElement.hasStereotype(ConfigurationReader.class);
+    }
+
+    /**
+     * Warns about {@code @Refreshable} on a configuration bean that a refresh does not update in place.
+     *
+     * @param classElement   The configuration class or interface
+     * @param visitorContext The visitor context
+     */
+    static void warnIfRefreshable(ClassElement classElement, VisitorContext visitorContext) {
+        if (isRefreshableConfiguration(classElement)) {
+            visitorContext.warn("@Refreshable has no benefit on the configuration bean [" + classElement.getName()
+                + "], and can leave the beans that received it with the old values after a refresh. Configuration beans take part in a refresh without it. Remove @Refreshable.", classElement);
+        }
+    }
+
+    private static boolean isRefreshableConfiguration(ClassElement classElement) {
+        // other configuration readers, such as an @Endpoint, are not injected as configuration
+        return classElement.hasStereotype(ANN_REFRESHABLE)
+            && (classElement.hasStereotype(ConfigurationProperties.class) || classElement.hasStereotype(EachProperty.class));
+    }
+
+    @Override
+    protected void build(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder) {
+        super.build(beanDefinitionBuilder);
+        if (boundAfterConstruction && !classElement.isAbstract() && !isBoundThroughConstructor() && isRefreshableConfiguration(classElement)) {
+            throw new ProcessingException(classElement, "@Refreshable cannot be used on the mutable configuration class [" + classElement.getName()
+                + "], because it stops a refresh from updating the instances that are already injected. Configuration beans take part in a refresh without it. Remove @Refreshable.");
+        }
+        warnIfRefreshable(classElement, visitorContext);
+    }
+
+    /**
+     * @return Whether a refresh creates the bean again, rather than updating it in place
+     */
+    private boolean isBoundThroughConstructor() {
+        return classElement.isRecord() || BeanInjectionUtils.findBeanConstructor(classElement)
+            .filter(constructor -> constructor.hasAnnotation(ConfigurationInject.class))
+            .isPresent();
+    }
+
+    private static boolean bindsConfiguration(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasStereotype(Property.class) || annotationMetadata.hasStereotype(Value.class);
+    }
+
+    @Override
+    protected void visitMethodInjectionPoint(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, MethodElement methodElement) {
+        // the parameters that a @ConfigurationInject method binds were annotated with their property by the configuration visitor
+        boundAfterConstruction |= Arrays.stream(methodElement.getParameters()).anyMatch(ConfigurationReaderBeanElementCreator::bindsConfiguration);
+        super.visitMethodInjectionPoint(beanDefinitionBuilder, methodElement);
     }
 
     @Override
@@ -103,6 +162,7 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
             }
         } else if (!propertyElement.isExcluded()) {
             boolean claimed = visitPropertyValue(beanDefinitionBuilder, classElement, visitorContext, propertyElement);
+            boundAfterConstruction |= claimed;
             if (readMethod.isPresent()) {
                 MethodElement methodElement = readMethod.get();
                 if (methodElement.hasStereotype(Executable.class)) {
@@ -126,7 +186,9 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
             }
             throw new ProcessingException(fieldElement, "ConfigurationBuilder applied to a non accessible (private or package-private/protected in a different package) field must have a corresponding non-private getter method.");
         }
-        return super.visitField(beanDefinitionBuilder, fieldElement);
+        boolean claimed = super.visitField(beanDefinitionBuilder, fieldElement);
+        boundAfterConstruction |= claimed && bindsConfiguration(fieldElement);
+        return claimed;
     }
 
     static <R> boolean visitPropertyValue(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder,
@@ -190,6 +252,7 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
     }
 
     private void addConfigBuilder(ElementBeanDefinitionBuilder<R> beanDefinitionBuilder, ConfigurationBuilderDefinition builderDefinition) {
+        boundAfterConstruction |= !builderDefinition.elements().isEmpty();
         switch (builderDefinition) {
             case ConfigurationBuilderOfFieldDefinition conf -> {
                 beanDefinitionBuilder.addFieldConfigurationBuilder(
