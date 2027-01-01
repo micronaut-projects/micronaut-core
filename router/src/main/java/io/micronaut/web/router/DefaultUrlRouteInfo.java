@@ -970,7 +970,7 @@ public final class DefaultUrlRouteInfo<T, R> extends DefaultRequestMatcher<T, R>
                 return Optional.of(route.select(name).orElseThrow(() -> new SchedulerConfigurationException(
                     method.getExecutableMethod(), "No executor configured for name: " + name)));
             }
-            if (nonBlocking && threadSelection == ThreadSelection.AUTO) {
+            if (nonBlocking && RouteExecutorSelector.isNonBlockingHonoured(reference, threadSelection)) {
                 return Optional.empty();
             }
             return route.select(reference, threadSelection);

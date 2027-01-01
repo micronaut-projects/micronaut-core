@@ -20,6 +20,8 @@ import io.micronaut.context.annotation.Executable
 import io.micronaut.core.annotation.Blocking
 import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.inject.ExecutableMethod
+import io.micronaut.scheduling.TaskExecutors
+import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.scheduling.executor.ExecutorSelector
 import io.micronaut.scheduling.executor.ThreadSelection
 import jakarta.inject.Singleton
@@ -62,6 +64,30 @@ class ExecutorSelectorSpec extends Specification {
         "someStageMethod"            | false
     }
 
+    @Unroll
+    void "test manual executor selection for method #methodName"() {
+        given:
+        ApplicationContext applicationContext = ApplicationContext.run("test")
+        ExecutorSelector selector = applicationContext.getBean(ExecutorSelector)
+        ExecutableMethod method = applicationContext.findExecutableMethod(type, methodName).get()
+
+        expect:
+        selector.select(method, ThreadSelection.MANUAL) == Optional.ofNullable(executor).flatMap(selector::select)
+        selector.select(null, ThreadSelection.MANUAL).empty
+
+        cleanup:
+        applicationContext.stop()
+
+        where:
+        type              | methodName                   | executor
+        MyService         | "someMethod"                 | null
+        MyService         | "someBlockingReactiveMethod" | TaskExecutors.BLOCKING
+        MyService         | "someNonBlockingMethod"      | null
+        MyService         | "someReactiveMethod"         | null
+        MyBlockingService | "inherited"                  | TaskExecutors.BLOCKING
+        MyBlockingService | "nonBlocking"                | null
+        MyBlockingService | "executeOn"                  | TaskExecutors.IO
+    }
 
 }
 
@@ -88,3 +114,16 @@ class MyService {
     CompletionStage someStageMethod() {}
 }
 
+@Singleton
+@Executable
+@Blocking
+class MyBlockingService {
+
+    void inherited() {}
+
+    @NonBlocking
+    void nonBlocking() {}
+
+    @ExecuteOn(TaskExecutors.IO)
+    void executeOn() {}
+}

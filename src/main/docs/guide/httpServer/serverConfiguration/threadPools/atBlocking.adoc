@@ -1,8 +1,15 @@
 You can use the ann:core.annotation.Blocking[] annotation to mark methods as blocking.
 
-If you set `micronaut.server.thread-selection` to `AUTO`, the Micronaut framework offloads the execution of methods annotated with `@Blocking` to the IO thread pool (See: api:io.micronaut.scheduling.TaskExecutors[]).
+The HTTP server runs a method annotated with `@Blocking`, or a method of a class annotated with it, on the `blocking` executor (see api:io.micronaut.scheduling.TaskExecutors[]), which uses <<virtualThreads, virtual threads>> when they are available. This applies to the methods of controllers, server filters, exception handlers and WebSocket handlers, whatever they return: a reactive type is also subscribed to on that executor.
 
-NOTE: `@Blocking` only works if you are using `AUTO` thread selection. Micronaut framework defaults to `MANUAL` thread selection since Micronaut 2.0. We recommend the usage of ann:scheduling.annotation.ExecuteOn[] annotation to execute the blocking operations on a different thread pool. `@ExecutesOn` works for both `MANUAL` and `AUTO` thread selection.
+The annotation works with the default `MANUAL` thread selection, and with `AUTO` and `BLOCKING`. If you set `micronaut.server.thread-selection` to `IO`, the methods run on the `io` executor like all others. These annotations take precedence over `@Blocking`:
+
+* ann:scheduling.annotation.ExecuteOn[] runs the method on the executor it names. Use it to run blocking operations on another thread pool.
+* ann:core.annotation.NonBlocking[] keeps the method on the event loop, for example a single method of a `@Blocking` controller, with `MANUAL` and `AUTO` thread selection.
+
+If the request has already left the event loop, for example because a filter ran on another executor, the method continues on that thread by default. Set `micronaut.server.redispatch-non-blocking-only` to `false` to always switch to the selected executor.
+
+NOTE: Before Micronaut Framework 5.4, `@Blocking` had no effect with the default `MANUAL` thread selection.
 
 There are some places where the Micronaut framework uses ann:core.annotation.Blocking[] internally:
 

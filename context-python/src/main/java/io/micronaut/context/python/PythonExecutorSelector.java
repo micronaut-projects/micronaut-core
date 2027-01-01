@@ -22,6 +22,7 @@ import io.micronaut.context.annotation.Replaces;
 import io.micronaut.context.python.annotation.EventLoopSafe;
 import io.micronaut.context.python.annotation.PythonClass;
 import io.micronaut.context.python.annotation.PythonModule;
+import io.micronaut.core.annotation.Blocking;
 import io.micronaut.core.type.TypeInformation;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.SupplierUtil;
@@ -43,7 +44,8 @@ import java.util.function.Supplier;
 /**
  * Routes generated Python controller methods to the IO executor while leaving
  * Micronaut's default executor selection available for Java code. A Python method
- * annotated with {@link ExecuteOn} runs on the executor it names, as a Java method does.
+ * annotated with {@link ExecuteOn} runs on the executor it names, as a Java method does. {@link Blocking}
+ * does not move a method that returns an asynchronous type, which needs the event loop's Python loop.
  * A method whose statically compiled body never enters Python ({@link EventLoopSafe})
  * stays on the event loop when the default selection keeps a Java method there and its bean, a
  * singleton, was created when the application started ({@link PythonEventLoopBeans}), unless
@@ -109,6 +111,12 @@ final class PythonExecutorSelector extends DefaultExecutorSelector {
                     }
                 }
                 return Optional.of(ioExecutor.get());
+            }
+            if ((threadSelection == ThreadSelection.AUTO || threadSelection == ThreadSelection.MANUAL)
+                && method.hasStereotype(Blocking.class)) {
+                // e.g. an async def method of a @Blocking controller: it needs the Python loop of the event loop,
+                // and the blocking executor, which the default selection names, may use virtual threads
+                return Optional.empty();
             }
         }
         return super.select(method, threadSelection);

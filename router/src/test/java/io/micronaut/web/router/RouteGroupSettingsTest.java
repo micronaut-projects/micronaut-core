@@ -16,6 +16,7 @@
 package io.micronaut.web.router;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.core.annotation.Blocking;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpMethod;
@@ -25,6 +26,7 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.scheduling.executor.ThreadSelection;
 import io.micronaut.web.router.builder.DefaultHttpRouteBuilder;
 import io.micronaut.web.router.builder.HttpRouteBuilder;
@@ -265,6 +267,42 @@ class RouteGroupSettingsTest {
     }
 
     @Test
+    void aBlockingRouteRunsOnTheBlockingExecutorUnlessItChoosesItsThread() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            ExecutorService blocking = context.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.BLOCKING));
+            ExecutorService io = context.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.IO));
+            LocatedRoutes<?> table = TestLocatedRoutes.of(String.class, located ->
+                located.GET("/route").annotate(Blocking.class).handle(RouteGroupSettingsTest::ok));
+            Router router = router(context, routes -> {
+                routes.path("/blocking", group -> {
+                    group.annotate(Blocking.class);
+                    group.GET("/route", RouteGroupSettingsTest::ok);
+                    group.GET("/event-loop").nonBlocking().handle(RouteGroupSettingsTest::ok);
+                    group.GET("/io").executeOn(TaskExecutors.IO).handle(RouteGroupSettingsTest::ok);
+                    group.GET("/annotated").nonBlocking()
+                        .annotate(ExecuteOn.class.getName(), builder -> builder.value(TaskExecutors.IO))
+                        .handle(RouteGroupSettingsTest::ok);
+                });
+                routes.path("/located", group ->
+                    group.locate("/{id}", (request, pathVariables) -> pathVariables.getString("id"), target -> table));
+                routes.path("/located-event-loop", group -> {
+                    group.nonBlocking();
+                    group.locate("/{id}", (request, pathVariables) -> pathVariables.getString("id"), target -> table);
+                });
+                routes.GET("/plain", RouteGroupSettingsTest::ok);
+            });
+
+            assertSame(blocking, manualExecutor(router, "/blocking/route"));
+            assertNull(manualExecutor(router, "/blocking/event-loop"), "the route's nonBlocking() wins");
+            assertSame(io, manualExecutor(router, "/blocking/io"));
+            assertSame(io, manualExecutor(router, "/blocking/annotated"));
+            assertSame(blocking, manualExecutor(router, "/located/1/route"));
+            assertNull(manualExecutor(router, "/located-event-loop/1/route"), "nonBlocking() of the group of the locator route wins");
+            assertNull(manualExecutor(router, "/plain"));
+        }
+    }
+
+    @Test
     void theLastExecutorChoiceOfAGroupWins() {
         try (ApplicationContext context = ApplicationContext.run(Map.of("micronaut.server.thread-selection", "AUTO"))) {
             ExecutorService io = context.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.IO));
@@ -300,6 +338,10 @@ class RouteGroupSettingsTest {
             assertThrows(NullPointerException.class, () -> group.executeOn(null));
             assertThrows(IllegalArgumentException.class, () -> group.executeOn(" "));
         }));
+    }
+
+    private static @Nullable ExecutorService manualExecutor(Router router, String path) {
+        return route(router, HttpRequest.GET(path)).getExecutor(ThreadSelection.MANUAL);
     }
 
     private static @Nullable ExecutorService executor(Router router, String path) {

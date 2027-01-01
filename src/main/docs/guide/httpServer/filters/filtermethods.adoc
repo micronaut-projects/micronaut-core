@@ -34,4 +34,4 @@ To write asynchronous filters, you can return a reactive publisher or a `Complet
 
 To put these concepts into practice lets look at an example.
 
-IMPORTANT: Filter methods execute in the event loop by default. If you need to perform blocking operations, you can annotate the filter with api:scheduling.annotation.ExecuteOn[].
+IMPORTANT: Filter methods execute in the event loop by default. If you need to perform blocking operations, you can annotate the filter with api:scheduling.annotation.ExecuteOn[] or api:core.annotation.Blocking[].
