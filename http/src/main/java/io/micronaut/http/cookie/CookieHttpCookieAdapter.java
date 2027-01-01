@@ -17,6 +17,8 @@ package io.micronaut.http.cookie;
 
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
+import java.io.Serial;
+import java.io.Serializable;
 import java.net.HttpCookie;
 import java.util.Optional;
 
@@ -124,5 +126,60 @@ class CookieHttpCookieAdapter implements Cookie {
     @Override
     public int compareTo(Cookie o) {
         return COMPARATOR.compare(this, o);
+    }
+
+    /**
+     * {@link HttpCookie} is not serializable, so the attributes of the cookie are written instead.
+     *
+     * @return The attributes to write in place of this cookie
+     */
+    @Serial
+    private Object writeReplace() {
+        return new SerializedCookie(
+            getName(),
+            getValue(),
+            getDomain(),
+            getPath(),
+            getMaxAge(),
+            isSecure(),
+            isHttpOnly(),
+            sameSite
+        );
+    }
+
+    /**
+     * The serialized form of a {@link CookieHttpCookieAdapter}, which is read back as a {@link CookieHttpCookieAdapter}.
+     *
+     * @param name The name
+     * @param value The value
+     * @param domain The domain
+     * @param path The path
+     * @param maxAge The max age in seconds
+     * @param secure Whether the cookie is secure
+     * @param httpOnly Whether the cookie is HTTP only
+     * @param sameSite The same site value
+     */
+    private record SerializedCookie(
+        String name,
+        String value,
+        @Nullable String domain,
+        @Nullable String path,
+        long maxAge,
+        boolean secure,
+        boolean httpOnly,
+        @Nullable SameSite sameSite
+    ) implements Serializable {
+
+        @Serial
+        private Object readResolve() {
+            HttpCookie httpCookie = new HttpCookie(name, value);
+            httpCookie.setSecure(secure);
+            httpCookie.setHttpOnly(httpOnly);
+            return new CookieHttpCookieAdapter(httpCookie)
+                .domain(domain)
+                .path(path)
+                .maxAge(maxAge)
+                .sameSite(sameSite);
+        }
     }
 }
