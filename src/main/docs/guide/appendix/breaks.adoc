@@ -1,6 +1,14 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== `@Refreshable` is rejected on mutable configuration classes (5.4)
+
+A ann:context.annotation.ConfigurationProperties[] or ann:context.annotation.EachProperty[] class that is bound through setters, fields or a configuration builder no longer compiles with ann:runtime.context.scope.Refreshable[]. A refresh updates such a bean in place, and the annotation stopped these updates, so a bean that had received the configuration kept the old values.
+
+The annotation gives a compiler warning on the other configuration beans: interfaces, records and classes bound through the constructor. It has no benefit there either.
+
+Remove the annotation in both cases. Configuration beans take part in a refresh without it.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
