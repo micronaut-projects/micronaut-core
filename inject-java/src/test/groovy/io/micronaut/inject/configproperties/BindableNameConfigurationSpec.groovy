@@ -167,17 +167,20 @@ class Config {
         schema.required == null
     }
 
-    void "parameters of two methods with the same name can have different @Bindable names"() {
+    void "parameters of several methods with the same name can have different @Bindable names"() {
         given:
         String source = IMPORTS + '''
 @ConfigurationProperties("test")
 class Config {
     public String first;
     public String second;
+    public String third;
     @ConfigurationInject
     void first(@Bindable("a") String value) { this.first = value; }
     @ConfigurationInject
     void second(@Bindable("b") String value) { this.second = value; }
+    @ConfigurationInject
+    void third(@Bindable("b") String value) { this.third = value; }
 }
 '''
         def context = buildContext('test.Config', source, true, ['test.a': 'one', 'test.b': 'two'])
@@ -189,7 +192,9 @@ class Config {
         then:
         config.first == 'one'
         config.second == 'two'
-        (metadata.get('properties')*.name as Set).containsAll(['test.a', 'test.b'])
+        config.third == 'two'
+        metadata.get('properties')*.name.count('test.a') == 1
+        metadata.get('properties')*.name.count('test.b') == 1
 
         cleanup:
         context.close()

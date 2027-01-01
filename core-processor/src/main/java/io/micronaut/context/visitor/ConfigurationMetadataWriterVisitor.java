@@ -252,7 +252,8 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
 
     /**
      * Visits a property. The metadata keeps the name of the property in the class, which finds the property again,
-     * and only the path has the name that the property is bound to.
+     * and only the path has the name that the property is bound to. Properties of a class that are bound to the same
+     * key share one entry.
      */
     private PropertyMetadata visitProperty(ClassElement owningType,
                                            ClassElement declaringType,
@@ -261,12 +262,17 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                                            String boundName,
                                            @Nullable String description,
                                            @Nullable String defaultValue) {
+        String path = ConfigurationMetadataBuilder.calculatePath(owningType, declaringType, propertyType, boundName);
+        PropertyMetadata visited = metadataBuilder.findPropertyByPath(owningType.getName(), path);
+        if (visited != null) {
+            return visited;
+        }
         return metadataBuilder.visitProperty(
             owningType,
             declaringType,
             propertyType,
             name,
-            ConfigurationMetadataBuilder.calculatePath(owningType, declaringType, propertyType, boundName),
+            path,
             description,
             defaultValue
         );

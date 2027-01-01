@@ -91,7 +91,9 @@ public record ScannerConfig(
 
 The annotation works the same way on the components of a record, the parameters of a ann:context.annotation.ConfigurationInject[] constructor, the setters or fields of a class, and the methods of an interface. The generated configuration metadata lists the property under the new name.
 
-The command line option of a class with a `cliPrefix` uses the new name as well. Otherwise, only the key changes: the `includes` and `excludes` members, and the `beanProperty` member of `@Requires`, still use the name of the property in the class.
+In a class with a `cliPrefix`, the command line option of a field, or of a constructor or method parameter, uses the new name as well. A setter isn't called for a command line option alone, whatever its name.
+
+Otherwise, only the key changes: the `includes` and `excludes` members, and the `beanProperty` member of `@Requires`, still use the name of the property in the class.
 
 [[configurationPropertiesAccessorsStyle]]
 == Change accessors style
