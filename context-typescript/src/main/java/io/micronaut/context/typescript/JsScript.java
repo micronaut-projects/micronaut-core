@@ -116,6 +116,10 @@ enum JsScript {
      */
     KEPT_CONTEXT("loop/kept-context.js"),
     /**
+     * What the functions that make the Java copies of data share, see {@link JsDataCopy}.
+     */
+    DATA_COPIES("loop/data-copies.js"),
+    /**
      * What tells which properties of a copy that every event loop has were assigned.
      */
     SHARED_DATA("loop/shared-data.js"),

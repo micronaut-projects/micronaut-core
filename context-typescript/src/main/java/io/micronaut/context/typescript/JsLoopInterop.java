@@ -46,6 +46,8 @@ final class JsLoopInterop {
     private final Map<Object, SharedCopy> sharedData = new IdentityHashMap<>();
     // the functions that make the Java copy of an object of a data class in JavaScript, by the type's JsDataCopy
     private final IdentityHashMap<JsDataCopy, Value> dataCopies = new IdentityHashMap<>();
+    // what those functions share, evaluated when first needed
+    private @Nullable Value dataCopyParts;
     // the copies made of data that Java handed over as it is, by the Java object, for as long as that is held
     private final JsStandIns standIns = new JsStandIns();
     private final Map<Value, Optional<JsJavaBaseMapping<?>>> adopters = new HashMap<>();
@@ -91,6 +93,17 @@ final class JsLoopInterop {
             dataCopies.put(copy, function);
         }
         return function;
+    }
+
+    // the function that makes, for one of those functions, what all of them share
+    Value dataCopyParts() {
+        loop.requireEventLoop();
+        Value parts = dataCopyParts;
+        if (parts == null) {
+            parts = loop.context().eval(JsScript.DATA_COPIES.source());
+            dataCopyParts = parts;
+        }
+        return parts;
     }
 
     void creating(@Nullable Value type) {

@@ -92,11 +92,7 @@ public final class JsDataCopy {
      */
     @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public Value function() {
-        JsEventLoop loop = JsEventLoop.current();
-        if (loop == null) {
-            throw new IllegalStateException("A JavaScript object is copied on its event loop");
-        }
-        return loop.dataCopy(this);
+        return requireLoop().dataCopy(this);
     }
 
     /**
@@ -119,6 +115,24 @@ public final class JsDataCopy {
         return loop.eval(function).execute(arguments);
     }
 
+    /**
+     * What the function shares with those of the other data classes, for the function to call as it is evaluated.
+     *
+     * @return The parts {@link JsScript#DATA_COPIES} makes for this class, on the loop of the calling thread
+     */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
+    public Value parts() {
+        return requireLoop().dataCopyParts().execute(this, nested);
+    }
+
+    private static JsEventLoop requireLoop() {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null) {
+            throw new IllegalStateException("A JavaScript object is copied on its event loop");
+        }
+        return loop;
+    }
+
     // The lists a function makes. A parameter that says String takes a string of JavaScript as it is, where the
     // parameter of List.add says Object: for each value handed to an Object the engine wraps the value and asks the
     // mapping that decides what a value of JavaScript becomes there, which cost more than the call. And List.add
@@ -131,11 +145,7 @@ public final class JsDataCopy {
      */
     @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public Value type() {
-        JsEventLoop loop = JsEventLoop.current();
-        if (loop == null) {
-            throw new IllegalStateException("A JavaScript object is copied on its event loop");
-        }
-        return loop.exported(module, exportName);
+        return requireLoop().exported(module, exportName);
     }
 
     /**
