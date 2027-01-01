@@ -150,7 +150,7 @@ record Config(
 @ConfigurationProperties("test")
 class Config {
     @ConfigurationInject
-    Config(@Bindable("port") int value) {
+    Config(@Bindable("port") int value, @Bindable("port") int other) {
     }
     @jakarta.validation.constraints.NotNull
     @jakarta.validation.constraints.Min(1024)
@@ -164,7 +164,26 @@ class Config {
         then:
         schema.get('properties').port.type == 'integer'
         schema.get('properties').port.minimum == null
+        !schema.get('properties').port.containsKey('allOf')
         schema.required == null
+    }
+
+    void "the schema of a key has the constraints of every property that is bound to it"() {
+        given:
+        String source = IMPORTS + '''
+@ConfigurationProperties("test")
+record Config(@Bindable("port") int primary, @Bindable("port") @jakarta.validation.constraints.Min(1024) int secondary) {
+}
+'''
+
+        when:
+        def metadata = new JsonSlurper().parseText(buildAndReadResourceAsString('META-INF/spring-configuration-metadata.json', source))
+        def schema = new JsonSlurper().parseText(buildAndReadResourceAsString('META-INF/micronaut-configuration-schemas/test.Config.json', source))
+
+        then:
+        metadata.get('properties')*.name == ['test.port']
+        schema.get('properties').port.type == 'integer'
+        schema.get('properties').port.allOf == [[minimum: 1024]]
     }
 
     void "parameters of several methods with the same name can have different @Bindable names"() {

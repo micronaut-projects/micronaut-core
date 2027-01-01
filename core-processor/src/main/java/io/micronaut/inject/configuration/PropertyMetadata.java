@@ -22,6 +22,8 @@ import org.jspecify.annotations.NullUnmarked;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * Metadata about a property.
@@ -59,6 +61,11 @@ public class PropertyMetadata implements Writable {
      * Whether {@link #builderMember} names an accessor method rather than a field.
      */
     boolean builderMemberMethod;
+    /**
+     * The names of the other properties of the class that are bound to the same path. Not written: the JSON schema
+     * of the path has the constraints of all of them.
+     */
+    private final Set<String> otherNames = new LinkedHashSet<>();
 
     /**
      * @return The type
@@ -128,6 +135,25 @@ public class PropertyMetadata implements Writable {
      */
     boolean isBuilderMemberMethod() {
         return builderMemberMethod;
+    }
+
+    /**
+     * @return The names of the other properties of the class that are bound to the same path
+     */
+    Set<String> getOtherNames() {
+        return otherNames;
+    }
+
+    /**
+     * Records another property of the class that is bound to the same path.
+     *
+     * @param otherName The name of the property in the class
+     */
+    @Internal
+    public void addOtherName(String otherName) {
+        if (!otherName.equals(name)) {
+            otherNames.add(otherName);
+        }
     }
 
     /**

@@ -265,6 +265,7 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
         String path = ConfigurationMetadataBuilder.calculatePath(owningType, declaringType, propertyType, boundName);
         PropertyMetadata visited = metadataBuilder.findPropertyByPath(owningType.getName(), path);
         if (visited != null) {
+            visited.addOtherName(name);
             return visited;
         }
         return metadataBuilder.visitProperty(
