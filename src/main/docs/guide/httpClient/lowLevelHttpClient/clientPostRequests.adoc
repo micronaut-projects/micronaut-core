@@ -81,4 +81,31 @@ You can also encode a POJO or a map as form data instead of JSON. Just set the c
 
 snippet::io.micronaut.docs.basics.BookControllerSpec[tags="postform", indent=0, title="Sending a Form Data"]
 
-Note that Jackson can bind form data too, so to customize the binding process use https://github.com/FasterXML/jackson-annotations[Jackson annotations].
+The names of the form fields are the names of the bean properties, and a property that is `null` is not sent. A collection is sent as one field for each of its elements. The class of the POJO must have a bean introspection, for example because it is annotated with ann:core.annotation.Introspected[].
+
+NOTE: The <<jdkHttpClient, implementation based on the Java HTTP Client>> does not encode a POJO as form data. Pass a map or an already encoded string instead.
+
+=== Customizing the Form Field Names
+
+Form data is not written by the JSON mapper, so https://github.com/FasterXML/jackson-annotations[Jackson annotations] on the POJO have no effect on the form that the client sends. For example, given this class:
+
+snippet::io.micronaut.docs.basics.BookReview[tags="class", indent=0, title="A POJO with a Jackson annotation"]
+
+Posting a `BookReview` directly sends `title=The+Stand&rating=5`, and a property annotated with `@JsonIgnore` is sent as well. This differs from the server, which does use Jackson annotations when it <<formData, binds a form to a POJO>>, and would expect the `book_title` field.
+
+To apply the annotations, convert the POJO to a map with the api:json.JsonMapper[] bean, and send the map:
+
+snippet::io.micronaut.docs.basics.BookControllerSpec[tags="postformjackson", indent=0, title="Sending Form Data with the names of the Jackson annotations"]
+
+<1> The `JsonMapper` writes the POJO to a tree, as it would to send it as JSON
+<2> The tree is read as a map whose keys are the JSON names
+<3> The map is the body of the request
+
+.Resulting form data
+----
+book_title=The+Stand&rating=5
+----
+
+This works with Micronaut Jackson Databind and with Micronaut Serialization, and with each implementation of the HTTP client. With <<jsonBinding, Micronaut Serialization>>, annotate the POJO with `@Serdeable` instead of `@Introspected`, so that the `JsonMapper` can write it.
+
+The conversion suits flat objects: a form has no standard encoding for a nested object, so add the fields of a nested object to the map yourself, with the names that the server expects.
