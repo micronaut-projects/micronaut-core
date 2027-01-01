@@ -1,1 +1,3 @@
 https://projectreactor.io[Project Reactor] is used internally by Micronaut. However, to use Reactor or other reactive libraries (e.g. RxJava) types in your controller and/or HTTP Client methods you need to include dependencies.
+
+If you have no reason to prefer another library, use Reactor. See <<choosingReturnType, Choosing a Return Type>> for how the options compare.

@@ -22,6 +22,7 @@ import io.micronaut.http.body.ByteBodyFactory;
 import org.jspecify.annotations.Nullable;
 
 import java.net.SocketAddress;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 /**
@@ -41,6 +42,22 @@ public interface ServerHttpRequest<B> extends HttpRequest<B> {
      * @return The body bytes of this request
      */
     ByteBody byteBody();
+
+    /**
+     * Get the trailers of the body of this request: the header fields that follow the body of a
+     * chunked HTTP/1 request or of an HTTP/2 stream, e.g. {@code grpc-status}. This is
+     * {@code byteBody().trailers()}, see {@link ByteBody#trailers()}.
+     * <p>The returned stage completes once the body has been read to its end, with empty headers
+     * if the request carried no trailers. Read the body first, e.g. with a {@code @Body} argument
+     * of the route, or a {@link ByteBody#split() split} of {@link #byteBody()}; the stage of a
+     * body that is never read may never complete.
+     *
+     * @return The trailers of the body of this request
+     * @since 5.3.3
+     */
+    default CompletionStage<HttpHeaders> trailers() {
+        return byteBody().trailers();
+    }
 
     /**
      * Get a {@link ByteBodyFactory} that can be used to construct an efficient response to this

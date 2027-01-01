@@ -39,6 +39,8 @@ import io.micronaut.core.util.CopyOnWriteMap;
 import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.core.util.StringUtils;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -1674,7 +1676,21 @@ public class DefaultMutableConversionService implements MutableConversionService
                 .disableFork()
                 .collectAll(registrars);
         for (TypeConverterRegistrar registrar : registrars) {
+            registerTypeConverterRegistrar(registrar);
+        }
+    }
+
+    private void registerTypeConverterRegistrar(TypeConverterRegistrar registrar) {
+        try {
             registrar.register(internalMutableConversionService);
+        } catch (TypeNotPresentException | NoClassDefFoundError e) {
+            // the logger is only created here, so that a quiet environment doesn't load the logger factory
+            Logger logger = LoggerFactory.getLogger(DefaultMutableConversionService.class);
+            if (e.getCause() instanceof ExceptionInInitializerError) {
+                logger.warn("Skipping type converter registrar [{}] because one of its classes failed to initialize", registrar.getClass().getName(), e);
+            } else {
+                logger.debug("Skipping type converter registrar [{}] because an optional dependency is not available", registrar.getClass().getName(), e);
+            }
         }
     }
 
@@ -1692,7 +1708,7 @@ public class DefaultMutableConversionService implements MutableConversionService
         batchRegistering = true;
         try {
             for (TypeConverterRegistrar registrar : registrars) {
-                registrar.register(internalMutableConversionService);
+                registerTypeConverterRegistrar(registrar);
             }
         } finally {
             batchRegistering = false;

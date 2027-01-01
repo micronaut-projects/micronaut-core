@@ -179,6 +179,8 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
             parent.conversionService,
             parent.informationalServiceId
         );
+        // the copy competes with its parent for the permits of the service
+        useConcurrencyLimiter(parent.concurrencyLimiter());
         this.transport = transport;
         this.asyncClient = super.toAsyncStreaming();
     }
@@ -264,7 +266,15 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
 
     @Override
     public boolean isRunning() {
-        return false;
+        return transport.isIsolated() && !transport.client.isTerminated();
+    }
+
+    @Override
+    public HttpClient stop() {
+        if (transport.isIsolated()) {
+            transport.client.shutdownNow();
+        }
+        return this;
     }
 
     @Override
@@ -329,12 +339,18 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
      * {@link HttpRequestFactory}, and a body that keeps coming is read to its end, as before
      * the JDK client shared the pipeline: no overall timeout is derived from the read timeout,
      * and the request timeout only applies when the configuration opts in, see
-     * {@link JdkHttpClientConfiguration.JdkConfiguration#isApplyRequestTimeout()}.
+     * {@link JdkHttpClientConfiguration.JdkConfiguration#isApplyRequestTimeout()}. An isolated
+     * client always has an overall timeout, as the Netty client: the request timeout, else the
+     * read timeout plus one second, so that a server that sends its body slowly cannot hold a
+     * request.
      *
      * @return The request timeout, or {@code null}
      */
     @Override
     protected @Nullable Duration requestTimeout() {
+        if (transport.isIsolated()) {
+            return super.requestTimeout();
+        }
         return transport.jdkConfiguration.isApplyRequestTimeout() ? configuration.getRequestTimeout() : null;
     }
 

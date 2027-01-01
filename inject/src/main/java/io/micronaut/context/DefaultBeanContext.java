@@ -2166,7 +2166,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 if (args.length > i) {
                     Object val = args[i];
                     if (val != null) {
-                        if (argumentType.isInstance(val) && !CollectionUtils.isIterableOrMap(argumentType)) {
+                        if (matchesDeclaredType(val, requiredArgument)) {
                             argumentValues.put(requiredArgument.getName(), val);
                         } else {
                             argumentValues.put(requiredArgument.getName(), conversionService.convert(val, requiredArgument).orElseThrow(() ->
@@ -2188,6 +2188,53 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             }
         }
         return argumentValues;
+    }
+
+    /**
+     * Whether a value can be passed for an argument as it is. The elements of a collection or map must
+     * match the declared type arguments too, otherwise the value needs a conversion.
+     *
+     * @param value    The value
+     * @param argument The declared argument
+     * @return Whether the value needs no conversion
+     */
+    private static boolean matchesDeclaredType(@Nullable Object value, Argument<?> argument) {
+        if (value == null) {
+            // the conversion drops null elements unless they are declared nullable
+            return argument.isNullable();
+        }
+        Class<?> type = argument.getType();
+        if (!ReflectionUtils.getWrapperType(type).isInstance(value)) {
+            return false;
+        }
+        Map<String, Argument<?>> typeVariables = argument.getTypeVariables();
+        if (!CollectionUtils.isIterableOrMap(type) || typeVariables.isEmpty()) {
+            return true;
+        }
+        if (value instanceof Map<?, ?> map) {
+            return allMatchDeclaredType(map.keySet(), typeVariables.get("K"))
+                && allMatchDeclaredType(map.values(), typeVariables.get("V"));
+        }
+        if (value instanceof Collection<?> collection) {
+            Argument<?> elementArgument = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+            // the conversion keeps a collection of objects as it is, including null elements
+            return elementArgument.getType() == Object.class || allMatchDeclaredType(collection, elementArgument);
+        }
+        // the elements are not inspected, since the iterable may only support a single iteration. The conversion
+        // collects them for an Iterable, but cannot create another iterable type
+        return type != Iterable.class;
+    }
+
+    private static boolean allMatchDeclaredType(Collection<?> values, @Nullable Argument<?> argument) {
+        if (argument == null) {
+            return true;
+        }
+        for (Object value : values) {
+            if (!matchesDeclaredType(value, argument)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Nullable
@@ -4056,7 +4103,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 }
             } else {
                 Object convertedValue;
-                if (requiredArgument.getType().isInstance(val)) {
+                if (matchesDeclaredType(val, requiredArgument)) {
                     convertedValue = val;
                 } else {
                     convertedValue = conversionService.convert(val, requiredArgument).orElseThrow(() ->

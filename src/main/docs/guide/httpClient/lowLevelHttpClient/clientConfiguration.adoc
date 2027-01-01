@@ -15,6 +15,30 @@ micronaut:
 
 The above example sets the `readTimeout` property of the api:http.client.HttpClientConfiguration[] class.
 
+=== Copying client settings
+
+To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[], change the copy, and create a client from it. Inside an application, create the client with `BeanContext.createBean(HttpClient.class, LoadBalancer.fixed(url), configuration)`, so that it uses the application's event loop group:
+
+snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", indent=0, languages="java"]
+
+The load balancer argument is required: `createBean` cannot create a client from a configuration alone. Outside an application, use `HttpClient.create(URL, HttpClientConfiguration)`, which starts an event loop group of its own and waits for it to shut down when the client is closed. Either way, create the client once and reuse it, rather than creating one for each request, which repeats the connection handshakes every time.
+
+WARNING: A client created through the bean context runs the application's client filters that are not limited to a service id, and the registered Netty client customizers. If the client calls hosts you do not control, make sure that no such filter adds credentials or other sensitive headers: limit those filters with a `serviceId`, or create the client with `HttpClient.create`, which runs no application filters.
+
+To connect without a proxy, as in the example, set the proxy type to `DIRECT` and clear both the proxy address and the proxy selector: a `DIRECT` proxy type with an address fails to connect.
+
+WARNING: This applies to the Netty client only. The JDK client ignores the proxy type and the proxy selector: without a proxy address it uses the default `ProxySelector` of the JVM, so the `http.proxyHost` and `https.proxyHost` system properties still apply.
+
+NOTE: A copy keeps every setting of the configuration it was made from, including relaxed ones such as `follow-alt-svc`, `follow-alt-svc-other-hosts`, `ssl.insecure-trust-all-certificates` and a disabled `ssl.endpoint-identification`. A client for hosts you do not control should set each of these itself.
+
+NOTE: `copy()` is experimental and may change in a future release.
+
+The copy has its own pool, HTTP/2, WebSocket compression and TLS settings. The TLS settings include the key and store passwords, so the copy can load the same key and trust stores. The copy has the same `max-concurrent-requests` limit, but counts its requests separately. It shares external objects such as the SSL context, hostname verifier and proxy selector. It is not bound to configuration, so later configuration changes do not reach it.
+
+Proxy credentials you set explicitly are copied. Credentials that come from system properties are not copied: the copy reads them itself, using its own proxy type, so `http.proxyUser` and `http.proxyPassword` for an HTTP proxy, and `socks.proxyUser` and `socks.proxyPassword` for SOCKS. If you change the proxy type of the copy, different system properties apply. If you point the copy at a different proxy, set the credentials for that proxy on the copy: otherwise the copy sends the explicitly configured credentials of the original to it.
+
+The copy is a plain api:http.client.HttpClientConfiguration[]. It does not include service settings such as URLs, the context path and health checks, nor implementation-specific settings such as `micronaut.http.client.jdk.*`. A JDK client that the application context creates from the copy, as in the example, uses the application's `micronaut.http.client.jdk.*` settings; one created with `HttpClient.create` uses their built-in defaults. These settings decide, for example, whether Micronaut or the JDK follows redirects.
+
 === Client Specific Configuration
 
 To have separate configuration per-client, there are a couple of options. You can configure <<serviceDiscoveryManual, Service Discovery>> manually in your configuration file (e.g. `application.yml`) and apply per-client configuration:
@@ -95,6 +119,91 @@ Alternatively, if you don't use service discovery you can use the `configuration
 ReactorHttpClient httpClient;
 ----
 
+=== Restricting destination addresses
+
+Clients that fetch user-supplied URLs can restrict the addresses they connect to with an api:http.client.HttpClientAddressPolicy[].
+Set it on the client configuration before creating the client:
+
+snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="programmatic", indent=0, title="A client restricted to public addresses"]
+
+<1> `HttpClientAddressPolicy.publicAddresses()` refuses a destination if any of its addresses is private, loopback, link-local or otherwise not public.
+
+The Netty client checks every address returned by the resolver and refuses the entire destination if any address is forbidden.
+It connects to the first checked address of that lookup and keeps the original host for TLS verification and the HTTP authority.
+The check runs for every new connection, including IP literals, new redirect targets and WebSocket connections.
+A request that reuses a connection does not repeat the lookup.
+The client reads the policy once when it is created, so changing it afterwards does not affect existing clients.
+
+The policy can only be set in code: a value for `micronaut.http.client.address-policy` in the configuration is ignored.
+Do not set it on the default client configuration bean, because every client that uses that configuration would then be restricted, including clients that call internal services.
+Give the clients that fetch external resources a configuration of their own instead:
+
+snippet::io.micronaut.docs.client.addresspolicy.ExternalHttpClientConfiguration[tags="clazz", indent=0, title="A client configuration restricted to public addresses"]
+
+<1> Copy the settings of the default client, such as `micronaut.http.client.read-timeout`, so that only the policy differs.
+<2> Restrict the destinations of the clients that use this configuration.
+
+The copied settings must not include `proxy-type`, `proxy-address`, `proxy-selector`, `h3` in `alpn-modes`, `follow-alt-svc`, or the `NOOP` `dns-resolution-mode` without an `address-resolver-group-name`: the client refuses them when it is created, which for a lazy bean is the first request that needs it.
+To find such a combination at startup instead, inject the restricted client into a `@Context` bean.
+
+snippet::io.micronaut.docs.client.addresspolicy.ExternalFetcher[tags="clazz", indent=0, title="Injecting a restricted HTTP client"]
+
+<1> The `configuration` member selects the restricted configuration. It works the same way for a declarative client interface annotated with `@Client`.
+<2> Log the failure at a level that your production logging keeps, and return one generic error. The URL and the exception message can contain sensitive data, so the example logs only the host and the type of the failure. The client logs refusals only at `DEBUG` level, so this line is what makes repeated refusals visible.
+
+IMPORTANT: Do not return the failure of a refused, unknown or unreachable destination to the party that supplied the URL.
+The failures differ, so the difference reveals which internal host names exist.
+Return one generic error for every failed fetch and log the failure without the full URL, as the example above does.
+
+You can supply your own policy to enforce additional restrictions on hosts, ports and IP ranges.
+The public preset allows any port, so for user-supplied URLs also restrict the ports, as in the following example.
+To keep the public preset, delegate to it:
+
+snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="combined", indent=0, title="Adding restrictions to the public preset"]
+
+<1> Any exception refuses the connection and fails the request with it.
+<2> Apply the public preset to the remaining destinations.
+
+The policy receives the port but not the URI scheme, so the example restricts the port, not the protocol: a plain HTTP URL can name port 443.
+To require HTTPS, check the scheme of the URL before you send the request, and disable redirects or check the scheme of each redirect target as well.
+
+The client calls the policy on an event loop thread, so it must not block.
+It passes the host as it appears in the URI, so an IPv6 literal keeps its brackets.
+The Netty client logs each refusal at `DEBUG` level in the `io.micronaut.http.client.netty` package, with the addresses of the lookup. The exception does not name them.
+
+The built-in policy cannot detect addresses routed internally by your network.
+It refuses only the well-known NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, so on an IPv6-only network that uses DNS64 it refuses every destination that only has an IPv4 address.
+If your network uses a NAT64 or SIIT prefix of its own, or runs in a cloud whose internal services use public addresses, refuse those ranges in your own policy and delegate to the preset.
+Validate URLs separately and restrict outbound network access as appropriate.
+
+Address lookups run on up to 8 worker threads per client, and up to 64 more lookups wait for a free worker.
+A new connection fails at once when that queue is full, and the client logs a warning at most once a minute, with the number of lookups refused since the previous warning.
+A lookup that waits longer than `pool.acquire-timeout`, or the connect timeout when no acquire timeout is set, fails without running, so lookups for requests that already gave up do not hold the workers.
+When neither timeout is set to a positive duration, the limit is 30 seconds.
+Each client with a policy has its own workers: share one restricted client rather than creating one per tenant or per request.
+
+WARNING: The default resolver blocks a worker for the full system DNS timeout when a name server does not answer, so a few host names under such a domain occupy every worker and the client refuses new connections to other hosts. For clients that fetch user-supplied URLs, use a resolver that does not block and has a short query timeout.
+
+To use the asynchronous Netty DNS resolver, add the dependency:
+
+dependency:netty-resolver-dns[groupId="io.netty"]
+
+Then define the resolver as a bean:
+
+snippet::io.micronaut.docs.client.addresspolicy.ExternalResolverFactory[tags="clazz", indent=0, title="A resolver that does not block, with a query timeout"]
+
+<1> Select the resolver in the restricted client configuration with `setAddressResolverGroupName("external-dns")`, or with `address-resolver-group-name: external-dns` for a configuration bound from properties.
+<2> The client does not close a resolver that it did not create.
+<3> Create the UDP channels with the transport of the default event loop group, which the clients use unless `event-loop-group` selects another one.
+<4> Fail a lookup after 2 seconds instead of the system DNS timeout.
+
+The policy requires direct TCP connections with DNS resolution.
+Netty rejects proxies, HTTP/3, following Alt-Svc and disabled resolution when a policy is set.
+A `NettyClientCustomizer` cannot change the resolver or the remote address of the bootstrap while a policy is set. A pipeline handler that a customizer adds and that intercepts `connect` is not covered.
+An application whose only route to the internet is a proxy cannot use a policy.
+The JDK HTTP client rejects a configured policy when the client is created, because it cannot pin the validated destination address. An application that only has `micronaut-http-client-jdk` therefore needs `micronaut-http-client` to use a policy.
+Keep the versions of the HTTP client modules aligned, for example with the Micronaut BOM: a `micronaut-http-client-jdk` older than the policy does not know it and ignores it.
+
 === Connection Pooling and HTTP/2
 
 Connections using normal HTTP (without TLS/SSL) use HTTP/1.1. This can be configured using the `plaintext-mode` configuration option.
@@ -120,11 +229,9 @@ micronaut:
         pool:
           max-concurrent-http1-connections: 50
           enabled: true
-          max-connections: 50
 ----
-- Limit maximum concurrent HTTP/1.1 connections
-- `max-concurrent-http1-connections` limits the maximum concurrent HTTP/1.1 connections to 50.
-- `pool` enables the pool and sets the maximum number of connections for it
+- `max-concurrent-http1-connections` limits the maximum concurrent HTTP/1.1 connections of this client to 50 per upstream authority (host and port).
+- `enabled` enables the reuse of connections, which is the default.
 
 See the API for link:{api}/io/micronaut/http/client/HttpClientConfiguration.ConnectionPoolConfiguration.html[ConnectionPoolConfiguration] for details on available pool configuration options.
 
@@ -174,3 +281,56 @@ micronaut:
     client:
       event-loop-group: other
 ----
+
+=== Isolated HTTP clients
+
+NOTE: This API is experimental and may change in a future minor release.
+
+Use `HttpClientRegistry.createIsolatedClient` to send requests to untrusted, absolute URLs, such as URLs a user supplied, without running application client filters or request customizers.
+For example, to fetch documents without propagating the current user's credentials, inject `HttpClientRegistry<?>` (see api:http.client.HttpClientRegistry[]) and create one client with a response size limit that you reuse and close with your bean.
+
+snippet::io.micronaut.docs.client.isolated.DocumentFetcher[tags="imports,class", indent=0, title="Fetching documents from untrusted URLs"]
+
+<1> The longest a request may take, the body included, so that a server that sends its response slowly cannot hold a thread. It applies to requests whose response the client reads whole, like this `exchange`, not to the streaming APIs.
+<2> Your own check of the destination. This one accepts only absolute `https` URLs with a host on the default port; override `validate` to allow other destinations. It does not check which addresses the host resolves to, see the note and warning below.
+<3> The client does not follow redirects and `retrieve` treats a 3xx response as a success, so check the status.
+<4> Micronaut calls the `@PreDestroy` method when it destroys the bean.
+
+Always close isolated clients yourself, or their blocking view. Only the Netty registry closes forgotten ones when the application stops: it keeps a reference to each isolated client until the client is closed. The JDK registry does not track them.
+Create one client and reuse it rather than one per request: a new client has no pooled connections or TLS sessions, so each request pays for a new connection and handshake, and each JDK isolated client owns a selector thread.
+Each client owns its connections and the Netty implementation uses the application's default event loops unless you set `event-loop-group`.
+
+Outside an application, such as in a command-line tool, `HttpClient.createIsolated(configuration)` creates the same client without an application context. It copies and ignores the same settings, but there are no beans to use: the Netty client runs on event loops of its own, which it closes when you close it, ignores `event-loop-group`, and fails if you set `address-resolver-group-name`, because that setting names a bean. JSON bodies work when a JSON mapper implementation, such as Micronaut Serialization or Jackson Databind, is on the classpath.
+
+The client copies these settings from the configuration you pass:
+
+* timeouts, response size limits, decompression and connection pool settings. Both clients end a request whose response they read whole, such as `exchange` and `retrieve`, after `request-timeout`, or, when it is not set, after the read timeout plus one second, even while the body still arrives. This deadline does not apply to the streaming APIs, such as `dataStream`, `exchangeStream` and `jsonStream` of a `StreamingHttpClient`: they can keep delivering the body past it, and only the read timeout, which ends a request when no data arrives for that long, bounds them. To bound a streamed response, cancel the subscription yourself once your deadline passes. The Netty client closes idle connections after the `connection-pool-idle-timeout`, 60 seconds by default, or after 30 seconds when the configuration you pass sets it to `null`, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
+* `max-concurrent-requests`. Each isolated client counts its own requests, apart from the other clients of the configuration you pass.
+* the address policy, an api:http.client.HttpClientAddressPolicy[] that checks the addresses the client connects to. Only the Netty client supports it: creating an isolated JDK client with a policy fails.
+* the logger name. With TRACE logging on that logger, the client logs the content it receives from untrusted hosts.
+* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, and with the `DEFAULT` or `ROUND_ROBIN` `dns-resolution-mode`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients with the same one of these two modes share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once, and a warning is logged at most once a minute. The isolated clients of the application that use the same `dns-resolution-mode` share these threads, so a caller that makes one feature look up names whose name server never answers can make the isolated fetches of every other feature with that mode fail until those lookups time out. The lookups use the JVM DNS cache, see the `networkaddress.cache.ttl` and `networkaddress.cache.negative.ttl` security properties. For hosts chosen by untrusted input, prefer an asynchronous DNS resolver with a query timeout, such as a `DnsAddressResolverGroup` bean from `netty-resolver-dns` (add the dependency, Micronaut does not), named by `address-resolver-group-name`.
+
+It ignores every other setting, including:
+
+* SSL: trust store, key store, trust-all and hostname verification settings. Use `-Djavax.net.ssl.trustStore` to change the trust store.
+* proxy settings
+* redirects and Alt-Svc
+* HTTP version, ALPN and plaintext mode settings
+* `allow-block-event-loop`
+* the `v4_0` pool `version`: the client always uses the current pool, which drops the state of the origins it no longer connects to
+
+Creating a client logs a warning when the configuration you pass or the JVM (`http.proxyHost`, `https.proxyHost`, `socksProxyHost`, `java.net.useSystemProxies`) sets a proxy, since the client connects directly. With debug logging enabled for `io.micronaut.http.client.IsolatedHttpClientConfiguration`, it also logs that it ignores SSL settings.
+The settings of the client cannot be changed after it is created.
+
+The client connects directly, skips redirects, verifies the server certificate and hostname with the JVM's default trust store, which follows `javax.net.ssl.trustStore`, and sends no client certificate.
+A 3xx response is returned to you as is: to follow it, validate the `Location` header and send a new request yourself.
+The isolated JDK client checks the hostname even when the `jdk.internal.httpclient.disableHostnameVerification` system property is set.
+Bodies use the built-in handlers for strings, byte arrays, buffers and `Writable`, and JSON when the application has a JSON mapper. Application `MessageBodyReader`, `MessageBodyWriter` and codec beans are not used.
+Because application filters and customizers do not run, tracing, metrics and logging integrations built on them do not see the requests of an isolated client.
+The Netty registry includes its open isolated clients in a <<gracefulShutdown, graceful shutdown>>, which waits for their requests too, so a remote server that keeps a streamed response open delays the shutdown until its timeout.
+
+NOTE: An isolated client cannot use an HTTP proxy. In networks where outbound traffic must go through a proxy, its requests fail to connect. Elsewhere its requests bypass the proxy, so restrict the destinations with your own validation and network egress rules, for example by blocking link-local metadata addresses such as `169.254.169.254`.
+
+NOTE: Validate the destination before sending a request. Without an address policy, isolation does not restrict which hosts the client can reach, and it accepts plain `http` URLs: check the scheme too. The client sends headers and credentials you explicitly put on the request.
+
+WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set an address policy on the configuration you pass, such as `HttpClientAddressPolicy.publicAddresses()`: it checks the addresses the client is about to connect to. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.

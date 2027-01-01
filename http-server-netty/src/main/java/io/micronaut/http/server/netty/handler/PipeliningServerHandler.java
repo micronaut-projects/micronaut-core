@@ -2100,7 +2100,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 case Unanswered _ -> {
                     state = new Queued(handler, null);
                     if (outboundQueue.peek() == this) {
-                        writeSome();
+                        if (handler instanceof ActionOutboundHandler action) {
+                            action.writeSomeOnOwnStack();
+                        } else {
+                            writeSome();
+                        }
                     }
                 }
                 case Queued _, Writing _, Finishing _, Written _ -> throw new IllegalStateException("Only one response per request");
@@ -2207,7 +2211,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         public void write(HttpVersion version, HttpResponseStatus status, HttpHeaders headers, ByteBody body) {
-            if (body instanceof AvailableByteBody available) {
+            if (body instanceof AvailableByteBody available && !NettyByteBodyFactory.hasTrailers(available)) {
                 submit(prepareFull(new DefaultFullHttpResponse(version, status, NettyByteBodyFactory.toByteBuf(available), headers, EmptyHttpHeaders.INSTANCE), false));
             } else {
                 write(new DefaultHttpResponse(version, status, headers), body);
@@ -2216,9 +2220,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         public void write(HttpResponse response, ByteBody body) {
-            if (body instanceof AvailableByteBody available) {
+            if (body instanceof AvailableByteBody available && !NettyByteBodyFactory.hasTrailers(available)) {
                 // the bytes are read and the response is prepared on the calling thread, so that a
-                // failure reaches the caller
+                // failure reaches the caller. A buffered body with trailers, e.g. a buffered
+                // request body sent back, is streamed: a full response has a Content-Length and
+                // would drop them, see writeStreamed
                 submit(prepareFull(new DefaultFullHttpResponse(response.protocolVersion(), response.status(), NettyByteBodyFactory.toByteBuf(available), response.headers(), EmptyHttpHeaders.INSTANCE), false));
             } else if (connection.eventLoop().inEventLoop()) {
                 run(new ResponseCommand.Streamed(response, body));
@@ -2628,6 +2634,16 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         private final Runnable action;
         private final Runnable discard;
         private boolean done = false;
+        /**
+         * {@code true} if the action threw: the request still has to be cleaned up.
+         */
+        private boolean failed = false;
+        /**
+         * {@code true} while the action may run: not on the call stack of the write of another
+         * request, whose context would be visible to the action.
+         */
+        private boolean onOwnStack = false;
+        private boolean scheduled = false;
 
         ActionOutboundHandler(OutboundAccessImpl outboundAccess, Runnable action, Runnable discard) {
             super(outboundAccess);
@@ -2637,9 +2653,65 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         void writeSome() {
-            if (!done) {
-                done = true;
+            if (done) {
+                return;
+            }
+            if (shuttingDown) {
+                // the connection closes instead of being handed over: tell the client. Closing
+                // runs the discard callback
+                DefaultFullHttpResponse response = new DefaultFullHttpResponse(
+                    HttpVersion.HTTP_1_1, HttpResponseStatus.SERVICE_UNAVAILABLE, Unpooled.EMPTY_BUFFER);
+                response.headers().set(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO);
+                outboundAccess.closeAfterWrite = true;
+                outboundAccess.preprocess(response);
+                writePotentialEnd(response, true, false);
+                flushAndClose();
+                return;
+            }
+            if (!onOwnStack) {
+                if (!scheduled) {
+                    scheduled = true;
+                    connection.eventLoop().execute(() -> {
+                        scheduled = false;
+                        writeSomeOnOwnStack();
+                    });
+                }
+                return;
+            }
+            done = true;
+            try {
                 action.run();
+            } catch (Throwable e) {
+                // no other response can take the place of the action. Closing the connection runs
+                // the discard callback and cleans the request up
+                LOG.warn("Failed to run the action that takes the place of a response, closing the connection", e);
+                failed = true;
+                try {
+                    requestHandler.responseFailed(outboundAccess.attachment, e);
+                } catch (Throwable t) {
+                    // the connection is closed in any case
+                    LOG.warn("Failed to report a failed response", t);
+                }
+                if (removed) {
+                    // the action removed this handler already, so the close does not reach it
+                    discardOnRemoval(this);
+                    requiredCtx().channel().close();
+                } else {
+                    flushAndClose();
+                }
+            }
+        }
+
+        /**
+         * Write what is possible, including this action if it is its turn. Called from the request
+         * of the action or from a new event loop task, not from the write of another request.
+         */
+        void writeSomeOnOwnStack() {
+            onOwnStack = true;
+            try {
+                PipeliningServerHandler.this.writeSome();
+            } finally {
+                onOwnStack = false;
             }
         }
 
@@ -2651,11 +2723,19 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         @Override
         void discardOutbound() {
             super.discardOutbound();
-            if (!done) {
+            if (outboundHandler == this) {
+                // nothing is in flight anymore, e.g. for a graceful shutdown
+                outboundHandler = null;
+            }
+            if (!done || failed) {
                 done = true;
-                discard.run();
-                // the action did not run: the request is done with
-                markResponseWritten();
+                failed = false;
+                try {
+                    discard.run();
+                } finally {
+                    // the action did not run, or not to its end: the request is done with
+                    markResponseWritten();
+                }
             }
         }
 
@@ -3135,7 +3215,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
          * An action that runs in place of a response, see {@link OutboundAccess#runInResponseOrder}.
          *
          * @param action  The action
-         * @param discard Run instead of the action if it never runs
+         * @param discard Run instead of the action if it never runs, or after it if it throws
          */
         record Action(Runnable action, Runnable discard) implements ResponseCommand {
         }

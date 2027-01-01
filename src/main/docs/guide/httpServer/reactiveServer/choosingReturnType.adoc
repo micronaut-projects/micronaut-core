@@ -1,0 +1,77 @@
+You don't need a reactive framework to use Micronaut. Choose the return type by what the method does, and start with the simplest row that fits:
+
+.Recommended Types for Micronaut {version}
+[cols="3,3,4"]
+|===
+|What the method does|Recommended type|Why
+
+|Calls blocking code, such as JDBC or JPA, or has no need for asynchronous code
+|A plain type with `@ExecuteOn(TaskExecutors.BLOCKING)`
+|The method runs off the event loop, so the code can block and stays simple. By default, the `blocking` executor uses virtual threads when they are available. See <<virtualThreads, Virtual Threads>>.
+
+|Returns one result of an asynchronous call (Java, Groovy)
+|link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[CompletableFuture]
+|Part of the JDK, so it needs no dependency.
+
+|Is asynchronous (Kotlin)
+|A `suspend` function, or `Flow` for a stream
+|Part of the language's own model. See <<coroutines, Coroutines Support>>.
+
+|Streams many items, or combines several asynchronous calls
+|reactor:Flux[] and reactor:Mono[] from https://projectreactor.io[Project Reactor]
+|Backpressure, and operators to combine, time out and retry calls.
+
+|Is in an application that already uses RxJava
+|rx:Flowable[], rx:Single[] and the other RxJava 3 types
+|Supported, so there is no need to migrate.
+
+|Is part of the API of a library
+|rs:Publisher[], with api:core.async.annotation.SingleResult[] when it emits one item
+|Doesn't impose a reactive framework on the users of the library.
+|===
+
+If you need a reactive framework and have no reason to prefer another one, use Project Reactor. The Micronaut HTTP server and client are built on it, so it is already on the runtime classpath of your application, and the examples in this guide use it.
+
+== How the Types Compare
+
+[cols="2,3,1,4"]
+|===
+|Type|Dependency|Streams|Limits
+
+|Plain type
+|None
+|No
+|Without ann:scheduling.annotation.ExecuteOn[], the method runs on the event loop by default and must not block.
+
+|`CompletableFuture`
+|None
+|No
+|Few operators, and no backpressure because there is only one result.
+
+|`Mono`, `Flux`
+|`micronaut-reactor`, and `micronaut-reactor-http-client` for the Reactor variant of the low-level HTTP client
+|`Flux`
+|Code that reads thread-local state in an operator needs <<reactorContextPropagation, context propagation>>.
+
+|RxJava 3 types
+|`micronaut-rxjava3`, and `micronaut-rxjava3-http-client` for the RxJava variant of the low-level HTTP client
+|`Flowable`, `Observable`
+|Adds a second reactive framework next to Reactor. A ann:http.annotation.Body[] argument can be a `Flowable`, but not a `Single`, `Maybe` or `Observable`.
+
+|`suspend`, `Flow`
+|`kotlinx-coroutines-core`. `Flow` also needs `micronaut-kotlin-runtime` and `kotlinx-coroutines-reactive`, see <<coroutines, Coroutines Support>>.
+|`Flow`
+|Kotlin only. A `suspend` function can't return a `Flow` or another reactive type. A ann:http.annotation.Body[] argument can't be a `Flow`.
+|===
+
+WARNING: Add the module of the framework you use, even if the application compiles without it. Without `micronaut-rxjava3`, a controller that returns a `Single` doesn't send its value: with Jackson Databind, the response is `200 OK` with the body `[{}]`.
+
+== Blocking Code
+
+A reactive return type doesn't make blocking code asynchronous. The Micronaut framework calls the method and subscribes to its result on the event loop, so blocking code in a method that returns a `Mono`, a `Single` or a `CompletableFuture` blocks the event loop too. Move that code to another thread with ann:scheduling.annotation.ExecuteOn[], as shown in <<reactiveServer, Reactive HTTP Request Processing>>.
+
+If a method only wraps blocking calls in a reactive type, return a plain type and use `@ExecuteOn(TaskExecutors.BLOCKING)` instead. A reactive type pays off when the libraries the method calls are non-blocking, for example the Micronaut HTTP client or a reactive database driver.
+
+== Mixing Types
+
+An application can use different types in different methods. A client and the controller it calls don't have to use the same type either, because the type isn't visible in the HTTP response: one that emits a single item, such as `Mono`, `Single` or `CompletableFuture`, gives the same response as the plain type. A type that can emit many items, such as `Flux`, is sent as a JSON array when the response is `application/json` and the items are values to encode. Raw chunks, such as `byte[]`, are sent one after the other as they are.

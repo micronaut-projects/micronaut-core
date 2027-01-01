@@ -1,5 +1,7 @@
+from typing import Annotated
+
 from micronaut.http import HttpStatus, MediaType
-from micronaut.http.annotation import Controller, Post, Status
+from micronaut.http.annotation import Body, Controller, Post, Status
 
 from .Book import Book
 
@@ -14,3 +16,11 @@ class BookController:
     )
     def save(self, title: str) -> Book:
         return Book(title)
+
+    @Post(
+        value="/review",
+        consumes=MediaType.APPLICATION_FORM_URLENCODED,
+        produces=MediaType.TEXT_PLAIN,
+    )
+    def review(self, form: Annotated[str, Body]) -> str:
+        return form

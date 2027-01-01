@@ -4,6 +4,7 @@ import groovy.transform.InheritConstructors
 import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.type.Argument
+import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
@@ -150,6 +151,44 @@ class ContentNegotiationSpec extends Specification {
     }
 
     @Unroll
+    void 'an error route without @Produces handles the failure of #path when the request accepts #accept'() {
+        given:
+        def request = HttpRequest.POST("/negotiate-errors/$path", '{}')
+        if (accept != null) {
+            request = request.header(HttpHeaders.ACCEPT, accept)
+        }
+
+        when:
+        client.toBlocking().exchange(request, String)
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.UNPROCESSABLE_ENTITY
+        e.response.contentType.get() == MediaType.APPLICATION_JSON_TYPE
+        e.response.getBody(String).get() == /{"handler":"$path"}/
+
+        where:
+        [path, accept] << [['local', 'global', 'status'], [null, MediaType.ALL, MediaType.TEXT_PLAIN, 'text/html, */*;q=0.8']].combinations()
+    }
+
+    void 'an error route with @Produces is skipped when the request does not accept its type'() {
+        when:
+        client.toBlocking().exchange(HttpRequest.POST('/negotiate-errors/explicit', '{}').accept(MediaType.TEXT_PLAIN), String)
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.INTERNAL_SERVER_ERROR
+
+        when: 'the same request has no Accept header'
+        client.toBlocking().exchange(HttpRequest.POST('/negotiate-errors/explicit', '{}'), String)
+
+        then:
+        e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.UNPROCESSABLE_ENTITY
+        e.response.getBody(String).get() == '{"handler":"explicit"}'
+    }
+
+    @Unroll
     void 'test produces any accepts #accept'() {
         given:
         def request = HttpRequest.GET('/negotiate/any/foo')
@@ -265,6 +304,70 @@ class ContentNegotiationSpec extends Specification {
         }
     }
 
+    @Controller("/negotiate-errors")
+    @Requires(property = "spec.name", value = "ContentNegotiationSpec")
+    static class NegotiatingErrorsController {
+
+        @Post("/local")
+        @Produces(MediaType.TEXT_PLAIN)
+        String local(@Body String body) {
+            throw new LocalException("local")
+        }
+
+        @Post("/global")
+        @Produces(MediaType.TEXT_PLAIN)
+        String global(@Body String body) {
+            throw new GlobalException("global")
+        }
+
+        @Post("/status")
+        @Produces(MediaType.TEXT_PLAIN)
+        HttpResponse<?> status(@Body String body) {
+            HttpResponse.status(HttpStatus.CONFLICT)
+        }
+
+        @Post("/explicit")
+        @Produces(MediaType.TEXT_PLAIN)
+        String explicit(@Body String body) {
+            throw new ExplicitException("explicit")
+        }
+
+        @Error(LocalException)
+        HttpResponse<Map<String, String>> localError() {
+            HttpResponse.unprocessableEntity().body([handler: "local"])
+        }
+
+        @Error(status = HttpStatus.CONFLICT)
+        HttpResponse<Map<String, String>> statusError() {
+            HttpResponse.unprocessableEntity().body([handler: "status"])
+        }
+
+        @Error(ExplicitException)
+        @Produces(MediaType.APPLICATION_JSON)
+        HttpResponse<Map<String, String>> explicitError() {
+            HttpResponse.unprocessableEntity().body([handler: "explicit"])
+        }
+    }
+
+    @Controller("/negotiate-global-errors")
+    @Requires(property = "spec.name", value = "ContentNegotiationSpec")
+    static class NegotiatingGlobalErrorsController {
+
+        @Error(value = GlobalException, global = true)
+        HttpResponse<Map<String, String>> globalError() {
+            HttpResponse.unprocessableEntity().body([handler: "global"])
+        }
+    }
+
     @InheritConstructors
     static class MyException extends RuntimeException {}
+
+    @InheritConstructors
+    static class LocalException extends RuntimeException {}
+
+    @InheritConstructors
+    static class GlobalException extends RuntimeException {}
+
+    @InheritConstructors
+    static class ExplicitException extends RuntimeException {}
 }

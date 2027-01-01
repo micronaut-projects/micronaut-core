@@ -75,6 +75,7 @@ import io.micronaut.http.server.netty.handler.ProxyProtocolHandler;
 import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.http.server.netty.handler.Http2ServerHandler;
 import io.micronaut.http.server.netty.multipart.FormDemuxer;
+import io.micronaut.http.uri.UriBuilder;
 import io.micronaut.web.router.RouteAttributes;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -93,6 +94,7 @@ import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.netty.handler.codec.http2.DefaultHttp2Headers;
 import io.netty.handler.codec.http2.DefaultHttp2PushPromiseFrame;
@@ -122,8 +124,12 @@ import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -263,6 +269,10 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     private volatile boolean responseCleanedUp;
     private volatile boolean responseUpgraded;
     /**
+     * The {@code Upgrade} values the client sent, or an empty list if it did not ask for an upgrade.
+     */
+    private final List<String> offeredUpgrades;
+    /**
      * The first failure of the response, guarded by this request.
      */
     private @Nullable Throwable responseFailure;
@@ -302,6 +312,9 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         this.serverConfiguration = serverConfiguration;
         this.channelHandlerContext = ctx;
         this.headers = new NettyHttpHeaders(nettyRequest.headers(), conversionService);
+        this.offeredUpgrades = !io.netty.handler.codec.http.HttpVersion.HTTP_1_0.equals(nettyRequest.protocolVersion())
+            && nettyRequest.headers().containsValue(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE, true)
+            ? nettyRequest.headers().getAll(HttpHeaderNames.UPGRADE) : List.of();
         this.body = body;
         ProxyProtocolHandler.ProxiedAddresses proxied = ProxyProtocolHandler.find(ctx.channel());
         if (proxied != null) {
@@ -336,6 +349,38 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             }
         }
         return null;
+    }
+
+    /**
+     * Whether the client offered to switch to the given protocols (RFC 9110, section 7.8). HTTP/1.0
+     * has no upgrades. This looks at the headers as they arrived: a filter may change them, e.g. to
+     * proxy the request.
+     *
+     * @param selected The {@code Upgrade} values of the {@code 101} response
+     * @return Whether a protocol is selected, and the client offered every selected one
+     */
+    boolean isUpgradeOffered(List<String> selected) {
+        if (offeredUpgrades.isEmpty()) {
+            return false;
+        }
+        Set<String> protocols = upgradeProtocols(selected);
+        return !protocols.isEmpty() && upgradeProtocols(offeredUpgrades).containsAll(protocols);
+    }
+
+    private static Set<String> upgradeProtocols(List<String> values) {
+        Set<String> protocols = new HashSet<>();
+        for (String value : values) {
+            for (String token : value.split(",")) {
+                String protocol = token.trim();
+                if (!protocol.isEmpty()) {
+                    // only the name ignores the case, not the version
+                    int slash = protocol.indexOf('/');
+                    int nameEnd = slash < 0 ? protocol.length() : slash;
+                    protocols.add(protocol.substring(0, nameEnd).toLowerCase(Locale.ROOT) + protocol.substring(nameEnd));
+                }
+            }
+        }
+        return protocols;
     }
 
     @Override
@@ -1382,6 +1427,25 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
                 headers.add(HttpHeaderNames.COOKIE, value);
             }
             return this;
+        }
+
+        @Override
+        public MutableHttpRequest<T> uri(Consumer<UriBuilder> consumer) {
+            Objects.requireNonNull(consumer, "URI builder cannot be null");
+            URI current = getUri();
+            if (current.getRawQuery() == null) {
+                return MutableHttpRequest.super.uri(consumer);
+            }
+            // Apply the limit of getParameters(). Decode as UTF-8, whatever the charset of the
+            // request is, because UriBuilder encodes as UTF-8.
+            var decoder = new QueryStringDecoder(current, StandardCharsets.UTF_8, getMaxParams(), isSemicolonIsNormalChar());
+            String withQuery = current.toString();
+            String fragment = current.getRawFragment();
+            String withoutQuery = withQuery.substring(0, withQuery.indexOf('?'));
+            UriBuilder builder = UriBuilder.of(URI.create(fragment == null ? withoutQuery : withoutQuery + '#' + fragment));
+            decoder.parameters().forEach((name, values) -> builder.queryParam(name, values.toArray()));
+            consumer.accept(builder);
+            return uri(builder.build());
         }
 
         @Override

@@ -1,7 +1,12 @@
 package io.micronaut.core.convert
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.micronaut.core.convert.exceptions.ConversionErrorException
 import io.micronaut.core.type.Argument
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
 
 import java.nio.charset.Charset
@@ -13,6 +18,57 @@ import java.util.SequencedSet
  * Created by graemerocher on 12/06/2017.
  */
 class DefaultConversionServiceSpec extends Specification {
+
+    void "test a registrar with a missing optional class is skipped"() {
+        given:
+        def conversionService = new DefaultMutableConversionService()
+        def registrars = [
+            new FailingTypeConverterRegistrar(),
+            new WorkingTypeConverterRegistrar()
+        ]
+
+        when:
+        conversionService.registerInternalTypeConverters(registrars)
+
+        then:
+        conversionService.convert("123", Integer).get() == 123
+        conversionService.convert("registered", TestValue).get() == TestValue.OK
+    }
+
+    void "test a registrar with a class that failed to initialize is skipped with a warning"() {
+        given:
+        def conversionService = new DefaultMutableConversionService()
+        Logger logger = (Logger) LoggerFactory.getLogger(DefaultMutableConversionService)
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        logger.addAppender(logged)
+        def error = new NoClassDefFoundError("Could not initialize class test.Broken")
+        error.initCause(new ExceptionInInitializerError("broken"))
+        TypeConverterRegistrar registrar = { throw error }
+
+        when:
+        conversionService.registerInternalTypeConverters([registrar, new WorkingTypeConverterRegistrar()])
+
+        then:
+        conversionService.convert("registered", TestValue).get() == TestValue.OK
+        logged.list*.level == [Level.WARN]
+        logged.list[0].formattedMessage.contains("failed to initialize")
+
+        cleanup:
+        logger.detachAppender(logged)
+    }
+
+    void "test other errors of a registrar are not hidden"() {
+        given:
+        def conversionService = new DefaultMutableConversionService()
+        TypeConverterRegistrar registrar = { throw new ExceptionInInitializerError("broken") }
+
+        when:
+        conversionService.registerInternalTypeConverters([registrar])
+
+        then:
+        thrown(ExceptionInInitializerError)
+    }
 
     void "test default conversion service converts a #sourceObject.class.name to a #targetType.name"() {
         given:
@@ -201,5 +257,25 @@ class DefaultConversionServiceSpec extends Specification {
         integers == [present: 1]
         !untyped.containsKey("absent")
         properties == [present: "1"] as Properties
+    }
+
+    static final class FailingTypeConverterRegistrar implements TypeConverterRegistrar {
+        @Override
+        void register(MutableConversionService conversionService) {
+            throw new NoClassDefFoundError("org/apache/hc/core5/http/HttpHost")
+        }
+    }
+
+    static final class WorkingTypeConverterRegistrar implements TypeConverterRegistrar {
+        @Override
+        void register(MutableConversionService conversionService) {
+            conversionService.addConverter(String, TestValue) { value ->
+                value == 'registered' ? TestValue.OK : null
+            }
+        }
+    }
+
+    static enum TestValue {
+        OK
     }
 }

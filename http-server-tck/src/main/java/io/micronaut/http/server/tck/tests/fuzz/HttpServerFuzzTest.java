@@ -1169,13 +1169,14 @@ public final class HttpServerFuzzTest {
         });
         // like the Netty server (STREAMED), a body nobody reads is not checked against max-request-size: the route
         // answers, and the connection is closed past the limit rather than the body read to its end
+        // the client reads the response while a thread of its own writes the body; a status of -1 is the end of the stream
+        // before a status line, and is a failure
         add("limit 17MB declared, unread -> route answers (/fn/unread)", () -> {
             Resp r = call(post("/fn/unread", "application/octet-stream", new byte[17 * 1024 * 1024]));
             record("413 declared unread", r);
             assertTrue(r.status() == 202 || r.status() == 413, r.toString());
         });
-        // like the Netty server (STREAMED), a body nobody reads is not checked against max-request-size: the route
-        // answers, and the connection is closed past the limit rather than the body read to its end
+        // as above, for a controller method
         add("limit 17MB declared, unread -> route answers (/f/ignore)", () -> {
             Resp r = call(post("/f/ignore", "application/octet-stream", new byte[17 * 1024 * 1024]));
             record("413 declared ignore", r);

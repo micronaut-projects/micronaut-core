@@ -29,8 +29,10 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.Order;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.ResourceResolver;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.FilterMatcher;
 import io.micronaut.http.bind.DefaultRequestBinderRegistry;
@@ -40,6 +42,8 @@ import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
+import io.micronaut.http.client.internal.ReadOnlyMessageBodyHandlerRegistry;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -54,6 +58,7 @@ import io.micronaut.http.client.RawHttpClientRegistry;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
+import io.micronaut.http.client.limit.PermitHandOff;
 import io.micronaut.http.client.jdk.cookie.CompositeCookieDecoder;
 import io.micronaut.http.client.jdk.cookie.CookieDecoder;
 import io.micronaut.http.client.jdk.cookie.DefaultCookieDecoder;
@@ -61,6 +66,7 @@ import io.micronaut.http.codec.MediaTypeCodec;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
 import io.micronaut.http.filter.HttpClientFilterResolver;
 import io.micronaut.inject.InjectionPoint;
+import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.json.JsonFeatures;
 import io.micronaut.json.JsonMapper;
@@ -75,6 +81,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Factory to create {@literal java.net.http.*} HTTP Clients.
@@ -96,7 +103,13 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
     private final BeanContext beanContext;
     private final LoadBalancerResolver loadBalancerResolver;
     private final DefaultJdkHttpClientConfiguration defaultHttpClientConfiguration;
-    private final JsonMapper jsonMapper;
+    private final @Nullable JsonMapper jsonMapper;
+    /**
+     * The built-in body handlers of the isolated clients. They hold no application beans, so the
+     * clients share them, and their caches. The registry is read-only, so that no client can add
+     * a handler the others would use.
+     */
+    private final Supplier<MessageBodyHandlerRegistry> isolatedHandlerRegistry;
     @Nullable
     private final MediaTypeCodecRegistry mediaTypeCodecRegistry;
     private final MessageBodyHandlerRegistry messageBodyHandlerRegistry;
@@ -110,7 +123,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
         LoadBalancerResolver loadBalancerResolver,
         DefaultJdkHttpClientConfiguration defaultHttpClientConfiguration,
         HttpClientFilterResolver<ClientFilterResolutionContext> httpClientFilterResolver,
-        JsonMapper jsonMapper,
+        @Nullable JsonMapper jsonMapper,
         @Nullable MediaTypeCodecRegistry mediaTypeCodecRegistry,
         MessageBodyHandlerRegistry messageBodyHandlerRegistry,
         BeanProvider<RequestBinderRegistry> requestBinderRegistryProvider,
@@ -122,6 +135,8 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
         this.defaultHttpClientConfiguration = defaultHttpClientConfiguration;
         this.clientFilterResolver = httpClientFilterResolver;
         this.jsonMapper = jsonMapper;
+        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> new ReadOnlyMessageBodyHandlerRegistry(
+            JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper)));
         this.mediaTypeCodecRegistry = mediaTypeCodecRegistry;
         this.messageBodyHandlerRegistry = messageBodyHandlerRegistry;
         this.requestBinderRegistryProvider = requestBinderRegistryProvider;
@@ -317,7 +332,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
             .getAnnotationNamesByStereotype(FilterMatcher.class);
         final Class<?> configurationClass =
             metadata.classValue(Client.class, "configuration").orElse(null);
-        JsonFeatures jsonFeatures = jsonMapper.detectFeatures(metadata).orElse(null);
+        JsonFeatures jsonFeatures = jsonMapper == null ? null : jsonMapper.detectFeatures(metadata).orElse(null);
 
         return new ClientKey(httpVersionSelection, clientId, filterAnnotation, path, configurationClass, jsonFeatures);
     }
@@ -347,10 +362,10 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
             if (configurationClass != null) {
                 configuration = (HttpClientConfiguration) this.beanContext.getBean(configurationClass);
             } else if (clientId != null) {
-                configuration = this.beanContext.findBean(
-                    HttpClientConfiguration.class,
-                    Qualifiers.byName(clientId)
-                ).orElse(defaultHttpClientConfiguration);
+                // the load balancer converts the id to kebab case too
+                configuration = this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
+                    .orElse(defaultHttpClientConfiguration);
             } else {
                 configuration = defaultHttpClientConfiguration;
             }
@@ -381,6 +396,13 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
                 beanContext,
                 annotationMetadata
             );
+            if (clientId != null) {
+                // the limit of a service applies to all its clients, whatever their configuration:
+                // a service that disables it (null) also disables that of an explicit configuration, with a log line
+                beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
+                    .ifPresent(service -> client.useConcurrencyLimiter(PermitHandOff.serviceLimiter(service, configuration)));
+            }
 
             final JsonFeatures jsonFeatures = clientKey.jsonFeatures;
             if (jsonFeatures != null) {
@@ -465,6 +487,17 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
             cookieDecoder,
             defaultHttpClientConfiguration.getJdk()
         );
+    }
+
+    @Override
+    @SuppressWarnings("deprecation") // the codec registry, which an isolated client leaves empty
+    public DefaultJdkHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        // Use the built-in body handlers, not the application's handler and codec beans. The SSL
+        // builder this constructor creates is never used: AbstractJdkHttpClient#configureIsolated
+        // sets the SSL context. The registry does not track the client: the caller closes it.
+        return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
+            MediaTypeCodecRegistry.of(), isolatedHandlerRegistry.get(),
+            ConversionService.SHARED);
     }
 
     @Override

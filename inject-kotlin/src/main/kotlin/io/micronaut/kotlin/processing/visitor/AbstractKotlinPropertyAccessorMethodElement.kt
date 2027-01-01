@@ -17,6 +17,7 @@ package io.micronaut.kotlin.processing.visitor
 
 import com.google.devtools.ksp.*
 import com.google.devtools.ksp.symbol.*
+import io.micronaut.context.annotation.Executable
 import io.micronaut.inject.ast.*
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory
 
@@ -46,6 +47,22 @@ internal abstract class AbstractKotlinPropertyAccessorMethodElement<T : KotlinNa
     override val internalDeclaredTypeArguments: Map<String, ClassElement> = emptyMap()
 
     override fun isSynthetic() = true
+
+    /**
+     * The annotations of the property are merged into its accessors. An annotation on the accessor itself that has
+     * [Executable] as a stereotype is therefore declared as [Executable], to tell it from one of the property.
+     */
+    fun declareExecutable() {
+        val isExecutable = accessor.annotations.any { annotation ->
+            visitorContext.getClassElement(visitorContext.getAnnotationTypeName(annotation))
+                .filter { it.hasStereotype(Executable::class.java) }
+                .isPresent
+        }
+        if (isExecutable) {
+            // The value of the accessor has the aliases resolved, unlike the one of the annotation type
+            methodAnnotationMetadata.getAnnotation(Executable::class.java)?.let { annotate(it) }
+        }
+    }
 
     override fun isFinal() = !accessor.receiver.isOpen()
 

@@ -145,6 +145,8 @@ class RawCloseOnDiscardTest {
         @Get(value = "/endless", produces = MediaType.TEXT_PLAIN)
         Flux<String> endless() {
             return Flux.interval(Duration.ofMillis(50))
+                // without this, a tick that comes before the client asks for more fails the stream, and it is never cancelled
+                .onBackpressureDrop()
                 .map(i -> "tick\n")
                 .doOnNext(t -> started.countDown())
                 .doOnCancel(cancelled::countDown);

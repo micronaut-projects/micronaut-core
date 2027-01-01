@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Optional;
@@ -67,11 +68,10 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
      * @param path The path
      */
     public DefaultFileSystemResourceLoader(Path path) {
-        this.baseDir = SupplierUtil.memoized(() -> {
-            Path baseDirPath;
+        // a directory that does not exist yet is looked up again, it may be created later
+        this.baseDir = SupplierUtil.memoizedNonEmpty(() -> {
             try {
-                baseDirPath = path.normalize().toRealPath();
-                return new BaseDir(baseDirPath);
+                return new BaseDir(path.normalize().toRealPath());
             } catch (IOException e) {
                 return null;
             }
@@ -81,7 +81,7 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     @Override
     public Optional<InputStream> getResourceAsStream(String path) {
         Path filePath = getFilePath(normalize(path));
-        if (isResolvableFile(filePath)) {
+        if (filePath != null && isResolvableFile(filePath)) {
             try {
                 return Optional.of(Files.newInputStream(filePath));
             } catch (IOException e) {
@@ -94,7 +94,7 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     @Override
     public Optional<URL> getResource(String path) {
         Path filePath = getFilePath(normalize(path));
-        if (isResolvableFile(filePath)) {
+        if (filePath != null && isResolvableFile(filePath)) {
             try {
                 URL url = filePath.toUri().toURL();
                 return Optional.of(url);
@@ -133,12 +133,18 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
         return path;
     }
 
-    private Path getFilePath(String path) {
+    private @Nullable Path getFilePath(String path) {
         BaseDir base = baseDir.get();
-        if (base != null) {
-            return base.resolve(path);
-        } else {
-            return Paths.get(path);
+        try {
+            if (base != null) {
+                return base.resolve(path);
+            } else {
+                return Paths.get(path);
+            }
+        } catch (InvalidPathException e) {
+            // a name that cannot be a path here, e.g. with a NUL character, a? on Windows, or a character
+            // the file name encoding of the JVM does not have
+            return null;
         }
     }
 
@@ -151,23 +157,17 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     }
 
     private static final class BaseDir {
-        final boolean exists;
         final @Nullable Path dir;
 
         BaseDir() {
-            exists = true;
             dir = null;
         }
 
-        BaseDir(Path path) {
-            Path baseDirPath;
-            try {
-                baseDirPath = path.normalize().toRealPath();
-            } catch (IOException e) {
-                baseDirPath = null;
-            }
-            this.exists = baseDirPath != null;
-            this.dir = baseDirPath;
+        /**
+         * @param realPath The real path of the directory
+         */
+        BaseDir(Path realPath) {
+            this.dir = realPath;
         }
 
         Path resolve(String path) {
@@ -182,13 +182,13 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
             if (dir != null) {
                 Path relativePath;
                 try {
-                    relativePath = dir.resolve(path).toRealPath();
+                    relativePath = path.toRealPath();
                     return relativePath.startsWith(dir);
                 } catch (IOException e) {
                     return false;
                 }
             }
-            return exists;
+            return true;
         }
     }
 }

@@ -3,3 +3,65 @@ You may be familiar with https://fasterxml.github.io/jackson-databind/javadoc/2.
 If you are intentionally writing implementation-specific code, you can still use the corresponding implementation API such as Jackson's `ObjectMapper` or Micronaut Serialization's `ObjectMapper`.
 
 You can inject a bean of type `JsonMapper` or manually instantiate one via `JsonMapper.createDefault()`.
+
+[[strictJsonReads]]
+==== Strict Reads
+
+NOTE: Strict read options are experimental and may change in a future minor release.
+
+To read a document with stricter rules than the rest of the application, such as metadata sent by a client, create a copy of the injected `JsonMapper` with `cloneWithReadOptions(JsonReadOptions.strict(64))`.
+The copy rejects comments, trailing commas and extra values after the document.
+It limits nesting to 64 objects and arrays, counting the root container, and preserves any lower limit already in effect.
+It also disables implicit type conversions such as reading a number or a single-element array as a string, a number as a URI or an enum, or an empty string as a null object.
+Integers still convert to floating-point types, and date and time types keep their numeric timestamp formats, quoted or not.
+The original mapper keeps its settings.
+
+Creating the copy rebuilds the underlying mapper, so create it once, for example in a constructor, and reuse it for every read:
+
+[source,java]
+----
+@Singleton
+class ClientMetadataReader {
+    private final JsonMapper strictMapper;
+
+    ClientMetadataReader(JsonMapper mapper) {
+        this.strictMapper = mapper.cloneWithReadOptions(JsonReadOptions.strict(64));
+    }
+
+    Optional<ClientMetadata> read(byte[] json) {
+        try {
+            return Optional.ofNullable(strictMapper.readValue(json, Argument.of(ClientMetadata.class)));
+        } catch (IOException | RuntimeException e) {
+            // The input breaks a rule. Do not forward e.getMessage() to the client:
+            // it describes the implementation, not the document.
+            return Optional.empty();
+        }
+    }
+}
+----
+
+With Micronaut Jackson Databind, invalid syntax throws a api:json.JsonSyntaxException[], which is an `IOException`.
+Other rejections throw Jackson's unchecked exceptions: a wrong value type or a value after the document throws a `MismatchedInputException`, and a document nested too deeply throws a `StreamConstraintsException`.
+
+To select the nesting limit, coercion mode, syntax and trailing token checks independently, start from `JsonReadOptions.DEFAULT`, which keeps every mapper setting, and enable only the checks you need, for example `JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true)`.
+See api:json.JsonReadOptions[] for the available options.
+Call `cloneWithReadOptions` before `createSpecific` or `cloneWithViewClass`.
+
+Micronaut Jackson Databind supports these options with its standard JSON mapper and factory, and has been tested with the Jackson version that Micronaut manages, 3.3.
+Strict coercion relies on Jackson's built-in deserializers, so the first copy with strict coercion checks once that the Jackson version in use rejects a set of conversions, and throws `UnsupportedOperationException` if it does not.
+Mappers that do not support the options throw `UnsupportedOperationException`; this currently includes Micronaut Serialization.
+Do not fall back to an unrestricted mapper to read untrusted input when the options are not supported: reject the input or fail instead.
+
+The options do not cover:
+
+* values read from an existing JSON tree, which skip the syntax and nesting checks,
+* batch reads, which do not check for values after the document,
+* features changed after creating the copy, for example with `cloneWithFeatures`, which can relax the restrictions: with Micronaut Jackson Databind, the derived mapper also applies the mapper's coercion rules for specific classes again,
+* duplicate member names in an object: the last value wins,
+* conversions that classes define themselves, through a custom deserializer or a constructor with a single argument,
+* date and time types, which read their own array formats and with Micronaut Jackson Databind read an empty array as `null`,
+* `java.time.Month`, which reads month numbers such as `1` or `"1"` with Micronaut Jackson Databind,
+* an empty string for a URI or a locale, which reads as an empty URI or the root locale,
+* the encoding of the input: a byte order mark, UTF-16 and UTF-32 input, and escaped lone surrogates are accepted,
+* stream limits other than the nesting depth, such as the maximum length of a string or a number, which stay those of the mapper,
+* `OptionalDouble` with Micronaut Jackson Databind, which still accepts a quoted `NaN` or infinity.

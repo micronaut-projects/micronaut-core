@@ -15,3 +15,5 @@ If you invoke `latestForecast()` twice, you will see identical responses such as
 When the `/refresh` endpoint is invoked or a api:runtime.context.scope.refresh.RefreshEvent[] is published, the instance is invalidated and a new instance is created the next time the object is requested. For example:
 
 snippet::io.micronaut.docs.inject.scope.RefreshEventSpec[tags="publishEvent",indent="0"]
+
+NOTE: Configuration beans, such as ann:context.annotation.ConfigurationProperties[] classes, take part in a refresh without `@Refreshable`, and the annotation can leave other beans with old values. See <<refreshableConfiguration, Do not add `@Refreshable` to configuration>>.

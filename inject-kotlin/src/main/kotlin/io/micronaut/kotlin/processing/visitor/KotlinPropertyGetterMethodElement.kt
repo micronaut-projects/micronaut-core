@@ -73,6 +73,10 @@ internal class KotlinPropertyGetterMethodElement(
 
     override val resolvedParameters: List<ParameterElement> = presetParameters
 
+    // The class element of an array has the nullability of its component type
+    override fun isNullable() = super<AbstractKotlinPropertyAccessorMethodElement>.isNullable() ||
+        propertyGetter.returnType?.resolve()?.let { visitorContext.expandTypeAlias(it).isMarkedNullable } == true
+
     override fun withNewOwningType(owningType: ClassElement): MethodElement {
         val newMethod = KotlinPropertyGetterMethodElement(
             owningType as KotlinClassElement,

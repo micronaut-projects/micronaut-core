@@ -16,6 +16,7 @@
 package io.micronaut.http.ssl;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.Toggleable;
@@ -24,6 +25,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLContext;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -419,6 +421,65 @@ public class SslConfiguration implements Toggleable {
     }
 
     /**
+     * Copy the TLS settings of a client or its proxy, including mutable store settings. Internal:
+     * use {@code HttpClientConfiguration#copy()} to copy the TLS settings of a client.
+     *
+     * @param source The TLS settings to copy
+     * @return An independent configuration using the same SSL context and hostname verifier
+     * @since 5.3.4
+     */
+    @Internal
+    public static SslConfiguration copyOf(SslConfiguration source) {
+        SslConfiguration copy;
+        if (source instanceof AbstractClientSslConfiguration client) {
+            ClientSslConfiguration target = new ClientSslConfiguration();
+            target.setInsecureTrustAllCertificates(client.isInsecureTrustAllCertificates());
+            target.setEndpointIdentification(client.isEndpointIdentification());
+            target.setAllowMissingCloseNotify(client.isAllowMissingCloseNotify());
+            target.setHostnameVerifier(client.getHostnameVerifier());
+            copy = target;
+        } else {
+            copy = new SslConfiguration();
+        }
+        copy.enabled = source.isEnabled();
+        copy.port = source.getPort();
+        copy.buildSelfSigned = source.buildSelfSigned();
+        KeyConfiguration key = source.getKey();
+        copy.key.password = key.getPassword().orElse(null);
+        copy.key.alias = key.getAlias().orElse(null);
+        KeyStoreConfiguration store = source.getKeyStore();
+        copy.keyStore.path = store.getPath().orElse(null);
+        copy.keyStore.keyPath = store.getKeyPath();
+        copy.keyStore.certificatePath = store.getCertificatePath();
+        copy.keyStore.password = store.getPassword().orElse(null);
+        copy.keyStore.type = store.getType().orElse(null);
+        copy.keyStore.provider = store.getProvider().orElse(null);
+        TrustStoreConfiguration trust = source.getTrustStore();
+        copy.trustStore.path = trust.getPath().orElse(null);
+        copy.trustStore.password = trust.getPassword().orElse(null);
+        copy.trustStore.type = trust.getType().orElse(null);
+        copy.trustStore.provider = trust.getProvider().orElse(null);
+        copy.keyName = source.getKeyName();
+        copy.trustName = source.getTrustName();
+        copy.clientAuthentication = source.getClientAuthentication().orElse(null);
+        copy.ciphers = source.getCiphers().map(String[]::clone).orElse(null);
+        // getProtocols() derives TLS 1.3 from the strict policy when none are set: keep it derived, not pinned,
+        // unless the source returns another list, for example from an overridden getter
+        String[] protocols = source.getProtocols().orElse(null);
+        boolean derivedProtocols = source.protocols == null
+            && source.getPqcPolicy() == PqcPolicy.STRICT
+            && Arrays.equals(protocols, new String[]{KeyExchangeGroups.TLS_13});
+        copy.protocols = derivedProtocols || protocols == null ? null : protocols.clone();
+        copy.keyExchangeGroups = source.getKeyExchangeGroups().map(String[]::clone).orElse(null);
+        copy.pqcPolicy = source.getPqcPolicy();
+        copy.protocol = source.getProtocol().orElse(DEFAULT_PROTOCOL);
+        copy.handshakeTimeout = source.getHandshakeTimeout();
+        copy.preferOpenssl = source.isPreferOpenssl();
+        copy.sslContext = source.getSslContext();
+        return copy;
+    }
+
+    /**
      * Reads an existing config.
      *
      * @param defaultSslConfiguration The default SSL config
@@ -510,6 +571,7 @@ public class SslConfiguration implements Toggleable {
         private @Nullable String password;
         private @Nullable String type;
         private @Nullable String provider;
+        private @Nullable KeyStoreConfiguration inherited;
 
         /**
          * The path to the key store (typically .jks). Can also point to a PEM file containing
@@ -519,28 +581,28 @@ public class SslConfiguration implements Toggleable {
          * @return The resource containing the key store
          */
         public Optional<String> getPath() {
-            return Optional.ofNullable(path);
+            return Optional.ofNullable(path).or(() -> inherited().flatMap(KeyStoreConfiguration::getPath));
         }
 
         /**
          * @return The password to the keyStore
          */
         public Optional<String> getPassword() {
-            return Optional.ofNullable(password);
+            return Optional.ofNullable(password).or(() -> inherited().flatMap(KeyStoreConfiguration::getPassword));
         }
 
         /**
          * @return The key store type
          */
         public Optional<String> getType() {
-            return Optional.ofNullable(type);
+            return Optional.ofNullable(type).or(() -> inherited().flatMap(KeyStoreConfiguration::getType));
         }
 
         /**
          * @return Provider for the key store.
          */
         public Optional<String> getProvider() {
-            return Optional.ofNullable(provider);
+            return Optional.ofNullable(provider).or(() -> inherited().flatMap(KeyStoreConfiguration::getProvider));
         }
 
         /**
@@ -591,7 +653,7 @@ public class SslConfiguration implements Toggleable {
          */
         @Nullable
         public String getKeyPath() {
-            return keyPath;
+            return keyPath != null ? keyPath : inherited().map(KeyStoreConfiguration::getKeyPath).orElse(null);
         }
 
         /**
@@ -616,7 +678,7 @@ public class SslConfiguration implements Toggleable {
          */
         @Nullable
         public String getCertificatePath() {
-            return certificatePath;
+            return certificatePath != null ? certificatePath : inherited().map(KeyStoreConfiguration::getCertificatePath).orElse(null);
         }
 
         /**
@@ -630,6 +692,21 @@ public class SslConfiguration implements Toggleable {
         public void setCertificatePath(@Nullable String certificatePath) {
             this.certificatePath = certificatePath;
         }
+
+        /**
+         * Use the settings of another key store for what this one does not set, as long as this one sets no path.
+         * With a path, nothing is inherited, because the other settings belong to a different file. The other store
+         * is read on each access, so that a configuration refresh of it is visible.
+         *
+         * @param inherited The key store to inherit from
+         */
+        void inheritFrom(KeyStoreConfiguration inherited) {
+            this.inherited = inherited;
+        }
+
+        private Optional<KeyStoreConfiguration> inherited() {
+            return path == null && keyPath == null && certificatePath == null ? Optional.ofNullable(inherited) : Optional.empty();
+        }
     }
 
     /**
@@ -641,6 +718,7 @@ public class SslConfiguration implements Toggleable {
         private @Nullable String password;
         private @Nullable String type;
         private @Nullable String provider;
+        private @Nullable TrustStoreConfiguration inherited;
 
         /**
          * The path to the trust store (typically .jks). Can also point to a PEM file containing
@@ -650,28 +728,28 @@ public class SslConfiguration implements Toggleable {
          * @return The resource containing the trust store
          */
         public Optional<String> getPath() {
-            return Optional.ofNullable(path);
+            return Optional.ofNullable(path).or(() -> inherited().flatMap(TrustStoreConfiguration::getPath));
         }
 
         /**
          * @return The password to the keyStore
          */
         public Optional<String> getPassword() {
-            return Optional.ofNullable(password);
+            return Optional.ofNullable(password).or(() -> inherited().flatMap(TrustStoreConfiguration::getPassword));
         }
 
         /**
          * @return The key store type
          */
         public Optional<String> getType() {
-            return Optional.ofNullable(type);
+            return Optional.ofNullable(type).or(() -> inherited().flatMap(TrustStoreConfiguration::getType));
         }
 
         /**
          * @return Provider for the key store.
          */
         public Optional<String> getProvider() {
-            return Optional.ofNullable(provider);
+            return Optional.ofNullable(provider).or(() -> inherited().flatMap(TrustStoreConfiguration::getProvider));
         }
 
         /**
@@ -710,6 +788,21 @@ public class SslConfiguration implements Toggleable {
          */
         public void setProvider(String provider) {
             this.provider = provider;
+        }
+
+        /**
+         * Use the settings of another trust store for what this one does not set, as long as this one sets no path.
+         * With a path, nothing is inherited, because the other settings belong to a different file. The other store
+         * is read on each access, so that a configuration refresh of it is visible.
+         *
+         * @param inherited The trust store to inherit from
+         */
+        void inheritFrom(TrustStoreConfiguration inherited) {
+            this.inherited = inherited;
+        }
+
+        private Optional<TrustStoreConfiguration> inherited() {
+            return path == null ? Optional.ofNullable(inherited) : Optional.empty();
         }
     }
 }

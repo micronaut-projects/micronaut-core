@@ -17,6 +17,7 @@ package io.micronaut.docs.basics;
 
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Status;
@@ -28,5 +29,10 @@ public class BookController {
     @Status(HttpStatus.CREATED)
     Book save(String title) {
         return new Book(title);
+    }
+
+    @Post(value = "/review", consumes = MediaType.APPLICATION_FORM_URLENCODED, produces = MediaType.TEXT_PLAIN)
+    String review(@Body String form) {
+        return form;
     }
 }

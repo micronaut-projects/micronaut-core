@@ -358,7 +358,7 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         }
 
         private fun visitInnerClasses(classElement: ClassElement, processed: MutableSet<String> = HashSet()) {
-            val innerClassQuery = ElementQuery.ALL_INNER_CLASSES.modifiers { it.contains(ElementModifier.PUBLIC) }
+            val innerClassQuery = ElementQuery.ALL_INNER_CLASSES.onlyDeclared().modifiers { it.contains(ElementModifier.PUBLIC) }
             classElement.getEnclosedElements(innerClassQuery).forEach {
                 val visitor = loadedVisitor.visitor
                 val kspClassElement: KotlinClassElement = it as KotlinClassElement
@@ -381,7 +381,8 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
             } catch (e: Exception) {
                 throw ProcessingException(classElement, e.message, e)
             }
-            if (query.includesConstructors()) {
+            // the constructor of an object is private in bytecode, although KSP reports it as public
+            if (query.includesConstructors() && classElement.declaration.classKind != ClassKind.OBJECT) {
                 classElement.declaration.getAllFunctions()
                     .filter { it.isConstructor() && !it.isInternal() }
                     .forEach {

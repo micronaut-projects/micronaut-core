@@ -95,7 +95,7 @@ public class Micronaut extends DefaultApplicationContextBuilder implements Appli
     public ApplicationContext start() {
         // Until this class creates its logger, which usually configures logging, the prefetch only loads classes on
         // the pool, which runs none of their code. Its task starts once logging is configured
-        BeanDefinitionPrefetch prefetch = beanDefinitionPrefetch ? BeanDefinitionPrefetch.start(getClassLoader()) : null;
+        BeanDefinitionPrefetch prefetch = beanDefinitionPrefetch ? BeanDefinitionPrefetch.start(getClassLoader(), getBeanDefinitionsProvider()) : null;
         Logger _ = LogHolder.LOG;
         if (prefetch != null) {
             prefetch.submit();
