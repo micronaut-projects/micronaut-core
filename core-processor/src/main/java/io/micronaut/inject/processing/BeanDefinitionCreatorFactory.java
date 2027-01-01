@@ -19,15 +19,19 @@ import io.micronaut.aop.Interceptor;
 import io.micronaut.aop.internal.intercepted.InterceptedMethodUtil;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.DefaultScope;
+import io.micronaut.context.annotation.EachBean;
+import io.micronaut.context.annotation.EachProperty;
 import io.micronaut.context.annotation.Executable;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Property;
+import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.inject.processing.definition.ElementBeanDefinitionBuilderFactory;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.utils.BeanInjectionUtils;
 import io.micronaut.inject.visitor.VisitorContext;
 
@@ -71,7 +75,11 @@ public abstract class BeanDefinitionCreatorFactory {
 
     private static <R> List<R> produceInternal(ClassElement classElement, ElementBeanDefinitionBuilderFactory<R> beanDefinitionBuilder, VisitorContext visitorContext) {
         BeanInjectionUtils.validateBeanConstructor(classElement);
-        return switch (selectCreator(classElement)) {
+        Creator creator = selectCreator(classElement);
+        if (creator != Creator.NONE && classElement.isSingletonObject()) {
+            requireSingletonScope(classElement);
+        }
+        return switch (creator) {
             case CONFIGURATION_INTERFACE, INTRODUCTION_INTERFACE ->
                 new IntroductionInterfaceBeanElementCreator<>(classElement, visitorContext, beanDefinitionBuilder).build();
             case CONFIGURATION ->
@@ -95,6 +103,30 @@ public abstract class BeanDefinitionCreatorFactory {
             }
             case NONE -> List.of();
         };
+    }
+
+    /**
+     * A singleton object has one instance that the context does not create. In any other scope each "creation" would
+     * inject that instance and run its post construct methods again, so an object without a scope is a singleton and
+     * every other scope is an error.
+     *
+     * @param classElement The singleton object
+     */
+    private static void requireSingletonScope(ClassElement classElement) {
+        boolean hasScope = classElement.hasStereotype(AnnotationUtil.SCOPE);
+        if (classElement.hasStereotype(EachProperty.class)
+            || classElement.hasStereotype(EachBean.class)
+            || classElement.hasStereotype(Prototype.class)
+            || hasScope && !classElement.hasStereotype(AnnotationUtil.SINGLETON)) {
+            throw new ProcessingException(classElement, "A singleton object declaration (Kotlin object) has exactly one instance and cannot be declared with @EachProperty, @EachBean, @Prototype or any other scope than @Singleton. Declare a class, or produce the bean from a @Factory method");
+        }
+        String path = ConfigurationUtils.getTypePath(classElement).orElse("");
+        if (path.contains(".*") || path.contains("[*]")) {
+            throw new ProcessingException(classElement, "A singleton object declaration (Kotlin object) has exactly one instance and cannot be bound to the configuration path [" + path + "], which can have several entries. Declare a class instead");
+        }
+        if (!hasScope) {
+            classElement.annotate(AnnotationUtil.SINGLETON);
+        }
     }
 
     private static Creator selectCreator(ClassElement classElement) {

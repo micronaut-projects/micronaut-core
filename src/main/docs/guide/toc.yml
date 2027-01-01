@@ -430,6 +430,7 @@ languageSupport:
     kaptintellij: Kotlin, Kapt and IntelliJ
     gradlekapt: Incremental Annotation Processing with Gradle and Kapt
     openandaop: Kotlin and AOP Advice
+    kotlinObjects: Kotlin Objects as Beans
     kotlinretainparamnames: Kotlin and Retaining Parameter Names
     coroutines: Coroutines Support
     coroutineTracingContextPropagation: Coroutine Tracing Context Propagation
