@@ -22,6 +22,7 @@ import io.micronaut.http.cookie.CookieComparator;
 import io.micronaut.http.cookie.SameSite;
 import io.netty.handler.codec.http.cookie.DefaultCookie;
 
+import java.io.Serial;
 import java.io.Serializable;
 import java.util.Locale;
 import java.util.Objects;
@@ -204,6 +205,7 @@ public class NettyCookie implements Cookie {
      *
      * @return The attributes to write in place of this cookie
      */
+    @Serial
     private Object writeReplace() {
         DefaultCookie defaultCookie = nettyCookie instanceof DefaultCookie cookie ? cookie : null;
         return new SerializedCookie(
@@ -247,6 +249,7 @@ public class NettyCookie implements Cookie {
         boolean partitioned
     ) implements Serializable {
 
+        @Serial
         private Object readResolve() {
             DefaultCookie nettyCookie = new DefaultCookie(name, value);
             nettyCookie.setWrap(wrap);

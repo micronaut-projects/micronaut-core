@@ -24,7 +24,7 @@ import io.micronaut.http.netty.cookies.NettyCookie;
 import io.micronaut.http.server.HttpServerConfiguration;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.Test;
@@ -43,7 +43,7 @@ class NettyHttpRequestSerializedCookieTest {
         EmbeddedChannel channel = new EmbeddedChannel(new ChannelInboundHandlerAdapter());
         try {
             NettyHttpRequest<Object> request = new NettyHttpRequest<>(
-                new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/foo"),
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/foo"),
                 NettyByteBodyFactory.empty(),
                 channel.pipeline().firstContext(),
                 ConversionService.SHARED,

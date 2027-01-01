@@ -17,6 +17,7 @@ package io.micronaut.http.cookie;
 
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
+import java.io.Serial;
 import java.io.Serializable;
 import java.net.HttpCookie;
 import java.util.Optional;
@@ -132,6 +133,7 @@ class CookieHttpCookieAdapter implements Cookie {
      *
      * @return The attributes to write in place of this cookie
      */
+    @Serial
     private Object writeReplace() {
         return new SerializedCookie(
             getName(),
@@ -168,6 +170,7 @@ class CookieHttpCookieAdapter implements Cookie {
         @Nullable SameSite sameSite
     ) implements Serializable {
 
+        @Serial
         private Object readResolve() {
             return new CookieHttpCookieAdapter(new HttpCookie(name, value))
                 .domain(domain)
