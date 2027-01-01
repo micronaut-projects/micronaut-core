@@ -92,7 +92,6 @@ import io.netty.handler.codec.http2.Http2GoAwayFrame;
 import io.netty.handler.codec.http2.Http2HeadersFrame;
 import io.netty.handler.codec.http2.Http2MultiplexHandler;
 import io.netty.handler.codec.http2.Http2PingFrame;
-import io.netty.handler.codec.http2.Http2ResetFrame;
 import io.netty.handler.codec.http2.Http2Settings;
 import io.netty.handler.codec.http2.Http2SettingsAckFrame;
 import io.netty.handler.codec.http2.Http2SettingsFrame;
@@ -1898,22 +1897,6 @@ public class ConnectionManager {
             }
         });
         PoolHolder.Http2ConnectionHolder connectionHolder = pool.new Http2ConnectionHolder(ch, connectionCustomizer);
-        // stream channels write their RST_STREAM frames through the multiplex handler context,
-        // so they pass this handler on the way to the frame codec. This does not see the additional
-        // RST_STREAM frames that netty sends for each DATA frame that arrives after a stream was
-        // reset. They are not counted on purpose: there can be dozens for one abandoned response,
-        // and netty servers don't count them either
-        ch.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
-            @Override
-            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-                boolean reset = msg instanceof Http2ResetFrame;
-                // pass the frame on first, onResetSent may close the connection
-                super.write(ctx, msg, promise);
-                if (reset) {
-                    connectionHolder.onResetSent();
-                }
-            }
-        });
         ch.pipeline().addLast(multiplexHandler);
         if (priorKnowledge) {
             ch.pipeline().addLast(new ActivityHandler() {
@@ -3415,14 +3398,19 @@ public class ConnectionManager {
             }
 
             /**
-             * Called on the event loop when the client sends a RST_STREAM frame on this
-             * connection, e.g. for an abandoned, cancelled or timed out exchange. If this is the
-             * {@link #HTTP2_RESET_BUDGET}th reset within the window, retire this connection: stop
-             * dispatching new requests to it, close it once the running requests are done, and let
-             * the pool open a replacement if it needs one. This makes it less likely that the
-             * server's reset limit is reached while other requests use the connection.
+             * Called on the event loop when the client resets a stream of this connection, i.e.
+             * closes it before the exchange is complete, e.g. because the exchange was abandoned,
+             * cancelled or timed out. If this is the {@link #HTTP2_RESET_BUDGET}th reset within
+             * the window, retire this connection: stop dispatching new requests to it, close it
+             * once the running requests are done, and let the pool open a replacement if it needs
+             * one. This makes it less likely that the server's reset limit is reached while other
+             * requests use the connection.
+             * <p>
+             * The additional RST_STREAM frames that netty sends for each DATA frame that arrives
+             * after a stream was reset are not counted on purpose: there can be dozens for one
+             * abandoned response, and netty servers don't count them either.
              */
-            void onResetSent() {
+            void onStreamReset() {
                 long now = eventLoop.ticker().nanoTime();
                 long[] times = resetTimes;
                 if (times == null) {
@@ -3479,9 +3467,13 @@ public class ConnectionManager {
                         Http1ResponseHandler responseHandler = new Http1ResponseHandler();
                         streamPipeline.addLast(ChannelPipelineCustomizer.HANDLER_MICRONAUT_HTTP_RESPONSE, responseHandler);
                         PoolHandle ph = new PoolHandle(true, streamChannel, responseHandler, writeTracker(streamChannel)) {
+                            private boolean tainted;
+
                             @Override
                             public void taint() {
-                                // do nothing, we don't reuse stream channels
+                                // we don't reuse stream channels, but closing one before the
+                                // exchange is complete resets the stream
+                                tainted = true;
                                 touch();
                             }
 
@@ -3491,6 +3483,10 @@ public class ConnectionManager {
                                 streamChannel.close();
                                 markIdle();
                                 int newCount = liveRequests.decrementAndGet();
+                                if (tainted) {
+                                    // may wind down this connection
+                                    onStreamReset();
+                                }
                                 if (windDownConnection && newCount <= 0) {
                                     Http2ConnectionHolder.this.channel.close();
                                 } else if (!windDownConnection) {
@@ -3582,6 +3578,11 @@ public class ConnectionManager {
                 super(quicChannel, customizer);
                 this.udpChannel = channel;
                 this.quicChannel = quicChannel;
+            }
+
+            @Override
+            void onStreamReset() {
+                // the limit that this guards against is one of HTTP/2 servers
             }
 
             @Override
