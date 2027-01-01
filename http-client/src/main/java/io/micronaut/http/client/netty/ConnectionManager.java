@@ -85,6 +85,7 @@ import io.netty.handler.codec.http.HttpScheme;
 import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http2.Http2ClientUpgradeCodec;
+import io.netty.handler.codec.http2.Http2CodecUtil;
 import io.netty.handler.codec.http2.Http2FrameCodec;
 import io.netty.handler.codec.http2.Http2FrameCodecBuilder;
 import io.netty.handler.codec.http2.Http2FrameLogger;
@@ -3446,8 +3447,9 @@ public class ConnectionManager {
                         ChannelPipeline streamPipeline = streamChannel.pipeline();
                         configuration.getReadTimeout().ifPresent(timeout ->
                             streamPipeline.addLast(ChannelPipelineCustomizer.HANDLER_READ_TIMEOUT, new StreamReadTimeoutHandler(timeout, this)));
+                        StreamResetHandler resetHandler = new StreamResetHandler();
                         streamPipeline
-                            .addLast(new StreamResetHandler())
+                            .addLast(resetHandler)
                             .addLast(new ChannelOutboundHandlerAdapter() {
                                 @Override
                                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
@@ -3483,7 +3485,11 @@ public class ConnectionManager {
                                 streamChannel.close();
                                 markIdle();
                                 int newCount = liveRequests.decrementAndGet();
-                                if (tainted) {
+                                // only count resets that the server counts too: not if the server
+                                // reset the stream first, or if the request was never written (the
+                                // stream has no id then)
+                                if (tainted && !resetHandler.isResetReceived() &&
+                                    streamChannel instanceof Http2StreamChannel http2Stream && Http2CodecUtil.isStreamIdValid(http2Stream.stream().id())) {
                                     // may wind down this connection
                                     onStreamReset();
                                 }
@@ -3578,11 +3584,6 @@ public class ConnectionManager {
                 super(quicChannel, customizer);
                 this.udpChannel = channel;
                 this.quicChannel = quicChannel;
-            }
-
-            @Override
-            void onStreamReset() {
-                // the limit that this guards against is one of HTTP/2 servers
             }
 
             @Override

@@ -37,9 +37,20 @@ import io.netty.handler.codec.http2.Http2StreamChannel;
  */
 @Internal
 final class StreamResetHandler extends ChannelInboundHandlerAdapter {
+    private boolean resetReceived;
+
+    /**
+     * @return {@code true} iff the server reset this HTTP/2 stream
+     */
+    boolean isResetReceived() {
+        return resetReceived;
+    }
+
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
         if (evt instanceof Http2ResetFrame reset) {
+            // set first, the failure may release the stream
+            resetReceived = true;
             long errorCode = reset.errorCode();
             HttpClientException failure;
             if (errorCode == Http2Error.REFUSED_STREAM.code()) {

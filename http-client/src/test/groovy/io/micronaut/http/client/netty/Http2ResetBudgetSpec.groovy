@@ -5,6 +5,7 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.StreamingHttpClient
+import io.micronaut.http.client.exceptions.UnprocessedRequestException
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.buffer.Unpooled
 import io.netty.channel.Channel
@@ -19,6 +20,8 @@ import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.handler.codec.http2.DefaultHttp2DataFrame
 import io.netty.handler.codec.http2.DefaultHttp2Headers
 import io.netty.handler.codec.http2.DefaultHttp2HeadersFrame
+import io.netty.handler.codec.http2.DefaultHttp2ResetFrame
+import io.netty.handler.codec.http2.Http2Error
 import io.netty.handler.codec.http2.Http2FrameCodecBuilder
 import io.netty.handler.codec.http2.Http2FrameStream
 import io.netty.handler.codec.http2.Http2HeadersFrame
@@ -160,6 +163,31 @@ class Http2ResetBudgetSpec extends Specification {
         appCtx?.close()
     }
 
+    def 'streams reset by the upstream do not retire the http2 connection'() {
+        given:
+        def appCtx = ApplicationContext.run(clientConfig())
+        def client = appCtx.createBean(StreamingHttpClient, new URL("http://127.0.0.1:$upstream.port"))
+
+        when:
+        int refused = 0
+        60.times {
+            try {
+                client.toBlocking().exchange(HttpRequest.GET('/refused'))
+            } catch (UnprocessedRequestException e) {
+                assert e.reason == UnprocessedRequestException.Reason.STREAM_REFUSED
+                refused++
+            }
+        }
+        abandon(client)
+        then:
+        refused == 60
+        upstream.connections.get() == 1
+
+        cleanup:
+        client?.close()
+        appCtx?.close()
+    }
+
     private static Map<String, Object> clientConfig() {
         return [
                 'micronaut.http.client.plaintext-mode': 'h2c_prior_knowledge',
@@ -215,6 +243,8 @@ class Http2ResetBudgetSpec extends Specification {
                                                     }))
                                                 } else if (path == '/held') {
                                                     held.add(() -> ctx.channel().eventLoop().execute(() -> sendBig(ctx, stream)))
+                                                } else if (path == '/refused') {
+                                                    ctx.writeAndFlush(new DefaultHttp2ResetFrame(Http2Error.REFUSED_STREAM).stream(stream))
                                                 } else {
                                                     sendBig(ctx, stream)
                                                 }
