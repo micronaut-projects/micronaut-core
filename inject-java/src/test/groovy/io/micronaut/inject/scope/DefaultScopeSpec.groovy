@@ -197,8 +197,15 @@ class MyBeanFactory {
         !getBean(context, 'test.OnClass').is(getBean(context, 'test.OnClass'))
         !getBean(context, 'test.FromMethod').is(getBean(context, 'test.FromMethod'))
 
-        and: "the field is read again from the same factory"
-        getBean(context, 'test.FromField').is(getBean(context, 'test.FromField'))
+        when: "the field of the singleton factory is assigned another object"
+        def original = getBean(context, 'test.FromField')
+        def factory = getBean(context, 'test.MyBeanFactory')
+        def replacement = original.class.getDeclaredConstructor().tap { accessible = true }.newInstance()
+        factory.class.getDeclaredField('field').tap { accessible = true }.set(factory, replacement)
+
+        then: "the field is read on each lookup"
+        !original.is(replacement)
+        getBean(context, 'test.FromField').is(replacement)
 
         cleanup:
         context.close()

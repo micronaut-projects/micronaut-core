@@ -22,11 +22,11 @@ The scope of a bean produced by a factory method is determined as follows:
 
 * If the method declares a scope, such as `@Singleton`, the bean has that scope.
 * If the method declares neither a scope nor a qualifier, for example because it is only annotated with ann:context.annotation.Bean[], the bean takes the scope of the declared return type, if that type has one. A method returning a class annotated with `@Singleton` therefore produces a singleton.
-* Otherwise the bean has no scope, so the method is called and a new instance is created each time the bean is injected or looked up, just like a class annotated with `@Bean`.
+* Otherwise the bean has no scope, so the method is called each time the bean is injected or looked up. The result is normally a new instance, unless the method itself returns an object it has returned before.
 
-The same rules apply to <<_beans_from_fields, beans from fields>>, with the type of the field in place of the return type. A field without a scope is read again each time, so it gives the same instance for as long as the factory itself is the same instance.
+The same rules apply to <<_beans_from_fields, beans from fields>>, with the type of the field in place of the return type. The value of a field without a scope is read from the factory each time the bean is injected or looked up, so a singleton factory gives the same object until the field is assigned another one.
 
-To produce a single shared instance, annotate the method with `@Singleton`. To produce a new instance each time whatever the return type declares, annotate it with ann:context.annotation.Prototype[].
+To produce a single shared instance, annotate the method with `@Singleton`. To have the method called each time, whatever scope the return type declares, annotate it with ann:context.annotation.Prototype[].
 
 === Beans from Fields
 
