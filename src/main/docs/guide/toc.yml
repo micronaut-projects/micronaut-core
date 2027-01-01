@@ -136,6 +136,7 @@ httpServer:
   contentDispositionAnnotation: Response Content-Disposition
   producesAnnotation: Response Content-Type
   consumesAnnotation: Accepted Request Content-Type
+  customMediaTypes: Custom Media Types
   reactiveServer:
     title: Reactive HTTP Request Processing
     choosingReturnType: Choosing a Return Type

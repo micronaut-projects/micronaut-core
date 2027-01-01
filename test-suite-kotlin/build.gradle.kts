@@ -50,6 +50,7 @@ dependencies {
     }
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(libs.managed.groovy.templates)
+    testImplementation(libs.managed.jackson.dataformat.yaml)
 
     testImplementation(projects.micronautFunctionClient)
     testImplementation(projects.micronautFunctionWeb)
