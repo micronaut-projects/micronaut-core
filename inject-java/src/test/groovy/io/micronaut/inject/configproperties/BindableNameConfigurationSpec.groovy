@@ -136,12 +136,98 @@ record Config(
         then:
         metadata.get('properties')*.name as Set == ['test.size', 'test.max.size'] as Set
         schema.get('properties').keySet() == ['size', 'max'] as Set
-        schema.required == ['size']
+        schema.required as Set == ['size', 'max'] as Set
         schema.get('properties').size.type == 'array'
         schema.get('properties').size.items.type == 'integer'
         schema.get('properties').max.required == ['size']
         schema.get('properties').max.get('properties').size.type == 'integer'
         schema.get('properties').max.get('properties').size.minimum == 3
+    }
+
+    void "the schema does not use a property of the class that only has the name of the key"() {
+        given:
+        String source = IMPORTS + '''
+@ConfigurationProperties("test")
+class Config {
+    @ConfigurationInject
+    Config(@Bindable("port") int value) {
+    }
+    @jakarta.validation.constraints.NotNull
+    @jakarta.validation.constraints.Min(1024)
+    public Integer getPort() { return 8080; }
+}
+'''
+
+        when:
+        def schema = new JsonSlurper().parseText(buildAndReadResourceAsString('META-INF/micronaut-configuration-schemas/test.Config.json', source))
+
+        then:
+        schema.get('properties').port.type == 'integer'
+        schema.get('properties').port.minimum == null
+        schema.required == null
+    }
+
+    void "parameters of two methods with the same name can have different @Bindable names"() {
+        given:
+        String source = IMPORTS + '''
+@ConfigurationProperties("test")
+class Config {
+    public String first;
+    public String second;
+    @ConfigurationInject
+    void first(@Bindable("a") String value) { this.first = value; }
+    @ConfigurationInject
+    void second(@Bindable("b") String value) { this.second = value; }
+}
+'''
+        def context = buildContext('test.Config', source, true, ['test.a': 'one', 'test.b': 'two'])
+
+        when:
+        def config = getBean(context, 'test.Config')
+        def metadata = new JsonSlurper().parseText(buildAndReadResourceAsString('META-INF/spring-configuration-metadata.json', source))
+
+        then:
+        config.first == 'one'
+        config.second == 'two'
+        (metadata.get('properties')*.name as Set).containsAll(['test.a', 'test.b'])
+
+        cleanup:
+        context.close()
+    }
+
+    void "the command line option of #kind has the @Bindable name"() {
+        given:
+        def context = buildContext('test.Config', IMPORTS + source, true, ['app-t': '10', 'app-targets': '20'])
+
+        expect:
+        getBean(context, 'test.Config').targets == 10
+
+        cleanup:
+        context.close()
+
+        where:
+        kind << ['a field', 'a constructor parameter', 'a record with an explicit constructor']
+        source << ['''
+@ConfigurationProperties(value = "test", cliPrefix = "app-")
+class Config {
+    @Bindable("t") protected int targets;
+    public int getTargets() { return targets; }
+}
+''', '''
+@ConfigurationProperties(value = "test", cliPrefix = "app-")
+class Config {
+    private final int targets;
+    @ConfigurationInject
+    Config(@Bindable("t") int targets) { this.targets = targets; }
+    public int getTargets() { return targets; }
+}
+''', '''
+@ConfigurationProperties(value = "test", cliPrefix = "app-")
+record Config(@Bindable("t") int targets) {
+    Config(int targets) { this.targets = targets; }
+    public int getTargets() { return targets; }
+}
+''']
     }
 
     private static final String IMPORTS = '''

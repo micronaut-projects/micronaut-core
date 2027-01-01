@@ -360,7 +360,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             out.name("x-micronaut-path").value(pm.getPath());
             if (vc.hasVisitorContext()) {
                 if (classElement != null) {
-                    PropertyElement pe = findProperty(vc, classElement, currentKey, pm);
+                    PropertyElement pe = findProperty(vc, classElement, pm);
                     if (pe != null) {
                         applyValidationConstraints(out, pe, currentKey, requiredOut);
                         if (!wroteDefault) {
@@ -396,6 +396,10 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             Set<String> required = new LinkedHashSet<>();
             emitProperties(out, vc, classElement, m, required);
             emitRequired(out, required);
+            if (!required.isEmpty() && currentKey != null) {
+                // an object that holds a required property is required itself
+                requiredOut.add(currentKey);
+            }
             out.endObject();
         } else {
             // Should not happen; write permissive schema
@@ -404,18 +408,10 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     }
 
     @Nullable
-    private static PropertyElement findProperty(TypeResolver vc, ClassElement classElement, @Nullable String currentKey, PropertyMetadata pm) {
-        // The key can be the name of another property, when the property is bound to a name of its own
-        PropertyElement byKey = null;
-        for (PropertyElement property : vc.beanProperties(classElement)) {
-            if (property.getName().equals(pm.getName())) {
-                return property;
-            }
-            if (byKey == null && property.getName().equals(currentKey)) {
-                byKey = property;
-            }
-        }
-        return byKey;
+    private static PropertyElement findProperty(TypeResolver vc, ClassElement classElement, PropertyMetadata pm) {
+        return vc.beanProperties(classElement)
+            .stream().filter(p -> p.getName().equals(pm.getName()))
+            .findFirst().orElse(null);
     }
 
     private void writeTypeForProperty(JsonWriter out, PropertyMetadata pm, TypeResolver vc) {
@@ -424,7 +420,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         ClassElement ce = vc.resolve(pm.getDeclaringType());
         PropertyElement pe = null;
         if (ce != null) {
-            pe = findProperty(vc, ce, null, pm);
+            pe = findProperty(vc, ce, pm);
         }
         if (pe != null) {
             AllowedValuesSchema allowed = AllowedValuesSchema.of(pe, vc);

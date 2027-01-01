@@ -336,9 +336,10 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                 for (ParameterElement parameter : parameters) {
                     final PropertyElement bp = propertiesByName.get(parameter.getName());
                     if (bp == null || CONSTRUCTOR_PARAMETERS_INJECTION_ANN.stream().noneMatch(bp::hasStereotype)) {
-                        // An explicit canonical constructor doesn't get the annotations of the record components
-                        String defaultName = bp == null ? parameter.getName() : ConfigurationUtils.getBoundName(bp, parameter.getName());
-                        processConfigurationInjectParameter(constructor.getDeclaringType(), parameter, defaultName, visitorContext);
+                        if (bp != null) {
+                            inheritBoundName(parameter, bp);
+                        }
+                        processConfigurationInjectParameter(constructor.getDeclaringType(), parameter, visitorContext);
                     }
                 }
                 return;
@@ -347,27 +348,45 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
         processConfigurationInject(constructor, visitorContext);
     }
 
+    /**
+     * An explicit canonical constructor doesn't get the annotations of the record components.
+     */
+    private void inheritBoundName(ParameterElement parameter, PropertyElement component) {
+        String name = parameter.getName();
+        String boundName = ConfigurationUtils.getBoundName(component, name);
+        if (!boundName.equals(name) && ConfigurationUtils.getBoundName(parameter, name).equals(name)) {
+            parameter.annotate(Bindable.class, builder -> builder.value(boundName));
+        }
+    }
+
     private void processConfigurationInject(MethodElement injectMethod, VisitorContext visitorContext) {
         for (ParameterElement parameter : injectMethod.getParameters()) {
             if (CONSTRUCTOR_PARAMETERS_INJECTION_ANN.stream().noneMatch(parameter::hasStereotype)) {
-                processConfigurationInjectParameter(injectMethod.getDeclaringType(), parameter, parameter.getName(), visitorContext);
+                processConfigurationInjectParameter(injectMethod.getDeclaringType(), parameter, visitorContext);
             }
         }
     }
 
     private void processConfigurationInjectParameter(ClassElement declaringType,
                                                      ParameterElement parameter,
-                                                     String defaultName,
                                                      VisitorContext visitorContext) {
         if (ConfigurationReaderVisitor.isPropertyParameter(parameter, visitorContext)) {
+            String boundName = ConfigurationUtils.getBoundName(parameter, parameter.getName());
+            String path = ConfigurationMetadataBuilder.calculatePath(
+                parameter.getMethodElement().getOwningType(),
+                parameter.getMethodElement().getDeclaringType(),
+                parameter.getGenericType(),
+                boundName
+            );
             PropertyMetadata pm = metadataBuilder.findProperty(declaringType.getName(), parameter.getName());
-            if (pm == null) {
+            // Parameters of different methods can have the same name and be bound to different keys
+            if (pm == null || !path.equals(pm.getPath())) {
                 pm = visitProperty(
                     parameter.getMethodElement().getOwningType(),
                     parameter.getMethodElement().getDeclaringType(),
                     parameter.getGenericType(),
                     parameter.getName(),
-                    ConfigurationUtils.getBoundName(parameter, defaultName),
+                    boundName,
                     parameter.getDocumentation(true).orElse(null),
                     parameter.stringValue(Bindable.class, "defaultValue").orElse(null)
                 );
