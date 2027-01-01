@@ -16,11 +16,13 @@
 package io.micronaut.docs.basics
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.core.`type`.Argument
 import io.micronaut.http.HttpRequest.POST
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.client.HttpClient
+import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -32,13 +34,16 @@ import scala.jdk.CollectionConverters.*
 class BookControllerSpec:
 
   private def withClient(test: HttpClient => Unit): Unit =
+    withClientAndMapper((client, _) => test(client))
+
+  private def withClientAndMapper(test: (HttpClient, JsonMapper) => Unit): Unit =
     val embeddedServer = ApplicationContext.run(
       classOf[EmbeddedServer],
       Map[String, Object]("spec.name" -> "BookControllerSpec").asJava
     )
     try
       val client = embeddedServer.getApplicationContext.createBean(classOf[HttpClient], embeddedServer.getURL)
-      try test(client)
+      try test(client, embeddedServer.getApplicationContext.getBean(classOf[JsonMapper]))
       finally client.close()
     finally
       embeddedServer.close()
@@ -80,4 +85,31 @@ class BookControllerSpec:
       // check the body
       assertTrue(message.isPresent)
       assertEquals("The Stand", message.get().title)
+    }
+
+  @Test
+  def testPostFormDataUsesThePropertyNames(): Unit =
+    withClient { client =>
+      val form = client.toBlocking.retrieve(
+        POST("/amazon/review", BookReview("The Stand", 5))
+          .contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE))
+
+      assertEquals("title=The+Stand&rating=5", form)
+    }
+
+  @Test
+  def testPostFormDataWithJacksonAnnotations(): Unit =
+    withClientAndMapper { (client, jsonMapper) =>
+      // tag::postformjackson[]
+      val fields = jsonMapper.readValueFromTree(
+        jsonMapper.writeValueToTree(BookReview("The Stand", 5)), // <1>
+        Argument.mapOf(classOf[String], classOf[Object])) // <2>
+
+      val call = Flux.from(client.retrieve(
+        POST("/amazon/review", fields) // <3>
+          .contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE)
+      ))
+      // end::postformjackson[]
+
+      assertEquals("book_title=The+Stand&rating=5", call.blockFirst())
     }

@@ -18,6 +18,7 @@ package io.micronaut.docs.basics
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
+import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.Status
@@ -30,3 +31,7 @@ class BookController:
   @Status(HttpStatus.CREATED)
   def save(title: String): Book =
     Book(title)
+
+  @Post(value = "/review", consumes = Array(MediaType.APPLICATION_FORM_URLENCODED), produces = Array(MediaType.TEXT_PLAIN))
+  def review(@Body form: String): String =
+    form
