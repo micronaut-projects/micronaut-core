@@ -18,7 +18,7 @@
 |`@RequestScope` scope is a custom scope that indicates a new instance of the bean is created and associated with each HTTP request
 |===
 
-NOTE: The link:{api}/io/micronaut/context/annotation/Prototype.html[@Prototype] annotation is a synonym for link:{api}/io/micronaut/context/annotation/Bean.html[@Bean] because the default scope is prototype.
+NOTE: The ann:context.annotation.Bean[] annotation is not a scope. A bean without a scope behaves like a link:{api}/io/micronaut/context/annotation/Prototype.html[@Prototype] bean: each time it is injected or looked up, a class annotated with `@Bean` is instantiated and a <<factories, factory>> method annotated with `@Bean` is called. A factory method may also take a scope from its return type.
 
 Additional scopes can be added by defining a `@Singleton` bean that implements the link:{api}/io/micronaut/context/scope/CustomScope.html[CustomScope] interface.
 
