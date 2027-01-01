@@ -138,6 +138,7 @@ httpServer:
   consumesAnnotation: Accepted Request Content-Type
   reactiveServer:
     title: Reactive HTTP Request Processing
+    choosingReturnType: Choosing a Return Type
     bodyAnnotation: Using the @Body Annotation
     reactiveResponses: Reactive Responses
   asyncRequestBody: Reading the Body Asynchronously

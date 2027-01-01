@@ -77,6 +77,6 @@ The following table illustrates common return types usable with ann:http.client.
 |`Book show()`
 |===
 
-Generally, any reactive type that can be converted to the rs:Publisher[] interface is supported as a return type, including (but not limited to) the reactive types defined by RxJava 1.x, RxJava 2.x, and Reactor 3.x.
+Generally, any reactive type that can be converted to the rs:Publisher[] interface is supported as a return type, including (but not limited to) the types defined by Reactor and RxJava 3. RxJava types need the `micronaut-rxjava3` module.
 
-Returning link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[CompletableFuture] instances is also supported. Note that returning any other type _results in a blocking request_ and is not recommended other than for testing.
+Returning link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[CompletableFuture] instances is also supported. Any other return type, except for a Kotlin `suspend` function, _results in a blocking request_. Only call such a method from a thread that may block, for example in a controller method annotated with `@ExecuteOn(TaskExecutors.BLOCKING)`, and never from an event loop thread.
