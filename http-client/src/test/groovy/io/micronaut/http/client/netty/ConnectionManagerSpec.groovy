@@ -2110,6 +2110,59 @@ class ConnectionManagerSpec extends Specification {
         ctx.close()
     }
 
+    def 'http2 connection is retired after 50 resets within 30s, not when they are spread out (pause #pause)'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp2()
+        conn.setupHttp2Tls()
+        patch(client, conn)
+
+        def first = conn.testExchangeRequest(client)
+        conn.exchangeSettings()
+        conn.testExchangeResponse(first)
+
+        when: 'requests are cancelled before the response'
+        49.times {
+            def request = Mono.from(client.exchange('https://example.com/cancelled')).subscribe()
+            conn.advance()
+            request.dispose()
+            conn.advance()
+        }
+        then: 'the connection is still open'
+        conn.clientChannel.isActive()
+
+        when:
+        conn.clientChannel.advanceTimeBy(pause, TimeUnit.SECONDS)
+        def last = Mono.from(client.exchange('https://example.com/cancelled')).subscribe()
+        conn.advance()
+        last.dispose()
+        conn.advance()
+        def resets = 0
+        for (def msg = conn.serverChannel.readInbound(); msg != null; msg = conn.serverChannel.readInbound()) {
+            if (msg instanceof Http2ResetFrame) {
+                resets++
+            }
+        }
+        then:
+        resets == 50
+        conn.clientChannel.isActive() == stillOpen
+
+        cleanup:
+        client.close()
+        ctx.close()
+
+        where:
+        pause | stillOpen
+        0     | false
+        29    | false
+        30    | true
+    }
+
     def 'http2 goaway before next request opens a new connection'() {
         given:
         def ctx = ApplicationContext.run([
