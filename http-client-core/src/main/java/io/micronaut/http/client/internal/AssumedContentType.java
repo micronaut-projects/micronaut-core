@@ -22,6 +22,7 @@ import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
@@ -53,17 +54,20 @@ public record AssumedContentType(List<MediaType> mediaTypes) {
     private static final Logger LOG = LoggerFactory.getLogger(AssumedContentType.class);
 
     /**
-     * @param request The request the client was called with
-     * @param sent    The request that was sent, after the filters and the redirects
+     * @param request  The request the client was called with
+     * @param sent     The request that was sent, after the filters and the redirects
+     * @param response The response
      * @return The media types to assume for the response
      */
-    public static AssumedContentType of(HttpRequest<?> request, HttpRequest<?> sent) {
-        if (ClientAttributes.getInvocationContext(request).isEmpty()) {
+    public static AssumedContentType of(HttpRequest<?> request, HttpRequest<?> sent, HttpResponse<?> response) {
+        if (response.getHeaders().contains(HttpHeaders.CONTENT_TYPE) || ClientAttributes.getInvocationContext(request).isEmpty()) {
             return NONE;
         }
         List<MediaType> accepted = sent.getHeaders().accept().stream()
             // a range does not say how to read the body
             .filter(mediaType -> !mediaType.getType().contains("*") && !mediaType.getSubtype().contains("*"))
+            // a quality of zero means not acceptable
+            .filter(mediaType -> mediaType.getQualityAsNumber().signum() > 0)
             .toList();
         return accepted.isEmpty() ? NONE : new AssumedContentType(accepted);
     }
@@ -95,8 +99,7 @@ public record AssumedContentType(List<MediaType> mediaTypes) {
                     return Optional.of(value);
                 }
             } catch (RuntimeException e) {
-                LOG.debug("The response has no Content-Type, and its body can't be read as the accepted type [{}] into [{}]: {}",
-                    mediaType, type, e.getMessage(), e);
+                LOG.debug("The response has no Content-Type, and its body can't be read as the accepted type [{}] into [{}]", mediaType, type);
             }
         }
         return Optional.empty();

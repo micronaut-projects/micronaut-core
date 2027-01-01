@@ -173,8 +173,25 @@ public class NoContentTypeTest {
         assertTrue(response.getBody().isEmpty());
         assertEquals(Optional.of("OK"), response.getBody(String.class));
         assertThrows(HttpClientResponseException.class, client::text);
-        // the year must not be read as a number of days
-        assertEquals(Optional.empty(), client.date().getBody().filter(date -> !date.equals(LocalDate.of(2020, 1, 2))));
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void plainTextIsStillConvertedToASimpleValue() {
+        assertEquals(Optional.of(LocalDate.of(2020, 1, 2)), client.date().getBody());
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.NETTY)
+    void plainTextIsNotMisreadAsJson() {
+        // the JDK client does not convert the bytes, and the year must not be read as a number of days
+        assertEquals(Optional.empty(), client.date().getBody());
+    }
+
+    @Test
+    void aTypeThatIsNotAcceptableIsNotAssumed() {
+        assertTrue(client.acceptResponse("application/json;q=0").getBody().isEmpty());
+        assertEquals(new Pet("Fred"), client.acceptResponse("application/json;q=0.5").body());
     }
 
     @Test
@@ -234,6 +251,9 @@ public class NoContentTypeTest {
 
         @Get("/custom")
         Pet accept(@Header(HttpHeaders.ACCEPT) String accept);
+
+        @Get("/pet")
+        HttpResponse<Pet> acceptResponse(@Header(HttpHeaders.ACCEPT) String accept);
 
         @Get("/redirect")
         Pet redirect();

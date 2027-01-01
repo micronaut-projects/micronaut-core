@@ -1249,7 +1249,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     return readFullResponse(resp, bodyType, errorType, t -> {
                         headersReceived.set(false);
                         return handleResponseError(mutableRequest, target.instance(), t);
-                    }, AssumedContentType.of(mutableRequest, req)).map(r -> {
+                    }, AssumedContentType.of(mutableRequest, req, resp)).map(r -> {
                         headersReceived.set(false);
                         return r;
                     });
@@ -1562,7 +1562,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     // the error body is decoded into the error type, as for exchange
                     return InternalByteBody.bufferFlow(resp.byteBody())
                         .onErrorResume(t -> ExecutionFlow.error(errorBodyFailure(resp, handleResponseError(mutableRequest, target.instance(), t))))
-                        .flatMap(av -> errorStatusResponse(errorType, resp, av, AssumedContentType.of(mutableRequest, req)));
+                        .flatMap(av -> errorStatusResponse(errorType, resp, av, AssumedContentType.of(mutableRequest, req, resp)));
                 }
                 if (!hasBody(resp)) {
                     // no element
