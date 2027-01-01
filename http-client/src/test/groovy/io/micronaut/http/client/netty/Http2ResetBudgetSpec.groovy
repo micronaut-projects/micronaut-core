@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
+import io.micronaut.http.client.HttpClientConfiguration
 import io.micronaut.http.client.StreamingHttpClient
 import io.micronaut.http.client.exceptions.UnprocessedRequestException
 import io.netty.bootstrap.ServerBootstrap
@@ -37,6 +38,7 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class Http2ResetBudgetSpec extends Specification {
@@ -182,6 +184,59 @@ class Http2ResetBudgetSpec extends Specification {
         then:
         refused == 60
         upstream.connections.get() == 1
+
+        cleanup:
+        client?.close()
+        appCtx?.close()
+    }
+
+    def 'a request that fails before it is written does not count as a reset'() {
+        given:
+        def appCtx = ApplicationContext.run(clientConfig())
+        def failPreparation = new AtomicBoolean()
+        // not registered in the client registry, which would log and swallow the failure
+        def customizer = new NettyClientCustomizer() {
+            @Override
+            NettyClientCustomizer specializeForChannel(Channel channel, NettyClientCustomizer.ChannelRole role) {
+                return this
+            }
+
+            @Override
+            void onRequestPipelineBuilt() {
+                if (failPreparation.get()) {
+                    throw new IllegalStateException('preparation failed')
+                }
+            }
+        }
+        def client = DefaultHttpClient.builder()
+                .uri(new URI("http://127.0.0.1:$upstream.port"))
+                .configuration(appCtx.getBean(HttpClientConfiguration))
+                .clientCustomizer(customizer)
+                .build()
+
+        when:
+        for (int i = 0; i < 49; i++) {
+            abandon(client)
+        }
+        upstream.awaitResets(49)
+        failPreparation.set(true)
+        client.toBlocking().exchange(HttpRequest.GET('/unsent'))
+        then:
+        def e = thrown(Exception)
+        e.toString().contains('preparation failed') || e.cause?.toString()?.contains('preparation failed')
+
+        when:
+        failPreparation.set(false)
+        abandon(client)
+        then:
+        // the connection is retired only now, by the 50th reset
+        upstream.connections.get() == 1
+
+        when:
+        upstream.awaitResets(50)
+        abandon(client)
+        then:
+        upstream.connections.get() == 2
 
         cleanup:
         client?.close()
