@@ -73,7 +73,7 @@ This is a limitation of YAML/SnakeYAML parsing and not specific to Micronaut. Fo
 
 == Numbers in Property Names
 
-The key of a property is its name in kebab case, in which a number stays joined to the word before it: the property `foo123Bar` is configured with `foo123-bar`. The key can also have the number separated, as in `foo-123-bar`. If both are configured, `foo123-bar` is used.
+The key of a property is its name in kebab case, in which a number stays joined to the word before it: the property `foo123Bar` is configured with `foo123-bar`. The key can also have the number separated, as in `foo-123-bar`. If both are configured, `foo123-bar` is used. In a name with more than four numbers, only the first four can be separated.
 
 This applies to the names of the properties of a `@ConfigurationProperties` or ann:context.annotation.EachProperty[] bean, but not to their prefix. Placeholders such as `${my.engine.foo-123-bar}`, `@Value`, `@Requires` and lookups in the api:context.env.Environment[] have to use the number as it is configured.
 

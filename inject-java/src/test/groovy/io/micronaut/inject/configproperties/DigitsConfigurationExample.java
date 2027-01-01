@@ -4,6 +4,7 @@ import io.micronaut.context.annotation.ConfigurationProperties;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @ConfigurationProperties(value = "configuration-example", cliPrefix = "app-")
 class DigitsConfigurationExample {
@@ -12,6 +13,7 @@ class DigitsConfigurationExample {
     int kebabCase1234Prop;
     int oauth2Client1;
     Map<String, String> map1;
+    Optional<Map<String, String>> optionalMap1 = Optional.empty();
     private List<String> values1;
 
     public List<String> getValues1() {

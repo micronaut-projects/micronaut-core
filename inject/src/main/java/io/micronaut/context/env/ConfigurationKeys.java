@@ -18,6 +18,7 @@ package io.micronaut.context.env;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.value.PropertyResolver;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -53,7 +54,19 @@ public final class ConfigurationKeys {
      */
     public static String resolve(PropertyResolver propertyResolver, String name, boolean multiValue) {
         List<Integer> numbers = findNumbers(name);
-        if (numbers.isEmpty() || isConfigured(propertyResolver, name, multiValue)) {
+        if (numbers.isEmpty()) {
+            return name;
+        }
+        String key = find(propertyResolver, name, numbers, multiValue);
+        if (key == null && !multiValue) {
+            // The value can still be converted from the keys below the name
+            key = find(propertyResolver, name, numbers, true);
+        }
+        return key == null ? name : key;
+    }
+
+    private static @Nullable String find(PropertyResolver propertyResolver, String name, List<Integer> numbers, boolean multiValue) {
+        if (isConfigured(propertyResolver, name, multiValue)) {
             return name;
         }
         // Each bit says whether one of the numbers is separated, starting with all of them
@@ -64,7 +77,7 @@ public final class ConfigurationKeys {
                 return key;
             }
         }
-        return name;
+        return null;
     }
 
     /**

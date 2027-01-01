@@ -18,11 +18,14 @@ package io.micronaut.inject.configproperties
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.BeanProperties
 import io.micronaut.context.env.PropertySource
+import io.micronaut.core.convert.MutableConversionService
 import io.micronaut.core.util.CollectionUtils
 import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Issue
 import spock.lang.Specification
 import spock.lang.Unroll
+
+import java.util.function.Function
 
 class ConfigurationPropertiesSpec extends Specification {
 
@@ -259,13 +262,20 @@ class ConfigurationPropertiesSpec extends Specification {
                 'configuration-record[0].map-1.child': 'x',
                 'configuration-record[0].hosts1[0]': 'a',
                 'configuration-record[0].hosts-1': 'b',
+                'configuration-record[0].endpoint-1.host': 'localhost',
+                'configuration-example.optional-map-1.child': 'x',
         ])
+        context.getBean(MutableConversionService).addConverter(Map, DigitsConfigurationRecord.Endpoint, { Map map ->
+            new DigitsConfigurationRecord.Endpoint(map.host as String)
+        } as Function)
 
         expect:
         context.getBean(DigitsConfigurationExample).values1 == ['a', 'b']
         context.getBean(DigitsConfigurationInterface).foo123Bar == 3
         context.getBean(DigitsConfigurationRecord).map1().get() == [child: 'x']
         context.getBean(DigitsConfigurationRecord).hosts1() == ['a'] as String[]
+        context.getBean(DigitsConfigurationRecord).endpoint1().host() == 'localhost'
+        context.getBean(DigitsConfigurationExample).optionalMap1.get() == [child: 'x']
 
         cleanup:
         context.close()
