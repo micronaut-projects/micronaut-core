@@ -1,6 +1,10 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Declarative clients read responses without a `Content-Type` (5.4)
+
+A client declared with ann:http.client.annotation.Client[] now reads the body of a response without a `Content-Type` header as the type that the request accepts, which is JSON unless the method declares another type with ann:http.annotation.Consumes[]. Previously, a method that returns an object failed with an `HttpClientResponseException`, the body of an `HttpResponse` was empty, and a `List` could be empty or hold the undecoded text. Strings and bytes are still returned as received, and a body that cannot be read as the accepted type gives the same result as before. See <<clientAnnotation, Declarative HTTP Clients with @Client>>.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

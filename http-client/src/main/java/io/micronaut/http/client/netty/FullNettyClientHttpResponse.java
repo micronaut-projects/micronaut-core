@@ -31,6 +31,7 @@ import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
+import io.micronaut.http.client.internal.AssumedContentType;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.cookie.Cookies;
 import io.micronaut.http.netty.NettyHttpHeaders;
@@ -81,14 +82,8 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
     @Nullable
     private final B body;
     private final ConversionService conversionService;
+    private final AssumedContentType assumedContentType;
 
-    /**
-     * @param fullHttpResponse       The full Http response
-     * @param handlerRegistry        The message body handler registry
-     * @param bodyType               The body type
-     * @param convertBody            Whether to auto convert the body to bodyType
-     * @param conversionService      The conversion service
-     */
     FullNettyClientHttpResponse(
         FullHttpResponse fullHttpResponse,
         MessageBodyHandlerRegistry handlerRegistry,
@@ -97,7 +92,28 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         boolean convertBody,
         ConversionService conversionService
     ) {
+        this(fullHttpResponse, handlerRegistry, bodyType, convertBody, conversionService, AssumedContentType.NONE);
+    }
+
+    /**
+     * @param fullHttpResponse       The full Http response
+     * @param handlerRegistry        The message body handler registry
+     * @param bodyType               The body type
+     * @param convertBody            Whether to auto convert the body to bodyType
+     * @param conversionService      The conversion service
+     * @param assumedContentType     What to read a body without a {@code Content-Type} as
+     */
+    FullNettyClientHttpResponse(
+        FullHttpResponse fullHttpResponse,
+        MessageBodyHandlerRegistry handlerRegistry,
+        @Nullable
+        Argument<B> bodyType,
+        boolean convertBody,
+        ConversionService conversionService,
+        AssumedContentType assumedContentType
+    ) {
         this.conversionService = conversionService;
+        this.assumedContentType = assumedContentType;
         this.headers = new NettyHttpHeaders(fullHttpResponse.headers(), conversionService);
         this.attributes = new MutableConvertibleValuesMap<>();
         this.nettyHttpResponse = fullHttpResponse;
@@ -273,10 +289,23 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         } else if (LOG.isTraceEnabled()) {
             LOG.trace("Missing or unknown Content-Type received from server.");
         }
+        boolean simpleValue = AssumedContentType.isSimpleValue(type.getType());
+        if (!simpleValue) {
+            Optional<T> assumed = readAssumed(type);
+            if (assumed.isPresent()) {
+                return assumed;
+            }
+        }
         // last chance, try type conversion
         Optional<T> converted = conversionService.convert(unpooledContent.slice(), ByteBuf.class, type);
         if (converted.isPresent()) {
             return converted;
+        }
+        if (simpleValue) {
+            Optional<T> assumed = readAssumed(type);
+            if (assumed.isPresent()) {
+                return assumed;
+            }
         }
         // Fall back to text only after the existing conversions had their chance: a global
         // ByteBuf -> Object converter would win over Object -> List and turn a list of buffers
@@ -289,6 +318,10 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
         return conversionService.convert(
                 unpooledContent.slice().toString(charset), ConversionContext.of(type, null, charset));
+    }
+
+    private <T> Optional<T> readAssumed(Argument<T> type) {
+        return assumedContentType.read(handlerRegistry, type, headers, () -> NettyByteBufferFactory.DEFAULT.wrap(unpooledContent.slice()));
     }
 
     private static boolean isTextual(@Nullable MediaType mediaType) {
