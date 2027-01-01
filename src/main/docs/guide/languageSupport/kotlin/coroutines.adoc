@@ -31,13 +31,7 @@ include::{testsuitekotlin}/server/suspend/SuspendController.kt[tags="suspendStat
 include::{testsuitekotlin}/server/suspend/SuspendController.kt[tags="suspendStatusDelayed", indent=0]
 ----
 
-You can also use `Flow` type for streaming server and client. This needs two more dependencies, which convert between `Flow` and the reactive types used by the framework:
-
-dependency:micronaut-kotlin-runtime[groupId="io.micronaut.kotlin"]
-
-dependency:org.jetbrains.kotlinx:kotlinx-coroutines-reactive[]
-
-A streaming controller can return `Flow`, for example:
+You can also use `Flow` type for streaming server and client. A streaming controller can return `Flow`, for example:
 
 .Streaming JSON on the Server with Flow
 [source, kotlin]

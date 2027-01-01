@@ -59,12 +59,12 @@ If you need a reactive framework and have no reason to prefer another one, use P
 |Adds a second reactive framework next to Reactor. A ann:http.annotation.Body[] argument can be a `Flowable`, but not a `Single`, `Maybe` or `Observable`.
 
 |`suspend`, `Flow`
-|`kotlinx-coroutines-core`. `Flow` also needs `micronaut-kotlin-runtime` and `kotlinx-coroutines-reactive`.
+|`kotlinx-coroutines-core`. `Flow` also needs `micronaut-kotlin-runtime` and `kotlinx-coroutines-reactive`, see <<coroutines, Coroutines Support>>.
 |`Flow`
 |Kotlin only. A `suspend` function can't return a `Flow` or another reactive type. A ann:http.annotation.Body[] argument can't be a `Flow`.
 |===
 
-WARNING: Add the module of the framework you use, even if the application compiles without it. Without `micronaut-rxjava3`, a controller that returns a `Single` doesn't send its value: with Jackson Databind, the response is `200 OK` with the body `[{}]`. The same happens to a `Flow` without `micronaut-kotlin-runtime`.
+WARNING: Add the module of the framework you use, even if the application compiles without it. Without `micronaut-rxjava3`, a controller that returns a `Single` doesn't send its value: with Jackson Databind, the response is `200 OK` with the body `[{}]`.
 
 == Blocking Code
 
