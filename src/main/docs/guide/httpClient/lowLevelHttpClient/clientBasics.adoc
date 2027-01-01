@@ -124,7 +124,7 @@ Note how you can use the same Java type on both the client and the server. The i
 
 If the server you communicate with uses a custom content type that is not JSON, by default Micronaut's HTTP client will not know how to decode this type.
 
-To resolve this, register a api:http.body.MessageBodyReader[] bean to decode messages, a api:http.body.MessageBodyWriter[] bean to encode them, or a api:http.body.MessageBodyHandler[] bean to do both. See <<customMediaTypes, Custom Media Types>> for an example.
+To resolve this, register a api:http.body.MessageBodyReader[] bean to decode messages, a api:http.body.MessageBodyWriter[] bean to encode them, or a api:http.body.MessageBodyHandler[] bean to do both. The client must come from the application context, for example through `@Client` injection, because a client created with `HttpClient.create(..)` does not use these beans. See <<customMediaTypes, Custom Media Types>> for an example.
 
 ==== Receiving the Full HTTP Response
 

@@ -26,18 +26,12 @@ import io.micronaut.http.annotation.Consumes
 import io.micronaut.http.annotation.Produces
 import io.micronaut.http.body.MessageBodyHandler
 import io.micronaut.http.codec.CodecException
-import io.micronaut.json.JsonMapper
 import jakarta.inject.Singleton
-import org.yaml.snakeyaml.DumperOptions.FlowStyle
-import org.yaml.snakeyaml.LoaderOptions
-import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.constructor.SafeConstructor
-import org.yaml.snakeyaml.error.YAMLException
+import tools.jackson.core.JacksonException
+import tools.jackson.dataformat.yaml.YAMLMapper
 
-import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.charset.StandardCharsets
 //end::imports[]
 
 @Requires(property = "spec.name", value = "CustomMediaTypeTest")
@@ -45,7 +39,9 @@ import java.nio.charset.StandardCharsets
 @Singleton
 @Consumes(Array(MediaType.APPLICATION_YAML)) // <1>
 @Produces(Array(MediaType.APPLICATION_YAML)) // <2>
-class YamlMessageHandler[T](jsonMapper: JsonMapper) extends MessageBodyHandler[T]: // <3>
+class YamlMessageHandler[T] extends MessageBodyHandler[T]: // <3>
+
+  private val yamlMapper: YAMLMapper = YAMLMapper.builder().findAndAddModules().build() // <4>
 
   override def read(
       `type`: Argument[T],
@@ -53,11 +49,9 @@ class YamlMessageHandler[T](jsonMapper: JsonMapper) extends MessageBodyHandler[T
       httpHeaders: Headers,
       inputStream: InputStream
   ): T =
-    try
-      val tree: Object = new Yaml(new SafeConstructor(new LoaderOptions())).load(inputStream) // <4>
-      jsonMapper.readValue(jsonMapper.writeValueAsBytes(tree), `type`)
+    try yamlMapper.readValue[T](inputStream, yamlMapper.constructType(`type`.asType()))
     catch
-      case e: (IOException | YAMLException) =>
+      case e: JacksonException =>
         throw new CodecException(s"Error reading YAML: ${e.getMessage}", e) // <5>
 
   override def writeTo(
@@ -68,11 +62,8 @@ class YamlMessageHandler[T](jsonMapper: JsonMapper) extends MessageBodyHandler[T
       outputStream: OutputStream
   ): Unit =
     outgoingHeaders.setIfMissing(HttpHeaders.CONTENT_TYPE, mediaType) // <6>
-    try
-      val json = new String(jsonMapper.writeValueAsBytes(`type`, `object`), StandardCharsets.UTF_8)
-      val tree: Object = new Yaml(new SafeConstructor(new LoaderOptions())).load(json) // <7>
-      outputStream.write(new Yaml().dumpAs(tree, null, FlowStyle.BLOCK).getBytes(StandardCharsets.UTF_8))
+    try yamlMapper.writerFor(yamlMapper.constructType(`type`.asType())).writeValue(outputStream, `object`)
     catch
-      case e: (IOException | YAMLException) =>
+      case e: JacksonException =>
         throw new CodecException(s"Error writing YAML: ${e.getMessage}", e)
 //end::clazz[]

@@ -10,17 +10,18 @@ NOTE: These interfaces are marked as experimental, so they can change in a minor
 
 === Implementing a Message Body Handler
 
-The following handler adds support for `application/yaml`. It uses https://github.com/snakeyaml/snakeyaml[SnakeYAML] to parse and print the document, and the api:json.JsonMapper[] bean to convert between the parsed document and any type that can be read and written as JSON:
+The following handler adds support for `application/yaml`. It uses the YAML support of Jackson, which needs an additional dependency:
+
+dependency:jackson-dataformat-yaml[groupId="tools.jackson.dataformat"]
 
 snippet::io.micronaut.docs.server.mediatypes.YamlMessageHandler[tags="imports,clazz", indent=0, title="A handler for YAML"]
 
 <1> The media types that the handler reads
 <2> The media types that the handler writes
 <3> The type parameter makes the handler apply to every type
-<4> The input can come from the network, so a `SafeConstructor` is used, which does not create arbitrary Java types
+<4> The mapper supports the same Jackson annotations as the JSON mapper. It is a separate mapper, so the `jackson.*` configuration does not apply to it
 <5> A api:http.codec.CodecException[] thrown while reading a request body results in a `400 Bad Request` response
 <6> The writer sets the `Content-Type` header, unless it is already present
-<7> JSON is valid YAML, so the same parser reads the JSON form of the object
 
 A controller method that returns a `String`, or has a `String` parameter for the body, sends or receives the text unchanged. The handler is not involved.
 
@@ -42,13 +43,15 @@ With the low-level client, set the media types with the `contentType` and `accep
 
 === How a Reader or Writer Is Selected
 
-A reader or writer is used when all of the following apply:
+By default, a reader or writer is used when all of the following apply:
 
 * One of its media types matches that of the body. A bean without the `@Consumes` or `@Produces` annotation applies to every media type.
 * Its type argument fits the type of the body. A bean with a type parameter, such as `YamlMessageHandler<T>` above, fits every type. A `MessageBodyReader<Book>` reads `Book`, and a `MessageBodyWriter<Book>` writes `Book` and its subtypes. To read every type, declare a type parameter rather than `Object`, because a `MessageBodyReader<Object>` is not used to read a `Book`.
 * Its `isReadable` or `isWriteable` method returns `true`, which is the default. Override the method when the annotations and the type argument are not precise enough. The result of the lookup is cached for each combination of type and media types, so it must not depend on anything else.
 
 If several beans qualify, the one with the closest type argument is used. For example, a `MessageBodyWriter<Book>` for `application/json` replaces the JSON output for `Book` only. Among beans with the same type argument, use ann:core.annotation.Order[] to set the precedence. A lower value has a higher precedence.
+
+To apply other rules, register a api:http.body.MessageBodyHandlerSelector[] bean. The selectors are asked before `isReadable` and `isWriteable` are called, and the first one that returns a reader or writer determines the result.
 
 If no writer is found, the body cannot be encoded and a api:http.codec.CodecException[] with the message `No possible encoders found for media type` is thrown.
 

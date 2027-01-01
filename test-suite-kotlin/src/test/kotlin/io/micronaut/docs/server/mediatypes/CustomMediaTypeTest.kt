@@ -51,6 +51,6 @@ class CustomMediaTypeTest {
                 .accept(MediaType.APPLICATION_YAML_TYPE), String::class.java)
 
         assertEquals(MediaType.APPLICATION_YAML_TYPE, response.contentType.get())
-        assertEquals("title: The Stand\npages: 1000\n", response.body())
+        assertEquals("---\ntitle: \"The Stand\"\npages: 1000\n", response.body())
     }
 }

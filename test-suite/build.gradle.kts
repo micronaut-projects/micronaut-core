@@ -55,7 +55,7 @@ dependencies {
 
     testImplementation(libs.jcache)
     testImplementation(libs.managed.groovy.json)
-    testImplementation(libs.managed.snakeyaml)
+    testImplementation(libs.managed.jackson.dataformat.yaml)
     testImplementation(libs.managed.groovy.templates)
     // tag::testcontainers-dependencies[]
     testImplementation(libs.testcontainers.spock)

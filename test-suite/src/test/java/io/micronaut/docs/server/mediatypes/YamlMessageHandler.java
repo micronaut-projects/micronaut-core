@@ -26,19 +26,13 @@ import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.body.MessageBodyHandler;
 import io.micronaut.http.codec.CodecException;
-import io.micronaut.json.JsonMapper;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
-import org.yaml.snakeyaml.DumperOptions.FlowStyle;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
-import org.yaml.snakeyaml.error.YAMLException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 //end::imports[]
 
 @Requires(property = "spec.name", value = "CustomMediaTypeTest")
@@ -48,11 +42,7 @@ import java.nio.charset.StandardCharsets;
 @Produces(MediaType.APPLICATION_YAML) // <2>
 public class YamlMessageHandler<T> implements MessageBodyHandler<T> { // <3>
 
-    private final JsonMapper jsonMapper;
-
-    YamlMessageHandler(JsonMapper jsonMapper) {
-        this.jsonMapper = jsonMapper;
-    }
+    private final YAMLMapper yamlMapper = YAMLMapper.builder().findAndAddModules().build(); // <4>
 
     @Override
     public @Nullable T read(Argument<T> type,
@@ -60,9 +50,8 @@ public class YamlMessageHandler<T> implements MessageBodyHandler<T> { // <3>
                             Headers httpHeaders,
                             InputStream inputStream) throws CodecException {
         try {
-            Object tree = new Yaml(new SafeConstructor(new LoaderOptions())).load(inputStream); // <4>
-            return jsonMapper.readValue(jsonMapper.writeValueAsBytes(tree), type);
-        } catch (IOException | YAMLException e) {
+            return yamlMapper.readValue(inputStream, yamlMapper.constructType(type.asType()));
+        } catch (JacksonException e) {
             throw new CodecException("Error reading YAML: " + e.getMessage(), e); // <5>
         }
     }
@@ -75,10 +64,8 @@ public class YamlMessageHandler<T> implements MessageBodyHandler<T> { // <3>
                         OutputStream outputStream) throws CodecException {
         outgoingHeaders.setIfMissing(HttpHeaders.CONTENT_TYPE, mediaType); // <6>
         try {
-            String json = new String(jsonMapper.writeValueAsBytes(type, object), StandardCharsets.UTF_8);
-            Object tree = new Yaml(new SafeConstructor(new LoaderOptions())).load(json); // <7>
-            outputStream.write(new Yaml().dumpAs(tree, null, FlowStyle.BLOCK).getBytes(StandardCharsets.UTF_8));
-        } catch (IOException | YAMLException e) {
+            yamlMapper.writerFor(yamlMapper.constructType(type.asType())).writeValue(outputStream, object);
+        } catch (JacksonException e) {
             throw new CodecException("Error writing YAML: " + e.getMessage(), e);
         }
     }

@@ -38,7 +38,7 @@ dependencies {
     testImplementation(libs.managed.groovy.sql)
     testImplementation(libs.managed.groovy.templates)
     testImplementation(libs.managed.groovy.json)
-    testImplementation(libs.managed.snakeyaml)
+    testImplementation(libs.managed.jackson.dataformat.yaml)
     testImplementation(libs.logbook.netty)
     testImplementation(projects.micronautFunctionClient)
     testImplementation(projects.micronautFunctionWeb)

@@ -50,7 +50,7 @@ class CustomMediaTypeTest:
       )
 
       assertEquals(MediaType.APPLICATION_YAML_TYPE, response.getContentType.get)
-      assertEquals("title: The Stand\npages: 1000\n", response.body())
+      assertEquals("---\ntitle: \"The Stand\"\npages: 1000\n", response.body())
     finally
       client.stop()
       server.stop()

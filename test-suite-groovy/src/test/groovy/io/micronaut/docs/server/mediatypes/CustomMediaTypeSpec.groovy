@@ -53,6 +53,6 @@ class CustomMediaTypeSpec extends Specification {
 
         then:
         response.contentType.get() == MediaType.APPLICATION_YAML_TYPE
-        response.body().readLines() as Set == ["title: The Stand", "pages: 1000"] as Set
+        response.body().readLines() as Set == ["---", 'title: "The Stand"', "pages: 1000"] as Set
     }
 }

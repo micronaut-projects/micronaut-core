@@ -24,6 +24,7 @@ import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Body;
+import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +55,9 @@ class CustomMediaTypeTest {
 
     @Inject
     BookClient bookClient;
+
+    @Inject
+    ShelfClient shelfClient;
 
     @Inject
     @Client("/")
@@ -73,7 +78,7 @@ class CustomMediaTypeTest {
                 .accept(MediaType.APPLICATION_YAML_TYPE), String.class);
 
         assertEquals(MediaType.APPLICATION_YAML_TYPE, response.getContentType().orElseThrow());
-        assertEquals("title: The Stand\npages: 1000\n", response.body());
+        assertEquals("---\ntitle: \"The Stand\"\npages: 1000\n", response.body());
     }
 
     @Test
@@ -83,6 +88,39 @@ class CustomMediaTypeTest {
 
         var e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking().exchange(request));
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+    }
+
+    @Test
+    void aFieldThatCannotBeBoundIsABadRequest() {
+        HttpRequest<String> request = HttpRequest.POST("/books", "title: It\npages: many\n")
+            .contentType(MediaType.APPLICATION_YAML_TYPE);
+
+        var e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking().exchange(request));
+        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+    }
+
+    @Test
+    void aliasesAreNotExpanded() {
+        HttpRequest<String> request = HttpRequest.POST("/shelf/prices", "a: &a [1, 2]\nb: [*a, *a]\n")
+            .contentType(MediaType.APPLICATION_YAML_TYPE);
+
+        var e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking().exchange(request));
+        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+    }
+
+    @Test
+    void decimalsKeepTheirPrecision() {
+        Map<String, BigDecimal> prices = Map.of("It", new BigDecimal("1.00000000000000000001"));
+        HttpRequest<?> request = HttpRequest.POST("/shelf/prices", prices)
+            .contentType(MediaType.APPLICATION_YAML_TYPE)
+            .accept(MediaType.APPLICATION_YAML_TYPE);
+
+        assertEquals(prices, client.toBlocking().retrieve(request, Argument.mapOf(String.class, BigDecimal.class)));
+    }
+
+    @Test
+    void theClientWritesWhatItProducesAndReadsWhatItConsumes() {
+        assertEquals(Map.of("summary", "It, 1138 pages"), shelfClient.summary(new Book("It", 1138)));
     }
 
     @Test
@@ -135,6 +173,16 @@ class CustomMediaTypeTest {
             return Map.of("size", 2);
         }
 
+        @Post(value = "/summary", consumes = MediaType.APPLICATION_YAML, produces = MediaType.APPLICATION_JSON)
+        Map<String, String> summary(@Body Book book) {
+            return Map.of("summary", book.title() + ", " + book.pages() + " pages");
+        }
+
+        @Post(value = "/prices", consumes = MediaType.APPLICATION_YAML)
+        Map<String, BigDecimal> prices(@Body Map<String, BigDecimal> prices) {
+            return prices;
+        }
+
         @Get("/raw")
         String raw() {
             return "title: It\n";
@@ -144,6 +192,16 @@ class CustomMediaTypeTest {
         String echo(@Body String yaml) {
             return yaml;
         }
+    }
+
+    @Requires(property = "spec.name", value = "CustomMediaTypeTest")
+    @Client("/shelf")
+    interface ShelfClient {
+
+        @Post("/summary")
+        @Produces(MediaType.APPLICATION_YAML)
+        @Consumes(MediaType.APPLICATION_JSON)
+        Map<String, String> summary(@Body Book book);
     }
 
     @Requires(property = "spec.name", value = "CustomMediaTypeTest")

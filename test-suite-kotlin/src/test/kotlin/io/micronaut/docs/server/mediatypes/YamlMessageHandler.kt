@@ -26,14 +26,9 @@ import io.micronaut.http.annotation.Consumes
 import io.micronaut.http.annotation.Produces
 import io.micronaut.http.body.MessageBodyHandler
 import io.micronaut.http.codec.CodecException
-import io.micronaut.json.JsonMapper
 import jakarta.inject.Singleton
-import org.yaml.snakeyaml.DumperOptions.FlowStyle
-import org.yaml.snakeyaml.LoaderOptions
-import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.constructor.SafeConstructor
-import org.yaml.snakeyaml.error.YAMLException
-import java.io.IOException
+import tools.jackson.core.JacksonException
+import tools.jackson.dataformat.yaml.YAMLMapper
 import java.io.InputStream
 import java.io.OutputStream
 //end::imports[]
@@ -43,7 +38,9 @@ import java.io.OutputStream
 @Singleton
 @Consumes(MediaType.APPLICATION_YAML) // <1>
 @Produces(MediaType.APPLICATION_YAML) // <2>
-class YamlMessageHandler<T : Any>(private val jsonMapper: JsonMapper) : MessageBodyHandler<T> { // <3>
+class YamlMessageHandler<T : Any> : MessageBodyHandler<T> { // <3>
+
+    private val yamlMapper = YAMLMapper.builder().findAndAddModules().build() // <4>
 
     override fun read(
         type: Argument<T>,
@@ -52,12 +49,9 @@ class YamlMessageHandler<T : Any>(private val jsonMapper: JsonMapper) : MessageB
         inputStream: InputStream
     ): T? {
         try {
-            val tree = Yaml(SafeConstructor(LoaderOptions())).load<Any?>(inputStream) // <4>
-            return jsonMapper.readValue(jsonMapper.writeValueAsBytes(tree), type)
-        } catch (e: IOException) {
+            return yamlMapper.readValue<T>(inputStream, yamlMapper.constructType(type.asType()))
+        } catch (e: JacksonException) {
             throw CodecException("Error reading YAML: ${e.message}", e) // <5>
-        } catch (e: YAMLException) {
-            throw CodecException("Error reading YAML: ${e.message}", e)
         }
     }
 
@@ -70,12 +64,8 @@ class YamlMessageHandler<T : Any>(private val jsonMapper: JsonMapper) : MessageB
     ) {
         outgoingHeaders.setIfMissing(HttpHeaders.CONTENT_TYPE, mediaType) // <6>
         try {
-            val json = String(jsonMapper.writeValueAsBytes(type, `object`))
-            val tree = Yaml(SafeConstructor(LoaderOptions())).load<Any?>(json) // <7>
-            outputStream.write(Yaml().dumpAs(tree, null, FlowStyle.BLOCK).toByteArray())
-        } catch (e: IOException) {
-            throw CodecException("Error writing YAML: ${e.message}", e)
-        } catch (e: YAMLException) {
+            yamlMapper.writerFor(yamlMapper.constructType(type.asType())).writeValue(outputStream, `object`)
+        } catch (e: JacksonException) {
             throw CodecException("Error writing YAML: ${e.message}", e)
         }
     }

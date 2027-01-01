@@ -45,7 +45,7 @@ class CustomMediaTypeTest:
         )
 
         assert str(response.getContentType().get()) == MediaType.APPLICATION_YAML
-        assert response.body() == "title: The Stand\npages: 1000\n"
+        assert response.body() == "---\ntitle: \"The Stand\"\npages: 1000\n"
 
     @Test
     def test_invalid_yaml_is_a_bad_request(self):
@@ -58,13 +58,23 @@ class CustomMediaTypeTest:
             assert e.getStatus().getCode() == 400
 
     @Test
+    def test_a_field_that_cannot_be_bound_is_a_bad_request(self):
+        try:
+            self.client.toBlocking().exchange(
+                HttpRequest.POST("/books", "pages: many\n").contentType(MediaType.APPLICATION_YAML_TYPE)
+            )
+            assert False
+        except HttpClientResponseException as e:
+            assert e.getStatus().getCode() == 400
+
+    @Test
     def test_the_handler_reads_and_writes_streams(self):
         book = Argument.of(Book)
         output = ByteArrayOutputStream()
 
         self.handler.writeTo(book, MediaType.APPLICATION_YAML_TYPE, Book("It", 1138), HttpResponse.ok().getHeaders(),
                              output)
-        assert output.toString("UTF-8") == "title: It\npages: 1138\n"
+        assert output.toString("UTF-8") == "---\ntitle: \"It\"\npages: 1138\n"
 
         read = self.handler.read(book, MediaType.APPLICATION_YAML_TYPE, HttpResponse.ok().getHeaders(),
                                  ByteArrayInputStream(output.toByteArray()))
