@@ -38,7 +38,8 @@ class LombokCopyableAnnotationsTest {
         PrivateFinalConsumer.class,
         FieldDefaultsConsumer.class,
         FieldDefaultsPropertyConsumer.class,
-        FieldDefaultsSubclass.class
+        FieldDefaultsSubclass.class,
+        ValueConsumer.class
     })
     void theBeanIsInjectedOnlyThroughTheConstructor(Class<?> type) {
         try (ApplicationContext context = ApplicationContext.run()) {
@@ -56,7 +57,17 @@ class LombokCopyableAnnotationsTest {
             assertInstanceOf(QualifiedService.First.class, context.getBean(PrivateFinalConsumer.class).getService());
             assertInstanceOf(QualifiedService.First.class, context.getBean(FieldDefaultsConsumer.class).getService());
             assertInstanceOf(QualifiedService.First.class, context.getBean(FieldDefaultsSubclass.class).getService());
+            assertInstanceOf(QualifiedService.First.class, context.getBean(ValueConsumer.class).getService());
             assertEquals("x", context.getBean(FieldDefaultsPropertyConsumer.class).getValue());
+        }
+    }
+
+    @Test
+    void aMutableFieldIsStillInjected() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            assertInstanceOf(QualifiedService.First.class, context.inject(new MutableConsumer(null)).service);
+            assertInstanceOf(QualifiedService.First.class, context.inject(new NonFinalConsumer(null)).service);
+            assertInstanceOf(QualifiedService.First.class, context.getBean(MutableSubclass.class).service);
         }
     }
 }
