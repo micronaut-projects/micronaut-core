@@ -15,6 +15,7 @@ dependencies {
     compileOnly(libs.managed.kotlinx.coroutines.core)
 
     testImplementation(projects.micronautJacksonDatabind)
+    testImplementation(libs.junit.jupiter.params)
     // captures the log lines of the concurrency limit
     testImplementation(libs.logback.classic)
     // an independent event stream parser, the oracle of the differential test of the decoder
