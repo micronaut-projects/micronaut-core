@@ -356,6 +356,11 @@ class HttpClientConfigurationCopyTest {
             }
 
             @Override
+            public HttpClientAddressPolicy getAddressPolicy() {
+                return HttpClientAddressPolicy.publicAddresses();
+            }
+
+            @Override
             public Proxy.Type getProxyType() {
                 return Proxy.Type.HTTP;
             }

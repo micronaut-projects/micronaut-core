@@ -76,6 +76,7 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         setAlpnModes(new ArrayList<>(source.getAlpnModes()));
         setDnsResolutionMode(source.getDnsResolutionMode());
         setAddressResolverGroupName(source.getAddressResolverGroupName());
+        setAddressPolicy(source.getAddressPolicy());
         setProxyType(source.getProxyType());
         setProxyMode(source.getProxyMode());
         setProxyAddress(source.getProxyAddress().orElse(null));

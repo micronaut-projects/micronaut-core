@@ -36,5 +36,6 @@ noReflection {
     allowIn("io.micronaut.http.client.RawHttpClientFactoryResolver", "SERVICE_LOADING")
     allowIn("io.micronaut.http.client.StreamingHttpClientFactoryResolver", "SERVICE_LOADING")
     allowIn("io.micronaut.http.client.interceptor.HttpClientIntroductionAdvice", "CLASS_NAMES")
+    allowIn("io.micronaut.http.client.internal.IsolatedClientSupport", "SERVICE_LOADING")
     allowIn("io.micronaut.http.client.sse.SseClientFactoryResolver", "SERVICE_LOADING")
 }

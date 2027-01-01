@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client.tck.tests;
 
+import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.HttpRequest;
@@ -26,6 +27,7 @@ import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientAddressPolicy;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.tck.ServerUnderTest;
@@ -54,6 +56,7 @@ class HttpClientAddressPolicyTest {
         var settings = new DefaultHttpClientConfiguration();
         settings.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
         Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
+        Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.createIsolated(settings));
     }
 
     @Test
@@ -67,6 +70,35 @@ class HttpClientAddressPolicyTest {
             try (HttpClient client = HttpClient.create(null, settings)) {
                 Assertions.assertThrows(HttpClientException.class, () -> client.toBlocking().retrieve(url));
                 Assertions.assertEquals(0, destination.calls.get(), "the refused request must not reach the server");
+            }
+        }
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void isolatedClientsApplyThePolicy() throws Exception {
+        try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC);
+             ApplicationContext context = ApplicationContext.run()) {
+            String path = ":" + server.getPort().orElseThrow() + "/address-policy";
+            Destination destination = server.getApplicationContext().getBean(Destination.class);
+            List<String> checked = new CopyOnWriteArrayList<>();
+            var settings = new DefaultHttpClientConfiguration();
+            settings.setAddressPolicy((host, targetPort, addresses) -> {
+                checked.add(host);
+                if (!"127.0.0.1".equals(host)) {
+                    throw new HttpClientException("Destination refused");
+                }
+            });
+            try (HttpClient inApplication = context.getBean(HttpClientRegistry.class).createIsolatedClient(settings);
+                 HttpClient standalone = HttpClient.createIsolated(settings)) {
+                for (HttpClient client : List.of(inApplication, standalone)) {
+                    checked.clear();
+                    destination.calls.set(0);
+                    Assertions.assertEquals("allowed", client.toBlocking().retrieve("http://127.0.0.1" + path), "the policy allows the literal");
+                    Assertions.assertThrows(HttpClientException.class, () -> client.toBlocking().retrieve("http://localhost" + path));
+                    Assertions.assertTrue(checked.contains("localhost"), "the policy checks the name: " + checked);
+                    Assertions.assertEquals(1, destination.calls.get(), "the refused request must not reach the server");
+                }
             }
         }
     }
