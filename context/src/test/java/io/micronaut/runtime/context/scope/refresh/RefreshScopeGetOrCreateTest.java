@@ -28,6 +28,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.inject.Singleton;
 import org.junit.jupiter.api.Test;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -198,7 +199,10 @@ class RefreshScopeGetOrCreateTest {
                     singletonFuture.get(30, TimeUnit.SECONDS);
                     fail("expected the cross-scope wait to fail instead of deadlocking");
                 } catch (ExecutionException e) {
-                    assertTrue(hasCause(e, BeanContextException.class), String.valueOf(e.getCause()));
+                    // The failure must be the cycle detection itself, not this fixture's own
+                    // setup timeouts, which also surface as BeanContextException.
+                    assertTrue(hasCauseMessageContaining(e, "Circular @Refreshable bean creation"),
+                        String.valueOf(e.getCause()));
                 }
                 assertEquals("pong", refreshFuture.get(30, TimeUnit.SECONDS));
             } finally {
@@ -207,9 +211,24 @@ class RefreshScopeGetOrCreateTest {
         }
     }
 
-    private static boolean hasCause(Throwable throwable, Class<? extends Throwable> type) {
+    private static boolean hasCauseMessageContaining(Throwable throwable, String fragment) {
         for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
-            if (type.isInstance(cause)) {
+            if (cause.getMessage() != null && cause.getMessage().contains(fragment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBlockedOnSingletonScope(Thread thread) {
+        var info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+        if (info == null || info.getThreadState() != Thread.State.BLOCKED
+            || info.getLockOwnerId() != Thread.currentThread().getId()) {
+            return false;
+        }
+        for (StackTraceElement frame : thread.getStackTrace()) {
+            if (frame.getClassName().equals("io.micronaut.context.SingletonScope")
+                && frame.getMethodName().equals("getOrCreate")) {
                 return true;
             }
         }
@@ -234,13 +253,15 @@ class RefreshScopeGetOrCreateTest {
                 return;
             }
             singletonCreating.get().countDown();
-            // Wait until the refreshable creator is blocked on this singleton's monitor. Its wait
-            // is recorded in the shared graph before it blocks, so once it is BLOCKED the cycle
-            // check on the refreshable wait below can see the edge back to this thread.
+            // Wait until the refreshable creator is blocked on this singleton's monitor. A bare
+            // BLOCKED state could be any monitor acquired during bean lookup, so require the
+            // blocked frame to be inside SingletonScope.getOrCreate with this thread as the
+            // monitor owner: only then is its wait recorded in the shared graph and the cycle
+            // check on the refreshable wait below guaranteed to see the edge back to this thread.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             Thread refreshCreator;
             while ((refreshCreator = refreshCreatorThread.get()) == null
-                || refreshCreator.getState() != Thread.State.BLOCKED) {
+                || !isBlockedOnSingletonScope(refreshCreator)) {
                 if (System.nanoTime() > deadline) {
                     throw new BeanContextException("timed out waiting for the refreshable creator to block on this singleton");
                 }
