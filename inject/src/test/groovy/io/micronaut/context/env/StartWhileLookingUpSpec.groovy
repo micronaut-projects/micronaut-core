@@ -208,7 +208,7 @@ class StartWhileLookingUpSpec extends Specification {
         when:
         env.start()
 
-        then: "a stop drops the properties, and the start goes on"
+        then: "a stop drops the properties, and the start that it overtakes publishes nothing"
         env.isRunning() == running
         env.getProperty('app', Map).get() == generated
         env.getProperties('app', StringConvention.RAW) == generated
@@ -218,7 +218,7 @@ class StartWhileLookingUpSpec extends Specification {
 
         where:
         nested               | running | generated
-        'a stop'             | false   | [trigger: 'x', third: 'three']
+        'a stop'             | false   | [:]
         'a stop and a start' | true    | [first: 'one', second: 'two', trigger: 'x', third: 'three']
     }
 
@@ -336,7 +336,7 @@ class StartWhileLookingUpSpec extends Specification {
         env.stop()
     }
 
-    void "a property source added just before a start reads, and processed between two of the start's property sources, is processed on top, as before"() {
+    void "a property source added just before a start reads, and processed between two of the start's property sources, is processed in its order"() {
         given:
         ConventionGate later = new ConventionGate('later', ['later.key': 'later'], 3)
         DefaultEnvironment env = environmentWith(PropertySource.of('data', ordered('app.first': 'one', 'app.second': 'two'), 1), later)
@@ -356,12 +356,12 @@ class StartWhileLookingUpSpec extends Specification {
         later.release.countDown()
         starting.join()
 
-        then: "the start read the added property source in its order, and the add processed it again, on top"
+        then: "the start publishes the added property source in its order, as a refresh does"
         !adding.thread.alive
         adding.failure == null
         !starting.thread.alive
         starting.failure == null
-        env.getProperty('app', Map).get() == [first: 'one', second: 'added']
+        env.getProperty('app', Map).get() == [first: 'one', second: 'two']
         env.getProperty('later.key', String).orElse(null) == 'later'
 
         and: "a refresh reads them in their order"
@@ -374,11 +374,11 @@ class StartWhileLookingUpSpec extends Specification {
         env.stop()
     }
 
-    void "#operation on another thread between two of a start's property sources applies to what the start has read so far, and lookups see what it leaves until the start ends"() {
+    void "#operation on another thread between two of a start's property sources shows lookups nothing of the start until it ends"() {
         given:
         ConventionGate later = new ConventionGate('later', ['app.second': 'two'], 2)
-        GatedSource gated = new GatedSource('gated', ordered('app.third': 'three', 'app.fourth': 'four'), 3, 'app.fourth')
-        DefaultEnvironment env = environmentWith(PropertySource.of('data', ['app.first': 'one'], 1), later, gated)
+        DefaultEnvironment env = environmentWith(PropertySource.of('data', ['app.first': 'one'], 1), later,
+                PropertySource.of('last', ordered('app.third': 'three', 'app.fourth': 'four'), 3))
 
         when: "the start has read data and parks before later"
         later.armed.set(true)
@@ -387,40 +387,27 @@ class StartWhileLookingUpSpec extends Specification {
         Object returned = run(env)
         Map<String, Object> left = env.getProperty('app', Map).orElse([:])
 
-        and: "the start reads later and parks partway through gated"
-        gated.armed.set(true)
+        and: "the start ends"
         later.release.countDown()
-        assert gated.reached.await(WAIT_SECONDS, TimeUnit.SECONDS)
-        Map<String, Object> during = env.getProperty('app', Map).orElse([:])
-        gated.release.countDown()
         starting.join()
 
         then:
         !starting.thread.alive
         starting.failure == null
-        check(returned)
-        left == leaves
-        during == leaves
-        env.getProperty('app', Map).get() == after
+        !(returned instanceof Map) || returned == [:]
+        left == [:]
+        env.running == running
+        env.getProperty('app', Map).orElse([:]) == after
 
         cleanup:
         later.release.countDown()
-        gated.release.countDown()
         env.stop()
 
-        where:
-        // as before, a refresh while a start reads publishes no properties, and the start goes on
-        [operation, run, check, leaves, after] << [
-                ['stop()', { DefaultEnvironment e -> e.stop() }, { true },
-                 [:], [second: 'two', third: 'three', fourth: 'four']],
-                ['refresh()', { DefaultEnvironment e -> e.refresh() }, { true },
-                 [:], [second: 'two', third: 'three', fourth: 'four']],
-                ['refreshAndDiff()', { DefaultEnvironment e -> e.refreshAndDiff() }, { Map<String, Object> diff -> diff.keySet() == ['app.first'] as Set },
-                 [:], [second: 'two', third: 'three', fourth: 'four']],
-                ['addPropertySource on the resolver',
-                 { DefaultEnvironment e -> ((PropertySourcePropertyResolver) e.delegate()).addPropertySource(PropertySource.of('extra', ['app.extra': 'x'])) }, { true },
-                 [first: 'one', extra: 'x'], [first: 'one', extra: 'x', second: 'two', third: 'three', fourth: 'four']]
-        ]
+        where: "a stop returns at once and the start publishes nothing; a refresh asks the start to read again and returns"
+        operation          | run                                           | running | after
+        'stop()'           | { DefaultEnvironment e -> e.stop() }           | false   | [:]
+        'refresh()'        | { DefaultEnvironment e -> e.refresh() }        | true    | [first: 'one', second: 'two', third: 'three', fourth: 'four']
+        'refreshAndDiff()' | { DefaultEnvironment e -> e.refreshAndDiff() } | true    | [first: 'one', second: 'two', third: 'three', fourth: 'four']
     }
 
     private static Lookup lookupWhileStartWrites(DefaultEnvironment env, GatedSource gated, ParkedValue parked, Closure<?> lookup) {

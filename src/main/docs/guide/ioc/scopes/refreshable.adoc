@@ -15,3 +15,5 @@ If you invoke `latestForecast()` twice, you will see identical responses such as
 When the `/refresh` endpoint is invoked or a api:runtime.context.scope.refresh.RefreshEvent[] is published, the instance is invalidated and a new instance is created the next time the object is requested. For example:
 
 snippet::io.micronaut.docs.inject.scope.RefreshEventSpec[tags="publishEvent",indent="0"]
+
+NOTE: The environment runs one refresh at a time. `Environment.refresh()` and `Environment.refreshAndDiff()` wait up to two seconds for a refresh that another thread runs. If it does not end in time, for example because a remote configuration source is slow, they return with the old values still in place and `refreshAndDiff()` returns an empty map. The refresh in progress then reads the configuration once more before it ends, and the next call of `refreshAndDiff()` includes what that has changed.

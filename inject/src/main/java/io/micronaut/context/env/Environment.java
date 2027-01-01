@@ -290,7 +290,15 @@ public interface Environment extends PropertyResolver, LifeCycle<Environment>, R
     /**
      * Refresh the environment from the list of {@link PropertySource} instances and return a diff of the changes.
      *
-     * @return The values that changed
+     * <p>One refresh runs at a time. This method and {@link #refresh()} wait up to two seconds for a refresh or a start
+     * that another thread runs. If that does not end in time, they return without having read the property sources, and
+     * the other thread reads them once more before its refresh ends. Until then lookups give the values from before, and
+     * this method returns an empty map. What that later read changes is part of what the next call of this method
+     * returns. The same applies, without the wait, to a call made by a property source or a locator that a refresh is
+     * reading.</p>
+     *
+     * @return The properties that changed. One that was changed or removed has the value it had before, {@code null} if
+     * that was no value. One that was added has the value it was added with
      */
     Map<String, Object> refreshAndDiff();
 
