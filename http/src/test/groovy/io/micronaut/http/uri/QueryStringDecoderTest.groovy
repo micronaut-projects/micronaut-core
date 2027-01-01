@@ -162,6 +162,16 @@ class QueryStringDecoderTest extends Specification {
         assertQueryString("/foo?a=1;2", "/foo?a=1%3B2", true)
     }
 
+    void "an ampersand still separates parameters when the semicolon is a normal character"() {
+        expect:
+        new QueryStringDecoder(uri, StandardCharsets.UTF_8, true, 1024, true).parameters() == expected
+
+        where:
+        uri              | expected
+        "/foo?a=1&b=2"   | [a: ["1"], b: ["2"]]
+        "/foo?a=1;2&b=3" | [a: ["1;2"], b: ["3"]]
+    }
+
     void testPathSpecific() {
         expect:
         // decode escaped characters
