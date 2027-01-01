@@ -66,16 +66,8 @@ public class HttpResponseAdapter<O> extends BaseHttpResponseAdapter<byte[], O> {
                                ConversionService conversionService,
                                @Nullable MediaTypeCodecRegistry mediaTypeCodecRegistry,
                                @Nullable
-                               MessageBodyHandlerRegistry messageBodyHandlerRegistry) {
-        this(httpResponse, bodyType, conversionService, mediaTypeCodecRegistry, messageBodyHandlerRegistry, AssumedContentType.NONE);
-    }
-
-    HttpResponseAdapter(java.net.http.HttpResponse<byte[]> httpResponse,
-                        @Nullable Argument<O> bodyType,
-                        ConversionService conversionService,
-                        @Nullable MediaTypeCodecRegistry mediaTypeCodecRegistry,
-                        @Nullable MessageBodyHandlerRegistry messageBodyHandlerRegistry,
-                        AssumedContentType assumedContentType) {
+                               MessageBodyHandlerRegistry messageBodyHandlerRegistry,
+                               AssumedContentType assumedContentType) {
         super(httpResponse, conversionService);
         this.bodyType = bodyType;
         this.mediaTypeCodecRegistry = mediaTypeCodecRegistry;

@@ -35,10 +35,9 @@ import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import jakarta.inject.Singleton;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -68,7 +67,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
     "checkstyle:MissingJavadocType",
     "checkstyle:DesignForExtension"
 })
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class NoContentTypeTest {
     public static final String SPEC_NAME = "NoContentTypeTest";
 
@@ -79,7 +77,7 @@ public class NoContentTypeTest {
     private ApplicationContext context;
     private PetClient client;
 
-    @BeforeAll
+    @BeforeEach
     void start() throws IOException {
         upstream = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         respond("/pet", 200, PET);
@@ -99,14 +97,10 @@ public class NoContentTypeTest {
         client = context.getBean(PetClient.class);
     }
 
-    @AfterAll
+    @AfterEach
     void stop() {
-        if (context != null) {
-            context.close();
-        }
-        if (upstream != null) {
-            upstream.stop(0);
-        }
+        context.close();
+        upstream.stop(0);
     }
 
     private String url() {
