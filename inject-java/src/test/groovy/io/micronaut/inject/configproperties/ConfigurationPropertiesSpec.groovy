@@ -24,6 +24,7 @@ import io.micronaut.core.convert.DefaultMutableConversionService
 import io.micronaut.core.convert.MutableConversionService
 import io.micronaut.core.type.Argument
 import io.micronaut.core.util.CollectionUtils
+import io.micronaut.core.value.PropertyResolver
 import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Issue
 import spock.lang.Specification
@@ -328,6 +329,20 @@ class ConfigurationPropertiesSpec extends Specification {
 
         then:
         ConfigurationKeys.resolve(resolver, conversionService, 'configuration.endpoint1', argument) == 'configuration.endpoint1'
+    }
+
+    void "test a separated number in the key of a property resolver"() {
+        given:
+        def conversionService = new DefaultMutableConversionService()
+        def resolver = new PropertySourcePropertyResolver(conversionService, false)
+        resolver.addPropertySource(PropertySource.of(['configuration.settings-1.host': 'localhost']))
+        def argument = Argument.of(PropertyResolver)
+
+        when:
+        def key = ConfigurationKeys.resolve(resolver, conversionService, 'configuration.settings1', argument)
+
+        then:
+        resolver.getProperty(key, argument).get().getProperty('host', String).get() == 'localhost'
     }
 
     void "test the number of the command line option #option is not separated"() {

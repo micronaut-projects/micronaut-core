@@ -87,12 +87,13 @@ public final class ConfigurationKeys {
     }
 
     /**
-     * Whether a value of this type can also be configured with keys below its name. Apart from maps, collections and
-     * arrays these are the types that {@link PropertySourcePropertyResolver} converts from a map.
+     * Whether a value of this type can also be configured with keys below its name. Apart from collections and
+     * arrays these are the types that {@link PropertySourcePropertyResolver} creates from a map.
      */
     private static boolean isMultiValue(ConversionService conversionService, Argument<?> argument) {
         Class<?> type = (argument.isOptional() ? argument.getFirstTypeVariable().orElse(argument) : argument).getType();
-        if (Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray()) {
+        if (Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray()
+            || PropertyResolver.class.isAssignableFrom(type)) {
             return true;
         }
         // With JSON support everything can be converted from a map, but these types are configured with a single value

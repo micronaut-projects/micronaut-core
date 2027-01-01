@@ -3518,7 +3518,7 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
     }
 
     private boolean isMultiValueProperty(ClassElement type) {
-        ClassElement valueType = type.isOptional() ? type.getOptionalValueType().orElse(type) : type;
+        ClassElement valueType = type.isOptional() ? type.getOptionalValueType().or(type::getFirstTypeArgument).orElse(type) : type;
         return valueType.isAssignable(Map.class) || valueType.isAssignable(Collection.class) || isConfigurationProperties(type);
     }
 
