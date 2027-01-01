@@ -2,7 +2,10 @@ package io.micronaut.http.server.netty.binding
 
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.format.Format
+import io.micronaut.core.convert.value.ConvertibleMultiValuesMap
+import io.micronaut.core.type.Argument
 import io.micronaut.http.HttpMethod
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
@@ -13,6 +16,7 @@ import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.server.netty.AbstractMicronautSpec
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
 import jakarta.annotation.Nullable
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
@@ -96,6 +100,24 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         'deep-error'    | 'filter[count]=abc'
         'deep-error'    | 'filter[letter]=AB'
         'deep-error'    | 'filter[timeout]=abc'
+    }
+
+    void "test an invalid member gives no object if the conversion context ignores errors"() {
+        given:
+        def metadata = new MutableAnnotationMetadata()
+        metadata.addAnnotation(Format.name, [value: 'DEEP_OBJECT'])
+        def argument = Argument.of(type, 'filter', metadata)
+
+        expect:
+        ConversionService.SHARED.convert(new ConvertibleMultiValuesMap<String>([(key): [value]]), argument).present == present
+
+        where:
+        type          | key               | value                                  | present
+        IdFilter      | 'filter[id]'      | 'blah'                                 | false
+        IdFilter      | 'filter[id]'      | 'b1b2b3b4-0000-0000-0000-000000000000' | true
+        RequestFilter | 'filter[letter]'  | 'AB'                                   | false
+        RequestFilter | 'filter[timeout]' | 'abc'                                  | false
+        RequestFilter | 'filter[timeout]' | '3s'                                   | true
     }
 
     void "test deep-object object members can be left out or empty"() {

@@ -564,8 +564,8 @@ public class MultiValuesConverterFactory {
                     Argument<?> argument = constructorArguments[i];
                     String name = argument.getAnnotationMetadata().stringValue(Bindable.class)
                             .orElse(argument.getName());
-                    constructorParameters[i] = convertMember(context, argument, values.get(name)).orElse(null);
-                    if (context.hasErrors()) {
+                    int index = i;
+                    if (!convertMember(context, argument, values.get(name), v -> constructorParameters[index] = v)) {
                         return Optional.empty();
                     }
                 }
@@ -576,12 +576,9 @@ public class MultiValuesConverterFactory {
                 for (BeanProperty<Object, Object> property : wrapper.getBeanProperties()) {
                     String name = property.getName();
 
-                    if (!property.isReadOnly() && values.containsKey(name)) {
-                        Optional<?> converted = convertMember(context, property.asArgument(), values.get(name));
-                        if (context.hasErrors()) {
-                            return Optional.empty();
-                        }
-                        converted.ifPresent(v -> property.set(result, v));
+                    if (!property.isReadOnly() && values.containsKey(name)
+                        && !convertMember(context, property.asArgument(), values.get(name), v -> property.set(result, v))) {
+                        return Optional.empty();
                     }
                 }
 
@@ -595,20 +592,25 @@ public class MultiValuesConverterFactory {
         /**
          * Converts the value of a member. A value that can't be converted is reported to the context of the object, but
          * an empty one is treated like a member that is left out.
+         *
+         * @return Whether the object can be created, the context of the object doesn't tell because it can ignore errors
          */
-        private Optional<?> convertMember(ArgumentConversionContext<Object> context, Argument<?> member, @Nullable String value) {
+        private boolean convertMember(ArgumentConversionContext<Object> context, Argument<?> member, @Nullable String value, Consumer<Object> setter) {
             ArgumentConversionContext<?> memberContext = ConversionContext.of(member);
             Optional<?> converted = conversionService.convert(value, memberContext);
-            if (StringUtils.isEmpty(value)) {
-                return converted;
+            if (StringUtils.isNotEmpty(value)) {
+                if (memberContext.hasErrors()) {
+                    memberContext.forEach(error -> context.reject(error.getOriginalValue().orElse(null), error.getCause()));
+                    return false;
+                }
+                if (converted.isEmpty() || converted.get() instanceof Optional<?> optional && optional.isEmpty()) {
+                    // Not every converter reports an error
+                    context.reject(value, new IllegalArgumentException("Cannot convert [" + value + "] to " + member.getTypeString(true) + " " + member.getName()));
+                    return false;
+                }
             }
-            memberContext.forEach(error -> context.reject(error.getOriginalValue().orElse(null), error.getCause()));
-            if (!context.hasErrors()
-                && (converted.isEmpty() || converted.get() instanceof Optional<?> optional && optional.isEmpty())) {
-                // Not every converter reports an error
-                context.reject(value, new IllegalArgumentException("Cannot convert [" + value + "] to " + member.getTypeString(true) + " " + member.getName()));
-            }
-            return converted;
+            converted.ifPresent(setter);
+            return true;
         }
     }
 
