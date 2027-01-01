@@ -75,7 +75,8 @@ class HandlerRouteLocatorBodyTest {
 
     @BeforeAll
     static void start() {
-        ctx = ApplicationContext.run(Map.of("spec.name", SPEC_NAME, "micronaut.server.port", -1, "micronaut.server.cors.enabled", true));
+        ctx = ApplicationContext.run(Map.of("spec.name", SPEC_NAME, "micronaut.server.port", -1, "micronaut.server.cors.enabled", true,
+            "micronaut.server.cors.configurations.any.allowed-origins", "*"));
         server = ctx.getBean(EmbeddedServer.class).start();
         client = ctx.createBean(HttpClient.class, server.getURL());
         recorder = ctx.getBean(Recorder.class);

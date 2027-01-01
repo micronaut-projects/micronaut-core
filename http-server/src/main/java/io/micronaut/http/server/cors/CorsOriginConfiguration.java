@@ -48,7 +48,7 @@ public class CorsOriginConfiguration {
      * Default value for allow private network.
      */
     public static final boolean DEFAULT_ALLOW_PRIVATE_NETWORK = true;
-    private List<String> allowedOrigins = ANY;
+    private List<String> allowedOrigins = Collections.emptyList();
     @Nullable
     private String allowedOriginsRegex;
     private final AtomicReference<Pattern> allowedOriginsPattern = new AtomicReference<>();
@@ -60,6 +60,8 @@ public class CorsOriginConfiguration {
     private Long maxAge = 1800L;
 
     /**
+     * The allowed origins. By default there are none: any origin is allowed only if this is {@link #ANY}.
+     *
      * @return The allowed origins
      */
     public List<String> getAllowedOrigins() {
@@ -67,7 +69,8 @@ public class CorsOriginConfiguration {
     }
 
     /**
-     * Sets the allowed origins.
+     * Sets the allowed origins. Set {@code *} to allow any origin. If neither this nor
+     * {@link #setAllowedOriginsRegex(String) a regular expression} is set, no origin is allowed.
      *
      * @param allowedOrigins The allow origins
      */

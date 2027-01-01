@@ -51,6 +51,7 @@ import java.util.Map;
 public class FiltersTest {
     public static final String SPEC_NAME = "FiltersTest";
     public static final String PROP_MICRONAUT_SERVER_CORS_ENABLED = "micronaut.server.cors.enabled";
+    public static final String PROP_MICRONAUT_SERVER_CORS_ANY_ORIGIN = "micronaut.server.cors.configurations.any.allowed-origins";
 
     @Test
     void testFiltersAreRunCorrectly() throws IOException {
@@ -70,7 +71,8 @@ public class FiltersTest {
     @Test
     void filtersAreAppliedOnNonMatchingMethodsCorsFilterWorks() throws IOException {
         Map<String, Object> configuration = CollectionUtils.mapOf(
-            PROP_MICRONAUT_SERVER_CORS_ENABLED, StringUtils.TRUE
+            PROP_MICRONAUT_SERVER_CORS_ENABLED, StringUtils.TRUE,
+            PROP_MICRONAUT_SERVER_CORS_ANY_ORIGIN, "*"
         );
         try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME, configuration)) {
             HttpRequest<?> request = HttpRequest.OPTIONS("/filter-test/ok").header("Origin", "https://micronaut.io")

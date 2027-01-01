@@ -64,6 +64,7 @@ public class CorsOriginCheckTest {
     private static final String ALLOWED_ORIGIN = "https://foo.com";
     private static final String DISALLOWED_ORIGIN = "https://bar.com";
     private static final String ORIGIN_CHECK = "micronaut.server.cors.origin-check";
+    private static final String ANY_ORIGIN = "micronaut.server.cors.configurations.any.allowed-origins";
     private static final Map<String, Object> ALL = Map.of(ORIGIN_CHECK, "all");
     private static final Map<String, Object> GLOBAL_CONFIG = Map.of(
         "micronaut.server.cors.enabled", StringUtils.TRUE,
@@ -109,7 +110,7 @@ public class CorsOriginCheckTest {
 
     @Test
     void anyOriginConfigurationDoesNotAllowCheckedRequests() throws IOException {
-        asserts(SPECNAME, Map.of("micronaut.server.cors.enabled", StringUtils.TRUE, ORIGIN_CHECK, "all"),
+        asserts(SPECNAME, Map.of("micronaut.server.cors.enabled", StringUtils.TRUE, ANY_ORIGIN, "*", ORIGIN_CHECK, "all"),
             post("/check-plain", DISALLOWED_ORIGIN),
             forbidden());
     }
@@ -197,7 +198,7 @@ public class CorsOriginCheckTest {
     @Test
     void anyOriginConfigurationDoesNotGrantThePreflightOfACheckedRoute() throws IOException {
         // otherwise a page could send a header the host resolution reads, such as X-Forwarded-Host, naming its own host
-        asserts(SPECNAME, Map.of("micronaut.server.cors.enabled", StringUtils.TRUE),
+        asserts(SPECNAME, Map.of("micronaut.server.cors.enabled", StringUtils.TRUE, ANY_ORIGIN, "*"),
             preflight("/check-same-origin", DISALLOWED_ORIGIN),
             (server, request) -> AssertionUtils.assertThrows(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.FORBIDDEN)
@@ -207,7 +208,7 @@ public class CorsOriginCheckTest {
 
     @Test
     void anyOriginConfigurationGrantsThePreflightOfAnUncheckedRoute() throws IOException {
-        asserts(SPECNAME, Map.of("micronaut.server.cors.enabled", StringUtils.TRUE),
+        asserts(SPECNAME, Map.of("micronaut.server.cors.enabled", StringUtils.TRUE, ANY_ORIGIN, "*"),
             preflight("/check-plain", DISALLOWED_ORIGIN),
             (server, request) -> AssertionUtils.assertDoesNotThrow(server, request, HttpResponseAssertion.builder()
                 .status(HttpStatus.OK)

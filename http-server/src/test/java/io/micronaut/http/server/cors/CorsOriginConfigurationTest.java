@@ -17,6 +17,7 @@ package io.micronaut.http.server.cors;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -29,6 +30,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CorsOriginConfigurationTest {
+
+    @Test
+    void noOriginIsAllowedByDefault() {
+        assertEquals(List.of(), new CorsOriginConfiguration().getAllowedOrigins());
+    }
 
     @Test
     void allowedOriginsRegexIsCompiledOnce() {

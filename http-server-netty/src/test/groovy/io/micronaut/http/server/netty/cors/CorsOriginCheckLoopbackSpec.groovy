@@ -60,7 +60,7 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         where:
         config << [
                 [:],
-                ['micronaut.server.cors.enabled': true], // a configuration of any origin does not allow it
+                ['micronaut.server.cors.enabled': true, 'micronaut.server.cors.configurations.any.allowed-origins': '*'], // a configuration of any origin does not allow it
         ]
     }
 
