@@ -106,4 +106,6 @@ snippet::io.micronaut.docs.basics.BookControllerSpec[tags="postformjackson", ind
 book_title=The+Stand&rating=5
 ----
 
-This works with Micronaut Jackson Databind and with Micronaut Serialization, and with each implementation of the HTTP client. It suits flat objects: a form has no standard encoding for a nested object, so add the fields of a nested object to the map yourself, with the names that the server expects.
+This works with Micronaut Jackson Databind and with Micronaut Serialization, and with each implementation of the HTTP client. With <<jsonBinding, Micronaut Serialization>>, annotate the POJO with `@Serdeable` instead of `@Introspected`, so that the `JsonMapper` can write it.
+
+The conversion suits flat objects: a form has no standard encoding for a nested object, so add the fields of a nested object to the map yourself, with the names that the server expects.

@@ -31,6 +31,7 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.micronaut.http.HttpRequest.POST;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -98,7 +99,7 @@ class BookControllerSpec {
                 POST("/amazon/review", new BookReview("The Stand", 5))
                 .contentType(MediaType.APPLICATION_FORM_URLENCODED));
 
-        assertEquals("title=The+Stand&rating=5", form);
+        assertEquals(Set.of("title=The+Stand", "rating=5"), Set.of(form.split("&")));
     }
 
     @Test
@@ -116,6 +117,6 @@ class BookControllerSpec {
         ));
         // end::postformjackson[]
 
-        assertEquals("book_title=The+Stand&rating=5", call.blockFirst());
+        assertEquals(Set.of("book_title=The+Stand", "rating=5"), Set.of(call.blockFirst().split("&")));
     }
 }

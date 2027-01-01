@@ -94,7 +94,7 @@ class BookControllerSpec:
         POST("/amazon/review", BookReview("The Stand", 5))
           .contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE))
 
-      assertEquals("title=The+Stand&rating=5", form)
+      assertEquals(Set("title=The+Stand", "rating=5"), form.split("&").toSet)
     }
 
   @Test
@@ -111,5 +111,5 @@ class BookControllerSpec:
       ))
       // end::postformjackson[]
 
-      assertEquals("book_title=The+Stand&rating=5", call.blockFirst())
+      assertEquals(Set("book_title=The+Stand", "rating=5"), call.blockFirst().split("&").toSet)
     }

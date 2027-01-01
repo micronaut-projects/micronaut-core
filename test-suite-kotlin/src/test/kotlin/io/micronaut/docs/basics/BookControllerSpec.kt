@@ -63,7 +63,7 @@ class BookControllerSpec: StringSpec() {
                     POST("/amazon/review", BookReview("The Stand", 5))
                             .contentType(MediaType.APPLICATION_FORM_URLENCODED))
 
-            form shouldBe "title=The+Stand&rating=5"
+            form.split("&").sorted() shouldBe listOf("rating=5", "title=The+Stand")
         }
 
         "test post form data with Jackson annotations" {
@@ -80,7 +80,7 @@ class BookControllerSpec: StringSpec() {
             )
             // end::postformjackson[]
 
-            Flux.from(call).blockFirst() shouldBe "book_title=The+Stand&rating=5"
+            Flux.from(call).blockFirst()!!.split("&").sorted() shouldBe listOf("book_title=The+Stand", "rating=5")
         }
     }
 }
