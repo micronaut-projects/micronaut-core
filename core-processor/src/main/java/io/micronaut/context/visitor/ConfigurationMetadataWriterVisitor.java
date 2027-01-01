@@ -42,6 +42,7 @@ import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.configuration.ConfigurationMetadata;
 import io.micronaut.inject.configuration.ConfigurationMetadataBuilder;
 import io.micronaut.inject.configuration.ConfigurationMetadataWriter;
+import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.configuration.PropertyMetadata;
 import io.micronaut.inject.configuration.builder.ConfigurationBuilderDefinition;
 import io.micronaut.inject.configuration.builder.ConfigurationBuilderPropertyDefinition;
@@ -172,11 +173,12 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                             Optional<? extends MemberElement> writeMemberElement = propertyElement.getWriteMember();
                             if (writeMemberElement.isPresent() && !propertyElement.getType().hasStereotype(ConfigurationProperties.class)) {
                                 MemberElement memberElement = writeMemberElement.get();
-                                PropertyMetadata metadata = metadataBuilder.visitProperty(
+                                PropertyMetadata metadata = visitProperty(
                                     memberElement.getOwningType(),
                                     memberElement.getDeclaringType(),
                                     propertyElement.getGenericType(),
                                     propertyElement.getName(),
+                                    ConfigurationUtils.getBoundName(propertyElement),
                                     getPropertyDocs(propertyElement),
                                     propertyElement.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null)
                                 );
@@ -248,6 +250,28 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
         return metadataBuilder.findProperty(declaringType.getName(), prop) == null;
     }
 
+    /**
+     * Visits a property. The metadata keeps the name of the property in the class, which finds the property again,
+     * and only the path has the name that the property is bound to.
+     */
+    private PropertyMetadata visitProperty(ClassElement owningType,
+                                           ClassElement declaringType,
+                                           ClassElement propertyType,
+                                           String name,
+                                           String boundName,
+                                           @Nullable String description,
+                                           @Nullable String defaultValue) {
+        return metadataBuilder.visitProperty(
+            owningType,
+            declaringType,
+            propertyType,
+            name,
+            ConfigurationMetadataBuilder.calculatePath(owningType, declaringType, propertyType, boundName),
+            description,
+            defaultValue
+        );
+    }
+
     private void visitConfigurationBuilder(String prefix, ConfigurationBuilderDefinition builderDefinition) {
         String configurationPrefix = metadataBuilder.visitBuilder(prefix, builderDefinition.builderElement(), builderDefinition.builderType()).getName();
         if (!configurationPrefix.isEmpty()) {
@@ -312,7 +336,9 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                 for (ParameterElement parameter : parameters) {
                     final PropertyElement bp = propertiesByName.get(parameter.getName());
                     if (bp == null || CONSTRUCTOR_PARAMETERS_INJECTION_ANN.stream().noneMatch(bp::hasStereotype)) {
-                        processConfigurationInjectParameter(constructor.getDeclaringType(), parameter, visitorContext);
+                        // An explicit canonical constructor doesn't get the annotations of the record components
+                        String defaultName = bp == null ? parameter.getName() : ConfigurationUtils.getBoundName(bp, parameter.getName());
+                        processConfigurationInjectParameter(constructor.getDeclaringType(), parameter, defaultName, visitorContext);
                     }
                 }
                 return;
@@ -324,22 +350,24 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
     private void processConfigurationInject(MethodElement injectMethod, VisitorContext visitorContext) {
         for (ParameterElement parameter : injectMethod.getParameters()) {
             if (CONSTRUCTOR_PARAMETERS_INJECTION_ANN.stream().noneMatch(parameter::hasStereotype)) {
-                processConfigurationInjectParameter(injectMethod.getDeclaringType(), parameter, visitorContext);
+                processConfigurationInjectParameter(injectMethod.getDeclaringType(), parameter, parameter.getName(), visitorContext);
             }
         }
     }
 
     private void processConfigurationInjectParameter(ClassElement declaringType,
                                                      ParameterElement parameter,
+                                                     String defaultName,
                                                      VisitorContext visitorContext) {
         if (ConfigurationReaderVisitor.isPropertyParameter(parameter, visitorContext)) {
             PropertyMetadata pm = metadataBuilder.findProperty(declaringType.getName(), parameter.getName());
             if (pm == null) {
-                pm = metadataBuilder.visitProperty(
+                pm = visitProperty(
                     parameter.getMethodElement().getOwningType(),
                     parameter.getMethodElement().getDeclaringType(),
                     parameter.getGenericType(),
                     parameter.getName(),
+                    ConfigurationUtils.getBoundName(parameter, defaultName),
                     parameter.getDocumentation(true).orElse(null),
                     parameter.stringValue(Bindable.class, "defaultValue").orElse(null)
                 );
@@ -385,11 +413,12 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
         if (isPropertyParameter) {
             PropertyMetadata pm = metadataBuilder.findProperty(method.getOwningType().getName(), propertyName);
             if (pm == null) {
-                pm = metadataBuilder.visitProperty(
+                pm = visitProperty(
                     method.getOwningType(),
                     method.getOwningType(), // interface methods don't inherit the prefix
                     method.getReturnType(),
                     propertyName,
+                    ConfigurationUtils.getBoundName(method, propertyName),
                     method.getDocumentation(true).orElse(method.getReturnType().getDocumentation(true).orElse(null)),
                     method.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null)
                 );

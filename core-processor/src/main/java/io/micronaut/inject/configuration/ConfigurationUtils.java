@@ -19,8 +19,12 @@ import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.EachProperty;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.bind.annotation.Bindable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PropertyElement;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -49,6 +53,38 @@ public final class ConfigurationUtils {
             typePath = getRequiredTypePath(owningType);
         }
         return typePath + '.' + propertyName;
+    }
+
+    /**
+     * The name a property has in the configuration: the {@link Bindable#value()} if there is one, otherwise the given name.
+     *
+     * @param annotationMetadata The annotations of the member or parameter the property is bound to
+     * @param name               The name to use when the annotations don't give one
+     * @return The name of the property in the configuration
+     * @since 5.4.0
+     */
+    public static String getBoundName(AnnotationMetadata annotationMetadata, String name) {
+        return annotationMetadata.stringValue(Bindable.class).filter(StringUtils::isNotEmpty).orElse(name);
+    }
+
+    /**
+     * The name a property that is written through a setter or a field has in the configuration. The
+     * {@link Bindable#value()} can be on the parameter of the setter, or on any member of the property.
+     *
+     * @param propertyElement The property
+     * @return The name of the property in the configuration
+     * @since 5.4.0
+     */
+    public static String getBoundName(PropertyElement propertyElement) {
+        String name = getBoundName(propertyElement, propertyElement.getName());
+        Optional<MethodElement> writeMethod = propertyElement.getWriteMethod();
+        if (propertyElement.getWriteAccessKind() == PropertyElement.AccessKind.METHOD && writeMethod.isPresent()) {
+            ParameterElement[] parameters = writeMethod.get().getParameters();
+            if (parameters.length == 1) {
+                return getBoundName(parameters[0], name);
+            }
+        }
+        return name;
     }
 
     public static String getRequiredTypePath(ClassElement classElement) {

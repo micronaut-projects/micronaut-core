@@ -37,6 +37,7 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.configuration.ConfigurationMetadataBuilder;
+import io.micronaut.inject.configuration.ConfigurationUtils;
 import io.micronaut.inject.configuration.builder.ConfigurationBuilderDefinition;
 import io.micronaut.inject.configuration.builder.ConfigurationBuilderOfFieldDefinition;
 import io.micronaut.inject.configuration.builder.ConfigurationBuilderOfPropertyDefinition;
@@ -179,7 +180,7 @@ final class ConfigurationReaderBeanElementCreator<R> extends DeclaredBeanElement
             writeMember.getOwningType(),
             writeMember.getDeclaringType(),
             propertyElement.getGenericType(),
-            propertyElement.getName()
+            ConfigurationUtils.getBoundName(propertyElement)
         );
         return visitorContext.getAnnotationMetadataBuilder().annotate(annotationMetadata, AnnotationValue.builder(Property.class).member("name", path).build());
     }

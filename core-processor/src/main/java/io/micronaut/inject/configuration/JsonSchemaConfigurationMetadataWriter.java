@@ -271,7 +271,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
                                               @Nullable ClassElement classElement) {
         // Build nested property tree from matching properties
         Map<String, Object> tree = new LinkedHashMap<>();
-        Set<String> required = new java.util.LinkedHashSet<>();
+        Set<String> required = new LinkedHashSet<>();
         final String matchPrefix;
         if (containerMode == ContainerMode.MAP) {
             matchPrefix = basePrefix + ".*.";
@@ -393,7 +393,9 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             out.beginObject();
             out.name(ATTR_TYPE).value(OBJECT);
             out.name(ATTR_PROPERTIES);
-            emitProperties(out, vc, classElement, m, requiredOut);
+            Set<String> required = new LinkedHashSet<>();
+            emitProperties(out, vc, classElement, m, required);
+            emitRequired(out, required);
             out.endObject();
         } else {
             // Should not happen; write permissive schema
@@ -403,9 +405,17 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
 
     @Nullable
     private static PropertyElement findProperty(TypeResolver vc, ClassElement classElement, @Nullable String currentKey, PropertyMetadata pm) {
-        return vc.beanProperties(classElement)
-            .stream().filter(p -> p.getName().equals(currentKey) || p.getName().equals(pm.getName()))
-            .findFirst().orElse(null);
+        // The key can be the name of another property, when the property is bound to a name of its own
+        PropertyElement byKey = null;
+        for (PropertyElement property : vc.beanProperties(classElement)) {
+            if (property.getName().equals(pm.getName())) {
+                return property;
+            }
+            if (byKey == null && property.getName().equals(currentKey)) {
+                byKey = property;
+            }
+        }
+        return byKey;
     }
 
     private void writeTypeForProperty(JsonWriter out, PropertyMetadata pm, TypeResolver vc) {

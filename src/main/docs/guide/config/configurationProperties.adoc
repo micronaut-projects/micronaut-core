@@ -72,6 +72,27 @@ For the cases where the configuration properties class inherits properties from 
 
 The names supplied to the includes/excludes list must be the "property" name. For example if a setter method is injected, the property name is the de-capitalized setter name (`setConnectionTimeout` -> `connectionTimeout`).
 
+[[configurationPropertiesNames]]
+== Changing the Name of a Property
+
+A property is read from the configuration under its name in the class, in kebab case: `poolName` is read from `pool-name`. To read it from another key, set the `value` of ann:core.bind.annotation.Bindable[], which is relative to the prefix of the class:
+
+.Using `@Bindable` to change the name of a property
+[source,java]
+----
+@ConfigurationProperties("my.scanner")
+public record ScannerConfig(
+    @Bindable("t") List<String> targets, // <1>
+    @Bindable(value = "pool", defaultValue = "main") String poolName) { // <2>
+}
+----
+<1> Read from `my.scanner.t`. The key `my.scanner.targets` is not read
+<2> The name can be combined with a default value
+
+The annotation works the same way on the components of a record, the parameters of a ann:context.annotation.ConfigurationInject[] constructor, the setters or fields of a class, and the methods of an interface. The generated configuration metadata lists the property under the new name.
+
+Only the key changes. The `includes` and `excludes` members, and the `beanProperty` member of `@Requires`, still use the name of the property in the class.
+
 [[configurationPropertiesAccessorsStyle]]
 == Change accessors style
 
