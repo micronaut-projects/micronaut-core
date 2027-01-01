@@ -663,14 +663,15 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
 
     /**
      * Whether Lombok makes the field final with {@code @FieldDefaults} or {@code @Value}. In the round in which Lombok
-     * does that, the field element still has the modifiers from the source.
+     * does that, the field element still has the modifiers from the source. Lombok ignores fields whose name starts
+     * with {@code $}.
      */
     private static boolean isMadeFinalByLombok(FieldElement fieldElement) {
         ClassElement declaringType = fieldElement.getDeclaringType();
         boolean makeFinal = declaringType.hasDeclaredAnnotation(ANN_LOMBOK_FIELD_DEFAULTS)
             ? declaringType.booleanValue(ANN_LOMBOK_FIELD_DEFAULTS, "makeFinal").orElse(false)
             : declaringType.hasDeclaredAnnotation(ANN_LOMBOK_VALUE);
-        return makeFinal && !fieldElement.hasDeclaredAnnotation(ANN_LOMBOK_NON_FINAL);
+        return makeFinal && !fieldElement.getName().startsWith("$") && !fieldElement.hasDeclaredAnnotation(ANN_LOMBOK_NON_FINAL);
     }
 
     /**

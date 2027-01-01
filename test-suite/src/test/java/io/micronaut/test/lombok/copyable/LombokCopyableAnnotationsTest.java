@@ -68,6 +68,7 @@ class LombokCopyableAnnotationsTest {
             assertInstanceOf(QualifiedService.First.class, context.inject(new MutableConsumer(null)).service);
             assertInstanceOf(QualifiedService.First.class, context.inject(new NonFinalConsumer(null)).service);
             assertInstanceOf(QualifiedService.First.class, context.getBean(MutableSubclass.class).service);
+            assertInstanceOf(QualifiedService.First.class, context.getBean(DollarFieldConsumer.class).$service);
         }
     }
 }
