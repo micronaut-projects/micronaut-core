@@ -2,7 +2,7 @@ In many cases, you may want to make available as a bean a class that is not part
 
 A factory is a class annotated with the link:{api}/io/micronaut/context/annotation/Factory.html[Factory] annotation that provides one or more methods annotated with a bean scope annotation. Which annotation you use depends on what scope you want the bean to be in. See the section on <<scopes, bean scopes>> for more information.
 
-NOTE: The factory has the default scope singleton and will be destroyed with the context. If you want to dispose the factory after it produces a bean, use @Prototype scope.
+NOTE: The factory has the default scope singleton and will be destroyed with the context. If you want to dispose the factory after it produces a bean, use @Prototype scope. This is the scope of the factory itself and does not apply to the beans it produces.
 
 The return types of methods annotated with a bean scope annotation are the bean types. This is best illustrated by an example:
 
@@ -15,6 +15,18 @@ A factory can have multiple methods annotated with bean scope annotations, each 
 NOTE: If you take this approach you should not invoke other bean methods internally within the class. Instead, inject the types via parameters.
 
 TIP: To allow the resulting bean to participate in the application context shutdown process, annotate the method with link:{api}/io/micronaut/context/annotation/Bean.html[@Bean] and set the `preDestroy` argument to the name of the method to be called to close the bean.
+
+=== The Scope of Factory Beans
+
+The scope of a bean produced by a factory method is determined as follows:
+
+* If the method declares a scope, such as `@Singleton`, the bean has that scope.
+* If the method declares neither a scope nor a qualifier, for example because it is only annotated with ann:context.annotation.Bean[], the bean takes the scope of the declared return type, if that type has one. A method returning a class annotated with `@Singleton` therefore produces a singleton.
+* Otherwise the bean has no scope, so the method is called and a new instance is created each time the bean is injected or looked up, just like a class annotated with `@Bean`.
+
+The same rules apply to <<_beans_from_fields, beans from fields>>, with the type of the field in place of the return type. A field without a scope is read again each time, so it gives the same instance for as long as the factory itself is the same instance.
+
+To produce a single shared instance, annotate the method with `@Singleton`. To produce a new instance each time whatever the return type declares, annotate it with ann:context.annotation.Prototype[].
 
 === Beans from Fields
 
