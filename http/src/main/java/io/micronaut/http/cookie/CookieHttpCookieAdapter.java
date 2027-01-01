@@ -16,8 +16,8 @@
 package io.micronaut.http.cookie;
 
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.http.simple.cookies.SimpleCookie;
 import org.jspecify.annotations.Nullable;
+import java.io.Serializable;
 import java.net.HttpCookie;
 import java.util.Optional;
 
@@ -128,18 +128,54 @@ class CookieHttpCookieAdapter implements Cookie {
     }
 
     /**
-     * {@link HttpCookie} is not serializable, so this cookie is written as a {@link SimpleCookie}.
+     * {@link HttpCookie} is not serializable, so the attributes of the cookie are written instead.
      *
-     * @return The cookie to write in place of this one
+     * @return The attributes to write in place of this cookie
      */
     private Object writeReplace() {
-        SimpleCookie cookie = new SimpleCookie(getName(), getValue());
-        cookie.domain(getDomain());
-        cookie.path(getPath());
-        cookie.maxAge(getMaxAge());
-        cookie.httpOnly(isHttpOnly());
-        cookie.secure(isSecure());
-        getSameSite().ifPresent(cookie::sameSite);
-        return cookie;
+        return new SerializedCookie(
+            getName(),
+            getValue(),
+            getDomain(),
+            getPath(),
+            getMaxAge(),
+            isSecure(),
+            isHttpOnly(),
+            sameSite
+        );
+    }
+
+    /**
+     * The serialized form of a {@link CookieHttpCookieAdapter}, which is read back as a {@link CookieHttpCookieAdapter}.
+     *
+     * @param name The name
+     * @param value The value
+     * @param domain The domain
+     * @param path The path
+     * @param maxAge The max age in seconds
+     * @param secure Whether the cookie is secure
+     * @param httpOnly Whether the cookie is HTTP only
+     * @param sameSite The same site value
+     */
+    private record SerializedCookie(
+        String name,
+        String value,
+        @Nullable String domain,
+        @Nullable String path,
+        long maxAge,
+        boolean secure,
+        boolean httpOnly,
+        @Nullable SameSite sameSite
+    ) implements Serializable {
+
+        private Object readResolve() {
+            return new CookieHttpCookieAdapter(new HttpCookie(name, value))
+                .domain(domain)
+                .path(path)
+                .maxAge(maxAge)
+                .secure(secure)
+                .httpOnly(httpOnly)
+                .sameSite(sameSite);
+        }
     }
 }

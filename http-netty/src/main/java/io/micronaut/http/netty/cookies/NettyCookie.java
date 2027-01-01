@@ -20,9 +20,9 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.cookie.CookieComparator;
 import io.micronaut.http.cookie.SameSite;
-import io.micronaut.http.simple.cookies.SimpleCookie;
 import io.netty.handler.codec.http.cookie.DefaultCookie;
 
+import java.io.Serializable;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -200,18 +200,64 @@ public class NettyCookie implements Cookie {
     }
 
     /**
-     * The Netty cookie is not serializable, so this cookie is written as a {@link SimpleCookie}.
+     * The Netty cookie is not serializable, so its attributes are written instead.
      *
-     * @return The cookie to write in place of this one
+     * @return The attributes to write in place of this cookie
      */
     private Object writeReplace() {
-        SimpleCookie cookie = new SimpleCookie(getName(), getValue());
-        cookie.domain(getDomain());
-        cookie.path(getPath());
-        cookie.maxAge(getMaxAge());
-        cookie.httpOnly(isHttpOnly());
-        cookie.secure(isSecure());
-        getSameSite().ifPresent(cookie::sameSite);
-        return cookie;
+        DefaultCookie defaultCookie = nettyCookie instanceof DefaultCookie cookie ? cookie : null;
+        return new SerializedCookie(
+            getName(),
+            getValue(),
+            nettyCookie.wrap(),
+            getDomain(),
+            getPath(),
+            getMaxAge(),
+            isSecure(),
+            isHttpOnly(),
+            getSameSite().orElse(null),
+            defaultCookie != null && defaultCookie.isPartitioned()
+        );
+    }
+
+    /**
+     * The serialized form of a {@link NettyCookie}, which is read back as a {@link NettyCookie}.
+     *
+     * @param name The name
+     * @param value The value
+     * @param wrap Whether the value is in quotes
+     * @param domain The domain
+     * @param path The path
+     * @param maxAge The max age in seconds
+     * @param secure Whether the cookie is secure
+     * @param httpOnly Whether the cookie is HTTP only
+     * @param sameSite The same site value
+     * @param partitioned Whether the cookie is partitioned
+     */
+    private record SerializedCookie(
+        String name,
+        String value,
+        boolean wrap,
+        @Nullable String domain,
+        @Nullable String path,
+        long maxAge,
+        boolean secure,
+        boolean httpOnly,
+        @Nullable SameSite sameSite,
+        boolean partitioned
+    ) implements Serializable {
+
+        private Object readResolve() {
+            DefaultCookie nettyCookie = new DefaultCookie(name, value);
+            nettyCookie.setWrap(wrap);
+            nettyCookie.setPartitioned(partitioned);
+            return new NettyCookie(nettyCookie)
+                .domain(domain)
+                .path(path)
+                .maxAge(maxAge)
+                .secure(secure)
+                .httpOnly(httpOnly)
+                .sameSite(sameSite);
+        }
     }
 }

@@ -17,6 +17,7 @@ package io.micronaut.http.netty.cookies;
 
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.cookie.SameSite;
+import io.netty.handler.codec.http.cookie.DefaultCookie;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -27,6 +28,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -66,6 +68,30 @@ class NettyCookieSerializationTest {
         assertFalse(copy.isHttpOnly());
         assertFalse(copy.isSecure());
         assertEquals(Optional.empty(), copy.getSameSite());
+    }
+
+    @Test
+    void attributesOfTheNettyCookieSurviveSerialization() throws Exception {
+        DefaultCookie nettyCookie = new DefaultCookie("SID", "31d4d96e407aad42");
+        nettyCookie.setWrap(true);
+        nettyCookie.setPartitioned(true);
+
+        NettyCookie copy = assertInstanceOf(NettyCookie.class, serializeAndDeserialize(new NettyCookie(nettyCookie)));
+
+        DefaultCookie nettyCopy = assertInstanceOf(DefaultCookie.class, copy.getNettyCookie());
+        assertTrue(nettyCopy.wrap());
+        assertTrue(nettyCopy.isPartitioned());
+    }
+
+    @Test
+    void copyIsEqualToTheOriginal() throws Exception {
+        Cookie cookie = new NettyCookie("SID", "31d4d96e407aad42").path("/foo").domain("micronaut.io");
+
+        Cookie copy = serializeAndDeserialize(cookie);
+
+        assertEquals(cookie, copy);
+        assertEquals(copy, cookie);
+        assertEquals(cookie.hashCode(), copy.hashCode());
     }
 
     private static Cookie serializeAndDeserialize(Cookie cookie) throws Exception {
