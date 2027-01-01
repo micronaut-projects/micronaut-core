@@ -11,6 +11,8 @@ micronaut:
       enabled: true
       configurations:
         web:
+          allowed-origins:
+            - https://app.example.com
           allowed-methods:
             - POST
             - PUT
