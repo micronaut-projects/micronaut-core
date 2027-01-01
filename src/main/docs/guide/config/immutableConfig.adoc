@@ -44,9 +44,32 @@ The ann:context.annotation.ConfigurationInject[] annotation tells the framework 
 * The parameter is annotated with `@Inject` (generic bean injection)
 * The type of the parameter is annotated with a bean scope (such as `@Singleton`)
 
-Unlike the interface approach, a constructor-based bean binds its values once, when it is constructed, and stores them in fields. Adding the ann:runtime.context.scope.Refreshable[] annotation to the class puts it in the refresh scope, so that a <<refreshable,runtime configuration refresh event>> discards the instance and the next lookup or injection builds a new one from the current configuration.
+Unlike the interface approach, a constructor-based bean binds its values once, when it is constructed, and stores them in fields. When a <<refreshable, refresh>> changes a property under its prefix, Micronaut framework creates a new instance from the current configuration. It also destroys the singletons that the old instance was injected into, so that the next lookup of each creates it again with the new instance. No additional annotation is needed.
 
-WARNING: ann:runtime.context.scope.Refreshable[] does not update a reference that has already been injected. A bean that received the configuration in its constructor — a singleton, for example — keeps the instance it was given, with the values it held at that time. Use interface-based configuration, or look the configuration bean up from the api:context.BeanContext[] when you need it, if a long-lived bean must observe a refresh.
+WARNING: A reference that you already hold is not updated. An object that keeps the configuration bean, or a singleton that received it, after the refresh still sees the old values. Use interface-based configuration if a long-lived object must observe a refresh through the reference it holds.
+
+[[refreshableConfiguration]]
+== Do not add `@Refreshable` to configuration
+
+Do not annotate a ann:context.annotation.ConfigurationProperties[] or ann:context.annotation.EachProperty[] bean with ann:runtime.context.scope.Refreshable[]. Configuration beans already take part in a refresh, and no AOP proxy is generated for them, so the annotation can't redirect an injected reference to a new instance. It only moves the bean to the refresh scope, where the refresh discards it instead of updating it:
+
+|===
+|Configuration style |After a refresh, without `@Refreshable` |After a refresh, with `@Refreshable`
+
+|Interface
+|An injected reference returns the new values.
+|The same. The annotation has no benefit.
+
+|Constructor, including record classes
+|The singletons that received the bean are created again with a new instance.
+|The singletons that received the bean are kept, with the old values.
+
+|<<configurationProperties, Setters or fields>>
+|The bean is updated in place, so an injected reference returns the new values.
+|The bean is not updated, so an injected reference returns the old values.
+|===
+
+Use ann:runtime.context.scope.Refreshable[] on the beans that use the configuration instead, if they compute state from it that a refresh must rebuild.
 
 == Record classes
 
@@ -56,7 +79,7 @@ snippet::io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration[tags="imp
 
 <1> The `percentage` field defines a configuration property for "vat"
 
-Record classes are constructor-based configuration and behave exactly as described above with respect to a refresh, including when annotated with ann:runtime.context.scope.Refreshable[]. Being `final` makes no difference here: no AOP proxy is generated for a ann:context.annotation.ConfigurationProperties[] class in any case.
+Record classes are constructor-based configuration and behave exactly as described above with respect to a refresh.
 
 NOTE: From a performance perspective records are better than interfaces, because an interface getter resolves its value through the `Environment` on every call whereas a record returns an already-bound field. The difference is small; let your refresh requirements drive the choice.
 
