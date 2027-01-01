@@ -9,5 +9,7 @@ micronaut:
       enabled: true
       configurations:
         web:
+          allowed-origins:
+            - https://app.example.com
           allow-private-network: false
 ----

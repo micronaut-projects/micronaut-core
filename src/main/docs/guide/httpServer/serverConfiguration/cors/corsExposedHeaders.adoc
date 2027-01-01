@@ -9,6 +9,8 @@ micronaut:
       enabled: true
       configurations:
         web:
+          allowed-origins:
+            - https://app.example.com
           exposed-headers:
             - Content-Type
             - Authorization
