@@ -5,7 +5,7 @@ This section documents breaking changes between Micronaut versions
 
 The HTTP server now runs methods annotated with ann:core.annotation.Blocking[] on the `blocking` executor with the default `MANUAL` value of `micronaut.server.thread-selection` too. Previously, the annotation only had an effect with `AUTO`, and such a method ran on the event loop, which it blocked.
 
-This applies to the methods of controllers, server filters, exception handlers and WebSocket handlers that have the annotation, on the method or on its class, or that inherit it, for example from an interface. The `blocking` executor uses virtual threads when they are available, so these methods can now run concurrently on many threads rather than on the few threads of the event loop. Methods annotated with ann:scheduling.annotation.ExecuteOn[] still run on the executor they name.
+This applies to the methods of controllers, server filters, exception handlers and WebSocket handlers that have the annotation, on the method or on its class, or that inherit it, for example from an interface. The `blocking` executor uses virtual threads when they are available, so these methods can now run concurrently on many threads rather than on the few threads of the event loop. Methods annotated with ann:scheduling.annotation.ExecuteOn[] still run on the executor they name. Python methods that are `async def` or return a reactive type stay on the event loop.
 
 To keep a method on the event loop, remove `@Blocking`, or annotate the method with ann:core.annotation.NonBlocking[] if it inherits the annotation. See <<atBlocking, @Blocking>>.
 

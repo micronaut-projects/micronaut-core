@@ -184,6 +184,43 @@ class ReactiveController:
         context?.close()
     }
 
+    void "test @Blocking does not move the asynchronous routes of a python controller from the event loop"() {
+        given:
+        def context = buildContext('''
+from micronaut.core.annotation import Blocking
+from micronaut.http.annotation import Controller, Get
+
+@Blocking
+@Controller("/blocking-async")
+class BlockingAsyncController:
+    @Get("/coroutine")
+    async def coroutine(self) -> str:
+        return "coroutine"
+
+    @Get("/generator")
+    async def generator(self):
+        yield "generator"
+
+    @Get("/sync")
+    def sync(self) -> str:
+        return "sync"
+
+''', true)
+        def definition = context.getBeanDefinition(context.classLoader.loadClass('python.BlockingAsyncController'))
+        def selector = context.getBean(ExecutorSelector)
+
+        expect:
+        selector.select(definition.getRequiredMethod("coroutine"), selection).empty
+        selector.select(definition.getRequiredMethod("generator"), selection).empty
+        selector.select(definition.getRequiredMethod("sync"), selection) == selector.select("io")
+
+        cleanup:
+        context?.close()
+
+        where:
+        selection << [ThreadSelection.MANUAL, ThreadSelection.AUTO]
+    }
+
     void "test python controller returning a http response of a publisher runs where a publisher route runs"() {
         given:
         def context = buildContext('''
@@ -223,10 +260,10 @@ class StreamedController:
         selector.select(definition.getRequiredMethod("response"), ThreadSelection.MANUAL) == Optional.empty()
         selector.select(definition.getRequiredMethod("publisher"), ThreadSelection.MANUAL) == Optional.empty()
 
-        and: "@Blocking selects the io executor, as virtual threads of the blocking executor cannot run Python"
-        selector.select(definition.getRequiredMethod("blocking"), ThreadSelection.MANUAL) == selector.select("io")
-        selector.select(definition.getRequiredMethod("blocking"), ThreadSelection.AUTO) == selector.select("io")
-        client.toBlocking().retrieve("/streamed/blocking").startsWith("io-")
+        and: "@Blocking does not move it from the event loop, which has the Python loop that drives it"
+        selector.select(definition.getRequiredMethod("blocking"), ThreadSelection.MANUAL) == Optional.empty()
+        selector.select(definition.getRequiredMethod("blocking"), ThreadSelection.AUTO) == Optional.empty()
+        !client.toBlocking().retrieve("/streamed/blocking").startsWith("io-")
 
         and: "both routes run on the event loop, not on the io executor"
         !client.toBlocking().retrieve("/streamed/response").startsWith("io-")

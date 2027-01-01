@@ -105,7 +105,8 @@ class ThreadSelectionSpec extends Specification {
     void "test @Blocking selects the blocking executor #config"() {
         given:
         EmbeddedServer embeddedServer = ApplicationContext.run(EmbeddedServer, ['spec': getClass().getSimpleName()] + config)
-        def client = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL).toBlocking()
+        HttpClient httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL)
+        def client = httpClient.toBlocking()
 
         expect: "on a controller, a method and a meta-annotation"
         [
@@ -124,15 +125,14 @@ class ThreadSelectionSpec extends Specification {
         client.retrieve('/blocking-method/reactive').contains(LOOP)
 
         and: "server filters"
-        with(client.exchange('/blocking-method/filtered')) {
-            header('X-Blocking-Request-Filter').contains(VIRTUAL)
-            header('X-Blocking-Response-Filter').contains(VIRTUAL)
-        }
+        client.exchange('/blocking-method/request-filter').header('X-Blocking-Filter').contains(VIRTUAL)
+        client.exchange('/blocking-method/response-filter').header('X-Blocking-Filter').contains(VIRTUAL)
 
         and: "exception handlers"
         client.retrieve('/blocking-method/error').contains(VIRTUAL)
 
         cleanup:
+        httpClient.close()
         embeddedServer.close()
 
         where:
@@ -561,8 +561,9 @@ class ThreadSelectionSpec extends Specification {
             return Mono.fromCallable { Thread.currentThread().name }
         }
 
-        @Get("/filtered")
-        String filtered() {
+        @NonBlocking
+        @Get("/response-filter")
+        String responseFilter() {
             return "ok"
         }
 
@@ -579,17 +580,21 @@ class ThreadSelectionSpec extends Specification {
 
     @Requires(property = "spec", value = "ThreadSelectionSpec")
     @Blocking
-    @ServerFilter("/blocking-method/filtered")
-    static class BlockingServerFilter {
+    @ServerFilter("/blocking-method/request-filter")
+    static class BlockingRequestFilter {
         @RequestFilter
-        void request(HttpRequest<?> request) {
-            request.setAttribute("filterThread", Thread.currentThread().name)
+        HttpResponse<?> filter() {
+            return HttpResponse.ok("ok").header("X-Blocking-Filter", Thread.currentThread().name)
         }
+    }
 
+    @Requires(property = "spec", value = "ThreadSelectionSpec")
+    @Blocking
+    @ServerFilter("/blocking-method/response-filter")
+    static class BlockingResponseFilter {
         @ResponseFilter
-        void response(HttpRequest<?> request, MutableHttpResponse<?> response) {
-            response.header("X-Blocking-Request-Filter", request.getAttribute("filterThread", String).get())
-            response.header("X-Blocking-Response-Filter", Thread.currentThread().name)
+        void filter(MutableHttpResponse<?> response) {
+            response.header("X-Blocking-Filter", Thread.currentThread().name)
         }
     }
 
