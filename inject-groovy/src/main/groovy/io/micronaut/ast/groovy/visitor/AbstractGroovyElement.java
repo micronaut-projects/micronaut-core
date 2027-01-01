@@ -308,8 +308,10 @@ public abstract class AbstractGroovyElement extends AbstractAnnotationElement {
                     return primitiveElement;
                 }
                 var nativeElement = new GroovyNativeElement.ClassWithOwner(classNode, methodReturn);
+                var annotatedNode = new AnnotatedNode();
+                annotatedNode.addAnnotations(annotations);
                 return primitiveElement.withTypeAnnotationMetadata(elementAnnotationMetadataFactory.buildTypeAnnotations(
-                    visitorContext.getAnnotationMetadataBuilder().lookupOrBuildForTypeAnnotations(nativeElement, annotations), nativeElement));
+                    visitorContext.getAnnotationMetadataBuilder().lookupOrBuild(nativeElement, annotatedNode), nativeElement));
             }
             if (CollectionUtils.isNotEmpty(classNode.getTypeAnnotations())) {
                 // A type annotation on a primitive, such as @A int: an annotated copy of the shared constant

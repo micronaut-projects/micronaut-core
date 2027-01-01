@@ -66,7 +66,7 @@ public sealed interface GroovyNativeElement {
     }
 
     /**
-     * The owner of a method's return type, distinct from its thrown and nested types.
+     * The owner of the return type of a method in source, distinct from its thrown and nested types.
      *
      * @param annotatedNode The method node
      */

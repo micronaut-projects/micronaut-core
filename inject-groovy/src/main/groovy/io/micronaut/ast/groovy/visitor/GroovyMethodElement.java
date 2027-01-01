@@ -232,7 +232,12 @@ public class GroovyMethodElement extends AbstractGroovyElement implements Method
     }
 
     private ClassElement newReturnType(Map<String, ClassElement> typeArguments) {
-        return newClassElement(new GroovyNativeElement.MethodReturn(methodNode), methodNode.getReturnType(), typeArguments, methodNode);
+        // Whether an annotation is on the return type too follows from the source alone. A class file states it for
+        // each position, and the getter of a Kotlin @get:Tag has it on the method only, so nothing is inferred there.
+        ClassNode declaringClass = methodNode.getDeclaringClass();
+        boolean isSource = declaringClass != null && declaringClass.redirect().isPrimaryClassNode();
+        GroovyNativeElement owner = isSource ? new GroovyNativeElement.MethodReturn(methodNode) : getNativeType();
+        return newClassElement(owner, methodNode.getReturnType(), typeArguments, methodNode);
     }
 
     @Override

@@ -9,7 +9,14 @@ import io.micronaut.inject.ast.GenericPlaceholderElement
 import io.micronaut.inject.ast.PrimitiveElement
 import io.micronaut.inject.visitor.TypeElementVisitor
 import io.micronaut.inject.visitor.VisitorContext
+import groovyjarjarasm.asm.ClassWriter
+import groovyjarjarasm.asm.Opcodes
 import spock.util.environment.RestoreSystemProperties
+
+import java.lang.annotation.ElementType
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
+import java.lang.annotation.Target
 
 @RestoreSystemProperties
 class GroovyMethodReturnAnnotationSpec extends AbstractBeanDefinitionSpec {
@@ -301,6 +308,44 @@ enum Kind { ONE }
         'primitiveArray' | 'int'              | true      | false       | false      | 1
     }
 
+    void "a compiled method annotated on the method alone keeps its #descriptor return type unannotated"() {
+        given: "the class file of a Kotlin getter declared with @get:CompiledTag, which has no type annotation"
+        def writer = new ClassWriter(0)
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_ABSTRACT | Opcodes.ACC_INTERFACE, 'compiled/Getter', null, 'java/lang/Object', null)
+        def getter = writer.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_ABSTRACT, 'getValue', "()$descriptor", null, null)
+        getter.visitAnnotation(CompiledTag.descriptorString(), true).visitEnd()
+        getter.visitEnd()
+        writer.visitEnd()
+        def directory = File.createTempDir()
+        def classFile = new File(directory, 'compiled/Getter.class')
+        classFile.parentFile.mkdirs()
+        classFile.bytes = writer.toByteArray()
+        def parent = new URLClassLoader([directory.toURI().toURL()] as URL[], getClass().classLoader)
+
+        and:
+        ReturnAnnotationVisitor.reader = { ClassElement subject ->
+            def method = subject.getMethods().find { it.name == 'getValue' }
+            return [
+                method: method.getMethodAnnotationMetadata().hasAnnotation(CompiledTag),
+                raw: method.getReturnType().getTypeAnnotationMetadata().hasAnnotation(CompiledTag),
+                generic: method.getGenericReturnType().getTypeAnnotationMetadata().hasAnnotation(CompiledTag)
+            ]
+        }
+
+        when:
+        new GroovyClassLoader(parent).parseClass('package test\nabstract class Subject implements compiled.Getter {}')
+
+        then:
+        ReturnAnnotationVisitor.captured == [method: true, raw: false, generic: false]
+
+        cleanup:
+        parent.close()
+        directory.deleteDir()
+
+        where:
+        descriptor << ['Ljava/lang/String;', 'I']
+    }
+
     static class ReturnAnnotationVisitor implements TypeElementVisitor<Object, Object> {
 
         static Closure<Map> reader
@@ -320,3 +365,7 @@ enum Kind { ONE }
         }
     }
 }
+
+@Retention(RetentionPolicy.RUNTIME)
+@Target([ElementType.METHOD, ElementType.TYPE_USE])
+@interface CompiledTag {}
