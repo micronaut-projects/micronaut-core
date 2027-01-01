@@ -33,7 +33,6 @@ import io.micronaut.core.convert.value.ConvertibleMultiValues;
 import io.micronaut.core.convert.value.MutableConvertibleMultiValuesMap;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.CollectionUtils;
-import io.micronaut.core.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -598,9 +597,9 @@ public class MultiValuesConverterFactory {
         private boolean convertMember(ArgumentConversionContext<Object> context, Argument<?> member, @Nullable String value, Consumer<Object> setter) {
             ArgumentConversionContext<?> memberContext = ConversionContext.of(member);
             Optional<?> converted = conversionService.convert(value, memberContext);
-            if (StringUtils.isNotEmpty(value)) {
+            if (value != null && !value.isEmpty()) {
                 if (memberContext.hasErrors()) {
-                    memberContext.forEach(error -> context.reject(error.getOriginalValue().orElse(null), error.getCause()));
+                    memberContext.forEach(error -> context.reject(error.getOriginalValue().orElse(value), error.getCause()));
                     return false;
                 }
                 if (converted.isEmpty() || converted.get() instanceof Optional<?> optional && optional.isEmpty()) {
