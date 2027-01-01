@@ -2805,6 +2805,59 @@ class Test<T> {
         !typeArgument.isWildcard()
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/14814")
+    void "test members of a nested generic class have the type arguments of the class"() {
+        given:
+        def types = buildClassElement("""
+package test;
+
+import java.util.List;
+
+abstract class Test {
+    abstract Page<String> page();
+    abstract Entry<String> entry();
+    abstract Outer.Inner<String> inner();
+    abstract StringPage stringPage();
+
+    static class Page<T> {
+        public T item;
+        public T getFirst() { return null; }
+        public List<T> items() { return null; }
+        public void add(T value) { }
+    }
+
+    record Entry<T>(T value) { }
+
+    static class StringPage extends Page<String> { }
+}
+
+class Outer {
+    static class Inner<T> {
+        public T getFirst() { return null; }
+    }
+}
+""") { ClassElement classElement ->
+            // Resolve the members while the compilation is active
+            def typeOf = { String method -> classElement.findMethod(method).get().genericReturnType }
+            def page = typeOf("page")
+            def stringPage = typeOf("stringPage")
+            [
+                "field"               : page.findField("item").get().genericType.name,
+                "property"            : page.beanProperties.find { it.name == "first" }.genericType.name,
+                "method return type"  : page.findMethod("items").get().genericReturnType.typeArguments["E"].name,
+                "method parameter"    : page.findMethod("add").get().parameters[0].genericType.name,
+                "record component"    : typeOf("entry").beanProperties.find { it.name == "value" }.genericType.name,
+                "other outer class"   : typeOf("inner").beanProperties.find { it.name == "first" }.genericType.name,
+                "inherited property"  : stringPage.beanProperties.find { it.name == "first" }.genericType.name,
+                "inherited method"    : stringPage.findMethod("items").get().genericReturnType.typeArguments["E"].name,
+                "inherited parameter" : stringPage.findMethod("add").get().parameters[0].genericType.name
+            ]
+        }
+
+        expect:
+        types.findAll { it.value != "java.lang.String" }.isEmpty()
+    }
+
     void "test generics model for class placeholder wildcard"() {
         ClassElement ce = buildClassElement('''
 package test;
