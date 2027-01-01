@@ -427,6 +427,12 @@ The `micronaut.server.netty.redispatch-non-blocking-only` setting now controls w
 
 If your application depends on specific thread transitions between filters, event listeners, and route handlers, review this setting and test request-processing behavior after upgrading.
 
+==== Filter methods without an order have the order 0
+
+A ann:http.annotation.RequestFilter[] or ann:http.annotation.ResponseFilter[] method that declares no order, neither on the method nor on its class, now has the order `0`, as an api:http.filter.HttpServerFilter[] or api:http.filter.HttpClientFilter[] that does not override `getOrder()` already had. In Micronaut 4 such a method had the lowest precedence, `Ordered.LOWEST_PRECEDENCE`: on the server, such a request filter ran after all others, and such a response filter before all others. HTTP clients apply their filters in the opposite order, so there it was the other way round.
+
+This affects, for example, a server request filter that relies on the work of a filter of a api:http.filter.ServerFilterPhase[] greater than `0`, such as one that reads the user authenticated in the `SECURITY` phase. It now runs before that filter. To restore the previous order of a server or client filter, annotate the method or its class with `@Order(Ordered.LOWEST_PRECEDENCE)`. See <<order, Filter Order>>.
+
 ==== Jackson Bean Introspection Module removed
 
 NOTE: This change only affects users using <<serializationUsingJacksonDatabind, Micronaut Jackson Databind>>
