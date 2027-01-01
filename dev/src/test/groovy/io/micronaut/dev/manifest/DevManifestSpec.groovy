@@ -257,6 +257,28 @@ class DevManifestSpec extends Specification {
         manifest.reloadableRoots() == [dir.resolve("build/classes")]
     }
 
+    void "a manifest whose siblings have TypeScript sources compiles as without a sibling output"() {
+        given:
+        Properties properties = new Properties()
+        properties.setProperty("micronaut.dev.main-class", "example.Application")
+        properties.setProperty("micronaut.dev.reloadable", "build/classes")
+        properties.setProperty("micronaut.dev.sources.java", "src/main/java,../lib/src/main/java")
+        properties.setProperty("micronaut.dev.sources.typescript", typescript)
+        properties.setProperty(DevManifest.SIBLING_SOURCES, "../lib/src/main/java,../lib/src/main/typescript")
+        properties.setProperty(DevManifest.SIBLING_OUTPUT, "build/micronaut-dev/siblings")
+
+        when:
+        DevManifest manifest = DevManifest.of(dir, properties)
+
+        then:
+        (manifest.siblingOutput() == null) == ignored
+
+        where:
+        typescript                                       | ignored
+        "src/main/typescript"                            | false
+        "src/main/typescript,../lib/src/main/typescript" | true
+    }
+
     void "a sibling output the launcher could not empty safely is refused"() {
         given:
         Properties properties = new Properties()

@@ -18,6 +18,7 @@ package io.micronaut.annotation.processing.visitor;
 import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.javadoc.Javadoc;
 import com.github.javaparser.javadoc.JavadocBlockTag;
+import io.micronaut.annotation.processing.PostponeToNextRoundException;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Creator;
@@ -57,8 +58,11 @@ import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.IntersectionType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
+import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.Types;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
@@ -74,6 +78,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -121,8 +126,12 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     @Nullable
     private List<ClassElement> resolvedInterfaces;
     private boolean hasErrorousInterface;
-    private final JavaEnclosedElementsQuery enclosedElementsQuery = new JavaEnclosedElementsQuery(false);
-    private final JavaEnclosedElementsQuery sourceEnclosedElementsQuery = new JavaEnclosedElementsQuery(true);
+    private final JavaEnclosedElementsQuery enclosedElementsQuery = new JavaEnclosedElementsQuery(false, element -> true);
+    private final JavaEnclosedElementsQuery sourceEnclosedElementsQuery = new JavaEnclosedElementsQuery(true, element -> true);
+    @Nullable
+    private JavaEnclosedElementsQuery resolvedEnclosedElementsQuery;
+    @Nullable
+    private JavaEnclosedElementsQuery resolvedOrAbstractEnclosedElementsQuery;
     @Nullable
     private ElementAnnotationMetadata elementTypeAnnotationMetadata;
     // Innermost dimension first. These describe type uses, not the legacy injection metadata.
@@ -467,11 +476,15 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
 
     @Override
     public List<PropertyElement> getBeanProperties(PropertyElementQuery propertyElementQuery) {
+        return getBeanProperties(propertyElementQuery, enclosedElementsQuery);
+    }
+
+    private List<PropertyElement> getBeanProperties(PropertyElementQuery propertyElementQuery, JavaEnclosedElementsQuery members) {
         if (isRecord()) {
             return AstBeanPropertiesUtils.resolveBeanProperties(propertyElementQuery,
                 this,
-                this::getRecordMethods,
-                this::getRecordFields,
+                () -> getRecordMethods(members.included),
+                () -> getRecordFields(members.included),
                 true,
                 Collections.emptySet(),
                 methodElement -> Optional.empty(),
@@ -481,7 +494,7 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         Function<MethodElement, Optional<String>> customReaderPropertyNameResolver = methodElement -> Optional.empty();
         Function<MethodElement, Optional<String>> customWriterPropertyNameResolver = methodElement -> Optional.empty();
         if (isKotlinClass(getNativeType().element())) {
-            Set<String> isProperties = getEnclosedElements(ElementQuery.ALL_METHODS)
+            Set<String> isProperties = members.getEnclosedElements(this, ElementQuery.ALL_METHODS)
                 .stream()
                 .map(io.micronaut.inject.ast.Element::getName)
                 .filter(method -> method.startsWith(PREFIX_IS))
@@ -507,8 +520,8 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         }
         return AstBeanPropertiesUtils.resolveBeanProperties(propertyElementQuery,
             this,
-            () -> getEnclosedElements(ElementQuery.ALL_METHODS),
-            () -> getEnclosedElements(ElementQuery.ALL_FIELDS),
+            () -> members.getEnclosedElements(this, ElementQuery.ALL_METHODS),
+            () -> members.getEnclosedElements(this, ElementQuery.ALL_FIELDS),
             false,
             Collections.emptySet(),
             customReaderPropertyNameResolver,
@@ -564,7 +577,7 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         return null;
     }
 
-    private List<MethodElement> getRecordMethods() {
+    private List<MethodElement> getRecordMethods(Predicate<Element> included) {
         // NOTE: the accessors are resolved from the record components rather than by scanning
         // getEnclosedElements(), because the order and the relative position of the record
         // components and their accessors within the enclosed elements is compiler specific
@@ -572,10 +585,14 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         // whereas getRecordComponents() is specified to be in declaration order.
         var methodElements = new ArrayList<MethodElement>();
         for (RecordComponentElement recordComponent : classElement.getRecordComponents()) {
+            ExecutableElement accessor = resolveRecordAccessor(recordComponent);
+            if (!included.test(accessor)) {
+                continue;
+            }
             methodElements.add(
                 new JavaMethodElement(
                     JavaClassElement.this,
-                    new JavaNativeElement.Method(resolveRecordAccessor(recordComponent)),
+                    new JavaNativeElement.Method(accessor),
                     elementAnnotationMetadataFactory,
                     visitorContext)
             );
@@ -615,10 +632,10 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         return accessor;
     }
 
-    private List<FieldElement> getRecordFields() {
+    private List<FieldElement> getRecordFields(Predicate<Element> included) {
         var fieldElements = new ArrayList<FieldElement>();
         for (Element enclosedElement : classElement.getEnclosedElements()) {
-            if (!JavaModelUtils.isRecordComponent(enclosedElement) && enclosedElement instanceof VariableElement variableElement) {
+            if (!JavaModelUtils.isRecordComponent(enclosedElement) && enclosedElement instanceof VariableElement variableElement && included.test(variableElement)) {
                 fieldElements.add(
                     new JavaFieldElement(
                         JavaClassElement.this,
@@ -651,6 +668,71 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
      */
     public final <T extends io.micronaut.inject.ast.Element> List<T> getSourceEnclosedElements(ElementQuery<T> query) {
         return sourceEnclosedElementsQuery.getEnclosedElements(this, query);
+    }
+
+    /**
+     * This method will produce the elements just like {@link #getEnclosedElements(ElementQuery)}
+     * but without the methods, the constructors and the fields whose signature mentions a type that cannot be resolved,
+     * for which that method postpones the processing to the next round. It is for a class that is compiled already: a
+     * type its members mention may not be on the class path, and no later round has it.
+     *
+     * <p>A query for abstract methods alone leaves out none of those, and postpones for one that cannot be resolved: a
+     * class has to implement it, and an interface that has it beside another method is no functional interface.</p>
+     *
+     * @param query The query
+     * @param <T> The element type
+     * @return The list of elements
+     * @since 5.4.0
+     */
+    public final <T extends io.micronaut.inject.ast.Element> List<T> getResolvedEnclosedElements(ElementQuery<T> query) {
+        if (query.result().isOnlyAbstract()) {
+            if (resolvedOrAbstractEnclosedElementsQuery == null) {
+                resolvedOrAbstractEnclosedElementsQuery = new JavaEnclosedElementsQuery(false, element -> {
+                    boolean resolved = isResolved(element);
+                    if (!resolved && element.getModifiers().contains(Modifier.ABSTRACT)) {
+                        throw new PostponeToNextRoundException(this, getName() + " " + element + ": " + element.asType());
+                    }
+                    return resolved;
+                });
+            }
+            return resolvedOrAbstractEnclosedElementsQuery.getEnclosedElements(this, query);
+        }
+        if (resolvedEnclosedElementsQuery == null) {
+            resolvedEnclosedElementsQuery = new JavaEnclosedElementsQuery(false, JavaClassElement::isResolved);
+        }
+        return resolvedEnclosedElementsQuery.getEnclosedElements(this, query);
+    }
+
+    // Whether every type the signature of a member mentions is there
+    private static boolean isResolved(Element member) {
+        Set<Element> variables = new HashSet<>();
+        if (member instanceof ExecutableElement executable) {
+            return isResolved(executable.getReturnType(), variables)
+                && executable.getParameters().stream().allMatch(parameter -> isResolved(parameter.asType(), variables))
+                && executable.getThrownTypes().stream().allMatch(thrown -> isResolved(thrown, variables))
+                && executable.getTypeParameters().stream().allMatch(variable -> isResolved(variable.asType(), variables));
+        }
+        return !(member instanceof VariableElement) || isResolved(member.asType(), variables);
+    }
+
+    // The bounds of a type variable may mention the variable again, as T extends Comparable<T>: each is looked at once
+    private static boolean isResolved(@Nullable TypeMirror type, Set<Element> variables) {
+        if (type == null) {
+            return true;
+        }
+        // the kind is asked first: it is what has the compiler look for the class
+        return switch (type.getKind()) {
+            case ERROR -> false;
+            case ARRAY -> isResolved(((ArrayType) type).getComponentType(), variables);
+            // the bounds of the variables of the type are read too, where it is named with a wildcard or without arguments
+            case DECLARED -> isResolved(((DeclaredType) type).getEnclosingType(), variables)
+                && ((DeclaredType) type).getTypeArguments().stream().allMatch(argument -> isResolved(argument, variables))
+                && ((TypeElement) ((DeclaredType) type).asElement()).getTypeParameters().stream().allMatch(variable -> isResolved(variable.asType(), variables));
+            case WILDCARD -> isResolved(((WildcardType) type).getExtendsBound(), variables) && isResolved(((WildcardType) type).getSuperBound(), variables);
+            case INTERSECTION -> ((IntersectionType) type).getBounds().stream().allMatch(bound -> isResolved(bound, variables));
+            case TYPEVAR -> !variables.add(((TypeVariable) type).asElement()) || isResolved(((TypeVariable) type).getUpperBound(), variables);
+            default -> true;
+        };
     }
 
     @Override
@@ -964,11 +1046,13 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     private final class JavaEnclosedElementsQuery extends EnclosedElementsQuery<TypeElement, Element> {
 
         private final boolean isSource;
+        private final Predicate<Element> included;
         @Nullable
         private List<? extends Element> enclosedElements;
 
-        private JavaEnclosedElementsQuery(boolean isSource) {
+        private JavaEnclosedElementsQuery(boolean isSource, Predicate<Element> included) {
             this.isSource = isSource;
+            this.included = included;
         }
 
         @Override
@@ -995,7 +1079,8 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         protected Set<Element> getExcludedNativeElements(ElementQuery.Result<?> result) {
             if (result.isExcludePropertyElements()) {
                 var excludeElements = new HashSet<Element>();
-                for (PropertyElement excludePropertyElement : getBeanProperties()) {
+                for (PropertyElement excludePropertyElement : this == enclosedElementsQuery || isSource
+                    ? getBeanProperties() : getBeanProperties(PropertyElementQuery.of(JavaClassElement.this), this)) {
                     excludePropertyElement.getReadMethod().ifPresent(methodElement -> excludeElements.add(((JavaNativeElement) methodElement.getNativeType()).element()));
                     excludePropertyElement.getWriteMethod().ifPresent(methodElement -> excludeElements.add(((JavaNativeElement) methodElement.getNativeType()).element()));
                     excludePropertyElement.getField().ifPresent(methodElement -> excludeElements.add(((JavaNativeElement) methodElement.getNativeType()).element()));
@@ -1043,7 +1128,8 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
             var list = new ArrayList<Element>(ee.size());
             for (Element element : ee) {
                 Set<Modifier> modifiers = element.getModifiers();
-                if (elementKinds.contains(element.getKind()) && (includeAbstract || isNonAbstractMethod(modifiers))) {
+                if (elementKinds.contains(element.getKind()) && (includeAbstract || isNonAbstractMethod(modifiers))
+                    && included.test(element)) {
                     list.add(element);
                 }
             }

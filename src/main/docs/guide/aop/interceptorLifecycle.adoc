@@ -45,6 +45,11 @@ one _type_ can be cached against the `ExecutableMethod` or declaring type from t
 creates *one instance per intercepted bean*. That instance is then reused for every kind bound to that bean, so state
 set up while the bean is constructed is still there when the bean is destroyed.
 
+[.lang-typescript]
+NOTE: The fields of a TypeScript interceptor exist once for each event loop. An interceptor whose state every call
+must see is marked `@OneObject`, as the per-target interceptor under <<proxiedTargets, Proxied Targets>> is; see
+<<tsEventLoops, Event Loops and State>>.
+
 .A per-target interceptor
 [source,java]
 ----
@@ -144,7 +149,7 @@ proxy, shared by every target the proxy resolves, and not the instance that inte
 post-construct of the target. When the proxy is destroyed together with a target it holds, the target is destroyed
 first: its pre-destroy is intercepted by the instance of the proxy, which is destroyed after it.
 
-[.lang-java.lang-groovy.lang-kotlin]
+[.lang-java.lang-groovy.lang-kotlin.lang-typescript]
 --
 Set `lazyInterceptorsPerTarget` to have the interceptors resolved for each target instead:
 
@@ -226,7 +231,7 @@ is not known to a singleton or custom-scoped interceptor, which is shared, or to
 lookup; an injection point declared `@Nullable` receives `null` in those cases and any other fails with a
 `NoSuchBeanException`.
 
-[.lang-java.lang-groovy.lang-kotlin]
+[.lang-java.lang-groovy.lang-kotlin.lang-typescript]
 --
 The target is known whenever the container creates the interceptor for a bean: while the bean itself is created,
 whether the context resolves it or a call to `createBean` creates it with the arguments of the caller, to

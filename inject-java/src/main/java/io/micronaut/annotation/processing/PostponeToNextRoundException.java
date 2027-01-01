@@ -34,6 +34,7 @@ public final class PostponeToNextRoundException extends RuntimeException {
      * @param path The originating element path
      */
     public PostponeToNextRoundException(Object originatingElement, String path) {
+        super("A type that [" + path + "] mentions cannot be resolved");
         this.errorElement = originatingElement;
         this.path = path;
     }

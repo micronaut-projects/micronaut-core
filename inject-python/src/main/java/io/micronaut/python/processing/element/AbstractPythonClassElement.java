@@ -80,6 +80,7 @@ import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.ast.utils.EnclosedElementsQuery;
+import io.micronaut.polyglot.processing.GuestClassElement;
 import io.micronaut.python.processing.PythonProcessingEnvironment;
 import org.jspecify.annotations.NonNull;
 
@@ -89,7 +90,7 @@ import org.jspecify.annotations.NonNull;
 @SuppressWarnings({"checkstyle:DeclarationOrder", "checkstyle:InnerTypeLast"})
 @Experimental
 public abstract sealed class AbstractPythonClassElement extends AbstractPythonElement
-    implements ArrayableClassElement, ElementProvider permits PythonClassElement, PythonEnumElement, PythonGenericPlaceholderElement {
+    implements ArrayableClassElement, ElementProvider, GuestClassElement permits PythonClassElement, PythonEnumElement, PythonGenericPlaceholderElement {
     public static final String PYTHON_DEFAULT_PACKAGE = "python";
     private static final String SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
     private static final String SERDE_READ_ONLY = "readOnly";

@@ -8,6 +8,11 @@ You can inject non-final fields by annotating the field with `jakarta.inject.Inj
 You can inject Python attributes by using `typing.Annotated[]` and passing `jakarta.inject.Inject`, for example:
 --
 
+[.lang-typescript]
+--
+You can inject a field of a class by annotating the field with `jakarta.inject.Inject`. The `!` after the name tells the TypeScript compiler that the field is assigned by someone else, for example:
+--
+
 .Example of Field Injection
 snippet::io.micronaut.docs.ioc.injection.field.Vehicle[indent="0"]
 
@@ -23,4 +28,9 @@ NOTE: For Kotlin instead of an optional type (a type ending with `?`) you can us
 Trying to inject a field that is declared `final` will result in a compilation error. Field injection should be seen as inferior to constructor injection as explained in the previous sections since it can result in the code being less-structured, harder to read and harder to test.
 
 WARNING: If the field is `private` scope or inaccessible then the field will be injected using the Java reflection API which is not recommended.
+--
+
+[.lang-typescript]
+--
+A field that is `private` or `readonly` is injected as well. The Java type the build writes for the class has a public field for each injected field, so no reflection is used. The field is assigned once the constructor has returned, so it is `undefined` inside the constructor. Each event loop has its own object of the class, and each object is injected (<<tsDecorators, Annotations as Decorators>>).
 --

@@ -59,6 +59,27 @@ public int count(Book entity) {
 ''')
     }
 
+    void "a type of a package whose name does not start with a letter is named in full"() {
+        given:
+        String source = '''
+from jakarta.inject import Singleton
+from io.micronaut.python.annotation.processing.test._types import QueryRewriter
+
+
+@Singleton
+class PythonQueryRewriter(QueryRewriter):
+    def rewrite(self, query, others):
+        return query
+'''
+
+        expect:
+        assertGeneratedSourceContains(source, '''
+public io.micronaut.python.annotation.processing.test._types.Query rewrite(
+      io.micronaut.python.annotation.processing.test._types.Query query,
+      io.micronaut.python.annotation.processing.test._types.Query[] others) {
+''')
+    }
+
     void "wildcard return types are bridged as declared"() {
         given:
         String source = '''

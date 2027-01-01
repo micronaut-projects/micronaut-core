@@ -28,6 +28,9 @@ snippet::io.micronaut.docs.factories.VehicleMockSpec[tags="imports, class",inden
 <2> The `Vehicle` is injected.
 <3> The code asserts that the mock implementation is called.
 
+[.lang-typescript]
+NOTE: In TypeScript the mock is an object of a class. An object literal has no Java class to stand for it once it leaves its event loop. `@Replaces(Engine)` names the interface, which a decorator of a Java annotation may do (<<tsDecorators, Decorators>>).
+
 Note that only public or package protected fields are supported on non-primitive types. If the field is `static`, `private`, or `protected` a compilation error will occur.
 
 NOTE: If the bean method/field includes a scope or a qualifier any scope or qualifiers from the type will be omitted.

@@ -2,6 +2,9 @@ If a type can only be constructed via the builder pattern then you can use the `
 
 snippet::io.micronaut.docs.ioc.builders.Person[tags="class"]
 
+[.lang-typescript]
+NOTE: In TypeScript the builder is a class of its own, which the decorator names before the class is declared (<<tsDecorators, Decorators>>). The introspection creates the builder on the event loop that asks for it, and its methods run there.
+
 You can use the `builder()` method of the api:core.beans.BeanIntrospection[] API to construct the instance:
 
 snippet::io.micronaut.docs.ioc.builders.IntrospectionBuilderSpec[tags="builder", indent=0]

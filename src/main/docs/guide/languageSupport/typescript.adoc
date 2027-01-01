@@ -1,0 +1,7 @@
+Micronaut supports TypeScript through compile-time processing of TypeScript source files.
+
+At build time, Micronaut drives the TypeScript compiler, analyzes your classes, decorators, and types, and generates the same bean definitions, introspections, and HTTP routes that it produces for Java. At runtime, the compiled JavaScript runs on https://www.graalvm.org/javascript/[GraalJS] inside the JVM on the server's event loops—no Node.js process is required.
+
+snippet::io.micronaut.docs.server.intro.HelloController[tags="imports,class", indent=0, language="typescript"]
+
+WARNING: TypeScript support is experimental and under active development. There is no CLI generator or user-facing build plugin yet, and APIs described here may change. The sections that follow cover TypeScript-specific behavior; see <<tsLimitations, Limitations>> for what is not yet supported.

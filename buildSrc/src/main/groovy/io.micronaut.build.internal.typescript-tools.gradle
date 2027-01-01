@@ -1,0 +1,5 @@
+import io.micronaut.build.internal.typescript.TypeScriptTools
+
+// For the root project: the `typescriptTools` extension says where the TypeScript compiler and the npm packages of
+// the tests are, and `provisionTypeScriptTools` installs the ones .github/typescript/package-lock.json pins.
+TypeScriptTools.of(project)

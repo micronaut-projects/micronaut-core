@@ -131,6 +131,9 @@ When Micronaut runs in thread-local mode the element transparently updates the `
 
 snippet::io.micronaut.docs.propagation.MdcService[tags="createUser", indent=0, title="MDC propagation example"]
 
+[.lang-typescript]
+NOTE: A function given to `propagate` in TypeScript is taken as a `Runnable`, whose result is dropped. Call `propagateCall` and name the type of the result, as in `propagateCall<string>(() => ...)`.
+
 IMPORTANT: Since Micronaut Framework 4 the runtime no longer “captures whatever happens to be in scope.” You are responsible for obtaining the current context with `PropagatedContext.getOrEmpty()`, adding elements, and propagating the resulting instance explicitly.
 
 === Using the `propagate(…)` helpers
@@ -267,3 +270,6 @@ Some integrations still require `ThreadLocal` semantics because their APIs expos
 After the critical section completes you can switch the propagation mode back to `scoped-value` to regain the benefits of structured lifetimes.
 
 NOTE: Kotlin coroutines work in both modes. A coroutine is resumed and suspended by separate callbacks, so in `scoped-value` mode Micronaut binds the coroutine's context to the thread it runs on instead of binding a `ScopedValue`: `PropagatedContext.get()` and the api:core.propagation.ThreadPropagatedContextElement[] elements see the coroutine's context, and a context propagated with a `propagate(…)` helper inside the coroutine takes precedence for the duration of the callback. The api:core.propagation.ScopedValuePropagatedContextElement[] elements of the coroutine's context are only bound inside such a callback.
+
+[.lang-typescript]
+NOTE: A call that Java makes from another thread is carried to an event loop and runs there with the propagated context of the calling thread, so `PropagatedContext.get()` in a TypeScript handler finds what a filter of the request added. An `async` method has the same context after an `await`. The two cases where it has another are a promise that another call settles and a context propagated for one `async` function inside a call: see <<tsAsync, Promises and Blocking Calls>>.

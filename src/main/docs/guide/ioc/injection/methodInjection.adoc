@@ -10,4 +10,9 @@ snippet::io.micronaut.docs.ioc.injection.method.Vehicle[indent="0"]
 WARNING: If the method is `private` scope or inaccessible then the method will be injected using the Java reflection API which is not recommended.
 --
 
+[.lang-typescript]
+--
+An injected method returns nothing. Each event loop has its own object of the class, so the method is called once for each object, after the fields of the object are assigned (<<tsDecorators, Annotations as Decorators>>).
+--
+
 Method injection can be useful if you need post construction initializers, however in general should be avoided in favour of constructor injection where possible.

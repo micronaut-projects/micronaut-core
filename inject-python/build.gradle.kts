@@ -16,6 +16,7 @@ micronautBuild {
 dependencies {
     api(projects.micronautCoreProcessor)
     api(projects.micronautInjectJava)
+    api(projects.micronautInjectPolyglot)
     api(mnSourcegen.micronaut.sourcegen.generator.java)
     api(mnSourcegen.micronaut.sourcegen.generator)
     api(mnSourcegen.micronaut.sourcegen.annotations)

@@ -24,4 +24,7 @@ Once they are installed they will give you access to a host of Micronaut specifi
 
 Once the extensions are installed just type `code .` in any Micronaut project directory and the project will be opened within VS Code.
 
+[.lang-typescript]
+NOTE: TypeScript support is experimental. Visual Studio Code edits TypeScript sources with its own TypeScript support, but it is not yet given the declarations of the Java API that the build generates (<<tsLimitations, Limitations>>).
+
 NOTE: For macOS, you need to install the `code` command https://code.visualstudio.com/docs/setup/mac[by following these instructions].

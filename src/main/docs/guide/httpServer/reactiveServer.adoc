@@ -22,6 +22,11 @@ snippet::io.micronaut.docs.http.server.executeon.PersonController[tags="imports,
 
 The value of the ann:scheduling.annotation.ExecuteOn[] annotation can be any named executor defined under `micronaut.executors`.
 
+[.lang-typescript]
+--
+A TypeScript method marked ann:scheduling.annotation.ExecuteOn[] runs in a worker context of the named executor: a JavaScript context that the threads of the executor enter one at a time. Each executor has up to `micronaut.typescript.workers` of them. See <<tsAsync, Promises and Blocking Calls>>.
+--
+
 TIP: Generally speaking for database operations you want a thread pool configured that matches the maximum number of connections specified in the database connection pool.
 
 For a Kotlin `suspend` function, the selected executor is also the dispatcher the coroutine resumes on, so work after a suspension point stays on that executor rather than falling back to `Dispatchers.Default`. Child coroutines inherit it, and an explicit `withContext` still wins for the duration of its block.
@@ -35,3 +40,8 @@ snippet::io.micronaut.docs.http.server.reactive.PersonController[tags="imports,c
 <1> The configured I/O executor service is injected
 <2> The `Mono::fromCallable` method wraps the blocking operation
 <3> The https://projectreactor.io[Project Reactor] `subscribeOn` method schedules the operation on the I/O thread pool
+
+[.lang-typescript]
+--
+TypeScript does not declare the operators of Reactor (<<tsLimitations, Limitations>>), so the TypeScript example has no `subscribeOn`: the controller method is `async`, which keeps the request on the event loop. A blocking method of an injected Java object, one marked `@Blocking`, is a promise in TypeScript: the method runs on a virtual thread and the promise settles on the calling loop. See <<tsAsync, Promises and Blocking Calls>>.
+--

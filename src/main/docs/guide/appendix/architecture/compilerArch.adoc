@@ -3,6 +3,7 @@ The Micronaut Compiler is a set of extensions to existing language compilers:
 * Java - the link:{jdkapi}/java.compiler/javax/annotation/processing/package-summary.html[Java Annotation Processing (APT) API] is used for Java  code.
 * Kotlin - https://kotlinlang.org/docs/kapt.html[KAPT] or https://kotlinlang.org/docs/ksp-overview.html[KSP] is used for Kotlin code.
 * Groovy - Groovy https://docs.groovy-lang.org/latest/html/api/org/codehaus/groovy/transform/ASTTransformation.html[AST Transformations] are used to participate in the compilation of Groovy code.
+* TypeScript (experimental) - the `micronaut-inject-typescript` module drives the TypeScript compiler, `tsc`, which checks the sources and emits their JavaScript. It reads the classes, decorators and types of the sources from the compiler and builds Micronaut's element model from them. A Java type is written for each TypeScript type, and a Java compilation writes the bean definitions from the TypeScript elements, as the Java processor does from Java elements. See <<typescript, Micronaut for TypeScript>>.
 
 To keep this documentation simple, the remaining sections will describe the interaction with the Java compiler.
 

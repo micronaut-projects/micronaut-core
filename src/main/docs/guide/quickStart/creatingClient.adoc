@@ -9,6 +9,11 @@ snippet::io.micronaut.docs.server.intro.HelloControllerSpec[tags="imports,class"
 <3> The test uses the `toBlocking()` method to make a blocking call
 <4> The `retrieve` method returns the controller response as a `String`
 
+[.lang-typescript]
+--
+In TypeScript a test runs on an event loop, where nothing may block. The test awaits what `retrieve` returns and does not call `toBlocking()`.
+--
+
 In addition to a low-level client, the Micronaut framework features a <<clientAnnotation,declarative, compile-time HTTP client>>, powered by the api:http.client.annotation.Client[] annotation.
 
 To create a client, create an interface annotated with `@Client`, for example:
@@ -21,6 +26,11 @@ snippet::io.micronaut.docs.server.intro.HelloClient[tags="imports,class",indent=
 <2> The same ann:http.annotation.Get[] annotation used on the server is used to define the client mapping
 <3> A `Publisher` annotated with `SingleResult` is returned with the value read from the server
 
+[.lang-typescript]
+--
+In TypeScript the client is a class, and its method returns a promise of the value. The call of `provided()` stands for the implementation, which the framework writes.
+--
+
 To test the `HelloClient`, retrieve it from the api:context.ApplicationContext[] associated with the server:
 
 .Testing HelloClient
@@ -30,6 +40,11 @@ snippet::io.micronaut.docs.server.intro.HelloClientSpec[tags="imports,class",ind
 <1> The `@MicronautTest` annotation defines the test
 <2> The `HelloClient` is injected from the api:context.ApplicationContext[]
 <3> The client is invoked using the https://projectreactor.io[Project Reactor] `Mono::block` method
+
+[.lang-typescript]
+--
+In TypeScript the test awaits the promise the client returns.
+--
 
 The api:http.client.annotation.Client[] annotation produces an implementation automatically for you at compile time without the using proxies or runtime reflection.
 

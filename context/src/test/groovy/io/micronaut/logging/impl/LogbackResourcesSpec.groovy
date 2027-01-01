@@ -5,6 +5,8 @@ import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.LoggerContext
 import ch.qos.logback.classic.spi.Configurator
 import ch.qos.logback.core.status.ErrorStatus
+import io.micronaut.context.env.DevelopmentMode
+import io.micronaut.context.env.Environment
 import spock.lang.Specification
 import spock.lang.TempDir
 import spock.util.environment.RestoreSystemProperties
@@ -147,6 +149,26 @@ class LogbackResourcesSpec extends Specification {
 
         then:
         LogbackUtils.describeConfiguration(resources).endsWith(ClassicConstants.AUTOCONFIG_FILE)
+    }
+
+    void "the logging system reads the application's resources under a development launcher, for a run and for the tests"() {
+        given:
+        ClassLoader resources = resources()
+        Environment environment = Stub(Environment) {
+            getClassLoader() >> resources
+            getProperty(_ as String, String) >> { String name, Class<?> type -> Optional.ofNullable(properties[name]) }
+            isDevelopmentMode() >> (properties[DevelopmentMode.PROPERTY] == "true")
+        }
+
+        expect:
+        (LogbackLoggingSystem.applicationResources(environment) == resources) == found
+
+        where:
+        properties                                 | found
+        [:]                                        | false
+        [(DevelopmentMode.PROPERTY): "true"]       | true
+        [(DevelopmentMode.TEST_PROPERTY): "true"]  | true
+        [(DevelopmentMode.TEST_PROPERTY): "false"] | false
     }
 
     private Path write(String name, String appender) {

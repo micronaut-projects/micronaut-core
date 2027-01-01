@@ -340,6 +340,47 @@ class Test {
         PrimitiveElement.BOOLEAN == element.getFields().get(0).getType()
     }
 
+    void "test the type arguments of a nested type reach what its methods declare"() {
+        given:
+        def element = buildClassElement("""
+package test;
+
+class Test {
+    Hit<String> hit;
+    Named named;
+
+    interface Hit<T> {
+        T entity();
+        void accept(T entity);
+    }
+
+    interface Named extends Hit<Integer> {
+    }
+}
+""") { ClassElement element ->
+            element.fields.each { field ->
+                def methods = field.genericType.getEnclosedElements(ElementQuery.ALL_METHODS)
+                methods.each { method ->
+                    method.genericReturnType.name
+                    method.parameters.each { it.genericType.name }
+                }
+            }
+            element
+        }
+        def methods = { String field ->
+            element.fields.find { it.name == field }.genericType.getEnclosedElements(ElementQuery.ALL_METHODS)
+        }
+
+        expect:
+        methods("hit").find { it.name == "entity" }.genericReturnType.name == String.name
+        methods("hit").find { it.name == "accept" }.parameters[0].genericType.name == String.name
+
+        and: "also where another type inherits them"
+        methods("named").find { it.name == "entity" }.genericReturnType.name == Integer.name
+        methods("named").find { it.name == "accept" }.parameters[0].genericType.name == Integer.name
+        methods("named").every { it.declaringType.name == 'test.Test$Hit' }
+    }
+
     void "test primitive nullability"() {
         given:
         def element = buildClassElement("""
