@@ -256,13 +256,16 @@ class ConfigurationPropertiesSpec extends Specification {
                 'configuration-example.values-1[0]': 'a',
                 'configuration-example.values-1[1]': 'b',
                 'configuration-interface.foo-123-bar': 3,
-                'configuration-record.map-1.child': 'x',
+                'configuration-record[0].map-1.child': 'x',
+                'configuration-record[0].hosts1[0]': 'a',
+                'configuration-record[0].hosts-1': 'b',
         ])
 
         expect:
         context.getBean(DigitsConfigurationExample).values1 == ['a', 'b']
         context.getBean(DigitsConfigurationInterface).foo123Bar == 3
         context.getBean(DigitsConfigurationRecord).map1().get() == [child: 'x']
+        context.getBean(DigitsConfigurationRecord).hosts1() == ['a'] as String[]
 
         cleanup:
         context.close()

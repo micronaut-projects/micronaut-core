@@ -68,15 +68,14 @@ public final class ConfigurationKeys {
     }
 
     /**
-     * Whether a value of this type can also be configured with keys below its name. The generated code checks the
-     * presence of a property in the same way.
+     * Whether a value of this type can also be configured with keys below its name.
      *
      * @param argument The bean property
-     * @return true for maps and collections, also in an {@link java.util.Optional}
+     * @return true for maps, collections and arrays, also in an {@link java.util.Optional}
      */
     public static boolean isMultiValue(Argument<?> argument) {
         Class<?> type = (argument.isOptional() ? argument.getFirstTypeVariable().orElse(argument) : argument).getType();
-        return Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type);
+        return Map.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray();
     }
 
     private static boolean isConfigured(PropertyResolver propertyResolver, String name, boolean multiValue) {
