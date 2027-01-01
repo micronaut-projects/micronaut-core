@@ -122,6 +122,11 @@ dependencies {
 }
 
 tasks {
+    compileTestJava {
+        // Lombok has to run before the Micronaut processors, which the convention plugin puts on the path first
+        val processors = configurations.testAnnotationProcessor.get()
+        options.annotationProcessorPath = processors.filter { it.name.startsWith("lombok-") } + processors
+    }
     test {
         // Prevent scanning classes with missing classes
         exclude("**/classnotfound/**")
