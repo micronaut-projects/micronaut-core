@@ -869,12 +869,14 @@ record MethodFilter<T>(FilterOrder order,
         /**
          * The state of the {@link #mutableContext} that the filter ran, or last proceeded, with.
          */
-        private final AtomicReference<PropagatedContext> applied;
+        @SuppressWarnings("java:S3077") // an immutable context, replaced whole
+        private volatile PropagatedContext applied;
 
+        @SuppressWarnings("java:S2637") // applied is initialized below
         private FilterPropagation(PropagatedContext propagatedContext) {
             this.initial = propagatedContext;
             this.mutableContext = MutablePropagatedContext.of(propagatedContext);
-            this.applied = new AtomicReference<>(propagatedContext);
+            this.applied = propagatedContext;
         }
 
         /**
@@ -885,7 +887,7 @@ record MethodFilter<T>(FilterOrder order,
          * @return The context for the downstream
          */
         private FilterContext proceed(FilterContext context) {
-            applied.set(current());
+            applied = current();
             return context.withPropagatedContext(next());
         }
 
@@ -901,7 +903,7 @@ record MethodFilter<T>(FilterOrder order,
          * @return Whether the method changed the context since it last proceeded
          */
         private boolean isChanged() {
-            return current() != applied.get();
+            return current() != applied;
         }
 
         /**
@@ -910,12 +912,12 @@ record MethodFilter<T>(FilterOrder order,
          */
         private FilterContext withChanges(FilterContext context) {
             PropagatedContext mutated = current();
-            return mutated == applied.get() ? context : context.withPropagatedContext(mutated);
+            return mutated == applied ? context : context.withPropagatedContext(mutated);
         }
 
         private PropagatedContext current() {
             PropagatedContext current = mutableContext.getContext();
-            return current == null ? Objects.requireNonNull(applied.get()) : current;
+            return current == null ? applied : current;
         }
     }
 
