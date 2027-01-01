@@ -172,12 +172,13 @@ class CookieHttpCookieAdapter implements Cookie {
 
         @Serial
         private Object readResolve() {
-            return new CookieHttpCookieAdapter(new HttpCookie(name, value))
+            HttpCookie httpCookie = new HttpCookie(name, value);
+            httpCookie.setSecure(secure);
+            httpCookie.setHttpOnly(httpOnly);
+            return new CookieHttpCookieAdapter(httpCookie)
                 .domain(domain)
                 .path(path)
                 .maxAge(maxAge)
-                .secure(secure)
-                .httpOnly(httpOnly)
                 .sameSite(sameSite);
         }
     }
