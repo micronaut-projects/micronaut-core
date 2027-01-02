@@ -3681,6 +3681,36 @@ class Test {}
         context?.close()
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/4924")
+    void "test write bean introspection data for multiple packages"() {
+        given:
+        ApplicationContext context = buildContext('test.Test', '''
+package test;
+
+import io.micronaut.core.annotation.*;
+import io.micronaut.inject.visitor.beans.*;
+
+@Introspected(
+    packages = {"io.micronaut.inject.visitor.beans.packages.first", "io.micronaut.inject.visitor.beans.packages.second"},
+    includedAnnotations = MarkerAnnotation.class
+)
+class Test {}
+''')
+
+        when:"the introspections of the types with the same simple name are loaded"
+        BeanIntrospectionReference first = context.classLoader.loadClass('test.$io_micronaut_inject_visitor_beans_packages_first_SameNameBean$Introspection').newInstance()
+        BeanIntrospectionReference second = context.classLoader.loadClass('test.$io_micronaut_inject_visitor_beans_packages_second_SameNameBean$Introspection').newInstance()
+
+        then:"each package has its own introspection"
+        first.load().beanType == io.micronaut.inject.visitor.beans.packages.first.SameNameBean
+        first.load().propertyNames as List == ['first']
+        second.load().beanType == io.micronaut.inject.visitor.beans.packages.second.SameNameBean
+        second.load().propertyNames as List == ['second']
+
+        cleanup:
+        context?.close()
+    }
+
     void "test write bean introspection data"() {
         given:
         ApplicationContext context = buildContext('test.Test', '''
