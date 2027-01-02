@@ -17,6 +17,7 @@ package io.micronaut.inject.property
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
+import spock.lang.Issue
 
 class PropertyAnnotationSpec extends AbstractTypeElementSpec {
 
@@ -84,6 +85,52 @@ class Test {
         bean.nonNullableObjects == [present: 'one']
         // a String converts from nothing: the entry without a value is left out
         bean.strings == [present: 'one']
+
+        cleanup:
+        context.close()
+    }
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/8800')
+    void "test the injected sub map of the guide"() {
+        given:
+        def context = buildContext('submap.Test', '''
+package submap;
+
+import io.micronaut.context.annotation.Property;
+import io.micronaut.core.convert.format.MapFormat;
+import io.micronaut.core.naming.conventions.StringConvention;
+import jakarta.inject.Singleton;
+import java.util.Map;
+import java.util.Properties;
+
+@Singleton
+class Test {
+    @Property(name = "jpa.default.properties")
+    @MapFormat(transformation = MapFormat.MapTransformation.FLAT, keyFormat = StringConvention.RAW)
+    public Map<String, String> flatRaw;
+
+    @Property(name = "jpa.default.properties")
+    @MapFormat(transformation = MapFormat.MapTransformation.FLAT)
+    public Map<String, String> flat;
+
+    @Property(name = "jpa.default.properties")
+    public Map<String, Object> nested;
+
+    @Property(name = "jpa.default.properties")
+    @MapFormat(keyFormat = StringConvention.RAW)
+    public Properties jpaProperties;
+}
+''', false, [
+                'jpa.default.properties.hibernate.hbm2ddl.auto': 'update',
+                'jpa.default.properties.hibernate.show_sql'    : true
+        ])
+        def bean = getBean(context, 'submap.Test')
+
+        expect:
+        bean.flatRaw == ['hibernate.hbm2ddl.auto': 'update', 'hibernate.show_sql': 'true']
+        bean.flat == ['hibernate.hbm2ddl.auto': 'update', 'hibernate.show-sql': 'true']
+        bean.nested == [hibernate: [hbm2ddl: [auto: 'update'], 'show-sql': true]]
+        bean.jpaProperties == ['hibernate.hbm2ddl.auto': 'update', 'hibernate.show_sql': 'true']
 
         cleanup:
         context.close()
