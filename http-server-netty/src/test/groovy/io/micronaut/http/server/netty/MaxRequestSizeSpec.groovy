@@ -57,6 +57,7 @@ import spock.lang.Issue
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 
 class MaxRequestSizeSpec extends Specification {
@@ -299,8 +300,9 @@ class MaxRequestSizeSpec extends Specification {
         upload.setContent(Unpooled.wrappedBuffer(new byte[100_000]))
         requestEncoder1.addBodyHttpData(upload)
 
-        def request2 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, '/test-max-size/text')
-        request2.headers().add(HttpHeaderNames.CONTENT_LENGTH, 0)
+        def request2 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, '/test-max-size/text', Unpooled.copiedBuffer('foo', StandardCharsets.UTF_8))
+        request2.headers().add(HttpHeaderNames.CONTENT_TYPE, HttpHeaderValues.TEXT_PLAIN)
+        request2.headers().add(HttpHeaderNames.CONTENT_LENGTH, 3)
 
         when:
         def channel = (SocketChannel) bootstrap.connect().sync().channel()
@@ -331,7 +333,7 @@ class MaxRequestSizeSpec extends Specification {
             new PollingConditions(timeout: 5).eventually {
                 responses.size() == 2
             }
-            responses[1].status() == HttpResponseStatus.OK
+            assert responses[1].status() == HttpResponseStatus.OK
         }
 
         cleanup:

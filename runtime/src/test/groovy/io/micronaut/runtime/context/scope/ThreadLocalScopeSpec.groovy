@@ -174,7 +174,7 @@ class ThreadLocalBean {
         when:
         ctx.close()
         then:
-        synchronized (listener) { listener.numCleaned == 2 }
+        synchronized (listener) { assert listener.numCleaned == 2 }
     }
 
     void "cleaned up on thread termination"() {
