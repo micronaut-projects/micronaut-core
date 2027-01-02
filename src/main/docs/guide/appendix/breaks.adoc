@@ -1,6 +1,10 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Streamed responses are cancelled on the executor of the route (5.3.4)
+
+When the client disconnects from a streamed response of a route with an executor, for example one selected with ann:scheduling.annotation.ExecuteOn[], the publisher is now cancelled on that executor. Previously, it was cancelled on the event loop, so a `doFinally` or `doOnCancel` that blocked held up other requests. Code that relied on running on the event loop when the stream is cancelled has to switch to it explicitly. Routes without an executor are not affected.
+
 === The JDK HTTP client applies `ssl.key.alias` (5.3.4)
 
 The JDK HTTP client used to ignore `ssl.key.alias` and let the JDK pick a key of the key store. It now authenticates with the key of the configured alias only, like the Netty client. If the key store has no private key with that alias, creating the client fails with an api:http.ssl.SslConfigurationException[]. Correct or remove an alias that does not match. The key of a PEM file has the alias `key`.

@@ -98,9 +98,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -115,6 +117,8 @@ import java.util.regex.Pattern;
 public final class RouteExecutor {
 
     private static final Logger LOG = LoggerFactory.getLogger(RouteExecutor.class);
+    private static final long CANCELLATION_FALLBACK_DELAY_MILLIS = 1000;
+    private static final Executor VIRTUAL_THREADS = command -> Thread.ofVirtual().name("route-cancellation").start(command);
     /**
      * Also present in netty RoutingInBoundHandler.
      */
@@ -570,7 +574,41 @@ public final class RouteExecutor {
         final Scheduler scheduler = Schedulers.fromExecutor(command -> target.execute(propagatedContext.wrap(command)));
         return Flux.from(publisher)
             .subscribeOn(scheduler)
+            // the server cancels on the event loop when the client disconnects, and the cancellation runs code of
+            // the route, e.g. a doFinally, that may block
+            .cancelOn(Schedulers.fromExecutor(command -> executeCancellation(target, propagatedContext.wrap(command))))
             .publishOn(scheduler);
+    }
+
+    /**
+     * Run the cancellation of a publisher of a route once, on the executor of the route. If the executor rejects it,
+     * or has no free thread for it in time, it runs on a virtual thread instead: the threads of a bounded executor may
+     * all be held by publishers that only return once they are cancelled. This never blocks the caller, which may be
+     * the event loop, even if the executor blocks when it is full.
+     *
+     * @param executor     The executor of the route
+     * @param cancellation The cancellation
+     */
+    static void executeCancellation(Executor executor, Runnable cancellation) {
+        // whoever completes this decides where the cancellation runs. Completing it also drops the timeout
+        CompletableFuture<Boolean> onExecutor = new CompletableFuture<>();
+        onExecutor.thenAccept(runsOnExecutor -> {
+            if (!runsOnExecutor) {
+                VIRTUAL_THREADS.execute(cancellation);
+            }
+        });
+        onExecutor.completeOnTimeout(false, CANCELLATION_FALLBACK_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+        VIRTUAL_THREADS.execute(() -> {
+            try {
+                executor.execute(() -> {
+                    if (onExecutor.complete(true)) {
+                        cancellation.run();
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                onExecutor.complete(false);
+            }
+        });
     }
 
     ExecutionFlow<HttpResponse<?>> callRoute(PropagatedContext propagatedContext, RouteMatch<?> routeMatch, HttpRequest<?> request) {
