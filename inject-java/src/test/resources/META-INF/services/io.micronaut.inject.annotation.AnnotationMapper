@@ -9,3 +9,4 @@ io.micronaut.annotation.mapping.MapToRepeatableAnnotationSpec$TheAnnotationMappe
 io.micronaut.annotation.mapping.MappedValueHasDefaultSpec$TheAnnotationMapper
 io.micronaut.inject.factory.scopedproxy.MappedProducerTestScopeMapper
 io.micronaut.inject.factory.scopedproxy.MetaMappedProducerTestScopeMapper
+io.micronaut.inject.requires.MappedRequiresSpec$CustomRequiresMapper

@@ -106,6 +106,8 @@ Adding a requirement on a property has some additional functionality. You can re
 <3> Requires the property to be "John" or not set
 <4> Requires the property to not be "Sally" or not set
 
+NOTE: An empty `value` (`value=""`) is equivalent to omitting `value`. It does not require the property to be an empty string.
+
 === Referencing bean properties in @Requires.
 
 You can also reference other beans properties in `@Requires` to conditionally load beans. Similar to `property` requirements, you can specify required `value` or set the value bean property should not be equal to using `notEquals` annotation member. For the bean property to be checked, the bean of type specified in `bean` annotation member should be present within context, otherwise conditional bean will not be loaded.
