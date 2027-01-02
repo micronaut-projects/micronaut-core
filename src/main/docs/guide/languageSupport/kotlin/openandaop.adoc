@@ -24,4 +24,21 @@ open class EmailController { // <1>
 
 <1> if you use `@Validated` AOP Advice, you need to use `open` at class and method level.
 
-NOTE: The `all-open` plugin does not handle methods. If you declare an AOP annotation on a method, you must manually declare it as open.
+The `all-open` plugin only looks at the annotations of classes. It ignores annotations on methods, so a class with an AOP annotation only on a method stays final, and the build fails with the error `Method defines AOP advice but is declared final`. Declare both the class and the method `open`:
+
+[source, kotlin]
+----
+import io.micronaut.retry.annotation.Retryable
+import jakarta.inject.Singleton
+
+@Singleton
+open class ContentService {
+
+    @Retryable
+    open fun getContent(): String {
+        return "content"
+    }
+}
+----
+
+Alternatively, configure the `all-open` plugin with an annotation that the class does have, such as `jakarta.inject.Singleton`. With KSP you must then repeat that annotation in the KSP configuration, see <<ksp, Kotlin Symbol Processing (KSP)>>.

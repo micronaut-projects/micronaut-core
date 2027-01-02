@@ -16,6 +16,7 @@
 package io.micronaut.kotlin.processing.aop.compile
 
 import tools.jackson.databind.ObjectMapper
+import io.micronaut.annotation.processing.test.KotlinCompiler
 import io.micronaut.aop.Intercepted
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.inject.writer.BeanDefinitionWriter
@@ -223,6 +224,7 @@ open class MyBean(@Value("\\${foo.bar}") private val myValue: String) {
         e.message.contains 'Public method inherits AOP advice but is declared final.'
     }
 
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/9727')
     void "test final modifier on method with AOP advice on method doesn't compile"() {
         when:
         buildBeanDefinition('test.$MyBean' + BeanDefinitionWriter.CLASS_SUFFIX + BeanDefinitionWriter.PROXY_SUFFIX, '''
@@ -243,6 +245,56 @@ class MyBean(@Value("\\${foo.bar}") private val myValue: String) {
         then:
         def e = thrown(RuntimeException)
         e.message.contains 'Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.'
+        e.message.contains 'Declare both the class and the method open.'
+        e.message.contains 'kotlin.allopen.annotations'
+    }
+
+    void "test a method explicitly declared final gets no hint about Kotlin defaults"() {
+        when:
+        buildBeanDefinition('test.$MyBean' + BeanDefinitionWriter.CLASS_SUFFIX + BeanDefinitionWriter.PROXY_SUFFIX, '''
+package test
+
+import io.micronaut.kotlin.processing.aop.simple.Mutating
+
+@jakarta.inject.Singleton
+open class MyBean {
+
+    @Mutating("someVal")
+    final fun someMethod(someVal: String): String {
+        return someVal
+    }
+}
+''')
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains 'Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.'
+        !e.message.contains('kotlin.allopen.annotations')
+    }
+
+    void "test a final method of a Java source gets no hint about Kotlin defaults"() {
+        when:
+        KotlinCompiler.compile([KotlinCompiler.javaSource('MyBean.java', '''
+package test;
+
+import io.micronaut.kotlin.processing.aop.simple.Mutating;
+
+@jakarta.inject.Singleton
+public class MyBean {
+
+    @Mutating("someVal")
+    public final String someMethod(String someVal) {
+        return someVal;
+    }
+}
+'''), KotlinCompiler.kotlinSource('Other.kt', '''
+package test
+
+class Other
+''')], { }, [])
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains 'Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.'
+        !e.message.contains('kotlin.allopen.annotations')
     }
 
     @Issue('https://github.com/micronaut-projects/micronaut-core/issues/14268')

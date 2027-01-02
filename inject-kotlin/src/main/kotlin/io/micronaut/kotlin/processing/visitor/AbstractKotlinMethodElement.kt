@@ -19,6 +19,7 @@ import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSModifierListOwner
 import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.Modifier
+import com.google.devtools.ksp.symbol.Origin
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.util.ArrayUtils
 import io.micronaut.inject.ast.ClassElement
@@ -30,6 +31,7 @@ import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate
+import io.micronaut.inject.processing.ImplicitlyFinalMethod
 import io.micronaut.inject.processing.ProcessingException
 
 internal abstract class AbstractKotlinMethodElement<T : KotlinNativeElement>(
@@ -39,7 +41,8 @@ internal abstract class AbstractKotlinMethodElement<T : KotlinNativeElement>(
     annotationMetadataFactory: ElementAnnotationMetadataFactory,
     visitorContext: KotlinVisitorContext
 ) : AbstractKotlinElement<T>(nativeType, annotationMetadataFactory, visitorContext),
-    io.micronaut.inject.ast.KotlinMethodElement {
+    io.micronaut.inject.ast.KotlinMethodElement,
+    ImplicitlyFinalMethod {
 
     abstract val declaration: KSDeclaration?
     abstract val internalDeclaringType: ClassElement
@@ -62,6 +65,17 @@ internal abstract class AbstractKotlinMethodElement<T : KotlinNativeElement>(
         methodHelper.getAnnotationMetadata(presetAnnotationMetadata)
 
     override fun getModifiers() = super<AbstractKotlinElement>.getModifiers()
+
+    override fun getNonFinalHint(): String? {
+        val source = declaration
+        // KSP also processes Java sources, where only a final modifier makes a method final
+        if (source == null || source.origin != Origin.KOTLIN || source.modifiers.contains(Modifier.FINAL) || isPrivate) {
+            return null
+        }
+        return "Kotlin classes and methods are final by default, and the all-open compiler plugin ignores annotations on methods." +
+            " Declare both the class and the method open. If the all-open plugin already opens the class through another annotation," +
+            " pass the name of that annotation to KSP in the kotlin.allopen.annotations argument."
+    }
 
     override fun getDeclaredTypeArguments() = internalDeclaredTypeArguments
 
