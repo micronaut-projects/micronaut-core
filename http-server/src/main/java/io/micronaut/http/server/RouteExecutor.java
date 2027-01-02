@@ -733,6 +733,8 @@ public final class RouteExecutor {
         UnconsumedArgumentRelease.routeInvoked(httpRequest, routeMatch.getRouteInfo());
         if (body instanceof Optional optional) {
             body = optional.orElse(null);
+        } else if (result.returnsWrapper(routeMatch.getRouteInfo()) && result.isEmptyWrapper(body)) {
+            body = null;
         }
         return result.respond(propagatedContext, httpRequest, body, routeMatch.getRouteInfo(), routeMatch);
     }
