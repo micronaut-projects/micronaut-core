@@ -48,6 +48,8 @@ final class TransportWriteTracker extends ChannelOutboundHandlerAdapter {
 
     private long writes;
     private long flushedWrites;
+    @Nullable
+    private ChannelPromise lastWrite;
 
     /**
      * Add a tracker first in the pipeline of a connection, right before the transport, so that
@@ -94,8 +96,21 @@ final class TransportWriteTracker extends ChannelOutboundHandlerAdapter {
         return flushedWrites > mark;
     }
 
+    /**
+     * The failure of the last write. When the transport shuts down the output because a write
+     * failed, it fails all pending writes, so this is that failure even if the handler that wrote
+     * does not pass it on, e.g. the TLS handler for a part of a larger write.
+     *
+     * @return The failure, or {@code null} if the last write did not fail
+     */
+    @Nullable
+    Throwable lastWriteFailure() {
+        return lastWrite == null ? null : lastWrite.cause();
+    }
+
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+        lastWrite = promise;
         ctx.write(msg, promise);
         if (promise.isDone() && !promise.isSuccess()) {
             // rejected by the transport, e.g. because the connection is already closed: it never

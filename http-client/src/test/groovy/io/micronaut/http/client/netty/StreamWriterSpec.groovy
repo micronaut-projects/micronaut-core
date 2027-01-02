@@ -43,6 +43,44 @@ class StreamWriterSpec extends Specification {
         channel.finishAndReleaseAll()
     }
 
+    def "a failure to write the end of the body is only reported while the request runs (cancelled: #cancelled)"() {
+        given:
+        ChannelPromise lastWrite = null
+        def channel = new EmbeddedChannel(new ChannelOutboundHandlerAdapter() {
+            @Override
+            void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                ReferenceCountUtil.release(msg)
+                lastWrite = promise
+            }
+        })
+        def failure = new IOException("Broken pipe")
+        def writer = new StreamWriter(channel, streamingBody(channel), { throw new AssertionError(it) })
+        writer.startWriting()
+        writer.complete()
+
+        when:
+        if (cancelled) {
+            writer.cancel()
+        }
+        lastWrite.setFailure(failure)
+        Throwable reported = null
+        try {
+            channel.checkException()
+        } catch (Throwable t) {
+            reported = t
+        }
+
+        then:
+        reported.is(cancelled ? null : failure)
+
+        cleanup:
+        writer.cancel()
+        channel.finishAndReleaseAll()
+
+        where:
+        cancelled << [false, true]
+    }
+
     def "writes arriving after cancel are discarded"() {
         // add0/complete0 can be queued on the event loop when the body emits from another
         // thread. When the request finishes first, the writer is cancelled and the connection

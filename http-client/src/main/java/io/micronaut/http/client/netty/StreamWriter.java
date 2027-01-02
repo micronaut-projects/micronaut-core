@@ -222,20 +222,16 @@ final class StreamWriter implements BufferConsumer {
             error(e);
             return;
         }
-        Runnable onWritten = this.onWritten;
-        if (onWritten == null) {
-            channel.writeAndFlush(lastContent, channel.voidPromise());
-        } else {
-            Channel channel = this.channel;
-            channel.writeAndFlush(lastContent).addListener((ChannelFutureListener) future -> {
-                if (future.isSuccess()) {
-                    onWritten.run();
-                } else {
-                    // like the void promise of the other case
+        channel.writeAndFlush(lastContent).addListener((ChannelFutureListener) future -> {
+            if (!future.isSuccess()) {
+                if (!closed) {
+                    // otherwise the request is already done, e.g. the response arrived first
                     channel.pipeline().fireExceptionCaught(future.cause());
                 }
-            });
-        }
+            } else if (onWritten != null) {
+                onWritten.run();
+            }
+        });
         completed = true;
     }
 

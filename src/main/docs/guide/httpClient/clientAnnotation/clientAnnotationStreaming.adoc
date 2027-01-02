@@ -88,6 +88,8 @@ micronaut:
 
 The above example sets the `readIdleTimeout` to ten minutes.
 
+NOTE: The Netty HTTP client has a fixed limit in one case, with HTTP/1 only. A server may respond before it received the whole request, for example with `413 Request Entity Too Large`, and stop reading, so that sending the rest of the request fails. The client still delivers the response, but if the body is longer than `max-content-length`, or its length is not known, for example because it is chunked, compressed, or sent without a `Content-Length` and ended by closing the connection, your code must not stop consuming it for more than 10 seconds. Otherwise the client closes the connection and the body fails with a api:http.client.exceptions.ReadTimeoutException[]. Neither `read-timeout` nor `read-idle-timeout` changes this limit, and it does not apply while the client waits for data from the server.
+
 === Streaming Server Sent Events
 
 The Micronaut framework features a native client for Server Sent Events (SSE) defined by the interface api:http.client.sse.SseClient[].
