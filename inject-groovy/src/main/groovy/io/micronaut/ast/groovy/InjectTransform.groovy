@@ -17,6 +17,8 @@ package io.micronaut.ast.groovy
 
 import groovy.transform.CompilationUnitAware
 import groovy.transform.CompileStatic
+import groovy.transform.PackageScope
+import groovyjarjarasm.asm.Opcodes
 import io.micronaut.ast.groovy.utils.AstMessageUtils
 import io.micronaut.ast.groovy.visitor.GroovyNativeElement
 import io.micronaut.ast.groovy.visitor.GroovyVisitorContext
@@ -88,6 +90,24 @@ class InjectTransform implements ASTTransformation, CompilationUnitAware {
         }
     }
 
+    /**
+     * Whether visitors see the class and bean definitions are written for it. That leaves out non-static inner
+     * classes, and the inner classes the compiler generates: Groovy moves the body of a trait to a static
+     * {@code T$Trait$Helper} class, flagged synthetic, that copies the annotations of the trait, so it would
+     * otherwise be taken for a bean of its own.
+     *
+     * @param classNode The class
+     * @return True if the class is to be processed
+     */
+    @PackageScope
+    static boolean isProcessedClass(ClassNode classNode) {
+        if (classNode instanceof InnerClassNode) {
+            int modifiers = classNode.getModifiers()
+            return Modifier.isStatic(modifiers) && (modifiers & Opcodes.ACC_SYNTHETIC) == 0
+        }
+        return true
+    }
+
     private void inject(SourceUnit source) {
         ModuleNode moduleNode = source.getAST()
         List<ClassNode> classes = moduleNode.getClasses()
@@ -97,7 +117,7 @@ class InjectTransform implements ASTTransformation, CompilationUnitAware {
                 .getElementAnnotationMetadataFactory()
                 .readOnly()
         for (ClassNode classNode in classes) {
-            if ((classNode instanceof InnerClassNode && !Modifier.isStatic(classNode.getModifiers()))) {
+            if (!isProcessedClass(classNode)) {
                 continue
             }
             try {
