@@ -45,12 +45,13 @@ public class DefaultHttpClientAddressResolver implements HttpClientAddressResolv
     private static final String FOR = "for=";
     private static final String IPV4 = "(?:(?:0|[1-9][0-9]{0,2})\\.){3}(?:0|[1-9][0-9]{0,2})";
     private static final String IPV6 = "(?:[0-9A-Fa-f]{0,4}:){2,8}(?:[0-9A-Fa-f]{0,4}|" + IPV4 + ")(?:%[0-9A-Za-z._~-]+)?";
+    private static final String PORT = "(?:0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
     /**
      * The syntax of an entry that is an address: an IPv4 address or an IPv6 address in brackets, both with an
      * optional port, or an IPv6 address alone. {@link Cidr#address(String)} ignores what follows the address,
      * and reads a part of an IPv4 address with a leading zero as decimal, which others read as octal.
      */
-    private static final Pattern ENTRY = Pattern.compile("(?:" + IPV4 + "|\\[" + IPV6 + "])(?::[0-9]{1,5})?|" + IPV6);
+    private static final Pattern ENTRY = Pattern.compile("(?:" + IPV4 + "|\\[" + IPV6 + "])(?::" + PORT + ")?|" + IPV6);
 
     private final HttpServerConfiguration serverConfiguration;
     private final List<Cidr> trustedProxies;
@@ -119,8 +120,9 @@ public class DefaultHttpClientAddressResolver implements HttpClientAddressResolv
         if (peerAddress == null) {
             return peer.getHostString();
         }
-        String client = peerAddress.getHostAddress();
-        if (!isTrustedProxy(Cidr.address(peerAddress))) {
+        byte[] peerBytes = Cidr.address(peerAddress);
+        String client = format(peerBytes);
+        if (!isTrustedProxy(peerBytes)) {
             return client;
         }
         List<String> entries = new ArrayList<>();
@@ -161,7 +163,7 @@ public class DefaultHttpClientAddressResolver implements HttpClientAddressResolv
 
     /**
      * @param address The bytes of an address
-     * @return The address without a port or brackets, written as the address of a peer is, so that a client has one spelling
+     * @return The address without a port, brackets or a zone, so that a client has one spelling as a peer and in a header
      */
     private static String format(byte[] address) {
         try {

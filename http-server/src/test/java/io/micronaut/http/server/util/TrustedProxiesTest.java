@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
@@ -64,6 +65,10 @@ class TrustedProxiesTest {
         "198.51.100.9 10.0.0.3                  | 10.0.0.2",
         "198.51.100.9, 10.0.0.3:http            | 10.0.0.2",
         "198.51.100.9, 10.0.0.3:                | 10.0.0.2",
+        "198.51.100.9, 10.0.0.3:65536           | 10.0.0.2",
+        "198.51.100.9, 10.0.0.3:99999           | 10.0.0.2",
+        "198.51.100.9, 10.0.0.3:080             | 10.0.0.2",
+        "198.51.100.9, [fd00::3]:65536          | 10.0.0.2",
         "198.51.100.9, [10.0.0.3]               | 10.0.0.2",
         "198.51.100.9, [fd00::3]x               | 10.0.0.2",
         "198.51.100.9, [fd00::3                 | 10.0.0.2",
@@ -73,10 +78,12 @@ class TrustedProxiesTest {
         "198.51.100.9, ::ffff:010.0.0.3         | 10.0.0.2",
         // accepted
         "203.0.113.7, 10.0.0.3:80               | 203.0.113.7",
+        "203.0.113.7, 10.0.0.3:0                | 203.0.113.7",
+        "203.0.113.7, 10.0.0.3:59999            | 203.0.113.7",
+        "203.0.113.7, 10.0.0.3:65535            | 203.0.113.7",
         "203.0.113.7, [fd00::3]:80              | 203.0.113.7",
         "203.0.113.7, [::ffff:10.0.0.3]         | 203.0.113.7",
         "203.0.113.7, fd00:0:0:0:0:0:0:3        | 203.0.113.7",
-        "fe80::1%eth0                           | fe80:0:0:0:0:0:0:1",
         // empty list elements
         "'203.0.113.7, , '                      | 203.0.113.7",
         ",                                      | 10.0.0.2",
@@ -158,6 +165,15 @@ class TrustedProxiesTest {
         assertEquals("203.0.113.7", resolve(null, request(client, X_FORWARDED_FOR, "198.51.100.9")));
         assertEquals("203.0.113.7", resolve(null, request(proxy, X_FORWARDED_FOR, "203.0.113.7")));
         assertEquals("10.0.0.2", resolve(null, request(proxy)));
+    }
+
+    @Test
+    void aScopedAddressIsWrittenWithoutItsZone() throws UnknownHostException {
+        byte[] address = InetAddress.getByName("fe80::1").getAddress();
+        InetSocketAddress client = new InetSocketAddress(Inet6Address.getByAddress(null, address, 1), 50000);
+
+        assertEquals("fe80:0:0:0:0:0:0:1", resolve(null, request(client)));
+        assertEquals("fe80:0:0:0:0:0:0:1", resolve(null, request(PROXY, X_FORWARDED_FOR, "fe80::1%eth0")));
     }
 
     @Test
