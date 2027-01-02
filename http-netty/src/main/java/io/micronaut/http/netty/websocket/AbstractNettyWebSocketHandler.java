@@ -53,7 +53,6 @@ import io.micronaut.websocket.bind.WebSocketState;
 import io.micronaut.websocket.bind.WebSocketStateBinderRegistry;
 import io.micronaut.websocket.context.WebSocketBean;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -134,7 +133,7 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
      * The fragments of the message that is being read. Only used on the event loop.
      */
     @Nullable
-    private CompositeByteBuf frameBuffer;
+    private ByteBuf frameBuffer;
     private final int maxPayloadLength;
     /**
      * The longest delay between two submissions of a message completion that the event loop
@@ -472,29 +471,28 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
                     data = msg.retain();
                     handedOver = msg;
                 } else {
-                    CompositeByteBuf buffered = frameBuffer;
+                    ByteBuf buffered = frameBuffer;
                     int bufferedLength = buffered == null ? 0 : buffered.readableBytes();
                     if ((long) bufferedLength + msg.content().readableBytes() > maxPayloadLength) {
                         rejectTooLargeMessage(ctx);
                         return;
                     }
-                    ByteBuf msgContent = msg.content().retain();
-                    if (!msg.isFinalFragment()) {
+                    if (buffered == null && msg.isFinalFragment()) {
+                        content = msg.content().retain();
+                    } else {
+                        // copied into one buffer: a composite buffer copies the whole message each
+                        // time it is full, and keeps the memory of every fragment, which can be
+                        // much larger than its content
                         if (buffered == null) {
-                            buffered = ctx.alloc().compositeBuffer();
+                            buffered = ctx.alloc().buffer(msg.content().readableBytes());
                             frameBuffer = buffered;
                         }
-                        buffered.addComponent(true, msgContent);
-                        return;
-                    }
-
-                    CompositeByteBuf buffer = buffered;
-                    frameBuffer = null;
-                    if (buffer == null) {
-                        content = msgContent;
-                    } else {
-                        buffer.addComponent(true, msgContent);
-                        content = buffer;
+                        buffered.writeBytes(msg.content());
+                        if (!msg.isFinalFragment()) {
+                            return;
+                        }
+                        frameBuffer = null;
+                        content = buffered;
                     }
 
                     boolean converted = false;
@@ -919,7 +917,7 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
     }
 
     private void releaseFrameBuffer() {
-        CompositeByteBuf buffer = frameBuffer;
+        ByteBuf buffer = frameBuffer;
         frameBuffer = null;
         if (buffer != null) {
             buffer.release();
