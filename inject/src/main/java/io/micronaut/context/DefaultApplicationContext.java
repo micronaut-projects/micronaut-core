@@ -52,6 +52,7 @@ import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.inject.BeanConfiguration;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.QualifiedBeanType;
+import io.micronaut.inject.qualifiers.EachBeanPrimaryQualifier;
 import io.micronaut.inject.qualifiers.EachBeanQualifier;
 import io.micronaut.inject.qualifiers.PrimaryQualifier;
 
@@ -677,11 +678,14 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                     createAndAddDelegate(resolutionContext, originBeanDefinition, transformedCandidates, dependentPath);
                 } else {
                     Qualifier<?> qualifier = dependentCandidate.getDeclaredQualifier();
-                    if (qualifier == null) {
+                    if (qualifier == null || qualifier == PrimaryQualifier.INSTANCE) {
+                        // a runtime definition declares the primary qualifier itself
                         if (dependentCandidate.isPrimary()) {
                             // Backwards compatibility, `getDeclaredQualifier` strips @Primary
                             // This should be removed if @Primary is no longer qualifier
-                            qualifier = PrimaryQualifier.INSTANCE;
+                            // @Primary alone does not tell the origin from another primary bean
+                            qualifier = hasOtherPrimary(dependentCandidates, dependentCandidate)
+                                ? new EachBeanPrimaryQualifier<>(dependentCandidate) : PrimaryQualifier.INSTANCE;
                         } else {
                             // @EachBean needs to have something of qualifier to find its origin
                             qualifier = new EachBeanQualifier<>(dependentCandidate);
@@ -709,6 +713,16 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                 }
             }
         }
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static boolean hasOtherPrimary(Collection<BeanDefinition> candidates, BeanDefinition<?> primary) {
+        for (BeanDefinition<?> candidate : candidates) {
+            if (candidate != primary && candidate.isPrimary()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private <T> void transformEachPropertyBeanDefinition(BeanResolutionContext resolutionContext,
