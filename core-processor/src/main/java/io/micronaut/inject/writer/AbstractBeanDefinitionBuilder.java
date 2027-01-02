@@ -1291,6 +1291,25 @@ public abstract class AbstractBeanDefinitionBuilder implements BeanElementBuilde
         }
 
         @Override
+        public boolean isPackagePrivate() {
+            return fieldElement.isPackagePrivate();
+        }
+
+        @Override
+        public boolean isPrivate() {
+            return fieldElement.isPrivate();
+        }
+
+        @Override
+        public boolean isReflectionRequired() {
+            // The definition is not necessarily written in the package of the bean: it is in the package of the type
+            // owning the producer for a produced bean, and otherwise in the package of the originating type
+            return isReflectionRequired(
+                getProducingElement() instanceof MemberElement producer ? producer.getOwningType() : originatingType
+            );
+        }
+
+        @Override
         public BeanFieldElement inject() {
             if (!AbstractBeanDefinitionBuilder.this.injectedFields.contains(this)) {
                 AbstractBeanDefinitionBuilder.this.injectedFields.add(this);
