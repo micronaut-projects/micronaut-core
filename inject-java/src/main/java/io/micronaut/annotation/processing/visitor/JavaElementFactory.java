@@ -30,7 +30,6 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -204,22 +203,31 @@ public class JavaElementFactory implements ElementFactory<Element, TypeElement, 
     }
 
     private void failIfPostponeIsNeeded(TypedElement member, ExecutableElement executableElement) {
-        List<? extends VariableElement> parameters = executableElement.getParameters();
-        for (VariableElement parameter : parameters) {
-            failIfPostponeIsNeeded(member, parameter);
+        for (VariableElement parameter : executableElement.getParameters()) {
+            if (isPostponeNeeded(executableElement, parameter.asType())) {
+                throw new PostponeToNextRoundException(member, member.getName() + " " + parameter);
+            }
         }
-        TypeMirror returnType = executableElement.getReturnType();
-        TypeKind returnKind = returnType.getKind();
-        if (returnKind == TypeKind.ERROR) {
+        if (isPostponeNeeded(executableElement, executableElement.getReturnType())) {
             throw new PostponeToNextRoundException(member, member.getName() + " " + executableElement);
         }
     }
 
     private void failIfPostponeIsNeeded(TypedElement member, VariableElement variableElement) {
-        TypeMirror type = variableElement.asType();
-        if (type.getKind() == TypeKind.ERROR) {
+        if (isPostponeNeeded(variableElement, variableElement.asType())) {
             throw new PostponeToNextRoundException(member, member.getName() + " " + variableElement);
         }
+    }
+
+    /**
+     * A type missing from a source may be generated in a later round. A method or field of an already compiled class
+     * can refer to an optional dependency that never appears, so it must not prevent the processing of the types that
+     * inherit it. If the missing type turns out to be needed, resolving it postpones the processing at that point.
+     */
+    private boolean isPostponeNeeded(Element member, TypeMirror type) {
+        return type.getKind() == TypeKind.ERROR
+            && (member.getKind() == ElementKind.CONSTRUCTOR
+            || !visitorContext.getAnnotationMetadataBuilder().isReadFromClassFile(member));
     }
 
     private static void validateOwningClass(ClassElement owningClass) {
