@@ -57,7 +57,14 @@ public final class GroovyElementAnnotationMetadataFactory extends AbstractElemen
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupTypeAnnotationsForClass(ClassElement classElement) {
         var clazz = (GroovyNativeElement) classElement.getNativeType();
-        return metadataBuilder.lookupOrBuild(clazz, getTypeAnnotationsOnly((ClassNode) clazz.annotatedNode()));
+        var classNode = (ClassNode) clazz.annotatedNode();
+        if (clazz instanceof GroovyNativeElement.ClassWithOwner classWithOwner
+            && classWithOwner.owner() instanceof GroovyNativeElement.MethodReturn methodReturn) {
+            // Groovy keeps an annotation written before the return type on the method, even if it targets TYPE_USE too
+            return metadataBuilder.lookupOrBuild(clazz, getTypeAnnotationsOnly(
+                AbstractGroovyElement.typeAnnotations(classNode, methodReturn.annotatedNode())));
+        }
+        return metadataBuilder.lookupOrBuild(clazz, getTypeAnnotationsOnly(classNode));
     }
 
     @Override

@@ -157,7 +157,24 @@ public abstract class AbstractGroovyElement extends AbstractAnnotationElement {
     protected final ClassElement newClassElement(@NonNull ClassNode type,
                                                  @Nullable Map<String, ClassElement> genericsSpec,
                                                  AnnotatedNode use) {
-        return newClassElement(getNativeType(), type, genericsSpec == null ? Collections.emptyMap() : genericsSpec, new HashSet<>(), false, false, false, use);
+        return newClassElement(getNativeType(), type, genericsSpec == null ? Collections.emptyMap() : genericsSpec, use);
+    }
+
+    /**
+     * Obtain the class element for a type with an explicit owner, such as the return type of a method.
+     *
+     * @param owner The owner of this type use
+     * @param type The type
+     * @param genericsSpec The generics spec
+     * @param use The field, method or parameter declared with this type
+     * @return The class element
+     */
+    @NonNull
+    protected final ClassElement newClassElement(@NonNull GroovyNativeElement owner,
+                                                 @NonNull ClassNode type,
+                                                 @NonNull Map<String, ClassElement> genericsSpec,
+                                                 @NonNull AnnotatedNode use) {
+        return newClassElement(owner, type, genericsSpec, new HashSet<>(), false, false, false, use);
     }
 
     @NonNull
@@ -284,6 +301,18 @@ public abstract class AbstractGroovyElement extends AbstractAnnotationElement {
         }
         if (ClassHelper.isPrimitiveType(classNode)) {
             PrimitiveElement primitiveElement = PrimitiveElement.valueOf(classNode.getName());
+            if (declaredElement instanceof GroovyNativeElement.MethodReturn methodReturn) {
+                List<AnnotationNode> annotations = typeAnnotations(classNode, methodReturn.annotatedNode());
+                if (annotations.isEmpty() || classNode.equals(ClassHelper.VOID_TYPE)) {
+                    // void is not a type use, the annotations are those of the method alone
+                    return primitiveElement;
+                }
+                var nativeElement = new GroovyNativeElement.ClassWithOwner(classNode, methodReturn);
+                var annotatedNode = new AnnotatedNode();
+                annotatedNode.addAnnotations(annotations);
+                return primitiveElement.withTypeAnnotationMetadata(elementAnnotationMetadataFactory.buildTypeAnnotations(
+                    visitorContext.getAnnotationMetadataBuilder().lookupOrBuild(nativeElement, annotatedNode), nativeElement));
+            }
             if (CollectionUtils.isNotEmpty(classNode.getTypeAnnotations())) {
                 // A type annotation on a primitive, such as @A int: an annotated copy of the shared constant
                 return primitiveElement.withTypeAnnotationMetadata(
@@ -292,11 +321,13 @@ public abstract class AbstractGroovyElement extends AbstractAnnotationElement {
             }
             return primitiveElement;
         }
-        if (classNode.isEnum()) {
-            return new GroovyEnumElement(visitorContext, new GroovyNativeElement.Class(classNode), elementAnnotationMetadataFactory);
-        }
-        if (classNode.isAnnotationDefinition()) {
-            return new GroovyAnnotationElement(visitorContext, new GroovyNativeElement.Class(classNode), elementAnnotationMetadataFactory);
+        if (classNode.isEnum() || classNode.isAnnotationDefinition()) {
+            GroovyNativeElement nativeElement = declaredElement instanceof GroovyNativeElement.MethodReturn
+                ? new GroovyNativeElement.ClassWithOwner(classNode, declaredElement)
+                : new GroovyNativeElement.Class(classNode);
+            return classNode.isEnum()
+                ? new GroovyEnumElement(visitorContext, nativeElement, elementAnnotationMetadataFactory)
+                : new GroovyAnnotationElement(visitorContext, nativeElement, elementAnnotationMetadataFactory);
         }
         Map<String, ClassElement> newTypeArguments;
         GroovyNativeElement groovyNativeElement;
@@ -314,16 +345,16 @@ public abstract class AbstractGroovyElement extends AbstractAnnotationElement {
     }
 
     /**
-     * The type annotations of a type variable declaration or use.
-     * An annotation of the field, method or parameter declared with the type variable as its type
+     * The type annotations of a type use or a type variable declaration.
+     * An annotation of the field, method or parameter declared with this type
      * that is also applicable to type uses applies to the type (JLS 9.7.4).
      *
-     * @param placeholder The type variable declaration or use
+     * @param type The type use or the type variable declaration
      * @param use The field, method or parameter
      * @return The annotations
      */
-    private static List<AnnotationNode> typeAnnotations(ClassNode placeholder, @Nullable AnnotatedNode use) {
-        List<AnnotationNode> typeAnnotations = placeholder.getTypeAnnotations();
+    public static List<AnnotationNode> typeAnnotations(ClassNode type, @Nullable AnnotatedNode use) {
+        List<AnnotationNode> typeAnnotations = type.getTypeAnnotations();
         if (use == null) {
             return typeAnnotations;
         }

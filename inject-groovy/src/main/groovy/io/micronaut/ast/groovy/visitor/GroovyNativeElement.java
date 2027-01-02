@@ -66,6 +66,14 @@ public sealed interface GroovyNativeElement {
     }
 
     /**
+     * The owner of the return type of a method in source, distinct from its thrown and nested types.
+     *
+     * @param annotatedNode The method node
+     */
+    record MethodReturn(MethodNode annotatedNode) implements GroovyNativeElement {
+    }
+
+    /**
      * The parameter element.
      *
      * @param annotatedNode The parameter element.
