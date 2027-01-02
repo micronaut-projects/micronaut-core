@@ -43,6 +43,8 @@ The following table summarizes the annotations and their purpose, and provides e
 |`@RequestBean MyBean bean`
 |===
 
+NOTE: A controller method that overrides an interface method inherits the binding annotations declared on the interface method's parameters, including `@RequestAttribute`.
+
 The method parameter name is used when a value is not specified in a binding annotation. In other words the following two methods are equivalent and both bind from a cookie named `myCookie`:
 
 snippet::io.micronaut.docs.server.binding.BindingController[tags="cookie1,cookie2",indent=0]
