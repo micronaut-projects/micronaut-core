@@ -171,7 +171,7 @@ internal open class KotlinClassElement(
 
     private val declaredNativeProperties: List<PropertyElement> by lazy {
         declaration.getDeclaredProperties()
-            .filter { !it.isPrivate() && it.extensionReceiver == null && !hasAnnotation(it, JvmField::class.java) }
+            .filter(::isNativeProperty)
             .map {
                 KotlinPropertyElement(
                     this,
@@ -352,7 +352,7 @@ internal open class KotlinClassElement(
             return declaredNativeProperties
         }
         return declaration.getDeclaredProperties()
-            .filter { !it.isPrivate() && it.extensionReceiver == null && !hasAnnotation(it, JvmField::class.java) }
+            .filter(::isNativeProperty)
             .map {
                 KotlinPropertyElement(
                     owningType,
@@ -363,6 +363,17 @@ internal open class KotlinClassElement(
             }
             .toList()
     }
+
+    /**
+     * Whether a declared property has synthetic accessors. KSP reports the fields of a Java class as properties too:
+     * those are left to the field queries, which keep the members of a supertype before the ones of its subtypes.
+     */
+    private fun isNativeProperty(property: KSPropertyDeclaration) =
+        !property.isPrivate()
+            && property.extensionReceiver == null
+            && property.origin != Origin.JAVA
+            && property.origin != Origin.JAVA_LIB
+            && !hasAnnotation(property, JvmField::class.java)
 
     override fun getAccessibleStaticCreators(): List<MethodElement> {
         val staticCreators: MutableList<MethodElement> = mutableListOf()
