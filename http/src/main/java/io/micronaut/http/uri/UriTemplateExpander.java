@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -40,6 +41,8 @@ import java.util.stream.Stream;
  */
 @Internal
 final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
+
+    private static final Pattern PERCENT_NOT_ENCODED = Pattern.compile("%(?![0-9A-Fa-f]{2})");
 
     private final Map<String, Object> parameters;
     private final StringBuilder builder = new StringBuilder();
@@ -184,7 +187,17 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
      * characters, the other expression types percent-encode them
      */
     private String encodeComponent(UriTemplateParser.ExpressionType type, String value) {
-        return type.isEncode() ? encode(value, type.isQueryPart()) : escape(value);
+        return type.isEncode() ? encode(value, isFormStyle(type)) : escape(value);
+    }
+
+    /**
+     * @param type The expression type
+     * @return Whether the expansion writes a query string, where a space is encoded as {@code +}.
+     * A path-style parameter is part of the path, where {@code +} stands for itself, so a space
+     * there is encoded as {@code %20}
+     */
+    private boolean isFormStyle(UriTemplateParser.ExpressionType type) {
+        return type.isQueryPart() && type != UriTemplateParser.ExpressionType.PATH_STYLE_PARAMETER_EXPANSION;
     }
 
     private void appendValue(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String value) {
@@ -194,10 +207,10 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
             builder.append(variable.name());
             if (StringUtils.isNotEmpty(value) || type != UriTemplateParser.ExpressionType.PATH_STYLE_PARAMETER_EXPANSION) {
                 builder.append('=')
-                        .append(encode(value, true));
+                        .append(encodeComponent(type, value));
             }
         } else {
-            builder.append(type.isEncode() ? encode(value, false) : escape(value));
+            builder.append(encodeComponent(type, value));
         }
     }
 
@@ -257,8 +270,15 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
         return query ? encoded : encoded.replace("+", "%20");
     }
 
+    /**
+     * Reserved and fragment expansion copy a percent-encoded triplet of the value as it stands,
+     * as rfc6570 3.2.1 requires, and encode a {@code %} that does not start one.
+     *
+     * @param v A key or a value of the parameters
+     * @return The escaped text
+     */
     private String escape(String v) {
-        return v.replace("%", "%25").replaceAll("\\s", "%20");
+        return PERCENT_NOT_ENCODED.matcher(v).replaceAll("%25").replaceAll("\\s", "%20");
     }
 
     private Object expandPOJO(Object found) {

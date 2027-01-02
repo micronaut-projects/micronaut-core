@@ -313,9 +313,35 @@ class UriTemplateExpanderSpec extends Specification {
         '{;keys*}' | 'a;b' | ';a%3Bb=v'
         '{/keys*}' | 'a/b' | '/a%2Fb=v'
         '{keys*}'  | 'a,b' | 'a%2Cb=v'
+        // a path-style parameter is part of the path, where + stands for itself
+        '{;keys*}' | 'a b' | ';a%20b=v'
         // reserved and fragment expansion keep the reserved characters of a key, as they keep those of a value
         '{+keys*}' | 'a&b' | 'a&b=v'
         '{#keys*}' | 'a&b' | '#a&b=v'
+        // and copy a percent-encoded triplet as it stands, while encoding a standalone %
+        '{+keys*}' | 'a%2Fb' | 'a%2Fb=v'
+        '{#keys*}' | 'a%2Fb' | '#a%2Fb=v'
+        '{+keys*}' | 'a%zzb' | 'a%25zzb=v'
+        '{#keys*}' | '50%'   | '#50%25=v'
+    }
+
+    @Unroll
+    void "Test expand #template with the value #value of an exploded map"() {
+        given:
+        UriTemplateMatcher uriTemplate = new UriTemplateMatcher(template)
+
+        expect: 'the value is encoded by the rules of the expression type, like the key before it'
+        uriTemplate.expand([keys: [k: value]]) == result
+
+        where:
+        template   | value   | result
+        '{?keys*}' | 'a b'   | '?k=a+b'
+        // a path-style parameter is part of the path, where + stands for itself
+        '{;keys*}' | 'a b'   | ';k=a%20b'
+        // reserved and fragment expansion copy a percent-encoded triplet as it stands
+        '{+keys*}' | 'a%2Fb' | 'k=a%2Fb'
+        '{#keys*}' | 'a%2Fb' | '#k=a%2Fb'
+        '{+keys*}' | '50%'   | 'k=50%25'
     }
 
 
