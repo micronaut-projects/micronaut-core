@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.ServerHttpRequest;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -32,6 +33,8 @@ import java.util.Objects;
  * @param reactive          Whether a reactive filter waits on the downstream of this context. The
  *                          downstream has to stay reactive for the Reactor context to reach it,
  *                          otherwise it can run without touching any reactive code
+ * @param replacedServerRequest The server request a filter replaced with a request that is not one
+ *                          and does not wrap one, see {@link #serverRequest()}
  * @author Denis Stepanov
  * @since 4.2.0
  */
@@ -39,10 +42,15 @@ import java.util.Objects;
 record FilterContext(HttpRequest<?> request,
                      @Nullable HttpResponse<?> response,
                      PropagatedContext propagatedContext,
-                     boolean reactive) {
+                     boolean reactive,
+                     @Nullable ServerHttpRequest<?> replacedServerRequest) {
 
     FilterContext(HttpRequest<?> request, PropagatedContext propagatedContext) {
         this(request, null, propagatedContext, false);
+    }
+
+    FilterContext(HttpRequest<?> request, @Nullable HttpResponse<?> response, PropagatedContext propagatedContext, boolean reactive) {
+        this(request, response, propagatedContext, reactive, null);
     }
 
     FilterContext withRequest(HttpRequest<?> request) {
@@ -53,7 +61,7 @@ record FilterContext(HttpRequest<?> request,
             throw new IllegalStateException("Cannot modify the request after response is set!");
         }
         Objects.requireNonNull(request);
-        return new FilterContext(request, response, propagatedContext, reactive);
+        return new FilterContext(request, response, propagatedContext, reactive, serverRequest());
     }
 
     FilterContext withResponse(HttpResponse<?> response) {
@@ -61,7 +69,7 @@ record FilterContext(HttpRequest<?> request,
             return this;
         }
         Objects.requireNonNull(response);
-        return new FilterContext(request, response, propagatedContext, reactive);
+        return new FilterContext(request, response, propagatedContext, reactive, replacedServerRequest);
     }
 
     FilterContext withPropagatedContext(PropagatedContext propagatedContext) {
@@ -69,7 +77,7 @@ record FilterContext(HttpRequest<?> request,
             return this;
         }
         Objects.requireNonNull(propagatedContext);
-        return new FilterContext(request, response, propagatedContext, reactive);
+        return new FilterContext(request, response, propagatedContext, reactive, replacedServerRequest);
     }
 
     /**
@@ -80,7 +88,19 @@ record FilterContext(HttpRequest<?> request,
         if (reactive) {
             return this;
         }
-        return new FilterContext(request, response, propagatedContext, true);
+        return new FilterContext(request, response, propagatedContext, true, replacedServerRequest);
+    }
+
+    /**
+     * The server request: the {@link #request()}, the one it wraps or, if a filter replaced it with
+     * a request without one, the last one before that.
+     *
+     * @return The server request, or {@code null} if there was none, e.g. on a client
+     */
+    @Nullable
+    ServerHttpRequest<?> serverRequest() {
+        ServerHttpRequest<?> server = BaseFilterProcessor.serverRequest(request);
+        return server != null ? server : replacedServerRequest;
     }
 
 }
