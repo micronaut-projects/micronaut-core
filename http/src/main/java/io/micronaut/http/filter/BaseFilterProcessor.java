@@ -26,7 +26,6 @@ import io.micronaut.core.bind.ArgumentBinder;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
-import io.micronaut.core.order.Ordered;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.AntPathMatcher;
 import io.micronaut.core.util.ArrayUtils;
@@ -263,21 +262,11 @@ public abstract class BaseFilterProcessor<A extends Annotation> implements BeanD
             patterns = prependContextPath(patterns);
         }
 
-        FilterOrder order;
-        if (methodLevel.order != null) {
-            order = methodLevel.order;
-        } else if (beanLevel.order != null) {
-            // allow overriding using Ordered.getOrder, where possible
-            order = new FilterOrder.Dynamic(((FilterOrder.Fixed) beanLevel.order).value());
-        } else {
-            order = new FilterOrder.Dynamic(Ordered.LOWEST_PRECEDENCE);
-        }
-
         return new FilterMetadata(
             methodLevel.patterns == null ? beanLevel.patternStyle : methodLevel.patternStyle,
             patterns,
             methodLevel.methods == null ? beanLevel.methods : methodLevel.methods,
-            order,
+            methodLevel.order, // the annotations of a method include those of its class
             methodLevel.executeOn == null ? beanLevel.executeOn : methodLevel.executeOn,
             beanLevel.serviceId, // only present on bean level
             beanLevel.excludeServiceId, // only present on bean level

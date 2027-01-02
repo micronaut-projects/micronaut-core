@@ -1,13 +1,19 @@
-Filters can be ordered by annotating the filter method or filter class with api:order.Order[] or link:{jakartaapi}/jakarta/annotation/Priority.html[jakarta.annotation.Priority], or by implementing api:order.Ordered[] in the filter class.
+Filters can be ordered by annotating the filter method or filter class with ann:core.annotation.Order[] or link:{jakartaapi}/jakarta/annotation/Priority.html[jakarta.annotation.Priority], or by implementing api:core.order.Ordered[] in the filter class.
 
-. An api:order.Order[] or link:{jakartaapi}/jakarta/annotation/Priority.html[@Priority] annotation on the filter method
-. An api:order.Order[] or link:{jakartaapi}/jakarta/annotation/Priority.html[@Priority] annotation on the filter class
-. Implementing api:order.Ordered[] in the filter class
+. An ann:core.annotation.Order[] or link:{jakartaapi}/jakarta/annotation/Priority.html[@Priority] annotation on the filter method
+. An ann:core.annotation.Order[] or link:{jakartaapi}/jakarta/annotation/Priority.html[@Priority] annotation on the filter class
+. Implementing api:core.order.Ordered[] in the filter class
+
+A filter method with none of these has the order `0`, like an api:http.filter.HttpServerFilter[] or api:http.filter.HttpClientFilter[] that does not override `getOrder()`. Filters with the same order run in no particular order relative to each other, so declare an order if it matters.
 
 Request filters are executed in order from the highest precedence (the smallest integer value, as defined by `Ordered.HIGHEST_PRECEDENCE`) to the lowest precedence (the biggest integer value, as defined by `Ordered.LOWEST_PRECEDENCE`). Response filters are executed in reverse order.
+
+NOTE: This is the order of server filters. HTTP clients sort their filters the other way round: the request filter with the biggest value is executed first, and the response filter with the biggest value last.
 
 Micronaut applies the same numeric precedence rule to link:{jakartaapi}/jakarta/annotation/Priority.html[jakarta.annotation.Priority] because link:{jakartaapi}/jakarta/annotation/Priority.html[@Priority] is mapped to ann:core.annotation.Order[] during annotation processing.
 
 image::filter-order.svg[]
 
 Request filter A is executed first, because it has the higher precedence (-100), followed by request filter B with the lower precedence (100). Then the controller is executed. Response filter C is executed first, because it has the lower precedence (100), and finally response filter D with the higher precedence (-100) is executed last.
+
+The orders of the built-in server filters are based on the phases of api:http.filter.ServerFilterPhase[], most of which are greater than `0`. A request filter with the default order therefore runs before the filters of the `METRICS`, `TRACING`, `SESSION` and `SECURITY` phases, and a response filter with the default order runs after them. To run a request filter after one of these phases, for example to read the authenticated user, give it a greater order than the phase, such as the value of `ServerFilterPhase.SECURITY.after()`. An annotation needs a constant, so either use the number or implement api:core.order.Ordered[] in the filter class and return the value of the phase. This does not apply to a filter annotated with ann:http.server.annotation.PreMatching[]: it runs before the route is matched, and so before every filter that is not pre-matching, whatever its order.
