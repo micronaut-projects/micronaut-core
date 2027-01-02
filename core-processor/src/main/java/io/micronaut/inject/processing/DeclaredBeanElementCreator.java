@@ -79,6 +79,9 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
 
     private static final String ANN_VALIDATED = "io.micronaut.validation.Validated";
     private static final String ANN_REQUIRES_VALIDATION = RequiresValidation.class.getName();
+    private static final String ANN_LOMBOK_FIELD_DEFAULTS = "lombok.experimental.FieldDefaults";
+    private static final String ANN_LOMBOK_NON_FINAL = "lombok.experimental.NonFinal";
+    private static final String ANN_LOMBOK_VALUE = "lombok.Value";
 
     private static final String MSG_ADAPTER_METHOD_PREFIX = "Cannot adapt method [";
     private static final String MSG_TARGET_METHOD_PREFIX = "] to target method [";
@@ -659,6 +662,19 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
     }
 
     /**
+     * Whether Lombok makes the field final with {@code @FieldDefaults} or {@code @Value}. In the round in which Lombok
+     * does that, the field element still has the modifiers from the source. Lombok ignores fields whose name starts
+     * with {@code $}.
+     */
+    private static boolean isMadeFinalByLombok(FieldElement fieldElement) {
+        ClassElement declaringType = fieldElement.getDeclaringType();
+        boolean makeFinal = declaringType.hasDeclaredAnnotation(ANN_LOMBOK_FIELD_DEFAULTS)
+            ? declaringType.booleanValue(ANN_LOMBOK_FIELD_DEFAULTS, "makeFinal").orElse(false)
+            : declaringType.hasDeclaredAnnotation(ANN_LOMBOK_VALUE);
+        return makeFinal && !fieldElement.getName().startsWith("$") && !fieldElement.hasDeclaredAnnotation(ANN_LOMBOK_NON_FINAL);
+    }
+
+    /**
      * Visit a field.
      *
      * @param beanDefinitionBuilder The bean definition builder
@@ -670,7 +686,7 @@ sealed class DeclaredBeanElementCreator<R> extends AbstractBeanElementCreator<R>
             return false;
         }
         AnnotationMetadata fieldAnnotationMetadata = fieldElement.getAnnotationMetadata();
-        if (fieldElement.isFinal()) {
+        if (fieldElement.isFinal() || isMadeFinalByLombok(fieldElement)) {
             // Records and Kotlin constructor properties copy the parameter annotations to the final backing field
             if (!classElement.isRecord()
                 && visitorContext.getLanguage() != VisitorContext.Language.KOTLIN

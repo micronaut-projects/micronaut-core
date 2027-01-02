@@ -11,6 +11,7 @@ micronautBuild {
 dependencies {
     api(projects.micronautCoreProcessor)
 
+    testImplementation(libs.lombok)
     testImplementation(projects.micronautContext)
     testImplementation(projects.micronautAop)
     testImplementation(projects.micronautInjectJavaHelper)
