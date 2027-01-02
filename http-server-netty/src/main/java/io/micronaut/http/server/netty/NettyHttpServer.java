@@ -121,6 +121,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -251,6 +252,11 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     private final Collection<ChannelPipelineListener> pipelineListeners = new ArrayList<>(2);
     private final List<NettyHttpServerConfiguration.NettyListenerConfiguration> listenerConfigurations;
     /**
+     * The implicit listeners that were opened for the routes of a random port, by identity: the
+     * routes match the configured port of these listeners rather than the port they are bound to.
+     */
+    private final Set<NettyHttpServerConfiguration.NettyListenerConfiguration> randomPortListeners = Collections.newSetFromMap(new IdentityHashMap<>(2));
+    /**
      * The implicit HTTPS listener, when TLS is enabled and the listeners are not configured explicitly.
      */
     private NettyHttpServerConfiguration.@Nullable NettyListenerConfiguration implicitHttpsListener;
@@ -352,11 +358,15 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 final Router router = this.nettyEmbeddedServices.getRouter();
                 final Set<Integer> exposedPorts = router.getExposedPorts();
                 for (int exposedPort : exposedPorts) {
-                    if (exposedPort == -1 || exposedPort == 0 || implicit.stream().noneMatch(cfg -> cfg.getPort() == exposedPort)) {
+                    boolean randomPort = exposedPort == -1 || exposedPort == 0;
+                    if (randomPort || implicit.stream().noneMatch(cfg -> cfg.getPort() == exposedPort)) {
                         NettyHttpServerConfiguration.NettyListenerConfiguration mgmt = NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp(configuredHost, exposedPort, false, null, null);
                         mgmt.setExposeDefaultRoutes(false);
                         mgmt.setSupportGracefulShutdown(false);
                         implicit.add(mgmt);
+                        if (randomPort) {
+                            randomPortListeners.add(mgmt);
+                        }
                     }
                 }
             }
@@ -2048,6 +2058,9 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             // the requests read it from their connection's listener: the port alone does not tell
             // the listener (QUIC, UNIX domain sockets, listeners on one port and different addresses)
             serverChannel.attr(NettyHttpRequest.LISTENER_EXPOSES_DEFAULT_ROUTES).set(config.isExposeDefaultRoutes());
+            if (randomPortListeners.contains(config)) {
+                serverChannel.attr(NettyHttpRequest.LISTENER_RANDOM_PORT).set(config.getPort());
+            }
             // present before the listener accepts connections, so that its connections find it and
             // follow the advertisement that is set once all listeners are bound
             serverChannel.attr(ALT_SVC).set(null);

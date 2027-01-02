@@ -74,6 +74,10 @@ endpoints:
 
 In the above example the management endpoints are exposed only over port 8085.
 
+Set the port to `-1` to expose the endpoints over a random port, for example in tests that run in parallel. The operating system then picks a free port when the server starts. With the Netty server, `NettyEmbeddedServer.getBoundPorts()` returns the ports the server is bound to, including this one. Prefer `-1` over `${random.port}`, which picks a port before the server binds it, so that another process can take the port in between.
+
+A random management port needs the default listeners. If you <<listener, configure the Netty listeners>> yourself, set `endpoints.all.port` to the fixed port of one of them.
+
 === Cross-Origin Requests
 
 The endpoints are marked with ann:http.annotation.SameOrigin[]: a request to an endpoint from a page of another origin is answered with `403 Forbidden`, so that another site cannot make the browser of its visitor post to `/refresh` or `/loggers`. Clients that are not browsers, such as `curl` or a monitoring agent, do not send an `Origin` header and are not affected. The check applies whether or not Micronaut Security handles the sensitivity of the endpoints.

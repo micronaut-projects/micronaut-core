@@ -80,7 +80,7 @@ public final class RouteArguments {
     /**
      * The port of a handler route or of a group of handler routes: a port the server can listen
      * on. Unlike {@code @Controller(port = ...)}, which ignores a negative port, and with
-     * {@code 0} opens a listener on a random port that the route cannot know, it is rejected.
+     * {@code 0} opens a listener on a random port, it is rejected.
      *
      * @param port The port
      * @return The port

@@ -68,4 +68,20 @@ class ListenerAttributesSpec extends Specification {
         RouteAttributes.getListenerPort(request).get() == 8080
         request.getAttribute("micronaut.router.listener-port").get() == 8080
     }
+
+    def 'the random port of the listener is an attribute of the requests of that listener only'() {
+        expect:
+        RouteAttributes.getListenerRandomPort(request()).isEmpty()
+        !request().attributes.names().contains("micronaut.router.listener-random-port")
+
+        when:
+        channel.attr(NettyHttpRequest.LISTENER_RANDOM_PORT).set(0)
+        def request = request()
+
+        then:
+        request.getAttribute("micronaut.router.listener-random-port").get() == 0
+        request.@attributes == null
+        request.attributes.names().contains("micronaut.router.listener-random-port")
+        RouteAttributes.getListenerRandomPort(request).get() == 0
+    }
 }

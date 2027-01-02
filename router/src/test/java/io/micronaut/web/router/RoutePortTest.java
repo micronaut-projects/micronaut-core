@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -112,6 +113,23 @@ class RoutePortTest {
         UriRouteMatch<Object, Object> defaultMatch = router.findClosest(onPort(HttpRequest.GET("/status"), DEFAULT_PORT));
         assertNotNull(defaultMatch);
         assertNull(((UriRouteInfo<?, ?>) defaultMatch.getRouteInfo()).getPort());
+    }
+
+    @Test
+    void aRandomPortMatchesTheListenerThatWasOpenedForItOnly() {
+        HttpRequest<?> management = HttpRequest.GET("/health");
+        RouteAttributes.setListenerPort(management, MANAGEMENT_PORT);
+        management.setAttribute(RouteAttributes.LISTENER_RANDOM_PORT, -1);
+        assertTrue(RouteAttributes.isReceivedOnPort(management, -1));
+        assertFalse(RouteAttributes.isReceivedOnPort(management, 0));
+        // a fixed port is still compared with the bound port
+        assertTrue(RouteAttributes.isReceivedOnPort(management, MANAGEMENT_PORT));
+
+        // a listener without a port, e.g. a UNIX domain socket, was not opened for the route
+        HttpRequest<?> unix = HttpRequest.GET("/health");
+        RouteAttributes.setListenerPort(unix, -1);
+        assertFalse(RouteAttributes.isReceivedOnPort(unix, -1));
+        assertFalse(RouteAttributes.isReceivedOnPort(unix, 0));
     }
 
     @Test

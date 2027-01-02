@@ -94,7 +94,7 @@ public interface UriRoute extends Route, Comparable<UriRoute> {
     /**
      * The exposed port that the route applies to.
      *
-     * @param port The port
+     * @param port The port, {@code -1} or {@code 0} for a random port that the server opens for the route
      * @return The route
      */
     UriRoute exposedPort(int port);

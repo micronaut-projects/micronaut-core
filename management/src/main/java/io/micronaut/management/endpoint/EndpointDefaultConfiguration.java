@@ -149,7 +149,7 @@ public class EndpointDefaultConfiguration {
     /**
      * Sets the port to expose endpoints via.
      *
-     * @param port The port
+     * @param port The port, {@code -1} or {@code 0} for a random port
      */
     public void setPort(@Nullable Integer port) {
         this.port = port;
