@@ -19,6 +19,7 @@ import io.micronaut.inject.writer.BeanDefinitionWriter
 import spock.lang.Issue
 
 import java.lang.annotation.Annotation
+import java.lang.reflect.Modifier
 
 class AroundCompileSpec extends AbstractTypeElementSpec {
 
@@ -1453,6 +1454,95 @@ class AnotherInterceptor implements Interceptor {
 
         cleanup:
             context.close()
+    }
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/10872')
+    void 'test the proxy of a #description is #visibility'() {
+        given:
+        ApplicationContext context = buildContext("""
+package proxyvisibility;
+
+import io.micronaut.aop.Around;
+import io.micronaut.aop.InterceptorBean;
+import io.micronaut.aop.MethodInterceptor;
+import io.micronaut.aop.MethodInvocationContext;
+import io.micronaut.context.annotation.Factory;
+import jakarta.inject.Singleton;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Around(proxyTarget = $proxyTarget)
+@Retention(RetentionPolicy.RUNTIME)
+@interface Advised {
+}
+
+@InterceptorBean(Advised.class)
+class AdvisedInterceptor implements MethodInterceptor<Object, Object> {
+    @Override
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        return "intercepted " + context.proceed();
+    }
+}
+
+class Outer {
+    $source
+}
+""")
+
+        when:
+        def bean = getBean(context, 'proxyvisibility.Outer$MyBean')
+
+        then:
+        bean instanceof Intercepted
+        Modifier.isPublic(bean.getClass().modifiers) == (visibility == 'public')
+
+        when:
+        def method = bean.getClass().getDeclaredMethod('test')
+        method.accessible = true
+
+        then:
+        method.invoke(bean) == 'intercepted test'
+
+        cleanup:
+        context.close()
+
+        where:
+        description                 | visibility        | proxyTarget | source
+        'public class'              | 'public'          | false       | '@Singleton @Advised public static class MyBean { public String test() { return "test"; } }'
+        'public proxy target'       | 'public'          | true        | '@Singleton @Advised public static class MyBean { public String test() { return "test"; } }'
+        'public class of a factory' | 'public'          | true        | 'public static class MyBean { public String test() { return "test"; } } @Factory static class MyFactory { @Singleton @Advised MyBean bean() { return new MyBean(); } }'
+        'package private class'     | 'package private' | false       | '@Singleton @Advised static class MyBean { public String test() { return "test"; } }'
+        'protected class'           | 'package private' | false       | '@Singleton @Advised protected static class MyBean { public String test() { return "test"; } }'
+    }
+
+    @Issue('https://github.com/micronaut-projects/micronaut-core/issues/10872')
+    void 'test the introduction advice of a #visibility interface is #visibility'() {
+        given:
+        ApplicationContext context = buildContext("""
+package proxyvisibility;
+
+import io.micronaut.aop.introduction.Stub;
+import jakarta.inject.Singleton;
+
+class Outer {
+    @Stub
+    @Singleton
+    $modifier interface MyBean {
+        String test();
+    }
+}
+""")
+
+        expect:
+        Modifier.isPublic(context.classLoader.loadClass('proxyvisibility.Outer$MyBean$Intercepted').modifiers) == (visibility == 'public')
+
+        cleanup:
+        context.close()
+
+        where:
+        visibility        | modifier
+        'public'          | 'public'
+        'package private' | ''
     }
 
     static class NamedTestAnnMapper implements NamedAnnotationMapper {
