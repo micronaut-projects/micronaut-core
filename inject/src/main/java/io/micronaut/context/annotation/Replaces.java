@@ -24,8 +24,14 @@ import java.lang.annotation.RetentionPolicy;
  * <p>Allows a bean to specify that it replaces another bean. Note that the bean to be replaced cannot be
  * an {@link Infrastructure} bean.</p>
  *
+ * <p>If only a type is given, matching beans that declare a qualifier such as {@link jakarta.inject.Named} are replaced
+ * too, and the replacement satisfies the qualifiers of the beans it replaces. Which beans match a type can depend on its
+ * {@link DefaultImplementation}. Use {@link #named()}, {@link #qualifier()} or {@link #factory()} to limit which beans
+ * are replaced.</p>
+ *
  * @author Graeme Rocher
  * @see Infrastructure
+ * @see DefaultImplementation
  * @since 1.0
  */
 @Documented
@@ -50,6 +56,9 @@ public @interface Replaces {
     Class<?> bean() default void.class;
 
     /**
+     * The factory that creates the bean to replace. Beans of the same type that are not created by this factory are
+     * not replaced. This member has no effect if {@link #named()} or {@link #qualifier()} is also set.
+     *
      * @return The declaring bean type
      */
     Class<?> factory() default void.class;
