@@ -54,8 +54,8 @@ enum MyEnum {
                 continue
             }
             def enumConstantAnnotation = enumConstant.getAnnotation(EnumConstantAnn.class)
-            enumConstantAnnotation != null
-            enumConstantAnnotation.stringValue().get() == "C"
+            assert enumConstantAnnotation != null
+            assert enumConstantAnnotation.stringValue().get() == "C"
         }
     }
 
@@ -111,9 +111,9 @@ enum MyEnum {
         expect:
         for (def field : element.fields) {
             if (field.name == 'ENUM_VAL1_VALUE') {
-                field.constantValue == 10
+                assert field.constantValue == 10
             } else if (field.name == 'ENUM_VAL2_VALUE') {
-                field.constantValue == 11
+                assert field.constantValue == 11
             }
         }
     }

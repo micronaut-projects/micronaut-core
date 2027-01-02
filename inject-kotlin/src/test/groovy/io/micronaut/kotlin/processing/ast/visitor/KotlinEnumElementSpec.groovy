@@ -64,9 +64,9 @@ enum class MyEnum(
         expect:
         for (def field : element.fields) {
             if (field.name == 'ENUM_VAL1_VALUE') {
-                field.constantValue == 10
+                assert field.constantValue == 10
             } else if (field.name == 'ENUM_VAL2_VALUE') {
-                field.constantValue == 11
+                assert field.constantValue == 11
             }
         }
     }
