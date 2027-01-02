@@ -17,10 +17,20 @@ package io.micronaut.inject.configproperties
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.BeanProperties
+import io.micronaut.context.env.ConfigurationKeys
 import io.micronaut.context.env.PropertySource
+import io.micronaut.context.env.PropertySourcePropertyResolver
+import io.micronaut.core.convert.DefaultMutableConversionService
+import io.micronaut.core.convert.MutableConversionService
+import io.micronaut.core.type.Argument
 import io.micronaut.core.util.CollectionUtils
+import io.micronaut.core.value.PropertyResolver
+import io.micronaut.inject.qualifiers.Qualifiers
+import spock.lang.Issue
 import spock.lang.Specification
 import spock.lang.Unroll
+
+import java.util.function.Function
 
 class ConfigurationPropertiesSpec extends Specification {
 
@@ -203,5 +213,181 @@ class ConfigurationPropertiesSpec extends Specification {
 
         cleanup:
             context.close()
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/10215")
+    void "test configuration properties binding of the number in #key"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([('configuration-example.' + key): 3])
+
+        expect:
+        context.getBean(DigitsConfigurationExample)[property] == 3
+
+        cleanup:
+        context.close()
+
+        where:
+        key                    | property
+        'foo123Bar'            | 'foo123Bar'
+        'foo123-bar'           | 'foo123Bar'
+        'foo-123-bar'          | 'foo123Bar'
+        'snake_case1234_prop'  | 'snakeCase1234Prop'
+        'snake_case_1234_prop' | 'snakeCase1234Prop'
+        'kebab-case1234-prop'  | 'kebabCase1234Prop'
+        'kebab-case-1234-prop' | 'kebabCase1234Prop'
+        'oauth2-client1'       | 'oauth2Client1'
+        'oauth2-client-1'      | 'oauth2Client1'
+        'oauth-2-client1'      | 'oauth2Client1'
+        'oauth-2-client-1'     | 'oauth2Client1'
+    }
+
+    void "test a key that matches the property name wins over one with a separated number"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(properties)
+
+        expect:
+        context.getBean(DigitsConfigurationExample).foo123Bar == 2
+
+        cleanup:
+        context.close()
+
+        where:
+        properties << [
+                ['configuration-example.foo-123-bar': 1, 'configuration-example.foo123-bar': 2],
+                ['configuration-example.foo123-bar': 2, 'configuration-example.foo-123-bar': 1],
+        ]
+    }
+
+    void "test a separated number in the key of a list and of an interface"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'configuration-example.values-1[0]': 'a',
+                'configuration-example.values-1[1]': 'b',
+                'configuration-interface.foo-123-bar': 3,
+                'configuration-record[0].map-1.child': 'x',
+                'configuration-record[0].hosts1[0]': 'a',
+                'configuration-record[0].hosts-1': 'b',
+                'configuration-record[0].endpoint-1.host': 'localhost',
+                'configuration-example.optional-map-1.child': 'x',
+        ])
+        context.getBean(MutableConversionService).addConverter(Map, DigitsConfigurationRecord.Endpoint, { Map map ->
+            new DigitsConfigurationRecord.Endpoint(map.host as String)
+        } as Function)
+
+        expect:
+        context.getBean(DigitsConfigurationExample).values1 == ['a', 'b']
+        context.getBean(DigitsConfigurationInterface).foo123Bar == 3
+        context.getBean(DigitsConfigurationRecord).map1().get() == [child: 'x']
+        context.getBean(DigitsConfigurationRecord).hosts1() == ['a'] as String[]
+        context.getBean(DigitsConfigurationRecord).endpoint1().host() == 'localhost'
+        context.getBean(DigitsConfigurationExample).optionalMap1.get() == [child: 'x']
+
+        cleanup:
+        context.close()
+    }
+
+    void "test the key of a single value is not hidden by keys below the other form"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'configuration-example.foo123-bar.child': 1,
+                'configuration-example.foo-123-bar': 3,
+                'configuration-example.map1.child': 'x',
+                'configuration-example.map-1': 'y',
+                'configuration-record[0].endpoint1.host': 'primary',
+                'configuration-record[0].endpoint-1': new DigitsConfigurationRecord.Endpoint('secondary'),
+        ])
+        context.getBean(MutableConversionService).addConverter(Map, DigitsConfigurationRecord.Endpoint, { Map map ->
+            new DigitsConfigurationRecord.Endpoint(map.host as String)
+        } as Function)
+
+        expect:
+        context.getBean(DigitsConfigurationExample).foo123Bar == 3
+        context.getBean(DigitsConfigurationExample).map1 == [child: 'x']
+        context.getBean(DigitsConfigurationRecord).endpoint1().host() == 'primary'
+
+        cleanup:
+        context.close()
+    }
+
+    void "test keys below the property name only hide an object with a separated number if it can be converted from a map"() {
+        given: 'a conversion service without the converters of the JSON support'
+        def conversionService = new DefaultMutableConversionService()
+        def resolver = new PropertySourcePropertyResolver(conversionService, false)
+        resolver.addPropertySource(PropertySource.of([
+                'configuration.endpoint1.host': 'primary',
+                'configuration.endpoint-1': new DigitsConfigurationRecord.Endpoint('secondary'),
+        ]))
+        def argument = Argument.of(DigitsConfigurationRecord.Endpoint)
+
+        expect:
+        ConfigurationKeys.resolve(resolver, conversionService, 'configuration.endpoint1', argument) == 'configuration.endpoint-1'
+
+        when:
+        conversionService.addConverter(Map, DigitsConfigurationRecord.Endpoint, { Map map ->
+            new DigitsConfigurationRecord.Endpoint(map.host as String)
+        } as Function)
+
+        then:
+        ConfigurationKeys.resolve(resolver, conversionService, 'configuration.endpoint1', argument) == 'configuration.endpoint1'
+    }
+
+    void "test a separated number in the key of a property resolver"() {
+        given:
+        def conversionService = new DefaultMutableConversionService()
+        def resolver = new PropertySourcePropertyResolver(conversionService, false)
+        resolver.addPropertySource(PropertySource.of(['configuration.settings-1.host': 'localhost']))
+        def argument = Argument.of(PropertyResolver)
+
+        when:
+        def key = ConfigurationKeys.resolve(resolver, conversionService, 'configuration.settings1', argument)
+
+        then:
+        resolver.getProperty(key, argument).get().getProperty('host', String).get() == 'localhost'
+    }
+
+    void "test the number of the command line option #option is not separated"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([(option): 3])
+
+        expect:
+        context.getBean(DigitsConfigurationExample).foo123Bar == value
+
+        cleanup:
+        context.close()
+
+        where:
+        option           | value
+        'app-foo123Bar'  | 3
+        'app-foo-123Bar' | 0
+    }
+
+    void "test a separated number of an EachProperty bean whose name looks like a wildcard"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'digit-clients.*-blue.port-1': 3,
+                'digit-clients.*-blue.port': 4,
+        ])
+
+        expect:
+        context.getBean(DigitsClient, Qualifiers.byName('*-blue')).port1 == 3
+        context.getBean(DigitsClient, Qualifiers.byName('*-blue')).port == 4
+
+        cleanup:
+        context.close()
+    }
+
+    void "test a separated number is only found for configuration beans"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'configuration-example.foo-123-bar': '${configuration-example.foo123-bar:5}',
+        ])
+
+        expect: 'the placeholder refers to the other form, which is not configured'
+        context.getBean(DigitsConfigurationExample).foo123Bar == 5
+        !context.containsProperty('configuration-example.foo123-bar')
+        !context.getProperty('configuration-example.foo123-bar', Integer).present
+
+        cleanup:
+        context.close()
     }
 }

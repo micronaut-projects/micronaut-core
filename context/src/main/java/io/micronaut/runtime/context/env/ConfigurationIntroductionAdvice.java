@@ -25,6 +25,7 @@ import io.micronaut.context.Qualifier;
 import io.micronaut.context.annotation.BootstrapContextCompatible;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Prototype;
+import io.micronaut.context.env.ConfigurationKeys;
 import io.micronaut.context.env.ConfigurationPath;
 import io.micronaut.context.env.Environment;
 import io.micronaut.core.annotation.Internal;
@@ -105,6 +106,7 @@ public class ConfigurationIntroductionAdvice implements MethodInterceptor<Object
         if (configurationPath.hasDynamicSegments()) {
             property = configurationPath.resolveValue(property);
         }
+        property = ConfigurationKeys.resolve(environment, environment.getConversionService(), property, argument);
         final String defaultValue = plan.defaultValue();
 
         final Optional<Object> value = environment.getProperty(

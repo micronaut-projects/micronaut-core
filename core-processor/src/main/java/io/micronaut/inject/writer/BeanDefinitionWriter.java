@@ -3518,7 +3518,8 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
     }
 
     private boolean isMultiValueProperty(ClassElement type) {
-        return type.isAssignable(Map.class) || type.isAssignable(Collection.class) || isConfigurationProperties(type);
+        ClassElement valueType = type.isOptional() ? type.getOptionalValueType().or(type::getFirstTypeArgument).orElse(type) : type;
+        return valueType.isAssignable(Map.class) || valueType.isAssignable(Collection.class) || isConfigurationProperties(type);
     }
 
     private ExpressionDef getQualifier(AnnotationMetadata element, ExpressionDef argumentExpression) {

@@ -974,7 +974,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             } else if (PropertyResolver.class.isAssignableFrom(requiredType)) {
                 Map<String, Object> subMap = resolveSubMap(currentState, name, entries, conversionContext);
                 return Optional.of((T) new MapPropertyResolver(subMap, conversionService));
-            } else if (isMapConvertible(requiredType)) {
+            } else if (isMapConvertible(conversionService, requiredType)) {
                 Map<String, Object> subMap = resolveSubMap(currentState, name, entries, conversionContext);
                 if (subMap.isEmpty()) {
                     return Optional.empty();
@@ -1061,10 +1061,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * sub-map resolution, as that would change the meaning of unrelated {@code @Value} injection
      * points.</p>
      *
+     * @param conversionService The conversion service
      * @param requiredType The required type
      * @return True if sub-properties should be resolved and converted into the required type
      */
-    private boolean isMapConvertible(Class<?> requiredType) {
+    static boolean isMapConvertible(ConversionService conversionService, Class<?> requiredType) {
         return conversionService.canConvert(Map.class, requiredType)
             && !conversionService.canConvert(Object.class, requiredType);
     }

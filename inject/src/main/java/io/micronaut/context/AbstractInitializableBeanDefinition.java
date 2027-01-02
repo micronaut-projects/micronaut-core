@@ -17,6 +17,7 @@ package io.micronaut.context;
 
 import io.micronaut.context.DefaultBeanContext.ListenersSupplier;
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.context.annotation.ConfigurationReader;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.DependsOn;
 import io.micronaut.context.annotation.EachBean;
@@ -24,6 +25,7 @@ import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Value;
+import io.micronaut.context.env.ConfigurationKeys;
 import io.micronaut.context.env.ConfigurationPath;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.env.PropertySourcePropertyResolver;
@@ -1267,7 +1269,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         Argument<?> argument = methodRef.arguments[argIndex];
         try (BeanResolutionContext.Path path = resolutionContext.getPath()
                 .pushMethodArgumentResolve(this, methodRef.methodName, argument, methodRef.arguments)) {
-            Object val = resolutionContext.resolvePropertyValue(argument, propertyValue, cliProperty, false);
+            Object val = resolvePropertyValue(resolutionContext, argument, propertyValue, cliProperty);
             if (this instanceof ValidatedBeanDefinition validatedBeanDefinition) {
                 validatedBeanDefinition.validateBeanArgument(
                     resolutionContext,
@@ -1341,7 +1343,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                                                      String cliProperty) {
         try (BeanResolutionContext.Path path = resolutionContext.getPath()
                 .pushMethodArgumentResolve(this, setterName, argument, new Argument[]{argument})) {
-            Object val = resolutionContext.resolvePropertyValue(argument, propertyValue, cliProperty, false);
+            Object val = resolvePropertyValue(resolutionContext, argument, propertyValue, cliProperty);
             if (this instanceof ValidatedBeanDefinition validatedBeanDefinition) {
                 validatedBeanDefinition.validateBeanArgument(
                     resolutionContext,
@@ -1828,7 +1830,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         Argument<?> argument = constructorRef.arguments[argIndex];
         try (BeanResolutionContext.Path ignored = resolutionContext.getPath().pushConstructorResolve(this, argument)) {
             try {
-                Object result = resolutionContext.resolvePropertyValue(argument, propertyValue, cliProperty, false);
+                Object result = resolvePropertyValue(resolutionContext, argument, propertyValue, cliProperty);
 
                 if (this instanceof ValidatedBeanDefinition validatedBeanDefinition) {
                     validatedBeanDefinition.validateBeanArgument(
@@ -2221,7 +2223,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     @Nullable
     protected final Object getPropertyValueForField(BeanResolutionContext resolutionContext, BeanContext context, Argument argument, String propertyValue, String cliProperty) {
         try (BeanResolutionContext.Path path = resolutionContext.getPath().pushFieldResolve(this, argument)) {
-            Object val = resolutionContext.resolvePropertyValue(argument, propertyValue, cliProperty, false);
+            Object val = resolvePropertyValue(resolutionContext, argument, propertyValue, cliProperty);
             validateBeanArgument(resolutionContext, path, argument, 0, val);
             return val;
         }
@@ -2298,7 +2300,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             Argument<T1> propertyType,
             String propertyPath) {
         if (context instanceof PropertyResolver propertyResolver) {
-            String valString = substituteWildCards(resolutionContext, propertyPath);
+            String valString = resolveKey(resolutionContext, propertyResolver, propertyPath, propertyType);
 
             return propertyResolver.getProperty(valString, ConversionContext.of(propertyType));
         }
@@ -2545,7 +2547,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         if (propertyResolver == null) {
             return false;
         }
-        value = substituteWildCards(resolutionContext, value);
+        value = resolveKey(resolutionContext, propertyResolver, value, true);
 
         return propertyResolver.containsProperties(value);
     }
@@ -2557,7 +2559,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         if (propertyResolver == null) {
             return false;
         }
-        value = substituteWildCards(resolutionContext, value);
+        value = resolveKey(resolutionContext, propertyResolver, value, false);
 
         return propertyResolver.containsProperty(value);
     }
@@ -2615,7 +2617,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                 return resolutionContext.getBean(argumentType, qualifier);
             }
         } else {
-            String valString = resolvePropertyValueName(resolutionContext, parentAnnotationMetadata, argumentAnnotationMetadata, valueAnnVal);
+            String valString = resolvePropertyValueName(resolutionContext, parentAnnotationMetadata, argument, valueAnnVal);
             ArgumentConversionContext conversionContext = wrapperType ? ConversionContext.of(argumentType) : ConversionContext.of(argument);
             Optional value = resolveValue((ApplicationContext) context, conversionContext, valueAnnVal != null, valString);
             resolutionContext.valueResolved(
@@ -2760,16 +2762,12 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         }
     }
 
-    private String resolvePropertyValueName(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, Argument argument, @Nullable String valueAnnStr) {
-        return resolvePropertyValueName(resolutionContext, parentAnnotationMetadata, argument.getAnnotationMetadata(), valueAnnStr);
-    }
-
-    private String resolvePropertyValueName(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, AnnotationMetadata annotationMetadata, @Nullable String valueAnnStr) {
+    private String resolvePropertyValueName(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, Argument<?> argument, @Nullable String valueAnnStr) {
         if (valueAnnStr != null) {
             return valueAnnStr;
         }
-        String valString = getProperty(resolutionContext, parentAnnotationMetadata, annotationMetadata);
-        return substituteWildCards(resolutionContext, valString);
+        String valString = getProperty(resolutionContext, parentAnnotationMetadata, argument.getAnnotationMetadata());
+        return resolveKey(resolutionContext, resolutionContext.getPropertyResolver(), valString, argument);
     }
 
     private String getProperty(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, AnnotationMetadata annotationMetadata) {
@@ -2784,6 +2782,42 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             }
         }
         throw new DependencyInjectionException(resolutionContext, "Value resolution attempted but @Value annotation is missing");
+    }
+
+    @Nullable
+    private Object resolvePropertyValue(BeanResolutionContext resolutionContext, Argument<?> argument, String property, @Nullable String cliProperty) {
+        PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
+        if (propertyResolver != null && isConfigurationReader()) {
+            // The context substitutes the wildcards itself, so it gets the property with them. Only the last segment of
+            // the key can be spelled in another way, and that one is never a wildcard.
+            String key = resolveKey(resolutionContext, propertyResolver, property, argument);
+            property = property.substring(0, property.lastIndexOf('.') + 1) + key.substring(key.lastIndexOf('.') + 1);
+            if (cliProperty != null) {
+                cliProperty = ConfigurationKeys.resolve(propertyResolver, cliProperty, false);
+            }
+        }
+        return resolutionContext.resolvePropertyValue(argument, property, cliProperty, false);
+    }
+
+    private boolean isConfigurationReader() {
+        // isConfigurationProperties is also true for @EachBean
+        return precalculatedInfo.isConfigurationProperties && getAnnotationMetadata().hasStereotype(ConfigurationReader.class);
+    }
+
+    private String resolveKey(BeanResolutionContext resolutionContext, @Nullable PropertyResolver propertyResolver, String property, boolean multiValue) {
+        String key = substituteWildCards(resolutionContext, property);
+        if (propertyResolver != null && isConfigurationReader()) {
+            return ConfigurationKeys.resolve(propertyResolver, key, multiValue);
+        }
+        return key;
+    }
+
+    private String resolveKey(BeanResolutionContext resolutionContext, @Nullable PropertyResolver propertyResolver, String property, Argument<?> argument) {
+        String key = substituteWildCards(resolutionContext, property);
+        if (propertyResolver != null && isConfigurationReader()) {
+            return ConfigurationKeys.resolve(propertyResolver, resolutionContext.getContext().getConversionService(), key, argument);
+        }
+        return key;
     }
 
     private String substituteWildCards(BeanResolutionContext resolutionContext, String valString) {
