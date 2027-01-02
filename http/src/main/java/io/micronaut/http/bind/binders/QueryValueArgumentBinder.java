@@ -128,7 +128,19 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
             return BindingResult.unsatisfied();
         }
 
-        BindingResult<T> bindSimpleResult = bindSimple(context, source, annotationMetadata, parameters, argument);
+        if (specific ? hasFormat : annotationMetadata.hasAnnotation(FORMAT)) {
+            // First try converting from the ConvertibleMultiValues type and if conversion is successful, return it.
+            Optional<T> multiValueConversion = conversionService.convert(parameters, context);
+            if (multiValueConversion.isPresent()) {
+                return () -> multiValueConversion;
+            }
+            if (context.hasErrors()) {
+                // The value is there in the given format, but it is invalid
+                return propagateConversionError(context.getLastError());
+            }
+        }
+
+        BindingResult<T> bindSimpleResult = bindSimple(context, source, parameters, argument);
         if (bindSimpleResult.isSatisfied()) {
             return bindSimpleResult;
         }
@@ -137,23 +149,9 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
 
     private BindingResult<T> bindSimple(ArgumentConversionContext<T> context,
                                         HttpRequest<?> source,
-                                        AnnotationMetadata annotationMetadata,
                                         ConvertibleMultiValues<String> parameters,
                                         Argument<T> argument) {
-        // First try converting from the ConvertibleMultiValues type and if conversion is successful, return it.
-        // Otherwise, use the given uri template to deduce what to do with the variable
-        Optional<T> multiValueConversion;
-        if (specific ? hasFormat : annotationMetadata.hasAnnotation(FORMAT)) {
-            multiValueConversion = conversionService.convert(parameters, context);
-        } else {
-            multiValueConversion = Optional.empty();
-        }
-
-        if (multiValueConversion.isPresent()) {
-            return () -> multiValueConversion;
-        }
-
-
+        // Use the given uri template to deduce what to do with the variable
         // If we need to bind all request params to command object
         // checks if the variable is defined with modifier char *, e.g. ?pojo*
         String parameterName = resolvedParameterName(argument);

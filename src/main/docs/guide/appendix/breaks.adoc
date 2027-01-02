@@ -1,6 +1,10 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Invalid members of `deep-object` query values are rejected (5.3.4)
+
+When a `@QueryValue @Format("deep-object")` object is bound, a nested value that can't be converted is now a conversion error, and the request is answered with `400 Bad Request`. For example, `filter[id]=blah` is rejected when `id` is a `UUID`. Previously `id` was bound as `null`, as if it had been left out. The same applies to the other formats that bind a query value to a bean. Members that are left out are still bound as absent.
+
 === The JDK HTTP client applies `ssl.key.alias` (5.3.4)
 
 The JDK HTTP client used to ignore `ssl.key.alias` and let the JDK pick a key of the key store. It now authenticates with the key of the configured alias only, like the Netty client. If the key store has no private key with that alias, creating the client fails with an api:http.ssl.SslConfigurationException[]. Correct or remove an alias that does not match. The key of a PEM file has the alias `key`.

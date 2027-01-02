@@ -2,19 +2,28 @@ package io.micronaut.http.server.netty.binding
 
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.format.Format
+import io.micronaut.core.convert.value.ConvertibleMultiValuesMap
+import io.micronaut.core.type.Argument
 import io.micronaut.http.HttpMethod
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
+import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.server.netty.AbstractMicronautSpec
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
+import jakarta.annotation.Nullable
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.Unroll
+
+import java.time.Duration
+import java.util.UUID
 
 public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
     private static String PIPE = "%7C";
@@ -68,6 +77,60 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         Flux.from(exchange).blockFirst()
         then:
         var e = thrown(HttpClientResponseException)
+    }
+
+    void "test deep-object object conversion error returns bad request for #path?#query"() {
+        when:
+        HttpRequest<?> req = HttpRequest.create(HttpMethod.GET, "/formatted/o/$path?$query")
+        Publisher<HttpResponse<?>> exchange = httpClient.exchange(req, String)
+        Flux.from(exchange).blockFirst()
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.response.status == HttpStatus.BAD_REQUEST
+        e.response.getBody(String).orElse('').contains('Failed to convert argument [filter]')
+
+        where:
+        path            | query
+        'deep-error-id' | 'filter[id]=blah'
+        'deep-error-id' | 'filter[id]=blah&id=b1b2b3b4-0000-0000-0000-000000000000'
+        'deep-error'    | 'filter[id]=blah'
+        'deep-error'    | 'filter[code]=AB'
+        'deep-error'    | 'filter[other]=blah'
+        'deep-error'    | 'filter[count]=abc'
+        'deep-error'    | 'filter[letter]=AB'
+        'deep-error'    | 'filter[timeout]=abc'
+    }
+
+    void "test an invalid member gives no object if the conversion context ignores errors"() {
+        given:
+        def metadata = new MutableAnnotationMetadata()
+        metadata.addAnnotation(Format.name, [value: 'DEEP_OBJECT'])
+        def argument = Argument.of(type, 'filter', metadata)
+
+        expect:
+        ConversionService.SHARED.convert(new ConvertibleMultiValuesMap<String>([(key): [value]]), argument).present == present
+
+        where:
+        type          | key               | value                                  | present
+        IdFilter      | 'filter[id]'      | 'blah'                                 | false
+        IdFilter      | 'filter[id]'      | 'b1b2b3b4-0000-0000-0000-000000000000' | true
+        RequestFilter | 'filter[letter]'  | 'AB'                                   | false
+        RequestFilter | 'filter[timeout]' | 'abc'                                  | false
+        RequestFilter | 'filter[timeout]' | '3s'                                   | true
+    }
+
+    void "test deep-object object members can be left out or empty"() {
+        expect:
+        httpClient.toBlocking().retrieve("/formatted/o/deep-error?$query") == result
+
+        where:
+        query                               | result
+        'filter[count]=3'                   | 'null null null 3 null null'
+        'filter[code]=A&filter[count]=3'    | 'null A null 3 null null'
+        'filter[code]=&filter[letter]=B'    | 'null null null 0 B null'
+        'filter[timeout]=&filter[letter]=B' | 'null null null 0 B null'
+        'filter[timeout]=3s'                | 'null null null 0 null PT3S'
     }
 
     @Requires(property = 'spec.name', value = 'QueryParameterFormattingSpec')
@@ -146,6 +209,43 @@ public class QueryParameterFormattingSpec extends AbstractMicronautSpec {
         @Get("o/deep")
         String deepObject(@QueryValue("v") @Format("DEEP_OBJECT") Dog param) {
             return param.inspect()
+        }
+
+        @Get("o/deep-error")
+        String deepObjectError(@QueryValue("filter") @Format("DEEP_OBJECT") RequestFilter filter) {
+            return "$filter.id $filter.code ${filter.other?.orElse(null)} $filter.count $filter.letter $filter.timeout"
+        }
+
+        @Get("o/deep-error-id")
+        String deepObjectErrorId(@QueryValue("filter") @Format("DEEP_OBJECT") IdFilter filter) {
+            return String.valueOf(filter.id)
+        }
+    }
+
+    @Introspected
+    static class IdFilter {
+        final UUID id
+
+        IdFilter(@Nullable UUID id) {
+            this.id = id
+        }
+    }
+
+    @Introspected
+    static class RequestFilter {
+        final UUID id
+        final Character code
+        final Optional<UUID> other
+        int count
+        @Nullable
+        Character letter
+        @Nullable
+        Duration timeout
+
+        RequestFilter(@Nullable UUID id, @Nullable Character code, @Nullable Optional<UUID> other) {
+            this.id = id
+            this.code = code
+            this.other = other
         }
     }
 
