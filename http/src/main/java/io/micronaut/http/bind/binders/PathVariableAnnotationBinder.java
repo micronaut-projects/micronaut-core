@@ -73,17 +73,12 @@ public class PathVariableAnnotationBinder<T> extends AbstractArgumentBinder<T> i
 
         final ConvertibleValues<Object> variableValues = ConvertibleValues.of(matchInfo.getVariableValues(), conversionService);
         if (bindAll) {
-            Object value;
             // Only maps and POJOs will "bindAll", lists work like normal
             if (Iterable.class.isAssignableFrom(argument.getType())) {
-                value = doResolve(context, variableValues);
-                if (value == null) {
-                    value = Collections.emptyList();
-                }
-            } else {
-                value = parameters.asMap();
+                Object value = doResolve(context, variableValues);
+                return doConvert(value == null ? Collections.emptyList() : value, context);
             }
-            return doConvert(value, context);
+            return doConvertAll(parameters.asMap(), context);
         }
         return doBind(context, variableValues, BindingResult.unsatisfied());
     }

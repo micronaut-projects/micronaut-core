@@ -268,8 +268,9 @@ abstract class AbstractRouteMatch<T, R> implements MethodBasedRouteMatch<T, R> {
                 setValue(i, argument, value);
                 continue;
             }
-            if (argument.isOptional()) {
-                setValue(i, argument, Optional.empty());
+            Object emptyValue = emptyValue(argument);
+            if (emptyValue != null) {
+                setValue(i, argument, emptyValue);
                 continue;
             }
             if (!argument.isNullable()) {
@@ -544,11 +545,30 @@ abstract class AbstractRouteMatch<T, R> implements MethodBasedRouteMatch<T, R> {
             setValue(index, argument, null);
             return;
         }
-        if (argument.isOptional()) {
-            setValue(index, argument, Optional.empty());
+        Object emptyValue = emptyValue(argument);
+        if (emptyValue != null) {
+            setValue(index, argument, emptyValue);
             return;
         }
         throw UnsatisfiedRouteException.create(argument);
+    }
+
+    /**
+     * The value of an argument the request has no value for, when the type has one: an empty {@link Optional}, or what
+     * another wrapper type, such as {@link java.util.OptionalInt}, converts it to. A nullable argument of such a type is null.
+     *
+     * @param argument The argument
+     * @return The empty value or null
+     */
+    @Nullable
+    private Object emptyValue(Argument<?> argument) {
+        if (argument.isOptional()) {
+            return Optional.empty();
+        }
+        if (argument.isWrapperType() && !argument.isNullable()) {
+            return conversionService.convert(Optional.empty(), argument).orElse(null);
+        }
+        return null;
     }
 
     private void failOnConversionErrors(Argument<?> argument, ArgumentBinder.BindingResult<?> bindingResult) {

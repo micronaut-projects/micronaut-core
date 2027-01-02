@@ -2,6 +2,8 @@ package io.micronaut.reflection
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.RuntimeBeanDefinition
+import io.micronaut.core.convert.MutableConversionService
+import io.micronaut.core.convert.TypeConverter
 import io.micronaut.core.type.Argument
 import io.micronaut.inject.qualifiers.Qualifiers
 import jakarta.inject.Singleton
@@ -88,6 +90,27 @@ class ReflectionBeanDefinitionSpec extends Specification {
         then: "the pre destroy method ran"
         dispatcher.stopped
         dispatcher.events == ["start", "stop"]
+    }
+
+    void "a configuration value of a wrapper type keeps its wrapper"() {
+        given:
+        def context = ApplicationContext.run('wrapped.count': '5')
+        context.getBean(MutableConversionService).addConverter(CharSequence, Wrapped, { text, type, conversionContext ->
+            context.conversionService.convert(text, conversionContext.getFirstTypeVariable().get()).map { new Wrapped(it) }
+        } as TypeConverter)
+        context.registerBeanDefinition(ReflectionBeanDefinition.of(WrappedValues))
+
+        when:
+        def bean = context.getBean(WrappedValues)
+
+        then:
+        Argument.of(Wrapped, Integer).isWrapperType()
+        bean.wrapped.value() == 5
+        bean.optional == Optional.of(5)
+        bean.number == OptionalInt.of(5)
+
+        cleanup:
+        context.close()
     }
 
     void "a missing nullable value takes its @Bindable default, and is null without one"() {

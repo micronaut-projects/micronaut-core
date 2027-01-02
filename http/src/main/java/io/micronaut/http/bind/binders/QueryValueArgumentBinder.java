@@ -162,17 +162,12 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         boolean bindAll = uriMatchVariable != null && uriMatchVariable.isExploded();
 
         if (bindAll) {
-            Object value;
             // Only maps and POJOs will "bindAll", lists work like normal
             if (Iterable.class.isAssignableFrom(argument.getType())) {
-                value = doResolve(context, parameters);
-                if (value == null) {
-                    value = Collections.emptyList();
-                }
-            } else {
-                value = parameters.asMap();
+                Object value = doResolve(context, parameters);
+                return doConvert(value == null ? Collections.emptyList() : value, context);
             }
-            return doConvert(value, context);
+            return doConvertAll(parameters.asMap(), context);
         }
         return doBind(context, parameters, BindingResult.unsatisfied());
     }
@@ -194,6 +189,9 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         BeanIntrospection.Builder<T> introspectionBuilder = introspection.builder();
         Argument<?>[] builderArguments = introspectionBuilder.getBuilderArguments();
         boolean hasAnyValue = false;
+        // The properties share the errors of the context. That a value could not be converted to the wrapper itself
+        // is no error of a property.
+        ConversionError wrapperError = argument.isWrapperType() && !argument.isNullable() ? context.getLastError().orElse(null) : null;
 
         for (int index = 0; index < builderArguments.length; index++) {
             Argument<?> builderArg = builderArguments[index];
@@ -224,7 +222,7 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
                 }
             } else if (conversionContext.hasErrors()) {
                 ConversionError conversionError = conversionContext.getLastError().orElse(null);
-                if (conversionError != null) {
+                if (conversionError != null && conversionError != wrapperError) {
                     Exception cause = conversionError.getCause();
                     context.reject(builderArg, cause);
                     return propagateConversionError(context.getLastError());
@@ -234,6 +232,10 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
 
         if (!hasAnyValue) {
             // Nothing was supplied for the bean, don't instantiate an empty one
+            if (context.hasErrors() && argument.isWrapperType() && !argument.isNullable()) {
+                // but bindSimple had a value, which must not be taken for the empty value of the wrapper
+                return propagateConversionError(context.getLastError());
+            }
             return nullResult(argument);
         }
 
@@ -246,6 +248,10 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
 
             return () -> Optional.of(instance);
         } catch (Exception e) {
+            if (argument.isWrapperType() && !argument.isNullable()) {
+                context.reject(e);
+                return propagateConversionError(context.getLastError());
+            }
             return BindingResult.unsatisfied();
         }
     }
