@@ -28,6 +28,8 @@ import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.uri.UriMatchInfo;
 import io.micronaut.http.uri.UriMatchVariable;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Collections;
 
 /**
@@ -69,10 +71,10 @@ public class PathVariableAnnotationBinder<T> extends AbstractArgumentBinder<T> i
         // checks if the variable is defined with modifier char *
         // e.g. ?pojo*
         final UriMatchInfo matchInfo = BasicHttpAttributes.getRouteMatchInfo(source).orElseThrow();
-        boolean bindAll = getBindAll(matchInfo, resolvedParameterName(argument));
+        UriMatchVariable explodedVariable = findExplodedVariable(matchInfo, resolvedParameterName(argument));
 
         final ConvertibleValues<Object> variableValues = ConvertibleValues.of(matchInfo.getVariableValues(), conversionService);
-        if (bindAll) {
+        if (explodedVariable != null) {
             Object value;
             // Only maps and POJOs will "bindAll", lists work like normal
             if (Iterable.class.isAssignableFrom(argument.getType())) {
@@ -80,6 +82,8 @@ public class PathVariableAnnotationBinder<T> extends AbstractArgumentBinder<T> i
                 if (value == null) {
                     value = Collections.emptyList();
                 }
+            } else if (QueryValueArgumentBinder.isExplodedObjectAbsent(explodedVariable, argument, parameters)) {
+                return BindingResult.empty();
             } else {
                 value = parameters.asMap();
             }
@@ -94,13 +98,14 @@ public class PathVariableAnnotationBinder<T> extends AbstractArgumentBinder<T> i
         return annotationMetadata.stringValue(PathVariable.class).orElse(argument.getName());
     }
 
-    private Boolean getBindAll(UriMatchInfo matchInfo, String parameterName) {
+    @Nullable
+    private static UriMatchVariable findExplodedVariable(UriMatchInfo matchInfo, String parameterName) {
         for (UriMatchVariable v : matchInfo.getVariables()) {
             if (v.getName().equals(parameterName)) {
-                return v.isExploded();
+                return v.isExploded() ? v : null;
             }
         }
-        return false;
+        return null;
     }
 
 }

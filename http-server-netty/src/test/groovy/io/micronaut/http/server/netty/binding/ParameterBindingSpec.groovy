@@ -20,10 +20,12 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.convert.format.Format
 import io.micronaut.http.*
+import io.micronaut.http.annotation.PathVariable
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.QueryValue
+import io.micronaut.http.annotation.RequestBean
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.server.netty.AbstractMicronautSpec
 import reactor.core.publisher.Flux
@@ -83,6 +85,21 @@ class ParameterBindingSpec extends AbstractMicronautSpec {
         HttpMethod.GET  | '/parameter/all?max=20'                         | "Parameter Value: 20"       | HttpStatus.OK
 
         HttpMethod.GET  | '/parameter/exploded?title=The%20Stand&age=20'  | "Parameter Value: The Stand 20" | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-nullable'                  | "null"                      | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-nullable?lat=1.5&lon=2.5'  | "1.5 2.5"                   | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-query-nullable'            | "null"                      | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-query-nullable?lat=1.5&lon=2.5' | "1.5 2.5"              | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-path-nullable'             | "null"                      | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-path-nullable?lat=1.5&lon=2.5' | "1.5 2.5"               | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-optional'                  | "absent"                    | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-optional?lat=1.5&lon=2.5'  | "1.5 2.5"                   | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-format-nullable'           | "null"                      | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-format-nullable?type=CARD' | "Filter(id=null, type=CARD)" | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-default'                   | "0.0 0.0"                   | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-segment/here'              | "0.0 0.0"                   | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-map-nullable'              | "[:]"                       | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-list-nullable'             | "[]"                        | HttpStatus.OK
+        HttpMethod.GET  | '/parameter/exploded-required'                  | "0.0 0.0"                   | HttpStatus.OK
         HttpMethod.GET  | '/parameter/queryName/Fr%20ed'                  | "Parameter Value: Fr ed"    | HttpStatus.OK
         HttpMethod.POST | '/parameter/query?name=Fr%20ed'                 | "Parameter Value: Fr ed"    | HttpStatus.OK
         HttpMethod.GET  | '/parameter/arrayStyle?param[]=a&param[]=b&param[]=c' | "Parameter Value: [a, b, c]"    | HttpStatus.OK
@@ -319,6 +336,57 @@ class ParameterBindingSpec extends AbstractMicronautSpec {
             "Parameter Value: $book.title $book.age"
         }
 
+        @Get("/exploded-nullable{?coordinates*}")
+        String explodedNullable(@Nullable Coordinates coordinates) {
+            String.valueOf(coordinates)
+        }
+
+        @Get("/exploded-query-nullable{?coordinates*}")
+        String explodedQueryNullable(@QueryValue @Nullable Coordinates coordinates) {
+            String.valueOf(coordinates)
+        }
+
+        @Get("/exploded-path-nullable{?coordinates*}")
+        String explodedPathNullable(@PathVariable @Nullable Coordinates coordinates) {
+            String.valueOf(coordinates)
+        }
+
+        @Get("/exploded-optional{?coordinates*}")
+        String explodedOptional(Optional<Coordinates> coordinates) {
+            coordinates.map(String::valueOf).orElse("absent")
+        }
+
+        @Get("/exploded-format-nullable{?filter*}")
+        String explodedFormatNullable(@QueryValue @Format("multi") @Nullable Filter filter) {
+            String.valueOf(filter)
+        }
+
+        @Get("/exploded-default{?coordinates*}")
+        String explodedDefault(@QueryValue(defaultValue = "lat,1.5") @Nullable Coordinates coordinates) {
+            String.valueOf(coordinates)
+        }
+
+        // The query string says nothing about a variable of the path
+        @Get("/exploded-segment{/coordinates*}")
+        String explodedSegment(@RequestBean SegmentBean bean) {
+            String.valueOf(bean.coordinates)
+        }
+
+        @Get("/exploded-map-nullable{?values*}")
+        String explodedMapNullable(@QueryValue @Nullable Map<String, String> values) {
+            values.inspect()
+        }
+
+        @Get("/exploded-list-nullable{?values*}")
+        String explodedListNullable(@QueryValue @Nullable List<String> values) {
+            values.inspect()
+        }
+
+        @Get("/exploded-required{?coordinates*}")
+        String explodedRequired(Coordinates coordinates) {
+            String.valueOf(coordinates)
+        }
+
         @Get('/queryName/{name}')
         String queryName(String name) {
             "Parameter Value: $name"
@@ -384,6 +452,35 @@ class ParameterBindingSpec extends AbstractMicronautSpec {
             @Override
             String toString() {
                 return "Filter(id=" + id + ", type=" + type + ")"
+            }
+        }
+
+        @Introspected
+        static class SegmentBean {
+
+            @PathVariable
+            @Nullable
+            final Coordinates coordinates
+
+            SegmentBean(@PathVariable @Nullable Coordinates coordinates) {
+                this.coordinates = coordinates
+            }
+        }
+
+        @Introspected
+        static class Coordinates {
+
+            final double lat
+            final double lon
+
+            Coordinates(@JsonProperty("lat") double lat, @JsonProperty("lon") double lon) {
+                this.lat = lat
+                this.lon = lon
+            }
+
+            @Override
+            String toString() {
+                return "$lat $lon"
             }
         }
 

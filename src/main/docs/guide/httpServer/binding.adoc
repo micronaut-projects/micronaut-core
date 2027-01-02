@@ -67,6 +67,8 @@ Instead of binding from a single section of the request, it may be desirable to 
 
 snippet::io.micronaut.docs.server.binding.BookmarkController[tags="imports,class", indent=0, title="Binding Request parameters to POJO"]
 
+If the request has no query parameters, a `@Nullable` POJO is `null` and an `Optional` one is empty. Otherwise, the POJO is created, even if none of the query parameters match its properties.
+
 == Binding from Multiple Bindable values
 
 Instead of binding just query values, it is also possible to bind any Bindable value to a POJO (e.g. to bind `HttpRequest`, `@PathVariable`, `@QueryValue` and `@Header` to a single POJO). This can be achieved with the `@RequestBean` annotation and a custom Bean class with fields with Bindable annotations, or fields that can be bound by type (e.g. `HttpRequest`, `BasicAuth`, `Authentication`, etc).
