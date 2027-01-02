@@ -187,6 +187,32 @@ data class ContactEntity(var id: Long? = null, val firstName: String, val lastNa
         introspection.beanProperties.size() == 3
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/5787")
+    void "test introspection of properties whose names are not Java identifiers"() {
+        when:
+        def introspection = buildBeanIntrospection("test.Test", """
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+data class Test(val normalProperty: String, val `hyphen-property`: String) {
+    var `mutable-property`: String? = null
+    var `is-enabled`: Boolean = false
+}
+""")
+        def bean = introspection.instantiate("a", "b")
+        introspection.getRequiredProperty("mutable-property", String).set(bean, "c")
+        introspection.getRequiredProperty("is-enabled", boolean).set(bean, true)
+
+        then:
+        introspection.constructorArguments*.name == ["normalProperty", "hyphen-property"]
+        introspection.propertyNames as Set == ["normalProperty", "hyphen-property", "mutable-property", "is-enabled"] as Set
+        introspection.getRequiredProperty("hyphen-property", String).get(bean) == "b"
+        introspection.getRequiredProperty("mutable-property", String).get(bean) == "c"
+        introspection.getRequiredProperty("is-enabled", boolean).get(bean)
+    }
+
     void "test non-null and null introspection"() {
         when:
         def introspection = buildBeanIntrospection("test.Test", """
