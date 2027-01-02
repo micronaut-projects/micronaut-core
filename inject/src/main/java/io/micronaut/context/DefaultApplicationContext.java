@@ -43,11 +43,13 @@ import io.micronaut.core.convert.TypeConverterRegistrar;
 import io.micronaut.core.io.ResourceLoader;
 import io.micronaut.core.io.scan.ClassPathResourceLoader;
 import io.micronaut.core.io.service.ServiceIndex;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.naming.Named;
 import io.micronaut.core.optim.StaticOptimizations;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.value.PropertyCatalog;
 import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.inject.BeanConfiguration;
 import io.micronaut.inject.BeanDefinition;
@@ -62,6 +64,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -536,12 +539,59 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         }
         messageBuilder.append("] is disabled because:")
             .append(lineSeparator);
+        String normalizedName = findNormalizedEntryName(qualifier, definition);
+        if (normalizedName != null) {
+            messageBuilder
+                .append(linePrefix)
+                .append(" - ")
+                .append("Names of configuration entries are converted to kebab case. Use the name [")
+                .append(normalizedName)
+                .append("] instead");
+            return;
+        }
         messageBuilder
             .append(linePrefix)
             .append(" - ")
             .append("Configuration requires entries under the prefix: [")
             .append(prefix)
             .append("]");
+    }
+
+    /**
+     * Finds the entry that a name such as {@code my_db} was most likely meant to select. The entry is configured, but
+     * it is called {@code my-db} because its name was normalized.
+     *
+     * @return The normalized name or {@code null} if normalization isn't why the entry wasn't found
+     */
+    @Nullable
+    private String findNormalizedEntryName(@Nullable Qualifier<?> qualifier, BeanDefinition<?> definition) {
+        if (!(qualifier instanceof Named named)) {
+            return null;
+        }
+        String prefix = definition.stringValue(ConfigurationReader.class, ConfigurationReader.PREFIX).orElse("");
+        if (prefix.indexOf('*') != prefix.length() - 1) {
+            // a list, or nested in the entries of another configuration
+            return null;
+        }
+        String name = named.getName();
+        String normalizedName = NameUtils.hyphenate(name);
+        if (normalizedName.equals(name)) {
+            return null;
+        }
+        ConfigurationPath path = ConfigurationPath.newPath();
+        path.pushEachPropertyRoot(definition);
+        if (path.propertyCatalog() == PropertyCatalog.RAW) {
+            return null;
+        }
+        // the same traversal that creates the beans
+        Set<String> entryNames = new HashSet<>();
+        path.traverseResolvableSegments(getEnvironment(), entry -> {
+            String entryName = entry.simpleName();
+            if (entryName != null) {
+                entryNames.add(entryName);
+            }
+        });
+        return entryNames.contains(normalizedName) && !entryNames.contains(name) ? normalizedName : null;
     }
 
     private <T> String calculatePrefix(@Nullable BeanResolutionContext resolutionContext, @Nullable Qualifier<T> qualifier, BeanDefinition<?> definition) {

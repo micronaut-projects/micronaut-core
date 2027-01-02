@@ -61,6 +61,9 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  *
  * <p>Or alternatively dependency injection via the Named qualifier.</p>
  *
+ * <p>The name of an entry is converted to kebab case by default, so the entries {@code foo.bar.my_test} and
+ * {@code foo.bar.myTest} both create a bean named {@code "my-test"}. See {@link #catalog()} to change that.</p>
+ *
  * <p>This annotation is typically used in conjunction with {@link EachBean}. For example, one can drive the
  * configuration of other beans with the {@link EachBean} annotation:</p>
  * <pre><code>
@@ -94,7 +97,11 @@ public @interface EachProperty {
     String value();
 
     /**
-     * @return property catalog to use. By default, uses NORMALIZATION catalog
+     * The property catalog to read the entry names from. {@link PropertyCatalog#RAW} keeps the names as they are written
+     * in configuration, but then environment variables cannot create an entry. The properties of an entry whose name is
+     * not in kebab case also have to be written in kebab case, and environment variables cannot set them.
+     *
+     * @return The property catalog to use. By default, uses the {@link PropertyCatalog#NORMALIZED} catalog
      *
      * @since 4.7.0
      */
