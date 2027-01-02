@@ -66,6 +66,32 @@ class RawHttpClientSupportSpec extends Specification {
         late.closed()
     }
 
+    void "the response timeout pauses for each upload, and ignores the late end of an earlier one"() {
+        given:
+        DelayedExecutionFlow<HttpResponse<?>> exchange = DelayedExecutionFlow.create()
+        def uploads = new RawHttpClientSupport.RequestUploads()
+        int first = uploads.started()
+        ExecutionFlow<HttpResponse<?>> timed = RawHttpClientSupport.withResponseTimeout(exchange, Duration.ofMillis(500), uploads)
+        Throwable failure = null
+        timed.onComplete { r, e -> failure = e }
+
+        when:
+        int second = uploads.started()
+        uploads.ended(first)
+        Thread.sleep(1000)
+
+        then:
+        failure == null
+
+        when:
+        uploads.ended(second)
+
+        then:
+        new PollingConditions(timeout: 5).eventually {
+            assert failure instanceof ReadTimeoutException
+        }
+    }
+
     void "a completed exchange does not stay reachable until the timeout elapses"() {
         given:
         WeakReference<Object> timed = completeWithLongTimeout()

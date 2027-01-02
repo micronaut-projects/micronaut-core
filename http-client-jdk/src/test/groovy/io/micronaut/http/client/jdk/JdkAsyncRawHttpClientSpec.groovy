@@ -182,6 +182,51 @@ class JdkAsyncRawHttpClientSpec extends Specification {
         following?.close()
     }
 
+    void "redirects that preserve an in-memory body resend it"(int statusCode, String method) {
+        given:
+        AsyncRawHttpClient client = server.applicationContext.getBean(AsyncRawHttpClient)
+        String payload = "hello redirect"
+        CloseableByteBody body = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE)
+            .adapt(payload.getBytes(StandardCharsets.UTF_8))
+        HttpRequest<?> request = (method == 'PUT'
+            ? HttpRequest.PUT(server.URI.toString() + "/async-raw/redirect-body/" + statusCode, null)
+            : HttpRequest.POST(server.URI.toString() + "/async-raw/redirect-body/" + statusCode, null))
+            .contentType(MediaType.TEXT_PLAIN_TYPE)
+
+        when:
+        ByteBodyHttpResponse<?> response = exchange(client, request, body, null)
+
+        then:
+        response.code() == 200
+        text(response) == payload
+
+        cleanup:
+        response?.close()
+
+        where:
+        statusCode | method
+        307        | 'POST'
+        308        | 'POST'
+        301        | 'PUT'
+        302        | 'PUT'
+    }
+
+    void "a redirect that preserves a streamed body fails clearly"() {
+        given:
+        AsyncRawHttpClient client = server.applicationContext.getBean(AsyncRawHttpClient)
+        TrackedBody streamed = new TrackedBody(Flux.just("hello stream".getBytes(StandardCharsets.UTF_8)))
+        HttpRequest<?> request = HttpRequest.POST(server.URI.toString() + "/async-raw/redirect-body/307", null)
+            .contentType(MediaType.TEXT_PLAIN_TYPE)
+
+        when:
+        client.exchange(request, streamed.body).toCompletableFuture().get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        then:
+        def e = thrown(ExecutionException)
+        e.cause instanceof HttpClientException
+        e.cause.message.contains("Cannot follow redirect")
+    }
+
     void "the Host header is computed from the URI"() {
         given:
         AsyncRawHttpClient client = server.applicationContext.getBean(AsyncRawHttpClient)
@@ -542,6 +587,23 @@ class JdkAsyncRawHttpClientSpec extends Specification {
         @Post(value = "/echo", consumes = MediaType.TEXT_PLAIN, produces = MediaType.TEXT_PLAIN)
         String echo(@Body String body) {
             return body
+        }
+
+        @io.micronaut.http.annotation.Put(value = "/echo", consumes = MediaType.TEXT_PLAIN, produces = MediaType.TEXT_PLAIN)
+        String echoPut(@Body String body) {
+            return body
+        }
+
+        @Post(value = "/redirect-body/{status}", consumes = MediaType.TEXT_PLAIN)
+        HttpResponse<?> redirectBodyPost(int status) {
+            return HttpResponse.status(io.micronaut.http.HttpStatus.valueOf(status))
+                .header(HttpHeaders.LOCATION, "/async-raw/echo")
+        }
+
+        @io.micronaut.http.annotation.Put(value = "/redirect-body/{status}", consumes = MediaType.TEXT_PLAIN)
+        HttpResponse<?> redirectBodyPut(int status) {
+            return HttpResponse.status(io.micronaut.http.HttpStatus.valueOf(status))
+                .header(HttpHeaders.LOCATION, "/async-raw/echo")
         }
 
         @Get("/redirect")

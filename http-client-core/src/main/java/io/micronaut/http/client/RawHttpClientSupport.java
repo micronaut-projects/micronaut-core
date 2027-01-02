@@ -42,6 +42,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Shared implementation of {@link RawRequestOptions} and {@link ProxyHttpClient} for the HTTP
@@ -150,6 +151,33 @@ public final class RawHttpClientSupport {
         if (timeout == null) {
             return flow;
         }
+        return withResponseTimeout(flow, timeout, scheduler, timer -> {
+            uploadStarted.whenComplete((ignored, error) -> timer.pause());
+            uploaded.whenComplete((ignored, error) -> timer.resume());
+        });
+    }
+
+    /**
+     * Like {@link #withResponseTimeout(ExecutionFlow, Duration, CompletionStage, CompletionStage)},
+     * for a client that may upload the request body more than once, e.g. again to the target of a
+     * redirect. The time of each upload does not count.
+     *
+     * @param flow    The response flow
+     * @param timeout The timeout, or {@code null} for none
+     * @param uploads The uploads of the request body
+     * @return The flow with the timeout applied
+     * @since 5.3.4
+     */
+    public static ExecutionFlow<HttpResponse<?>> withResponseTimeout(ExecutionFlow<HttpResponse<?>> flow,
+                                                                      @Nullable Duration timeout,
+                                                                      RequestUploads uploads) {
+        return timeout == null ? flow : withResponseTimeout(flow, timeout, null, uploads::attach);
+    }
+
+    private static ExecutionFlow<HttpResponse<?>> withResponseTimeout(ExecutionFlow<HttpResponse<?>> flow,
+                                                                       Duration timeout,
+                                                                       @Nullable ScheduledExecutorService scheduler,
+                                                                       Consumer<ResponseTimer> uploads) {
         AtomicBoolean done = new AtomicBoolean();
         DelayedExecutionFlow<HttpResponse<?>> result = DelayedExecutionFlow.create();
         ResponseTimer timer = new ResponseTimer(timeout.toNanos(), scheduler, () -> {
@@ -158,8 +186,7 @@ public final class RawHttpClientSupport {
                 flow.cancel();
             }
         });
-        uploadStarted.whenComplete((ignored, error) -> timer.pause());
-        uploaded.whenComplete((ignored, error) -> timer.resume());
+        uploads.accept(timer);
         flow.onComplete((response, error) -> {
             timer.stop();
             if (done.compareAndSet(false, true)) {
@@ -229,7 +256,56 @@ public final class RawHttpClientSupport {
     }
 
     /**
-     * A timeout that can be paused once, for the upload of the request body.
+     * The uploads of the request body of one exchange, which pause its response timeout. The body
+     * is uploaded again when it is resent, e.g. to the target of a redirect.
+     *
+     * @since 5.3.4
+     */
+    public static final class RequestUploads {
+        private int lastUpload;
+        private boolean uploading;
+        @Nullable
+        private ResponseTimer timer;
+
+        /**
+         * An upload of the body starts.
+         *
+         * @return The number of the upload, for {@link #ended}
+         */
+        public synchronized int started() {
+            uploading = true;
+            if (timer != null) {
+                timer.pause();
+            }
+            return ++lastUpload;
+        }
+
+        /**
+         * An upload of the body ended. This is ignored if another upload started since: the end of
+         * an upload may be reported after the redirect that answers it was followed.
+         *
+         * @param upload The number of the upload
+         */
+        public synchronized void ended(int upload) {
+            if (upload != lastUpload) {
+                return;
+            }
+            uploading = false;
+            if (timer != null) {
+                timer.resume();
+            }
+        }
+
+        private synchronized void attach(ResponseTimer timer) {
+            this.timer = timer;
+            if (uploading) {
+                timer.pause();
+            }
+        }
+    }
+
+    /**
+     * A timeout that can be paused for the uploads of the request body.
      */
     private static final class ResponseTimer {
         private final Runnable onTimeout;
@@ -243,7 +319,6 @@ public final class RawHttpClientSupport {
          */
         private CompletableFuture<@Nullable Void> phase;
         private boolean paused;
-        private boolean resumed;
         private boolean stopped;
 
         ResponseTimer(long timeoutNanos, @Nullable ScheduledExecutorService scheduler, Runnable onTimeout) {
@@ -271,7 +346,7 @@ public final class RawHttpClientSupport {
         }
 
         synchronized void pause() {
-            if (stopped || paused || resumed) {
+            if (stopped || paused) {
                 return;
             }
             paused = true;
@@ -285,10 +360,10 @@ public final class RawHttpClientSupport {
         }
 
         synchronized void resume() {
-            if (stopped || !paused || resumed) {
+            if (stopped || !paused) {
                 return;
             }
-            resumed = true;
+            paused = false;
             phase = start();
         }
 

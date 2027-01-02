@@ -24,6 +24,7 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.HttpClientConfiguration;
@@ -122,15 +123,21 @@ public final class HttpRequestFactory {
                 raw.close();
                 return HttpRequest.BodyPublishers.noBody();
             }
+            if (raw.byteBody() instanceof AvailableByteBody available) {
+                // An in-memory body can be materialized once into a replayable BodyPublisher so
+                // body-preserving redirects (307, 308, or non-POST 301/302) can resend it
+                byte[] bytes = available.toByteArray();
+                raw.close();
+                return HttpRequest.BodyPublishers.ofByteArray(bytes);
+            }
             // the bytes are only claimed when the JDK client sends the body: if it never does,
             // e.g. when the connection is refused, the exchange releases them
             Flow.Publisher<ByteBuffer> buffers = JdkFlowAdapter.publisherToFlowPublisher(
                 Flux.defer(() -> raw.byteBody().toByteArrayPublisher()).map(ByteBuffer::wrap));
-            if (length.isPresent()) {
-                return HttpRequest.BodyPublishers.fromPublisher(buffers, length.getAsLong());
-            } else {
-                return HttpRequest.BodyPublishers.fromPublisher(buffers);
-            }
+            HttpRequest.BodyPublisher publisher = length.isPresent()
+                ? HttpRequest.BodyPublishers.fromPublisher(buffers, length.getAsLong())
+                : HttpRequest.BodyPublishers.fromPublisher(buffers);
+            return new SingleUseBodyPublisher(publisher);
         }
         if (!HttpMethod.permitsRequestBody(request.getMethod())) {
             return HttpRequest.BodyPublishers.noBody();
@@ -203,5 +210,24 @@ public final class HttpRequestFactory {
 
     private static UnsupportedOperationException unsupportedBodyType(Class<?> clazz, String contentType) {
         return new UnsupportedOperationException("Body of type [" + clazz + "] as " + contentType + " is not yet supported");
+    }
+
+    /**
+     * Marks a {@link HttpRequest.BodyPublisher} backed by a one-shot {@code ByteBody} stream
+     * so redirects that preserve the body can fail clearly instead of re-subscribing to a
+     * claimed body.
+     *
+     * @param delegate The underlying body publisher
+     */
+    record SingleUseBodyPublisher(HttpRequest.BodyPublisher delegate) implements HttpRequest.BodyPublisher {
+        @Override
+        public long contentLength() {
+            return delegate.contentLength();
+        }
+
+        @Override
+        public void subscribe(Flow.Subscriber<? super ByteBuffer> subscriber) {
+            delegate.subscribe(subscriber);
+        }
     }
 }
