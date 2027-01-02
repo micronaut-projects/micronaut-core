@@ -75,7 +75,8 @@ public class DefaultExpressionEvaluationContext implements ExtensibleExpressionE
 
     @Override
     public DefaultExpressionEvaluationContext extendWith(MethodElement methodElement) {
-        ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
+        // the declaring type, not the owning one: every class inheriting the method shares the class of the expression
+        ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getDeclaringType();
         return new DefaultExpressionEvaluationContext(
             resolvedThis,
             methodElement,

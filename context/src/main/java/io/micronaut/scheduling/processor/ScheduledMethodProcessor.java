@@ -38,6 +38,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.Executable;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.core.value.MapPropertyResolver;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
@@ -427,7 +428,9 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         try {
             List<AnnotationValue<Scheduled>> annotations = entry.method().getAnnotationValuesByType(Scheduled.class);
             List<Schedule> schedules = new ArrayList<>(annotations.size());
-            for (AnnotationValue<Scheduled> annotation : annotations) {
+            Supplier<?> bean = beanOf(entry);
+            for (AnnotationValue<Scheduled> declared : annotations) {
+                AnnotationValue<Scheduled> annotation = readable(declared, bean);
                 SchedulerBean scheduler = findScheduler(annotation).orElse(null);
                 if (scheduler == null) {
                     return null;
@@ -438,6 +441,22 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * The bean of a scheduled method, for the expressions of its schedules that refer to {@code this}. It is created
+     * only if one does, and once for all of them, since a prototype has an instance per lookup.
+     */
+    private Supplier<?> beanOf(BeanExecutableMethod<Scheduled> entry) {
+        return SupplierUtil.memoized(() -> beanContext.getBean(entry.definition()));
+    }
+
+    /**
+     * A schedule whose members can be read before the method is invoked, even if they refer to {@code this}. It holds
+     * the bean once read, so a timer must not capture it.
+     */
+    private static AnnotationValue<Scheduled> readable(AnnotationValue<Scheduled> annotation, Supplier<?> bean) {
+        return annotation instanceof EvaluatedAnnotationValue<Scheduled> evaluated ? evaluated.withThis(bean) : annotation;
     }
 
     /**
@@ -497,10 +516,19 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
         List<Schedule> schedules = new ArrayList<>(scheduledAnnotations.size());
         // every schedule is read before any timer starts, so that one that cannot be read starts none
         List<Supplier<ScheduledFuture<?>>> timers = new ArrayList<>(scheduledAnnotations.size());
-        for (AnnotationValue<Scheduled> scheduledAnnotation : scheduledAnnotations) {
-            String fixedRate = scheduledAnnotation.stringValue(MEMBER_FIXED_RATE).orElse(null);
+        Supplier<?> scheduledBean = beanOf(entry);
+        for (AnnotationValue<Scheduled> declaredAnnotation : scheduledAnnotations) {
+            AnnotationValue<Scheduled> scheduledAnnotation = readable(declaredAnnotation, scheduledBean);
+            SchedulerBean schedulerBean = findScheduler(scheduledAnnotation).orElseThrow(() -> new SchedulerConfigurationException(method,
+                "No scheduler of type TaskScheduler configured for name: " + scheduledAnnotation.stringValue(MEMBER_SCHEDULER).orElse(TaskExecutors.SCHEDULED)));
+            TaskScheduler taskScheduler = schedulerBean.scheduler();
+            // what the timers below are created from, which a reload or a configuration change compares against: read
+            // once, since an expression may give another value each time it is evaluated
+            Schedule schedule = Schedule.of(scheduledAnnotation, schedulerBean.identity());
+            schedules.add(schedule);
+            String fixedRate = schedule.fixedRate();
 
-            String initialDelayStr = scheduledAnnotation.stringValue(MEMBER_INITIAL_DELAY).orElse(null);
+            String initialDelayStr = schedule.initialDelay();
             final Duration initialDelay;
             if (StringUtils.hasText(initialDelayStr)) {
                 initialDelay = conversionService.convert(initialDelayStr, Duration.class).orElseThrow(() ->
@@ -510,11 +538,6 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
                 initialDelay = null;
             }
 
-            SchedulerBean schedulerBean = findScheduler(scheduledAnnotation).orElseThrow(() -> new SchedulerConfigurationException(method,
-                "No scheduler of type TaskScheduler configured for name: " + scheduledAnnotation.stringValue(MEMBER_SCHEDULER).orElse(TaskExecutors.SCHEDULED)));
-            TaskScheduler taskScheduler = schedulerBean.scheduler();
-            // what the timers below were created from, which a reload or a configuration change compares against
-            schedules.add(Schedule.of(scheduledAnnotation, schedulerBean.identity()));
             watchConfigurationFor(scheduledAnnotation);
             Runnable task = () -> {
                 // the method and the definition of the moment: a timer kept across a generation invokes the replacement
@@ -528,7 +551,7 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
                     BoundExecutable<B, ?> boundExecutable = binder.bind(executable, beanContext);
                     @Nullable Object[] arguments = executable.arguments(boundExecutable.getBoundArguments());
                     B bean = beanContext.getBean(currentDefinition);
-                    AnnotationValue<Scheduled> finalAnnotationValue = scheduledAnnotation;
+                    AnnotationValue<Scheduled> finalAnnotationValue = declaredAnnotation;
                     if (finalAnnotationValue instanceof EvaluatedAnnotationValue<Scheduled> evaluated) {
                         finalAnnotationValue = evaluated.withArguments(bean, arguments);
                     }
@@ -557,9 +580,9 @@ public class ScheduledMethodProcessor implements ExecutableMethodProcessor<Sched
                 }
             };
 
-            String cronExpr = scheduledAnnotation.stringValue(MEMBER_CRON).orElse(null);
-            String zoneIdStr = scheduledAnnotation.stringValue(MEMBER_ZONE_ID).orElse(null);
-            String fixedDelay = scheduledAnnotation.stringValue(MEMBER_FIXED_DELAY).orElse(null);
+            String cronExpr = schedule.cron();
+            String zoneIdStr = schedule.zoneId();
+            String fixedDelay = schedule.fixedDelay();
 
             if (StringUtils.isNotEmpty(cronExpr)) {
                 if (LOG.isDebugEnabled()) {

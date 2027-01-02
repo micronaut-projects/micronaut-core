@@ -25,6 +25,7 @@ import io.micronaut.expressions.EvaluatedExpressionWriter;
 import io.micronaut.expressions.context.DefaultExpressionCompilationContextFactory;
 import io.micronaut.expressions.context.ExpressionEvaluationContext;
 import io.micronaut.expressions.context.ExpressionWithContext;
+import io.micronaut.expressions.context.ExtensibleExpressionEvaluationContext;
 import io.micronaut.expressions.util.EvaluatedExpressionsUtils;
 import io.micronaut.inject.annotation.EvaluatedExpressionClassNames;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
@@ -93,17 +94,27 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
         if (annotationMetadata.isEmpty() || !annotationMetadata.hasEvaluatedExpressions()) {
             return;
         }
+        addExpressions(annotationMetadata, thisElement, null);
+    }
 
+    private void addExpressions(AnnotationMetadata annotationMetadata, @Nullable ClassElement thisElement, @Nullable ClassElement owningType) {
         Collection<EvaluatedExpressionReference> expressionReferences =
             EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(annotationMetadata);
 
         for (EvaluatedExpressionReference expressionReference : expressionReferences) {
             ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContext(expressionReference, thisElement);
-            addExpression(new ExpressionWithContext(expressionReference, evaluationContext));
+            ExpressionEvaluationContext owningContext = owningType == null ? null
+                : expressionCompilationContextFactory.buildContext(expressionReference, owningType);
+            addExpression(new ExpressionWithContext(expressionReference, evaluationContext, owningContext));
         }
     }
 
     public void processEvaluatedExpressions(MethodElement methodElement) {
+        boolean hasThis = !methodElement.isStatic() && !(methodElement instanceof ConstructorElement);
+        // every class inheriting the method shares the class of the expression, so this is the declaring type there.
+        // An expression that needs a member only the inheriting class has is compiled against that class instead
+        ClassElement owningType = hasThis && !methodElement.getOwningType().getName().equals(methodElement.getDeclaringType().getName())
+            ? methodElement.getOwningType() : null;
         AnnotationMetadata methodMetadata = methodElement.getMethodAnnotationMetadata();
         if (!methodMetadata.isEmpty() && methodMetadata.hasEvaluatedExpressions()) {
             Collection<EvaluatedExpressionReference> expressionReferences =
@@ -111,15 +122,23 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
 
             for (EvaluatedExpressionReference expression : expressionReferences) {
                 ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContextForMethod(expression, methodElement);
-                addExpression(new ExpressionWithContext(expression, evaluationContext));
+                ExpressionEvaluationContext owningContext = owningType != null
+                    && evaluationContext instanceof ExtensibleExpressionEvaluationContext extensible ? extensible.withThis(owningType) : null;
+                addExpression(new ExpressionWithContext(expression, evaluationContext, owningContext));
             }
         }
 
         ParameterElement[] parameters = methodElement.getParameters();
         if (parameters.length > 0) {
-            ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
+            ClassElement resolvedThis = hasThis ? methodElement.getDeclaringType() : null;
             for (ParameterElement parameter : parameters) {
-                processEvaluatedExpressions(parameter.getAnnotationMetadata(), resolvedThis);
+                AnnotationMetadata parameterMetadata = parameter.getAnnotationMetadata();
+                if (parameterMetadata instanceof AnnotationMetadataHierarchy) {
+                    parameterMetadata = parameterMetadata.getDeclaredMetadata();
+                }
+                if (!parameterMetadata.isEmpty() && parameterMetadata.hasEvaluatedExpressions()) {
+                    addExpressions(parameterMetadata, resolvedThis, owningType);
+                }
             }
         }
     }

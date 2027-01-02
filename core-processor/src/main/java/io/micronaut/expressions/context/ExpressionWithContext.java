@@ -17,6 +17,7 @@ package io.micronaut.expressions.context;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 
@@ -26,13 +27,24 @@ import java.util.Objects;
  *
  * @param expressionReference reference to evaluated expression in annotation
  * @param evaluationContext the context against which expression will be evaluated
+ * @param owningContext for an expression of an inherited method, the context in which this is the class inheriting it
+ *                      rather than the class declaring it, for an expression that does not compile against the latter
  *
  * @author Sergey Gavrilov
  * @since 4.0.0
  */
 @Internal
 public record ExpressionWithContext(EvaluatedExpressionReference expressionReference,
-                                    ExpressionEvaluationContext evaluationContext) {
+                                    ExpressionEvaluationContext evaluationContext,
+                                    @Nullable ExpressionEvaluationContext owningContext) {
+
+    /**
+     * @param expressionReference reference to evaluated expression in annotation
+     * @param evaluationContext the context against which expression will be evaluated
+     */
+    public ExpressionWithContext(EvaluatedExpressionReference expressionReference, ExpressionEvaluationContext evaluationContext) {
+        this(expressionReference, evaluationContext, null);
+    }
 
     /**
      * Provides initial annotation value treated as evaluated expression.

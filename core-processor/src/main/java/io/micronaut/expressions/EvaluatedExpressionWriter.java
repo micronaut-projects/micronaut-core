@@ -36,6 +36,7 @@ import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.NullUnmarked;
 
 import javax.lang.model.element.Modifier;
@@ -93,31 +94,40 @@ public final class EvaluatedExpressionWriter implements Buildable<OutputObjectDe
             )
             .addMethod(MethodDef.override(DO_EVALUATE_METHOD)
                 .build((aThis, methodParameters) -> {
-
-                    List<StatementDef> statements = new ArrayList<>();
-
-                    ExpressionCompilationContext ctx = new ExpressionCompilationContext(
-                        new ExpressionVisitorContext(expressionMetadata.evaluationContext(), visitorContext),
-                        methodParameters.get(0),
-                        statements
-                    );
-
-                    Object annotationValue = expressionMetadata.annotationValue();
-
+                    var evaluationContextVar = methodParameters.get(0);
+                    var owningContext = expressionMetadata.owningContext();
                     try {
-                        statements.add(
-                            new CompoundEvaluatedExpressionParser(annotationValue)
-                                .parse()
-                                .compile(ctx)
-                                .returning()
-                        );
+                        try {
+                            return compile(expressionMetadata.evaluationContext(), evaluationContextVar);
+                        } catch (ExpressionCompilationException ex) {
+                            if (owningContext == null) {
+                                throw ex;
+                            }
+                            return compile(owningContext, evaluationContextVar);
+                        }
                     } catch (ExpressionParsingException | ExpressionCompilationException ex) {
-                        throw failCompilation(ex, annotationValue);
+                        throw failCompilation(ex, expressionMetadata.annotationValue());
                     }
-                    return StatementDef.multi(statements);
                 }))
 
             .build();
+    }
+
+    private StatementDef compile(io.micronaut.expressions.context.ExpressionEvaluationContext evaluationContext,
+                                 VariableDef evaluationContextVar) {
+        List<StatementDef> statements = new ArrayList<>();
+        ExpressionCompilationContext ctx = new ExpressionCompilationContext(
+            new ExpressionVisitorContext(evaluationContext, visitorContext),
+            evaluationContextVar,
+            statements
+        );
+        statements.add(
+            new CompoundEvaluatedExpressionParser(expressionMetadata.annotationValue())
+                .parse()
+                .compile(ctx)
+                .returning()
+        );
+        return StatementDef.multi(statements);
     }
 
     private ProcessingException failCompilation(Throwable ex, Object initialAnnotationValue) {

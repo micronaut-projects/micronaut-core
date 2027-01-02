@@ -21,6 +21,8 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.expressions.ExpressionEvaluationContext;
 import io.micronaut.inject.BeanDefinition;
 
+import java.util.function.Supplier;
+
 /**
  * Expression evaluation context that can be configured before evaluation.
  *
@@ -48,6 +50,17 @@ public sealed interface ConfigurableExpressionEvaluationContext extends Expressi
      * @return evaluation context which arguments can be used in evaluation.
      */
     ConfigurableExpressionEvaluationContext withArguments(@Nullable Object thisObject, @Nullable Object @Nullable [] args);
+
+    /**
+     * Set how to obtain the object that represents this. The supplier is only consulted by an expression that
+     * refers to this, each time it does. The arguments are kept, and a later call to
+     * {@link #withArguments(Object, Object[])} replaces the supplier.
+     *
+     * @param thisSupplier Supplies the object that represents this object
+     * @return evaluation context which can resolve this in evaluation.
+     * @since 5.3.4
+     */
+    ConfigurableExpressionEvaluationContext withThis(Supplier<?> thisSupplier);
 
     /**
      * Set bean owning evaluated expression.

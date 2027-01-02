@@ -29,6 +29,7 @@ import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Default implementation of {@link ConfigurableExpressionEvaluationContext}.
@@ -42,6 +43,7 @@ import java.util.Objects;
 public final class DefaultExpressionEvaluationContext implements ConfigurableExpressionEvaluationContext {
 
     private final @Nullable Object thisObject;
+    private final @Nullable Supplier<?> thisSupplier;
     private final @Nullable Object @Nullable [] args;
     private final @Nullable BeanContext beanContext;
     private final @Nullable BeanDefinition<?> owningBean;
@@ -57,7 +59,16 @@ public final class DefaultExpressionEvaluationContext implements ConfigurableExp
                                               @Nullable Object @Nullable [] args,
                                               @Nullable BeanContext beanContext,
                                               @Nullable BeanDefinition<?> owningBean) {
+        this(thisObject, null, args, beanContext, owningBean);
+    }
+
+    private DefaultExpressionEvaluationContext(@Nullable Object thisObject,
+                                               @Nullable Supplier<?> thisSupplier,
+                                               @Nullable Object @Nullable [] args,
+                                               @Nullable BeanContext beanContext,
+                                               @Nullable BeanDefinition<?> owningBean) {
         this.thisObject = thisObject;
+        this.thisSupplier = thisSupplier;
         this.args = args;
         this.beanContext = beanContext;
         this.owningBean = owningBean;
@@ -75,9 +86,20 @@ public final class DefaultExpressionEvaluationContext implements ConfigurableExp
     }
 
     @Override
+    public ConfigurableExpressionEvaluationContext withThis(Supplier<?> thisSupplier) {
+        DefaultExpressionEvaluationContext evaluationContext = new DefaultExpressionEvaluationContext(
+            null, thisSupplier, this.args,
+            this.beanContext,
+            this.owningBean
+        );
+        evaluationContext.resolutionContext = resolutionContext;
+        return evaluationContext;
+    }
+
+    @Override
     public ConfigurableExpressionEvaluationContext withOwningBean(@Nullable BeanDefinition<?> beanDefinition) {
         DefaultExpressionEvaluationContext evaluationContext = new DefaultExpressionEvaluationContext(
-            thisObject, this.args,
+            thisObject, this.thisSupplier, this.args,
             this.beanContext,
             beanDefinition
         );
@@ -88,7 +110,7 @@ public final class DefaultExpressionEvaluationContext implements ConfigurableExp
     @Override
     public ConfigurableExpressionEvaluationContext withBeanContext(@Nullable BeanContext beanContext) {
         DefaultExpressionEvaluationContext evaluationContext = new DefaultExpressionEvaluationContext(
-            thisObject, this.args,
+            thisObject, this.thisSupplier, this.args,
             beanContext,
             this.owningBean
         );
@@ -98,10 +120,11 @@ public final class DefaultExpressionEvaluationContext implements ConfigurableExp
 
     @Override
     public Object getThis() {
-        if (thisObject == null) {
+        Object resolved = thisSupplier != null ? thisSupplier.get() : thisObject;
+        if (resolved == null) {
             throw new ExpressionEvaluationException("Current resolve 'this' within expression context. Expressions that resolve 'this' should be executed in a non-static context.");
         }
-        return thisObject;
+        return resolved;
     }
 
     @Override
