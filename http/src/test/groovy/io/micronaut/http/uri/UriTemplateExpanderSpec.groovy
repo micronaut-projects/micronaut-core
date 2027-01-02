@@ -295,6 +295,55 @@ class UriTemplateExpanderSpec extends Specification {
         '/base{;id}{?params*,q}' | [id: 1, params: [param: 2], q: 3] | '/base;id=1?param=2&q=3'
     }
 
+    @Unroll
+    void "Test expand #template with the key #key of an exploded map"() {
+        given:
+        UriTemplateMatcher uriTemplate = new UriTemplateMatcher(template)
+
+        expect: 'the key is encoded as rfc6570 3.2.1 encodes it, like the value that follows it'
+        uriTemplate.expand([keys: [(key): 'v']]) == result
+
+        where:
+        template   | key   | result
+        '{?keys*}' | 'a&b' | '?a%26b=v'
+        '{?keys*}' | 'a=b' | '?a%3Db=v'
+        '{?keys*}' | 'a#b' | '?a%23b=v'
+        '{?keys*}' | 'a b' | '?a+b=v'
+        '{&keys*}' | 'a&b' | '&a%26b=v'
+        '{;keys*}' | 'a;b' | ';a%3Bb=v'
+        '{/keys*}' | 'a/b' | '/a%2Fb=v'
+        '{keys*}'  | 'a,b' | 'a%2Cb=v'
+        // a path-style parameter is part of the path, where + stands for itself
+        '{;keys*}' | 'a b' | ';a%20b=v'
+        // reserved and fragment expansion keep the reserved characters of a key, as they keep those of a value
+        '{+keys*}' | 'a&b' | 'a&b=v'
+        '{#keys*}' | 'a&b' | '#a&b=v'
+        // and copy a percent-encoded triplet as it stands, while encoding a standalone %
+        '{+keys*}' | 'a%2Fb' | 'a%2Fb=v'
+        '{#keys*}' | 'a%2Fb' | '#a%2Fb=v'
+        '{+keys*}' | 'a%zzb' | 'a%25zzb=v'
+        '{#keys*}' | '50%'   | '#50%25=v'
+    }
+
+    @Unroll
+    void "Test expand #template with the value #value of an exploded map"() {
+        given:
+        UriTemplateMatcher uriTemplate = new UriTemplateMatcher(template)
+
+        expect: 'the value is encoded by the rules of the expression type, like the key before it'
+        uriTemplate.expand([keys: [k: value]]) == result
+
+        where:
+        template   | value   | result
+        '{?keys*}' | 'a b'   | '?k=a+b'
+        // a path-style parameter is part of the path, where + stands for itself
+        '{;keys*}' | 'a b'   | ';k=a%20b'
+        // reserved and fragment expansion copy a percent-encoded triplet as it stands
+        '{+keys*}' | 'a%2Fb' | 'k=a%2Fb'
+        '{#keys*}' | 'a%2Fb' | '#k=a%2Fb'
+        '{+keys*}' | '50%'   | 'k=50%25'
+    }
+
 
     @Unroll
     void "Test expand URI template #template with arguments #arguments for full URL"() {

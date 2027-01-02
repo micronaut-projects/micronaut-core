@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -40,6 +41,8 @@ import java.util.stream.Stream;
  */
 @Internal
 final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
+
+    private static final Pattern PERCENT_NOT_ENCODED = Pattern.compile("%(?![0-9A-Fa-f]{2})");
 
     private final Map<String, Object> parameters;
     private final StringBuilder builder = new StringBuilder();
@@ -113,12 +116,12 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
     private void appendMapValues(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, List<Map.Entry<String, List<String>>> entries) {
         if (variable.explode()) {
             for (Map.Entry<String, List<String>> entry : entries) {
-                appendKeyValues(type, variable, entry.getKey(), entry.getValue());
+                appendKeyValues(type, variable, entry.getKey(), true, entry.getValue());
             }
             return;
         }
         if (type.isQueryPart()) {
-            appendKeyValues(type, variable, variable.name(), aggregate(entries));
+            appendKeyValues(type, variable, variable.name(), false, aggregate(entries));
         } else {
             appendOperator(type);
             appendValues(type, variable, aggregate(entries));
@@ -140,16 +143,28 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
             return;
         }
         if (type.isQueryPart()) {
-            appendKeyValues(type, variable, variable.name(), values);
+            appendKeyValues(type, variable, variable.name(), false, values);
         } else {
             appendOperator(type);
             appendValues(type, variable, values);
         }
     }
 
-    private void appendKeyValues(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String key, List<String> values) {
+    /**
+     * Appends {@code key=value}, where the key is either the name of the variable, which is part of
+     * the template, or, with {@code encodeKey}, the key of an entry of an exploded associative
+     * array, which is a value: rfc6570 3.2.1 encodes it by the rules of the expression type, as it
+     * encodes the values that follow it.
+     *
+     * @param type      The expression type
+     * @param variable  The variable
+     * @param key       The key
+     * @param encodeKey Whether the key is encoded, i.e. whether it comes from the parameters
+     * @param values    The values of the key
+     */
+    private void appendKeyValues(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String key, boolean encodeKey, List<String> values) {
         appendOperator(type);
-        builder.append(key)
+        builder.append(encodeKey ? encodeComponent(type, key) : key)
                 .append('=');
         appendValues(type, variable, values);
     }
@@ -158,11 +173,31 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
         for (Iterator<String> iterator = values.iterator(); iterator.hasNext(); ) {
             String value = iterator.next();
             value = applyModifier(value, variable.modifier());
-            builder.append(type.isEncode() ? encode(value, type.isQueryPart()) : escape(value));
+            builder.append(encodeComponent(type, value));
             if (iterator.hasNext()) {
                 builder.append(',');
             }
         }
+    }
+
+    /**
+     * @param type  The expression type
+     * @param value A key or a value of the parameters
+     * @return The text to append for it: reserved and fragment expansion keep the reserved
+     * characters, the other expression types percent-encode them
+     */
+    private String encodeComponent(UriTemplateParser.ExpressionType type, String value) {
+        return type.isEncode() ? encode(value, isFormStyle(type)) : escape(value);
+    }
+
+    /**
+     * @param type The expression type
+     * @return Whether the expansion writes a query string, where a space is encoded as {@code +}.
+     * A path-style parameter is part of the path, where {@code +} stands for itself, so a space
+     * there is encoded as {@code %20}
+     */
+    private boolean isFormStyle(UriTemplateParser.ExpressionType type) {
+        return type.isQueryPart() && type != UriTemplateParser.ExpressionType.PATH_STYLE_PARAMETER_EXPANSION;
     }
 
     private void appendValue(UriTemplateParser.ExpressionType type, UriTemplateParser.Variable variable, String value) {
@@ -172,10 +207,10 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
             builder.append(variable.name());
             if (StringUtils.isNotEmpty(value) || type != UriTemplateParser.ExpressionType.PATH_STYLE_PARAMETER_EXPANSION) {
                 builder.append('=')
-                        .append(encode(value, true));
+                        .append(encodeComponent(type, value));
             }
         } else {
-            builder.append(type.isEncode() ? encode(value, false) : escape(value));
+            builder.append(encodeComponent(type, value));
         }
     }
 
@@ -235,8 +270,15 @@ final class UriTemplateExpander implements UriTemplateParser.PartVisitor {
         return query ? encoded : encoded.replace("+", "%20");
     }
 
+    /**
+     * Reserved and fragment expansion copy a percent-encoded triplet of the value as it stands,
+     * as rfc6570 3.2.1 requires, and encode a {@code %} that does not start one.
+     *
+     * @param v A key or a value of the parameters
+     * @return The escaped text
+     */
     private String escape(String v) {
-        return v.replace("%", "%25").replaceAll("\\s", "%20");
+        return PERCENT_NOT_ENCODED.matcher(v).replaceAll("%25").replaceAll("\\s", "%20");
     }
 
     private Object expandPOJO(Object found) {
