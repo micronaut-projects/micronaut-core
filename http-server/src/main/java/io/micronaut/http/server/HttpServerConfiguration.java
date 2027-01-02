@@ -33,6 +33,7 @@ import io.micronaut.http.server.util.locale.HttpLocaleResolutionConfiguration;
 import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.scheduling.executor.ThreadSelection;
 import io.micronaut.scheduling.executor.ThreadSelectionConfiguration;
+import io.micronaut.web.router.builder.Cidr;
 import jakarta.inject.Inject;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -192,6 +193,7 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     private HttpLocaleResolutionConfigurationProperties localeResolution;
     @Nullable
     private String clientAddressHeader;
+    private List<String> trustedProxies = Collections.emptyList();
     @Nullable
     private String contextPath;
     private boolean dualProtocol = DEFAULT_DUAL_PROTOCOL;
@@ -451,6 +453,15 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     @Nullable
     public String getClientAddressHeader() {
         return clientAddressHeader;
+    }
+
+    /**
+     * @return The address ranges of the proxies that are trusted to report the client address. Empty when
+     * no trusted proxies are configured
+     * @since 5.4.0
+     */
+    public List<String> getTrustedProxies() {
+        return trustedProxies;
     }
 
     /**
@@ -757,6 +768,24 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
      */
     public void setClientAddressHeader(String clientAddressHeader) {
         this.clientAddressHeader = clientAddressHeader;
+    }
+
+    /**
+     * Sets the address ranges of the proxies that are trusted to report the client address, IPv4 or IPv6 in
+     * CIDR notation, e.g. {@code 10.0.0.0/8} or {@code ::1}. When set, the client address is read from a header
+     * only if the request comes from one of them, and the entries of the header are read from the last one back
+     * to the first one that is not a trusted proxy. The header is {@code X-Forwarded-For}, or the one named by
+     * {@code micronaut.server.client-address-header}. By default, no trusted proxies are configured, and the
+     * headers of any request are used.
+     *
+     * @param trustedProxies The address ranges of the trusted proxies
+     * @throws IllegalArgumentException if a value is not an address range
+     * @since 5.4.0
+     */
+    public void setTrustedProxies(List<String> trustedProxies) {
+        // fail at startup, not when the first address is resolved
+        trustedProxies.forEach(Cidr::parse);
+        this.trustedProxies = List.copyOf(trustedProxies);
     }
 
     /**
