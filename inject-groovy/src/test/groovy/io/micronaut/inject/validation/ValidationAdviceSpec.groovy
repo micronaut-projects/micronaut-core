@@ -4,6 +4,7 @@ import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.writer.BeanDefinitionVisitor
 import io.micronaut.inject.writer.BeanDefinitionWriter
+import spock.lang.Issue
 
 class ValidationAdviceSpec extends AbstractBeanDefinitionSpec {
 
@@ -185,5 +186,28 @@ class MyBean {
         def setter = beanDefinition.getRequiredMethod("setName", String)
         setter.hasAnnotation(ANN_VALIDATED)
         beanDefinition.executableMethods*.name == ['setName']
+    }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/5416")
+    void "test a constrained method of a final bean class doesn't compile"() {
+        when:
+        buildBeanDefinition('validationadvice.$FinalBean' + BeanDefinitionWriter.CLASS_SUFFIX + BeanDefinitionVisitor.PROXY_SUFFIX, '''
+package validationadvice
+
+import jakarta.inject.Singleton
+import jakarta.validation.constraints.NotBlank
+
+@Singleton
+final class FinalBean {
+
+    String save(@NotBlank String name) {
+        return name
+    }
+}
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains 'Cannot apply AOP advice to final class. Class must be made non-final to support proxying: validationadvice.FinalBean'
     }
 }

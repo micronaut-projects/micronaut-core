@@ -337,4 +337,27 @@ class MixedBeanFactory {
         cleanup:
         context.close()
     }
+
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/5416")
+    void "test a constrained method of a final bean class doesn't compile"() {
+        when:
+        buildBeanDefinition('test.$MyBean' + BeanDefinitionWriter.CLASS_SUFFIX + BeanDefinitionWriter.PROXY_SUFFIX, '''
+package test
+
+import jakarta.inject.Singleton
+import jakarta.validation.constraints.NotBlank
+
+@Singleton
+class MyBean {
+
+    fun save(@NotBlank name: String): String {
+        return name
+    }
+}
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains 'Method defines AOP advice but is declared final. Change the method to be non-final in order for AOP advice to be applied.'
+    }
 }
