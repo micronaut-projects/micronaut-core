@@ -33,6 +33,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.beans.visitor.IntrospectionReflectionConfig;
 import io.micronaut.inject.utils.BeanInjectionUtils;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
@@ -313,7 +314,7 @@ public class GraalTypeElementVisitor implements TypeElementVisitor<Object, Objec
     private void processFieldElement(FieldElement element,
                                      Map<String, ReflectionConfigData> classes) {
         final ClassElement dt = element.getDeclaringType();
-        final ReflectionConfigData data = resolveClassData(resolveName(dt).getName(), classes);
+        final ReflectionConfigData data = resolveClassData(dt.getName(), classes);
         data.fields.add(AnnotationValue.builder(ReflectionConfig.ReflectiveFieldConfig.class)
             .member("name", element.getName())
             .build()
@@ -321,7 +322,7 @@ public class GraalTypeElementVisitor implements TypeElementVisitor<Object, Objec
     }
 
     private AnnotationClassValue<?> resolveName(ClassElement classElement) {
-        return new AnnotationClassValue<>(classElement.getCanonicalName());
+        return new AnnotationClassValue<>(IntrospectionReflectionConfig.binaryName(classElement));
     }
 
     private void processMethodElement(MethodElement element, Map<String, ReflectionConfigData> classes) {

@@ -5,6 +5,11 @@ import io.micronaut.core.annotation.AnnotationValue
 import io.micronaut.core.annotation.ReflectionConfig
 import io.micronaut.core.annotation.TypeHint
 import io.micronaut.core.graal.GraalReflectionConfigurer
+import io.micronaut.core.reflect.ClassUtils
+
+import java.lang.reflect.Constructor
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 
 class GraalTypeElementVisitorSpec extends AbstractTypeElementSpec {
 
@@ -521,5 +526,153 @@ interface Foobar {
             config
             config.stringValue("type").get() == 'test.Foobar'
             config.enumValues("accessType", TypeHint.AccessType) == [TypeHint.AccessType.DYNAMIC_PROXY] as TypeHint.AccessType[]
+    }
+
+    void "test @ReflectionConfig registers methods with primitive, array and nested parameter types"() {
+        given:
+        GraalReflectionConfigurer configurer = buildReflectionConfigurer('test.Test', '''
+package test;
+
+import io.micronaut.core.annotation.ReflectionConfig;
+import io.micronaut.core.annotation.ReflectionConfig.ReflectiveMethodConfig;
+
+@ReflectionConfig(
+    type = Bar.class,
+    methods = {
+        @ReflectiveMethodConfig(name = "<init>", parameterTypes = int.class),
+        @ReflectiveMethodConfig(name = "none"),
+        @ReflectiveMethodConfig(name = "reference", parameterTypes = String.class),
+        @ReflectiveMethodConfig(name = "primitive", parameterTypes = boolean.class),
+        @ReflectiveMethodConfig(name = "mixed", parameterTypes = {String.class, long.class}),
+        @ReflectiveMethodConfig(name = "arrays", parameterTypes = {int[].class, String[].class, String[][].class}),
+        @ReflectiveMethodConfig(name = "nested", parameterTypes = {Bar.Nested.class, Bar.Nested[].class})
+    }
+)
+class Test {
+}
+
+class Bar {
+    Bar(int i) {}
+    void none() {}
+    void reference(String s) {}
+    void primitive(boolean b) {}
+    void mixed(String s, long l) {}
+    void arrays(int[] i, String[] s, String[][] ss) {}
+    void nested(Nested n, Nested[] ns) {}
+
+    static class Nested {}
+}
+''')
+        def context = new RecordingContext(configurer.getClass().classLoader)
+        def type = context.findClassByName('test.Bar')
+
+        when:
+        configurer.configure(context)
+
+        then:
+        context.constructors == type.declaredConstructors as Set
+        context.methods == type.declaredMethods as Set
+        context.methods.size() == 6
+    }
+
+    void "test @ReflectiveAccess registers methods with primitive, array and nested parameter types"() {
+        given:
+        GraalReflectionConfigurer configurer = buildReflectionConfigurer('test.Test', '''
+package test;
+
+import io.micronaut.core.annotation.ReflectiveAccess;
+
+class Test {
+    @ReflectiveAccess
+    void primitive(boolean b) {}
+
+    @ReflectiveAccess
+    void arrays(int[] i, int[][] ii, String[] s, String[][] ss) {}
+
+    @ReflectiveAccess
+    void nested(Nested n, Nested[] ns) {}
+
+    static class Nested {}
+}
+''')
+        def context = new RecordingContext(configurer.getClass().classLoader)
+
+        when:
+        configurer.configure(context)
+
+        then:
+        context.methods == context.findClassByName('test.Test').declaredMethods as Set
+        context.methods.size() == 3
+    }
+
+    void "test @ReflectiveAccess registers a field of a nested class"() {
+        given:
+        GraalReflectionConfigurer configurer = buildReflectionConfigurer('test.Test$Nested', '''
+package test;
+
+import io.micronaut.core.annotation.ReflectiveAccess;
+
+class Test {
+    static class Nested {
+        @ReflectiveAccess
+        private String name;
+    }
+}
+''')
+        def context = new RecordingContext(configurer.getClass().classLoader)
+
+        when:
+        configurer.configure(context)
+
+        then:
+        context.fields == [context.findClassByName('test.Test$Nested').getDeclaredField('name')] as Set
+    }
+
+    /**
+     * Looks up types the way the native image feature does: by binary name or primitive keyword.
+     */
+    private static class RecordingContext implements GraalReflectionConfigurer.ReflectionConfigurationContext {
+        final Set<Method> methods = []
+        final Set<Field> fields = []
+        final Set<Constructor<?>> constructors = []
+        private final ClassLoader classLoader
+
+        RecordingContext(ClassLoader classLoader) {
+            this.classLoader = classLoader
+        }
+
+        @Override
+        Class<?> findClassByName(String name) {
+            try {
+                return ClassUtils.getPrimitiveType(name).orElse(null) ?: Class.forName(name, false, classLoader)
+            } catch (ClassNotFoundException ignored) {
+                return null
+            }
+        }
+
+        @Override
+        void register(Class<?>... types) {
+            // only the registered members are of interest here
+        }
+
+        @Override
+        void register(Method... methods) {
+            this.methods.addAll(methods)
+        }
+
+        @Override
+        void register(Field... fields) {
+            this.fields.addAll(fields)
+        }
+
+        @Override
+        void register(Constructor<?>... constructors) {
+            this.constructors.addAll(constructors)
+        }
+
+        @Override
+        void registerDynamicProxy(Class<?>... interfaces) {
+            // only the registered members are of interest here
+        }
     }
 }
