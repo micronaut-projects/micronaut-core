@@ -210,6 +210,28 @@ class MicronautMetaServiceLoaderUtilsTest {
         assertEquals(asSets(empty), asSets(withContent));
     }
 
+    // KAPT with keepJavacAnnotationProcessors processes the Java sources twice, by KAPT and by javac, so two class path
+    // directories list the same definitions
+    @Test
+    void loadsAServiceThatSeveralClassPathEntriesListOnce() throws IOException {
+        String entry = "META-INF/micronaut/" + ListedTwice.class.getName() + "/" + ListedTwice.class.getName();
+        URL[] classPath = {
+            directory("java classes", List.of(entry), new byte[0]).toUri().toURL(),
+            directory("kapt classes", List.of(entry), new byte[0]).toUri().toURL(),
+            jar("classes.jar", List.of("META-INF/micronaut/", entry)).toUri().toURL()
+        };
+
+        try (URLClassLoader classLoader = new URLClassLoader(classPath, ListedTwice.class.getClassLoader())) {
+            List<ListedTwice> services = MicronautMetaServiceLoaderUtils.findMetaMicronautServiceEntries(classLoader, ListedTwice.class, null);
+
+            assertEquals(1, services.size());
+        }
+    }
+
+    // public, as the loader only creates services with a public constructor
+    public static final class ListedTwice {
+    }
+
     private static Map<String, Set<String>> findAll(Path classPathEntry) throws IOException {
         try (URLClassLoader classLoader = new URLClassLoader(new URL[]{classPathEntry.toUri().toURL()}, null)) {
             return MicronautMetaServiceLoaderUtils.findAllMicronautMetaServices(classLoader);
