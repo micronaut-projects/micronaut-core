@@ -188,6 +188,14 @@ public class GroovyAnnotationMetadataBuilder extends AbstractAnnotationMetadataB
     }
 
     @Override
+    protected Object getCompilation() {
+        if (compilationUnit != null) {
+            return compilationUnit;
+        }
+        return sourceUnit != null ? sourceUnit : super.getCompilation();
+    }
+
+    @Override
     protected String getExpressionElementName(AnnotatedNode originatingElement) {
         if (originatingElement instanceof ClassNode) {
             return "type";

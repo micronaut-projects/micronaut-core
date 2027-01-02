@@ -423,6 +423,11 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
     }
 
     @Override
+    protected Object getCompilation() {
+        return elementUtils;
+    }
+
+    @Override
     protected String getExpressionElementName(Element originatingElement) {
         return switch (originatingElement.getKind()) {
             case CLASS, INTERFACE, ENUM, RECORD, ANNOTATION_TYPE -> "type";

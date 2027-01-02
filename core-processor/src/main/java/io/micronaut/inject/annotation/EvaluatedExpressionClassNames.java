@@ -17,13 +17,14 @@ package io.micronaut.inject.annotation;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
+import io.micronaut.inject.utils.CompilationState;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Names the classes generated for evaluated expressions after what declares them: the class declaring the annotated
@@ -52,7 +53,7 @@ public final class EvaluatedExpressionClassNames {
 
     private static final int HASH_BYTES = 8;
     private static final String EXPR = EvaluatedExpressionReferenceCounter.EXPR_SUFFIX + '$';
-    private static final Set<String> READ_FROM_CLASS_FILES = ConcurrentHashMap.newKeySet();
+    private static final CompilationState<Set<String>> READ_FROM_CLASS_FILES = new CompilationState<>(HashSet::new);
 
     private EvaluatedExpressionClassNames() {
     }
@@ -109,9 +110,9 @@ public final class EvaluatedExpressionClassNames {
      */
     public static void originatingElementRead(String expressionClassName, boolean readFromClassFile) {
         if (readFromClassFile) {
-            READ_FROM_CLASS_FILES.add(expressionClassName);
+            READ_FROM_CLASS_FILES.get().add(expressionClassName);
         } else {
-            READ_FROM_CLASS_FILES.remove(expressionClassName);
+            READ_FROM_CLASS_FILES.get().remove(expressionClassName);
         }
     }
 
@@ -120,14 +121,14 @@ public final class EvaluatedExpressionClassNames {
      * @return Whether the expression class was named, in this compilation, for an element read from a class file
      */
     public static boolean isReadFromClassFile(String expressionClassName) {
-        return READ_FROM_CLASS_FILES.contains(expressionClassName);
+        return READ_FROM_CLASS_FILES.get().contains(expressionClassName);
     }
 
     /**
      * Forgets the elements noted, when a compilation finishes, as the cached annotation metadata is.
      */
     public static void reset() {
-        READ_FROM_CLASS_FILES.clear();
+        READ_FROM_CLASS_FILES.reset();
     }
 
     /**

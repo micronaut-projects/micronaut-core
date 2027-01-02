@@ -25,13 +25,14 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.utils.CompilationState;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -44,7 +45,7 @@ import java.util.stream.Stream;
 public final class DefaultExpressionCompilationContextFactory implements ExpressionCompilationContextFactory {
 
     private static final String METHOD_ARGUMENTS_MEMBER = "methodArguments";
-    private static final Collection<ClassElement> CONTEXT_TYPES = ConcurrentHashMap.newKeySet();
+    private static final CompilationState<Collection<ClassElement>> CONTEXT_TYPES = new CompilationState<>(HashSet::new);
     private ExtensibleExpressionEvaluationContext sharedContext;
     private final VisitorContext visitorContext;
 
@@ -54,7 +55,7 @@ public final class DefaultExpressionCompilationContextFactory implements Express
     }
 
     private DefaultExpressionEvaluationContext recreateContext() {
-        return new DefaultExpressionEvaluationContext(CONTEXT_TYPES.toArray(ClassElement[]::new));
+        return new DefaultExpressionEvaluationContext(CONTEXT_TYPES.get().toArray(ClassElement[]::new));
     }
 
     @Override
@@ -76,7 +77,7 @@ public final class DefaultExpressionCompilationContextFactory implements Express
 
     @Override
     public ExpressionCompilationContextFactory registerContextClass(ClassElement contextClass) {
-        CONTEXT_TYPES.add(contextClass);
+        CONTEXT_TYPES.get().add(contextClass);
         this.sharedContext = recreateContext();
         return this;
     }
@@ -152,6 +153,6 @@ public final class DefaultExpressionCompilationContextFactory implements Express
      */
     @Internal
     public static void reset() {
-        CONTEXT_TYPES.clear();
+        CONTEXT_TYPES.reset();
     }
 }

@@ -602,6 +602,8 @@ internal class KotlinAnnotationMetadataBuilder(
         }
     }
 
+    override fun getCompilation(): Any = symbolProcessorEnvironment
+
     override fun getExpressionElementName(originatingElement: KSAnnotated): String? {
         var annotated = originatingElement
         if (annotated is KotlinAnnotationType) {
