@@ -76,6 +76,27 @@ class RetainedConfigurationTest {
         }
     }
 
+    @Test
+    void aBeanARestartKeptIsReleasedByAChangeOfConfigurationTheGenerationThatKeptItNeverRead() throws Exception {
+        DevRuntime runtime = new MicronautDevMain().launch(DevManifest.load(manifest()), new String[0]);
+        try {
+            SettingsPools.Uncovered uncovered = runtime.context().orElseThrow().getBean(SettingsPools.Uncovered.class);
+
+            // the second generation adopts the pool, and makes no configuration bean for it
+            runtime.restart();
+            ApplicationContext second = runtime.awaitGeneration(2, Duration.ofMinutes(2));
+            assertSame(uncovered, second.getBean(SettingsPools.Uncovered.class));
+
+            Files.writeString(project.resolve("src/main/resources/application.properties"), "my.settings.size=1\nother.settings.size=3\n");
+            ApplicationContext third = runtime.awaitGeneration(3, Duration.ofMinutes(2));
+            SettingsPools.Uncovered remade = third.getBean(SettingsPools.Uncovered.class);
+            assertNotSame(uncovered, remade);
+            assertEquals(3, remade.size);
+        } finally {
+            runtime.close();
+        }
+    }
+
     private Path manifest() throws Exception {
         Path src = Files.createDirectories(project.resolve("src/main/java/app"));
         Path resources = Files.createDirectories(project.resolve("src/main/resources"));

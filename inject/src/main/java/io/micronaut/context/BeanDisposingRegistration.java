@@ -22,6 +22,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The disposing bean registration.
@@ -45,6 +46,11 @@ final class BeanDisposingRegistration<BT> extends BeanRegistration<BT> implement
      */
     @Nullable
     private Object beforeListeners;
+    /**
+     * The prefixes of the configuration a bean adopted from a previous context was made from, which this context may
+     * never bind. Set before the registration is published.
+     */
+    private Set<String> adoptedConfigurationPrefixes = Set.of();
 
     @SuppressWarnings("unchecked") // Adapt the registration compatibility boundary once.
     BeanDisposingRegistration(BeanContext beanContext,
@@ -155,5 +161,17 @@ final class BeanDisposingRegistration<BT> extends BeanRegistration<BT> implement
 
     void setBeforeListeners(@Nullable Object beforeListeners) {
         this.beforeListeners = beforeListeners;
+    }
+
+    /**
+     * @return The prefixes of the configuration the bean was made from in a previous context, empty for a bean this
+     * context created
+     */
+    Set<String> getAdoptedConfigurationPrefixes() {
+        return adoptedConfigurationPrefixes;
+    }
+
+    void setAdoptedConfigurationPrefixes(Set<String> adoptedConfigurationPrefixes) {
+        this.adoptedConfigurationPrefixes = adoptedConfigurationPrefixes;
     }
 }
