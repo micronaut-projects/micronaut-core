@@ -30,6 +30,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Default implementation of {@link HttpClientAddressResolver}.
@@ -42,6 +43,14 @@ import java.util.List;
 public class DefaultHttpClientAddressResolver implements HttpClientAddressResolver {
 
     private static final String FOR = "for=";
+    private static final String IPV4 = "(?:(?:0|[1-9][0-9]{0,2})\\.){3}(?:0|[1-9][0-9]{0,2})";
+    private static final String IPV6 = "(?:[0-9A-Fa-f]{0,4}:){2,8}(?:[0-9A-Fa-f]{0,4}|" + IPV4 + ")(?:%[0-9A-Za-z._~-]+)?";
+    /**
+     * The syntax of an entry that is an address: an IPv4 address or an IPv6 address in brackets, both with an
+     * optional port, or an IPv6 address alone. {@link Cidr#address(String)} ignores what follows the address,
+     * and reads a part of an IPv4 address with a leading zero as decimal, which others read as octal.
+     */
+    private static final Pattern ENTRY = Pattern.compile("(?:" + IPV4 + "|\\[" + IPV6 + "])(?::[0-9]{1,5})?|" + IPV6);
 
     private final HttpServerConfiguration serverConfiguration;
     private final List<Cidr> trustedProxies;
@@ -106,8 +115,12 @@ public class DefaultHttpClientAddressResolver implements HttpClientAddressResolv
         if (peer == null) {
             return null;
         }
-        String client = peer.getHostString();
-        if (peer.getAddress() == null || !isTrustedProxy(Cidr.address(peer.getAddress()))) {
+        InetAddress peerAddress = peer.getAddress();
+        if (peerAddress == null) {
+            return peer.getHostString();
+        }
+        String client = peerAddress.getHostAddress();
+        if (!isTrustedProxy(Cidr.address(peerAddress))) {
             return client;
         }
         List<String> entries = new ArrayList<>();
@@ -119,12 +132,12 @@ public class DefaultHttpClientAddressResolver implements HttpClientAddressResolv
             }
         }
         for (int i = entries.size() - 1; i >= 0; i--) {
-            String entry = entries.get(i);
-            if (entry.isBlank()) {
+            String entry = entries.get(i).strip();
+            if (entry.isEmpty()) {
                 // an empty list element has no meaning (RFC 9110 section 5.6.1)
                 continue;
             }
-            byte[] address = Cidr.address(entry);
+            byte[] address = ENTRY.matcher(entry).matches() ? Cidr.address(entry) : null;
             if (address == null) {
                 // e.g. "unknown": nothing vouches for the entries before it
                 return client;
@@ -148,8 +161,7 @@ public class DefaultHttpClientAddressResolver implements HttpClientAddressResolv
 
     /**
      * @param address The bytes of an address
-     * @return The address without a port or brackets, written as {@link InetSocketAddress#getHostString()}
-     * writes the address of a peer, so that a client has one spelling
+     * @return The address without a port or brackets, written as the address of a peer is, so that a client has one spelling
      */
     private static String format(byte[] address) {
         try {

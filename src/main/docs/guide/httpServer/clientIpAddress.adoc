@@ -7,7 +7,7 @@ The default implementation resolves the client address in the following places i
 . The `X-Forwarded-For` header
 . The remote address on the request
 
-The first priority header name can be configured with `micronaut.server.client-address-header`.
+The first priority header name can be configured with `micronaut.server.client-address-header`. Without trusted proxies, this only selects the header: the proxy must overwrite it, and clients must not be able to reach the application directly.
 
 WARNING: By default, these headers are used whoever sent them, so a client that can reach the application directly, or through a proxy that only appends to them, can choose the address.
 

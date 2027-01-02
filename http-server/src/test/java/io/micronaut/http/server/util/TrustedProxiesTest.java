@@ -25,7 +25,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 
@@ -60,6 +62,21 @@ class TrustedProxiesTest {
         "198.51.100.9, _hidden, 10.0.0.3        | 10.0.0.3",
         "198.51.100.9, proxy.example, 10.0.0.3  | 10.0.0.3",
         "198.51.100.9 10.0.0.3                  | 10.0.0.2",
+        "198.51.100.9, 10.0.0.3:http            | 10.0.0.2",
+        "198.51.100.9, 10.0.0.3:                | 10.0.0.2",
+        "198.51.100.9, [10.0.0.3]               | 10.0.0.2",
+        "198.51.100.9, [fd00::3]x               | 10.0.0.2",
+        "198.51.100.9, [fd00::3                 | 10.0.0.2",
+        "198.51.100.9, fd00::3]                 | 10.0.0.2",
+        // some parsers read a part with a leading zero as octal
+        "198.51.100.9, 010.0.0.3                | 10.0.0.2",
+        "198.51.100.9, ::ffff:010.0.0.3         | 10.0.0.2",
+        // accepted
+        "203.0.113.7, 10.0.0.3:80               | 203.0.113.7",
+        "203.0.113.7, [fd00::3]:80              | 203.0.113.7",
+        "203.0.113.7, [::ffff:10.0.0.3]         | 203.0.113.7",
+        "203.0.113.7, fd00:0:0:0:0:0:0:3        | 203.0.113.7",
+        "fe80::1%eth0                           | fe80:0:0:0:0:0:0:1",
         // empty list elements
         "'203.0.113.7, , '                      | 203.0.113.7",
         ",                                      | 10.0.0.2",
@@ -131,6 +148,16 @@ class TrustedProxiesTest {
         assertNull(resolve(null, request((InetSocketAddress) null, X_FORWARDED_FOR, "198.51.100.9")));
         assertEquals("localhost", resolve(null,
             request(InetSocketAddress.createUnresolved("localhost", 80), X_FORWARDED_FOR, "198.51.100.9")));
+    }
+
+    @Test
+    void theAddressOfAPeerWithAHostNameIsUsed() throws UnknownHostException {
+        InetSocketAddress client = new InetSocketAddress(InetAddress.getByAddress("client.example", new byte[] {(byte) 203, 0, 113, 7}), 50000);
+        InetSocketAddress proxy = new InetSocketAddress(InetAddress.getByAddress("proxy.example", new byte[] {10, 0, 0, 2}), 50000);
+
+        assertEquals("203.0.113.7", resolve(null, request(client, X_FORWARDED_FOR, "198.51.100.9")));
+        assertEquals("203.0.113.7", resolve(null, request(proxy, X_FORWARDED_FOR, "203.0.113.7")));
+        assertEquals("10.0.0.2", resolve(null, request(proxy)));
     }
 
     @Test
