@@ -48,7 +48,8 @@ public @interface Retryable {
     int MAX_INTEGRAL_DIGITS = 4;
 
     /**
-     * Returns the exception types to include, which defaults to all.
+     * Returns the exception types to include, which defaults to all. A type that is not on the classpath matches
+     * no exception, so with the default {@link #predicate()} the method is not retried if none of the declared types is.
      *
      * @return The exception types to include (defaults to all)
      */
@@ -56,7 +57,8 @@ public @interface Retryable {
     Class<? extends Throwable>[] value() default {};
 
     /**
-     * Returns the exception types to include, which defaults to all.
+     * Returns the exception types to include, which defaults to all. A type that is not on the classpath matches
+     * no exception, so with the default {@link #predicate()} the method is not retried if none of the declared types is.
      *
      * @return The exception types to include (defaults to all)
      */
