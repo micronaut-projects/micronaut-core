@@ -7,6 +7,8 @@ To use a non-reactive HTTP filter API, you need to add a method parameter api:co
 ----
 include::{testsuitejava}/propagation/MdcFilter.java[tags="class", indent=0]
 ----
+<1> Copy the current MDC, to keep the values that are already set.
+<2> Propagate the copy with the new value. The MDC of the current thread is not changed.
 
 The next filter in the chain will have the new propagated context available. Any of the thread-local context elements will be set for the next filter or the controller method invocation.
 
@@ -17,6 +19,11 @@ To use the legacy reactive HTTP filters, simply modify and propagate the context
 ----
 include::{testsuitejava}/propagation/MdcLegacyFilter.java[tags="class", indent=0]
 ----
+<1> Copy the current MDC, to keep the values that are already set.
+<2> Propagate the copy with the new value. The MDC of the current thread is not changed.
+
+WARNING: Don't set MDC values in a filter with `MDC.put` alone. The MDC belongs to the thread, and Micronaut doesn't clear it when the request ends, so the next request that runs on the same thread sees the values of the previous one, whatever the order of the filter.
+Add the values to a copy of the MDC and propagate that copy, as both examples do. The values are then set while the request is processed, and the previous MDC state is restored afterwards.
 
 NOTE: The context added by a filter only covers the work that happens *after* that filter runs.
 Framework log statements emitted earlier in the request - for example when the request is received - do not see it.
