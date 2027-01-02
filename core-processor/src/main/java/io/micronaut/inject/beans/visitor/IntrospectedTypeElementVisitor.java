@@ -82,6 +82,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
      */
     public static final int POSITION = -100;
     private static final String ANN_LOMBOK_BUILDER = "lombok.Builder";
+    private static final String DEFAULT_CREATOR_METHOD = "build";
     /**
      * Marks the Java class generated for a Python class. Its introspection is generated from the Python
      * class itself, before the generated class is compiled.
@@ -334,7 +335,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 // Lombok processing not done yet, try again in the next round.
                 throw new ElementPostponedToNextRoundException(element);
             }
-            String creatorMethod = lombokBuilder.stringValue("buildMethodName").orElse("build");
+            String creatorMethod = lombokBuilder.stringValue("buildMethodName").orElse(DEFAULT_CREATOR_METHOD);
             String[] writePrefixes = lombokBuilder.stringValue("setterPrefix").map(sp -> new String[]{sp}).orElse(new String[]{""});
             processBuilderDefinition(
                 element,
@@ -363,6 +364,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 if (returnType.isPublic() || returnType.getPackageName().equals(element.getPackageName())) {
                     AnnotationValueBuilder<Introspected> replaceIntrospected = AnnotationValue.builder(introspected, RetentionPolicy.RUNTIME);
                     replaceIntrospected.member("builderClass", new AnnotationClassValue<>(returnType.getName()));
+                    recordCreatorMethod(replaceIntrospected, creatorMethod);
                     element.annotate(replaceIntrospected.build());
                     AnnotationMetadata methodMetadata = methodElement.getMethodAnnotationMetadata().getTargetAnnotationMetadata();
 
@@ -390,6 +392,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             if (builderClassElement != null) {
                 AnnotationValueBuilder<Introspected> replaceIntrospected = AnnotationValue.builder(introspected, RetentionPolicy.RUNTIME);
                 replaceIntrospected.member("builderClass", new AnnotationClassValue<>(builderClassElement.getName()));
+                recordCreatorMethod(replaceIntrospected, creatorMethod);
                 element.annotate(replaceIntrospected.build());
 
                 handleBuilder(
@@ -409,6 +412,16 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
             }
         } else {
             throw new ProcessingException(element, "When specifying the 'builder' member of @Introspected you must supply either a builderClass or builderMethod");
+        }
+    }
+
+    /**
+     * Records the configured creator method beside the builder class, where the introspection reads it: the name may
+     * come from another annotation than {@link Introspected}, such as Lombok's.
+     */
+    private static void recordCreatorMethod(AnnotationValueBuilder<Introspected> introspected, @Nullable String creatorMethod) {
+        if (creatorMethod != null) {
+            introspected.member("creatorMethod", creatorMethod);
         }
     }
 
@@ -492,7 +505,9 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 buildMethodQuery = buildMethodQuery.named(creatorMethod);
             }
 
-            MethodElement creatorMethodElement = builderType.getEnclosedElement(buildMethodQuery).orElse(null);
+            MethodElement creatorMethodElement = builderType.getEnclosedElement(buildMethodQuery)
+                .or(() -> findSubtypeCreatorMethod(classToBuild, builderType, creatorMethod))
+                .orElse(null);
             if (creatorMethodElement != null) {
                 final BeanIntrospectionWriter builderWriter;
                 if (useLongBuilderName) {
@@ -536,7 +551,7 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 ElementQuery<MethodElement> builderMethodQuery = ElementQuery.ALL_METHODS
                     .onlyAccessible(classToBuild)
                     .onlyInstance()
-                    .filter(m ->
+                    .filter(m -> !m.equals(creatorMethodElement) &&
                         Arrays.stream(writePrefixes).anyMatch(m.getName()::startsWith) &&
                             builderType.isAssignable(m.getGenericReturnType()) && m.getParameters().length <= 1
                     );
@@ -548,6 +563,26 @@ public class IntrospectedTypeElementVisitor implements TypeElementVisitor<Object
                 context.fail("No build method found in builder: " + builderType.getName(), classToBuild);
             }
         }
+    }
+
+    /**
+     * Finds the creator method of a builder that declares it to return a subtype of the type to build, such as the
+     * builder Immutables generates for an interface, which returns the generated implementation.
+     *
+     * @param classToBuild  The type to build
+     * @param builderType   The builder
+     * @param creatorMethod The name of the creator method, or {@code null} for the default one
+     * @return The creator method
+     */
+    private static Optional<MethodElement> findSubtypeCreatorMethod(ClassElement classToBuild, ClassElement builderType, @Nullable String creatorMethod) {
+        return builderType.getEnclosedElement(
+            ElementQuery.ALL_METHODS
+                .onlyAccessible(classToBuild)
+                .onlyInstance()
+                .named(creatorMethod != null ? creatorMethod : DEFAULT_CREATOR_METHOD)
+                .filter(m -> !m.getGenericReturnType().isArray()
+                    && m.getGenericReturnType().isAssignable(classToBuild.getName()))
+        );
     }
 
     private static void findBuilderMethodOrFail(ClassElement classToBuild, VisitorContext context, ClassElement builderType, ClassElement callingType, BeanIntrospectionWriter builderWriter) {
